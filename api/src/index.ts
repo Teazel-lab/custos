@@ -1,4 +1,5 @@
 import { authorize, secretField } from './auth'
+import { trackClient } from './clients'
 import { cachedCheck, logCheck, parseTx } from './check'
 import { withCors } from './cors'
 import { HttpError, json, readLimitedBody } from './http'
@@ -74,6 +75,7 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   const { result, encoded, hit } = await cachedCheck(env, tx)
   if (!hit) logCheck('check', access.plan, tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)
+  trackClient(ctx, env.CACHE, request, 'api', 'use')
   return new Response(encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 

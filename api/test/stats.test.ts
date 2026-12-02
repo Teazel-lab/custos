@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetClients } from '../src/clients'
 import { handleFrom } from '../src/handles'
 import {
   ACTIVATED_COUNT,
@@ -107,7 +108,10 @@ function chain(change: Partial<Chain> = {}): Chain {
 }
 
 const original = globalThis.fetch
-beforeEach(() => { resetStats() })
+beforeEach(() => {
+  resetStats()
+  resetClients()
+})
 afterEach(() => {
   globalThis.fetch = original
   vi.restoreAllMocks()
@@ -204,6 +208,9 @@ async function again(env: AppEnv, kv: Kv): Promise<StatsResponse> {
   return stats(env)
 }
 
+/** No client has been recorded. `agents` is added when the stored body is served. */
+const noAgents = { clients: [], clientsCapped: false, uniqueWallets: 0, uniqueWalletsCapped: false, updatedAt: null }
+
 const cursor = (kv: Kv) => (JSON.parse(kv.store.get(STATS_STATE_KEY) ?? '{}') as { cursor: number }).cursor
 const first = { wallet: TEAZEL, block: TEAZEL_BLOCK, tx: TEAZEL_TX }
 /** A state whose cursor is just before the fixture, so one request reaches it. */
@@ -222,7 +229,6 @@ describe('GET /stats', () => {
     const body = await stats(testEnv(kv))
     expect(body.verified).toEqual({
       count: 1,
-      goal: 30,
       users: [{ address: TEAZEL, handle: 'teazel.ai', block: TEAZEL_BLOCK, timestamp: TIME, txHash: TEAZEL_TX, isProtected: true, checkCount: 4 }],
       indexing: false,
     })
@@ -689,7 +695,7 @@ describe('scheduled /stats refresh', () => {
     for (let i = 0; i < 3; i++) {
       // A new isolate each time.
       resetStats()
-      expect(await stats(env)).toEqual(body(kv))
+      expect(await stats(env)).toEqual({ ...body(kv), agents: noAgents })
     }
     expect(node.fetches).toBe(fetches)
     expect(kv.puts).toEqual([])
@@ -740,7 +746,7 @@ describe('scheduled /stats refresh', () => {
     resetStats()
     const run = tick(env)
     await new Promise((resolve) => setTimeout(resolve, 1))
-    expect(await stats(env)).toEqual(body(kv))
+    expect(await stats(env)).toEqual({ ...body(kv), agents: noAgents })
     expect(node.heads).toBe(2)
     await run
     expect(node.heads).toBe(3)
@@ -846,6 +852,23 @@ describe('stored /stats entries', () => {
     for (const raw of bad) expect(await firstBlock(raw), raw).toBe(HUB_56_DEPLOY_BLOCK)
   })
 
+  it('serves a body stored with the old goal field, without the goal or a rewrite', async () => {
+    const kv = new Kv()
+    const node = chain()
+    install(node)
+    const env = testEnv(kv)
+    await stats(env)
+    const old = JSON.parse(kv.store.get(STATS_BODY_KEY) ?? '{}') as StatsResponse
+    kv.store.set(STATS_BODY_KEY, JSON.stringify({ ...old, verified: { ...old.verified, goal: 30 } }))
+    kv.store.set(STATS_TICK_KEY, '1')
+    kv.puts = []
+    resetStats()
+    expect(await stats(env)).toEqual({ ...old, agents: noAgents })
+    expect(kv.puts).toEqual([])
+    // The hub state never had a goal.
+    expect(kv.store.get(STATS_STATE_KEY)).not.toContain('goal')
+  })
+
   it('does not serve a corrupt body', async () => {
     const kv = new Kv()
     install(chain())
@@ -920,7 +943,9 @@ describe('check telemetry', () => {
     expect((await handle(post('/mcp', call), env, ctx)).status).toBe(200)
     await handle(post('/check', { chainId: 1 }), env, ctx)
     await Promise.all(work)
-    expect(work).toHaveLength(3)
+    // Three checks, and one flush of the client list for all of them.
+    expect(work).toHaveLength(4)
+    expect(kv.puts.filter((key) => key === 'stats:clients')).toHaveLength(1)
     const usage = await readUsage(kv)
     expect(usage).toMatchObject({ totalChecks: 3, uniqueAgents: 2, chains: { 56: 0, 97: 3, 8453: 0 } })
     const { safe, warn, danger } = usage!.verdicts

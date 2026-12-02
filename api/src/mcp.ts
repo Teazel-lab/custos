@@ -1,6 +1,7 @@
 import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx } from './check'
+import { trackClient } from './clients'
 import { HttpError, json, readLimitedBody } from './http'
 import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
@@ -282,11 +283,21 @@ export async function handleMcp(request: Request, env: AppEnv, ctx?: Background)
 }
 
 async function dispatch(request: Request, env: AppEnv, method: string, params: unknown, ctx?: Background): Promise<unknown> {
-  if (method === 'initialize') return initialize(params)
+  if (method === 'initialize') {
+    const result = initialize(params)
+    trackClient(ctx, env.CACHE, request, 'mcp', 'connection', clientInfoName(params))
+    return result
+  }
   if (method === 'ping') return {}
   if (method === 'tools/list') return { tools: TOOLS }
   if (method === 'tools/call') return callTool(request, env, params, ctx)
   throw new RpcFailure(-32601, 'Method not found.')
+}
+
+/** Only the name is read. clientInfo is optional here, and a bad one is not an error. */
+function clientInfoName(params: unknown): unknown {
+  const info = (params as Record<string, unknown>).clientInfo
+  return info && typeof info === 'object' ? (info as Record<string, unknown>).name : undefined
 }
 
 function initialize(params: unknown): unknown {
@@ -322,6 +333,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
   if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(errors.limited)
   try {
     const value = await runTool(name as string, env, args, ctx)
+    trackClient(ctx, env.CACHE, request, 'mcp', 'use')
     return {
       content: [{ type: 'text', text: JSON.stringify(value) }],
       structuredContent: value,

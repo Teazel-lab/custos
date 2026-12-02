@@ -659,21 +659,6 @@ main:focus { outline: none; }
 .stat-tile .muted { font-size: 0.85rem; }
 .stat-value { font-size: 2.1rem; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
 
-.goal-bar {
-  appearance: none;
-  display: block;
-  width: 100%;
-  height: 0.6rem;
-  margin: 0.55rem 0;
-  border: 0;
-  border-radius: 999px;
-  overflow: hidden;
-  background: rgba(255, 196, 186, 0.18);
-}
-.goal-bar::-webkit-progress-bar { background: rgba(255, 196, 186, 0.18); }
-.goal-bar::-webkit-progress-value { background: #ff8d78; border-radius: 999px; }
-.goal-bar::-moz-progress-bar { background: #ff8d78; border-radius: 999px; }
-
 .verdict-list { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.5rem; }
 .verdict-list li { display: flex; align-items: center; gap: 0.5rem; }
 .verdict-list strong { margin-left: auto; }
@@ -682,6 +667,10 @@ main:focus { outline: none; }
 .verdict-dot-warn { background: var(--warn); }
 .verdict-dot-danger { background: #ff4d5e; }
 
+.dash-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; align-items: start; }
+@media (min-width: 800px) {
+  .dash-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .table-scroll { overflow-x: auto; }
 .dash-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .dash-table th, .dash-table td {
@@ -691,6 +680,8 @@ main:focus { outline: none; }
   border-bottom: 1px solid var(--line);
 }
 .dash-table th { color: var(--muted); font-size: 0.82rem; font-weight: 600; }
+.dash-table caption { padding: 0.6rem 0 0.2rem; text-align: left; color: var(--muted); font-size: 0.85rem; }
+.dash-note { margin-top: 0.7rem; font-size: 0.85rem; }
 .dash-cta { margin-top: 1rem; }
 
 footer {

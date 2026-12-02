@@ -1,7 +1,7 @@
 import { bscscanAddress, bscscanTx } from './config'
 import { el, externalLink, shortAddress } from './dom'
 import { routeLink } from './router'
-import { fetchStats, type StatsResponse, type VerifiedUser } from './stats'
+import { fetchStats, GENERIC_CLIENTS, type AgentClient, type StatsResponse, type VerifiedUser } from './stats'
 
 export const REFRESH_MS = 60_000
 
@@ -26,7 +26,7 @@ export function renderDashboard(root: HTMLElement, load: () => Promise<StatsResp
       if (stopped) return
       const message = err instanceof Error && err.name === 'Error' ? err.message : 'The stats API did not answer.'
       notice.replaceChildren(errorView(message, last !== null, () => { void refresh() }))
-      if (!last) body.replaceChildren()
+      if (!last) body.replaceChildren(placeholder('Could not load this list.'))
     } finally {
       loading = false
     }
@@ -38,13 +38,13 @@ export function renderDashboard(root: HTMLElement, load: () => Promise<StatsResp
       children: [
         el('p', { class: 'eyebrow-line', children: [el('span', { text: 'Live activity' })] }),
         el('h1', { text: 'Dashboard' }),
-        el('p', { text: 'Agent ID wallets that activated on CustosHub, and the checks agents ran before signing. This page is read-only and does not connect a wallet.' }),
+        el('p', { text: 'Agent ID wallets that activated on CustosHub, other agents that use Custos, and the checks they ran before signing. This page is read-only and does not connect a wallet.' }),
       ],
     }),
     notice,
     body,
   )
-  body.append(el('section', { class: 'panel', attrs: { 'aria-busy': 'true' }, children: [el('p', { class: 'muted', text: 'Loading activity…' })] }))
+  body.append(placeholder('Loading activity…', true))
   void refresh()
   const timer = setInterval(() => {
     if (document.visibilityState !== 'hidden') void refresh()
@@ -76,12 +76,6 @@ function notices(stats: StatsResponse): HTMLElement[] {
       children: [el('p', { text: 'Some data is missing or behind. This page shows the last known data, and a dash where there is none.' })],
     }))
   }
-  if (stats.verified.indexing && stats.verified.count !== null) {
-    items.push(el('div', {
-      class: 'callout',
-      children: [el('p', { text: 'Still reading activations from BNB Smart Chain. The list may be shorter than the count until that finishes.' })],
-    }))
-  }
   return items
 }
 
@@ -93,12 +87,12 @@ export function statsView(stats: StatsResponse): HTMLElement[] {
       class: 'stat-grid',
       attrs: { 'aria-label': 'Summary' },
       children: [
-        tile('Verified Agent ID Users', verified.count === null ? `— / ${verified.goal}` : `${number(verified.count)} / ${verified.goal}`, [
-          progress(verified.count, verified.goal),
-          el('p', { class: 'muted', text: goalText(verified.count, verified.goal) }),
+        tile('Verified Agent IDs', verified.count === null ? '—' : number(verified.count), [
+          el('p', { class: 'muted', text: verified.count === null ? 'The count is not available right now.' : 'Agent ID wallets activated on CustosHub, read from the chain.' }),
         ]),
-        tile('Submitted sender addresses (unverified)', usage ? `${number(usage.uniqueAgents)}${usage.uniqueAgentsCapped ? '+' : ''}` : '—', [
-          el('p', { class: 'muted', text: 'Different “from” addresses sent to a check. Anyone can submit any address. Approximate.' }),
+        tile('Connected Agents', connectedCount(stats.agents), [
+          el('p', { class: 'muted', text: 'Different client names seen over MCP and the API. Self-reported.' }),
+          el('p', { class: 'muted', text: walletText(stats.agents) }),
         ]),
         tile('Total Pre-Sign Checks', usage ? number(usage.totalChecks) : '—', [
           el('p', { class: 'muted', text: 'API and hosted MCP, all chains. Approximate.' }),
@@ -106,14 +100,10 @@ export function statsView(stats: StatsResponse): HTMLElement[] {
         tile('Verdict Breakdown', null, [verdictList(usage)]),
       ],
     }),
-    el('section', {
-      class: 'panel',
-      children: [
-        el('h2', { text: 'Verified Agent IDs' }),
-        usersView(stats),
-        el('div', { class: 'row dash-cta', children: [routeLink('/activate', 'Activate your agent', 'button')] }),
-      ],
-    }),
+    columns(
+      [...verifiedNotes(stats), usersView(stats), el('div', { class: 'row dash-cta', children: [routeLink('/activate', 'Activate your agent', 'button')] })],
+      agentsView(stats.agents),
+    ),
     el('p', { class: 'meta', text: `${updated} This page refreshes every minute.` }),
   ]
 }
@@ -125,21 +115,88 @@ function tile(title: string, value: string | null, children: HTMLElement[]): HTM
   })
 }
 
-/** A native progress element. The site CSP does not allow inline styles. No value means unknown, not zero. */
-function progress(value: number | null, goal: number): HTMLElement {
-  return el('progress', {
-    class: 'goal-bar',
-    attrs: {
-      max: String(goal),
-      ...(value === null ? {} : { value: String(Math.min(value, goal)) }),
-      'aria-label': `Verified users toward the goal of ${goal}`,
-    },
+/** Verified Agents on the left and Agents on the right. One column on a small screen. */
+function columns(verified: HTMLElement[], agents: HTMLElement[], busy = false): HTMLElement {
+  const column = (title: string, subtitle: string, children: HTMLElement[]) => el('section', {
+    class: 'panel',
+    attrs: { 'aria-label': title, ...(busy ? { 'aria-busy': 'true' } : {}) },
+    children: [el('h2', { text: title }), el('p', { class: 'muted', text: subtitle }), ...children],
+  })
+  return el('div', {
+    class: 'dash-columns',
+    children: [
+      column('Verified Agents', 'Binance Agent ID holders that activated on CustosHub.', verified),
+      column('Connected Agents', 'Other AI agents that use Custos over MCP or the API.', agents),
+    ],
   })
 }
 
-function goalText(value: number | null, goal: number): string {
-  if (value === null) return `Goal ${goal}. The count is not available right now.`
-  return value >= goal ? `Goal of ${goal} reached.` : `${goal - value} to go.`
+/** Both columns before there is any data: loading, or the first load failed. */
+function placeholder(text: string, busy = false): HTMLElement {
+  return columns([el('p', { class: 'muted', text })], [el('p', { class: 'muted', text })], busy)
+}
+
+function connectedCount(agents: StatsResponse['agents']): string {
+  if (!agents) return '—'
+  const named = agents.clients.filter((client) => !GENERIC_CLIENTS.includes(client.name)).length
+  return `${number(named)}${agents.clientsCapped ? '+' : ''}`
+}
+
+function walletText(agents: StatsResponse['agents']): string {
+  if (!agents || agents.uniqueWallets === null) return 'Agent wallets checked: —'
+  return `Agent wallets checked: ${number(agents.uniqueWallets)}${agents.uniqueWalletsCapped ? '+' : ''}. Different “from” addresses, unverified and approximate.`
+}
+
+function verifiedNotes(stats: StatsResponse): HTMLElement[] {
+  const notes: string[] = []
+  // With both other sources present, the chain is what is missing or behind.
+  if (stats.degraded && stats.usage && stats.agents) notes.push('Chain data is missing or behind. This is the last known list.')
+  if (stats.verified.indexing && stats.verified.count !== null) {
+    notes.push('Still reading activations from BNB Smart Chain. The list may be shorter than the count until that finishes.')
+  }
+  return notes.map((text) => el('p', { class: 'muted', text }))
+}
+
+function agentsView(agents: StatsResponse['agents']): HTMLElement[] {
+  if (!agents) return [el('p', { class: 'muted', text: 'The agent list could not be read right now.' })]
+  if (agents.clients.length === 0) return [el('p', { class: 'muted', text: 'No agents recorded yet.' })]
+  return [
+    table('Connected Agents', 'Agents by client name', ['Agent', 'Uses', 'MCP connections', 'Last seen'], agents.clients.map(clientRow)),
+    el('p', {
+      class: 'muted dash-note',
+      text: `Names are self-reported, and counts are a minimum.${agents.clientsCapped ? ' The name list is full, so newer names are under “Other”.' : ''}${agents.updatedAt ? ` Recorded up to ${dateTime(Date.parse(agents.updatedAt))}.` : ''}`,
+    }),
+  ]
+}
+
+function clientRow(client: AgentClient): HTMLElement {
+  const generic: Record<string, string> = { mcp: 'MCP, not named', api: 'API, not named', other: 'Other' }
+  return el('tr', {
+    children: [
+      el('td', { children: [el('strong', { text: GENERIC_CLIENTS.includes(client.name) ? generic[client.name] ?? client.name : client.name })] }),
+      el('td', { text: number(client.count) }),
+      el('td', { text: number(client.connections) }),
+      // The API keeps the hour, not the minute.
+      el('td', { text: dateTime(Date.parse(client.lastSeen)) }),
+    ],
+  })
+}
+
+function table(label: string, caption: string, heads: string[], rows: HTMLElement[]): HTMLElement {
+  return el('div', {
+    class: 'table-scroll',
+    attrs: { tabindex: '0', role: 'region', 'aria-label': `${label} table` },
+    children: [
+      el('table', {
+        class: 'dash-table',
+        children: [
+          el('caption', { text: caption }),
+          el('thead', { children: [el('tr', { children: heads.map((text) => el('th', { text, attrs: { scope: 'col' } })) })] }),
+          el('tbody', { children: rows }),
+        ],
+      }),
+    ],
+  })
 }
 
 function verdictList(usage: StatsResponse['usage']): HTMLElement {
@@ -166,21 +223,12 @@ function usersView(stats: StatsResponse): HTMLElement {
       : 'The activation list is not available yet.'
     return el('p', { class: 'muted', text })
   }
-  return el('div', {
-    class: 'table-scroll',
-    attrs: { tabindex: '0', role: 'region', 'aria-label': 'Verified Agent IDs' },
-    children: [
-      el('table', {
-        class: 'dash-table',
-        children: [
-          el('thead', {
-            children: [el('tr', { children: ['Agent ID', 'Wallet', 'Activated', 'Block', 'Transaction'].map((text) => el('th', { text, attrs: { scope: 'col' } })) })],
-          }),
-          el('tbody', { children: [...users].sort((a, b) => b.block - a.block).map(userRow) }),
-        ],
-      }),
-    ],
-  })
+  return table(
+    'Verified Agents',
+    'Activated Agent ID wallets, newest first',
+    ['Agent ID', 'Wallet', 'Activated', 'Block', 'Transaction'],
+    [...users].sort((a, b) => b.block - a.block).map(userRow),
+  )
 }
 
 function userRow(user: VerifiedUser): HTMLElement {

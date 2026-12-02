@@ -8,7 +8,7 @@ Pages:
 - `/docs` — skill install, MCP config, curl and fetch, verdict rules
 - `/activate` — Agents: connect an injected wallet, read Agent ID, read `isProtected`, call `CustosHub.activate`
 - `/scanner` — Check: `POST /check` and `GET /report/<address>`
-- `/dashboard` — activations and check counts from `GET /stats`, refreshed each minute, no wallet
+- `/dashboard` — activations, connected agents, and check counts from `GET /stats`, refreshed each minute, no wallet
 - `/report` — Agent ID holders call `CustosRegistry.report`
 
 Wallet access is the browser extension already installed (MetaMask, Binance Wallet, or any other EIP-6963 / `window.ethereum` provider). There is no QR-code login and no seed phrase field. A transaction is sent only after the matching button click, and the wallet still has to confirm it.
@@ -32,6 +32,8 @@ Dev server: `http://localhost:5173`. The API allows that origin.
 ## Deploy
 
 Do not put secrets in this app. Nothing here is secret.
+
+**Deploy the website BEFORE the API.** The new `GET /stats` has no `verified.goal`, and the previous website's `/dashboard` fails without it. This website works with both API versions. Until the API is deployed, the Connected Agents list is shown as unavailable. Roll back in the opposite order: the API first.
 
 Cloudflare Workers static assets, from `web/` after `npm run build`:
 
