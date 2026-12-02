@@ -21,7 +21,11 @@ export const VERIFIED_GOAL = 30
 export const STATS_BODY_KEY = 'stats:body'
 export const STATS_STATE_KEY = 'stats:hub:56'
 export const STATS_LEASE_KEY = 'stats:lease'
-/** Seconds between refreshes once the list is complete. Each refresh writes the lease once. */
+/** Present while the Cron Trigger keeps the stored body current. `updatedAt` cannot say that: it stops while degraded. */
+export const STATS_TICK_KEY = 'stats:tick'
+/** Seconds. Three cron periods, so two missed runs do not send requests to the chain. */
+export const TICK_TTL = 900
+/** Seconds between on-demand refreshes once the list is complete. Each one writes the lease once. */
 export const COOLDOWN = 300
 /** The same while the scan is catching up or the chain is not answering. */
 export const COOLDOWN_INDEXING = 120
@@ -127,7 +131,8 @@ export function resetStats(): void {
 }
 
 /**
- * Encoded body. One refresh runs at a time in an isolate, and an isolate refreshes at most
+ * Encoded body. While the cron tick is present this only reads KV. Without it, a request
+ * refreshes. One refresh runs at a time in an isolate, and an isolate refreshes at most
  * once per cooldown even when every KV write fails. Across isolates the lease key does the
  * same. KV has no compare-and-set and a read can be about 60 seconds old, so the lease makes
  * overlapping refreshes rare, not impossible. An overlap repeats work and breaks nothing.
@@ -141,17 +146,41 @@ export async function statsBody(env: AppEnv, ctx?: Background): Promise<string> 
     if (body !== null) return body
     // Look again: another request that was waiting may already have started the next refresh.
   }
-  const mine = { work: loadBody(env), started: Date.now() }
-  flight = mine
-  const clear = () => { if (flight === mine) flight = null }
-  const done = mine.work.then(clear, clear)
+  const { work, done } = launch(loadBody(env))
   try {
     // Other requests may be waiting on this refresh, so it outlives a client that disconnects.
     ctx?.waitUntil(done)
   } catch {
     // The refresh still runs with this request.
   }
-  return mine.work
+  return work
+}
+
+/**
+ * Cron Trigger refresh. It never rejects. It waits for a refresh that is already running in this
+ * isolate, then always runs its own: the memory, the lease, and the tick only hold back requests.
+ * If it obeyed the lease, steady fallback traffic could keep it from ever writing the tick.
+ */
+export async function refreshStatsScheduled(env: AppEnv): Promise<void> {
+  try {
+    for (;;) {
+      const left = flight ? FLIGHT_MS - (Date.now() - flight.started) : 0
+      if (!flight || left <= 0) break
+      await within(flight.work, left)
+    }
+    await launch(scheduledBody(env)).work
+  } catch {
+    // No detail: an RPC error can carry a URL with a key.
+    console.error(JSON.stringify({ error: 'stats_refresh' }))
+  }
+}
+
+/** Makes `work` the refresh that others in this isolate wait for. */
+function launch(work: Promise<string>): { work: Promise<string>; done: Promise<void> } {
+  const mine = { work, started: Date.now() }
+  flight = mine
+  const clear = () => { if (flight === mine) flight = null }
+  return { work, done: work.then(clear, clear) }
 }
 
 /** Null when the shared refresh failed or never settled. */
@@ -167,9 +196,22 @@ async function within(work: Promise<string>, ms: number): Promise<string | null>
   }
 }
 
-async function loadBody(env: AppEnv): Promise<string> {
-  const [raw, lease] = await Promise.all([cacheGet(env.CACHE, STATS_BODY_KEY), cacheGet(env.CACHE, STATS_LEASE_KEY)])
+async function scheduledBody(env: AppEnv): Promise<string> {
+  const [raw, tick] = await Promise.all([cacheGet(env.CACHE, STATS_BODY_KEY), cacheGet(env.CACHE, STATS_TICK_KEY)])
   const saved = parseBody(raw)
+  // Requests in this isolate keep getting the fresh body instead of waiting for the scan.
+  if (saved && tick !== null) remember(saved, FOLLOW_MS)
+  return refreshBody(env, saved, true)
+}
+
+async function loadBody(env: AppEnv): Promise<string> {
+  const [raw, lease, tick] = await Promise.all([
+    cacheGet(env.CACHE, STATS_BODY_KEY),
+    cacheGet(env.CACHE, STATS_LEASE_KEY),
+    cacheGet(env.CACHE, STATS_TICK_KEY),
+  ])
+  const saved = parseBody(raw)
+  if (saved && tick !== null) return remember(saved, FOLLOW_MS)
   if (lease !== null) {
     if (saved) return remember(saved, FOLLOW_MS)
     // Another isolate is on its first refresh. Answer from the stored state without a chain read.
@@ -177,11 +219,20 @@ async function loadBody(env: AppEnv): Promise<string> {
     return remember(respond({ state, synced: false, degraded: true }, usage), PLACEHOLDER_MS)
   }
   await cachePut(env.CACHE, STATS_LEASE_KEY, '1', cooldown(saved))
+  return refreshBody(env, saved, false)
+}
+
+async function refreshBody(env: AppEnv, saved: StatsResponse | null, scheduled: boolean): Promise<string> {
   const [hub, usage] = await Promise.all([refreshHub(env), readUsage(env.CACHE)])
-  // With the state unreadable, the saved body knows more than this refresh does.
-  if (!hub.stored && saved) return remember({ ...saved, degraded: true }, COOLDOWN_INDEXING * 1_000)
   const next = respond(hub, usage)
-  if (!saved || bodyChanged(saved, next)) await cachePut(env.CACHE, STATS_BODY_KEY, JSON.stringify(next))
+  if (!hub.stored) {
+    // With the state unreadable, the saved body knows more than this refresh does. Without one,
+    // the read of a good body may have failed too, so nothing is written over it.
+    return remember(saved ? { ...saved, degraded: true } : next, scheduled ? PLACEHOLDER_MS : COOLDOWN_INDEXING * 1_000)
+  }
+  const current = (saved && !bodyChanged(saved, next)) || (await cachePut(env.CACHE, STATS_BODY_KEY, JSON.stringify(next)))
+  // Written last, and for a degraded body too: a request would meet the same failure or backlog.
+  if (scheduled && current) await cachePut(env.CACHE, STATS_TICK_KEY, '1', TICK_TTL)
   return remember(next, cooldown(next) * 1_000)
 }
 

@@ -6,7 +6,7 @@ import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
 import { reportFor } from './registry'
-import { statsBody } from './stats'
+import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { trackCheck, type Background } from './telemetry'
 import type { AppEnv, ChainId } from './types'
@@ -26,6 +26,9 @@ export async function handle(request: Request, env: AppEnv, ctx?: Background): P
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return handle(request, env, ctx)
+  },
+  scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
+    ctx.waitUntil(refreshStatsScheduled(env))
   },
 } satisfies ExportedHandler<Env>
 
