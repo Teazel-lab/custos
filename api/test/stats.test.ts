@@ -11,7 +11,7 @@ import {
   rangeError,
   scanActivations,
 } from '../src/hub'
-import { handle } from '../src/index'
+import worker, { handle } from '../src/index'
 import { RpcError } from '../src/rpc'
 import {
   CONFIRMATIONS,
@@ -25,7 +25,9 @@ import {
   STATS_BODY_KEY,
   STATS_LEASE_KEY,
   STATS_STATE_KEY,
+  STATS_TICK_KEY,
   statsBody,
+  TICK_TTL,
   type StatsResponse,
 } from '../src/stats'
 import { AGENT_SHARD_MAX, agentKey, COUNTER_SHARDS, counterKey, EXAMPLE_SENDER, readUsage, recordCheck } from '../src/telemetry'
@@ -44,9 +46,11 @@ class Kv {
   /** Keys in the order a write was tried. */
   puts: string[] = []
   failGet = false
+  /** Single keys whose reads fail. */
+  failKeys: string[] = []
   failPut = false
   async get(key: string) {
-    if (this.failGet) throw new Error('kv down')
+    if (this.failGet || this.failKeys.includes(key)) throw new Error('kv down')
     return this.store.get(key) ?? null
   }
   async put(key: string, value: string, options?: { expirationTtl?: number }) {
@@ -547,6 +551,199 @@ describe('/stats refresh cost', () => {
     expect((await handle(request(), testEnv(new Kv(), { CHECK_LIMIT: no, STATS_LIMIT: yes }))).status).toBe(200)
     expect((await handle(request(), testEnv(new Kv(), { CHECK_LIMIT: yes, STATS_LIMIT: no }))).status).toBe(429)
     expect((await handle(request(), testEnv(new Kv(), { CHECK_LIMIT: no }))).status).toBe(429)
+  })
+})
+
+describe('scheduled /stats refresh', () => {
+  /** Runs the Worker's scheduled handler and waits for its background work, which must not reject. */
+  async function tick(env: AppEnv): Promise<void> {
+    const work: Promise<unknown>[] = []
+    const ctx = { waitUntil: (promise: Promise<unknown>) => { work.push(promise) } } as unknown as ExecutionContext
+    worker.scheduled({} as ScheduledController, env as Env, ctx)
+    expect(work).toHaveLength(1)
+    await expect(work[0]).resolves.toBeUndefined()
+  }
+  const body = (kv: Kv) => JSON.parse(kv.store.get(STATS_BODY_KEY) ?? 'null') as StatsResponse | null
+
+  it('writes the state, the body, and then the tick, and uses no rate limit or lease', async () => {
+    const kv = new Kv()
+    kv.store.set(STATS_STATE_KEY, near)
+    install(chain({ head: TEAZEL_BLOCK + 1_000, events: [first] }))
+    const limit = vi.fn(async () => ({ success: false }))
+    await tick(testEnv(kv, { CHECK_LIMIT: { limit }, STATS_LIMIT: { limit } }))
+    expect(limit).not.toHaveBeenCalled()
+    expect(kv.puts.filter((key) => key.startsWith('stats:'))).toEqual([STATS_STATE_KEY, STATS_BODY_KEY, STATS_TICK_KEY])
+    expect(kv.ttl.get(STATS_TICK_KEY)).toBe(TICK_TTL)
+    expect(cursor(kv)).toBe(TEAZEL_BLOCK + 1_000 - CONFIRMATIONS)
+    expect(body(kv)).toMatchObject({ degraded: false, verified: { count: 1, indexing: false, users: [{ address: TEAZEL }] } })
+  })
+
+  it('advances the backfill on every run, whatever the memory, lease, and tick say, within the scan budget', async () => {
+    const kv = new Kv()
+    const node = chain({ head: TEAZEL_BLOCK + 1_000, events: [first] })
+    install(node)
+    const env = testEnv(kv)
+    kv.store.set(STATS_LEASE_KEY, '1')
+    let last = HUB_56_DEPLOY_BLOCK - 1
+    for (let i = 0; i < 3; i++) {
+      node.ranges = []
+      await tick(env)
+      expect(node.ranges).toHaveLength(MAX_LOG_CALLS)
+      expect(cursor(kv)).toBeGreaterThan(last)
+      last = cursor(kv)
+      // Far behind, so degraded, and still fresh for requests.
+      expect(await stats(env)).toMatchObject({ degraded: true, verified: { indexing: true } })
+      expect(kv.store.has(STATS_TICK_KEY)).toBe(true)
+    }
+    expect(node.heads).toBe(3)
+  })
+
+  it('does not write an empty state or body when the state cannot be read', async () => {
+    const kv = new Kv()
+    kv.store.set(STATS_STATE_KEY, near)
+    const node = chain({ head: TEAZEL_BLOCK + 1_000, events: [first] })
+    install(node)
+    const env = testEnv(kv)
+    await tick(env)
+    const saved = new Map(kv.store)
+    // The second case also loses the body read, so there is no saved body to prefer.
+    for (const keys of [[STATS_STATE_KEY], [STATS_STATE_KEY, STATS_BODY_KEY]]) {
+      for (const run of [tick, again]) {
+        resetStats()
+        kv.store.delete(STATS_TICK_KEY)
+        kv.failKeys = keys
+        kv.puts = []
+        await run(env, kv)
+        expect(kv.puts.filter((key) => [STATS_STATE_KEY, STATS_BODY_KEY, STATS_TICK_KEY].includes(key))).toEqual([])
+        expect(kv.store.get(STATS_STATE_KEY)).toBe(saved.get(STATS_STATE_KEY))
+        expect(kv.store.get(STATS_BODY_KEY)).toBe(saved.get(STATS_BODY_KEY))
+      }
+    }
+  })
+
+  it('keeps the last known data when the RPC fails, and does not reject when KV is down or unbound', async () => {
+    const kv = new Kv()
+    kv.store.set(STATS_STATE_KEY, near)
+    const node = chain({ head: TEAZEL_BLOCK + 1_000, events: [first] })
+    install(node)
+    const env = testEnv(kv)
+    await tick(env)
+    const good = body(kv)
+    const saved = cursor(kv)
+    node.down = true
+    await tick(env)
+    expect(body(kv)).toMatchObject({ degraded: true, updatedAt: good?.updatedAt, verified: { count: 1, users: good?.verified.users } })
+    expect(cursor(kv)).toBe(saved)
+    kv.failGet = kv.failPut = true
+    await tick(env)
+    await tick(testEnv(undefined))
+  })
+
+  it('logs an unexpected error without its detail, and the next run works', async () => {
+    const kv = new Kv()
+    install(chain())
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const env = testEnv(kv)
+    await tick(Object.defineProperty({ ...env }, 'STATS_LOG_CHUNK', { get() { throw new Error('secret detail') } }))
+    expect(log.mock.calls).toEqual([['{"error":"stats_refresh"}']])
+    await tick(env)
+    expect(body(kv)).toMatchObject({ verified: { count: 0 } })
+  })
+
+  it('writes only the tick when nothing changed, until the heartbeat', async () => {
+    const kv = new Kv()
+    kv.store.set(STATS_STATE_KEY, near)
+    const node = chain({ head: TEAZEL_BLOCK + 1_000, events: [first] })
+    install(node)
+    const env = testEnv(kv)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await tick(env)
+    const writes: string[][] = []
+    for (let i = 0; i < 3; i++) {
+      vi.setSystemTime(Date.now() + 300_000)
+      node.head += 100
+      kv.puts = []
+      await tick(env)
+      writes.push(kv.puts.filter((key) => key.startsWith('stats:')))
+    }
+    expect(writes).toEqual([[STATS_TICK_KEY], [STATS_TICK_KEY], [STATS_STATE_KEY, STATS_BODY_KEY, STATS_TICK_KEY]])
+  })
+
+  it('does not write the tick when the body write failed', async () => {
+    const kv = new Kv()
+    install(chain())
+    kv.failPut = true
+    await tick(testEnv(kv))
+    expect(kv.puts).toContain(STATS_BODY_KEY)
+    expect(kv.puts).not.toContain(STATS_TICK_KEY)
+  })
+
+  it('serves a fresh body from KV without a refresh or a write', async () => {
+    const kv = new Kv()
+    const node = chain()
+    install(node)
+    const env = testEnv(kv)
+    await tick(env)
+    const fetches = node.fetches
+    kv.puts = []
+    for (let i = 0; i < 3; i++) {
+      // A new isolate each time.
+      resetStats()
+      expect(await stats(env)).toEqual(body(kv))
+    }
+    expect(node.fetches).toBe(fetches)
+    expect(kv.puts).toEqual([])
+  })
+
+  it('refreshes on demand when the tick has expired or the body is missing', async () => {
+    const kv = new Kv()
+    const node = chain()
+    install(node)
+    const env = testEnv(kv)
+    await tick(env)
+    for (const key of [STATS_TICK_KEY, STATS_BODY_KEY]) {
+      kv.store.set(STATS_TICK_KEY, '1')
+      kv.store.delete(key)
+      const heads = node.heads
+      kv.puts = []
+      await again(env, kv)
+      expect(node.heads).toBe(heads + 1)
+      expect(kv.puts).toContain(STATS_LEASE_KEY)
+      // Only the cron says the body is kept fresh.
+      expect(kv.puts).not.toContain(STATS_TICK_KEY)
+      expect(body(kv)).not.toBeNull()
+    }
+  })
+
+  it('does not overlap a refresh in the same isolate, and does not hold up requests', async () => {
+    const kv = new Kv()
+    const node = chain()
+    install(node)
+    const env = testEnv(kv)
+    const inner = globalThis.fetch
+    let running = 0
+    let most = 0
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const head = String(init?.body).includes('eth_blockNumber')
+      if (head) most = Math.max(most, ++running)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      try {
+        return await inner(input, init)
+      } finally {
+        if (head) running -= 1
+      }
+    }
+    await Promise.all([statsBody(env), tick(env)])
+    expect(node.heads).toBe(2)
+    expect(most).toBe(1)
+    // During the next run a request gets the stored body at once.
+    resetStats()
+    const run = tick(env)
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    expect(await stats(env)).toEqual(body(kv))
+    expect(node.heads).toBe(2)
+    await run
+    expect(node.heads).toBe(3)
   })
 })
 

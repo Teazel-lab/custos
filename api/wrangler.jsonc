@@ -20,6 +20,10 @@
     "LLM_BASE_URL": "https://api.openai.com/v1",
     "LLM_MODEL": "gpt-4o-mini"
   },
+  // Refreshes the stored GET /stats body.
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "kv_namespaces": [
     {
       "binding": "CACHE",
