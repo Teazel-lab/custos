@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT } from "./activate.js";
+import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
 import { checkTransaction, lookupReport, lookupStatus, type RequestOptions, type StatusResult } from "./api.js";
 import { PACKAGE_VERSION } from "./version.js";
 
@@ -164,7 +164,8 @@ export function createServer(options: RequestOptions = {}): McpServer {
       description:
         "Read whether a wallet is activated on Custos (CustosHub on BNB Smart Chain, 56). " +
         "Returns hasAgentId, handle, isProtected, checkCount, degraded, and nextStep. " +
-        "null means the value could not be read. It does not mean no. " +
+        "null means the value could not be read. It does not mean no. Retry once, then stop and tell the user. " +
+        `${HANDLE_NOTICE} ` +
         "This does not send a transaction and is not a substitute for custos_check.",
       inputSchema: statusInput,
       outputSchema: statusOutput,
@@ -193,7 +194,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
         if (args.address === undefined) return jsonResult(activation());
         if (/^0x0{40}$/.test(args.address)) throw new Error("address is the zero address.");
         const target = args.address.toLowerCase();
-        // The payload is fixed, so an API outage makes the status unknown and nothing else.
+        // An API outage makes the status unknown, and an unknown status returns no payload.
         return jsonResult(activation(await lookupStatus(target, options).catch(() => unknownStatus(target))));
       } catch (err) {
         return toolError(err);
@@ -237,7 +238,7 @@ function unknownStatus(target: string): StatusResult {
     isProtected: null,
     checkCount: null,
     degraded: true,
-    nextStep: "Unknown, because the status lookup failed. Call custos_status again before activating.",
+    nextStep: "Unknown, because the status lookup failed. Retry once, then stop and tell the user. Do not activate.",
   };
 }
 

@@ -14,6 +14,10 @@ const SECRET_FIELDS = new Set([
   "seed_phrase",
 ]);
 
+/** What the API's handles.ts produces: one lowercase label and .ai. */
+const HANDLE = /^(?!0x[0-9a-f]{40}\.ai$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ai$/;
+const NEXT_STEP_MAX = 300;
+
 export type ChainId = 56 | 97 | 8453;
 
 export interface CheckInput {
@@ -130,7 +134,7 @@ export async function lookupStatus(address: unknown, options: RequestOptions = {
     signal: AbortSignal.timeout(timeoutMs),
   });
   const payload = await readJson(response, "Status lookup failed.");
-  return parseStatusResult(payload);
+  return parseStatusResult(payload, target);
 }
 
 export function parseCheckInput(input: unknown): CheckInput {
@@ -216,19 +220,20 @@ function parseReportResult(value: unknown): ReportResult {
   };
 }
 
-function parseStatusResult(value: unknown): StatusResult {
+function parseStatusResult(value: unknown, target: string): StatusResult {
   const body = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const { address, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep } = body;
   if (
-    typeof address !== "string" || chainId !== 56 || typeof degraded !== "boolean" || typeof nextStep !== "string" ||
+    typeof address !== "string" || address.toLowerCase() !== target || chainId !== 56 || typeof degraded !== "boolean" ||
+    typeof nextStep !== "string" || nextStep.length > NEXT_STEP_MAX ||
     !(hasAgentId === null || typeof hasAgentId === "boolean") ||
-    !(handle === null || typeof handle === "string") ||
+    !(handle === null || (typeof handle === "string" && HANDLE.test(handle))) ||
     !(isProtected === null || typeof isProtected === "boolean") ||
-    !(checkCount === null || typeof checkCount === "number")
+    !(checkCount === null || (typeof checkCount === "number" && Number.isSafeInteger(checkCount) && checkCount >= 0))
   ) {
     throw new Error("The status response was not in the expected shape.");
   }
-  return { address, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep };
+  return { address: target, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep };
 }
 
 function chainField(value: unknown): ChainId {

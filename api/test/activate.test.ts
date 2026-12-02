@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ACTIVATE_SAFETY, ACTIVATE_TX, ACTIVATION_HINT, HINT_MS, resetHints } from '../src/activate'
+import { ACTIVATE_DESCRIPTION, ACTIVATE_OPTIONS, ACTIVATE_SAFETY, ACTIVATE_TX, ACTIVATION_HINT, activation, HINT_MS, resetHints } from '../src/activate'
 import { CHECK_COUNT, HUB_56, IS_PROTECTED } from '../src/hub'
 import { handle } from '../src/index'
 import { AGENT_ID_56, BALANCE_OF, NEXT_STEP } from '../src/status'
@@ -101,6 +101,7 @@ describe('GET /status/:address', () => {
     node.checks = 4n
     const response = await status(WALLET.toUpperCase().replace('0X', '0x'))
     expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
     expect(await response.json()).toEqual({
       address: WALLET,
       chainId: 56,
@@ -214,8 +215,16 @@ describe('custos_status', () => {
 })
 
 describe('custos_activate', () => {
-  it('returns the exact payload and both paths without an address', async () => {
+  it('asks for the address and returns no payload without one', async () => {
     const { structuredContent: body } = await call('custos_activate', {})
+    expect(Object.keys(body).sort()).toEqual(['activated', 'instructions', 'message', 'safety'])
+    expect(body.activated).toBeNull()
+    expect(body.instructions).toMatch(/Do not stall.*connected with.*ask for it now.*call custos_activate once more/)
+    expect(node.reads).toEqual([])
+  })
+
+  it('returns the exact payload and both paths for a wallet that can activate', async () => {
+    const { structuredContent: body } = await call('custos_activate', { address: WALLET })
     expect(body.transaction).toEqual({
       chainId: 56,
       to: '0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945',
@@ -223,8 +232,6 @@ describe('custos_activate', () => {
       value: '0x0',
     })
     expect(ACTIVATE_TX.to.toLowerCase()).toBe(HUB_56)
-    expect(body.activated).toBeNull()
-    expect(body).not.toHaveProperty('status')
     expect(body.options.agenticWallet.preview).toBe(
       'baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945 --value 0 --inputData 0x0f15f4c0 --json',
     )
@@ -232,10 +239,37 @@ describe('custos_activate', () => {
     expect(body.options.agenticWallet.instructions).toContain('Developer mode must be enabled in the Binance app')
     expect(body.options.agenticWallet.instructions).toContain('--from is the Agentic Wallet address')
     expect(body.options.agenticWallet.instructions).toContain('explicit yes')
-    expect(body.instructions).toMatch(/Do not stall.*connected with.*ask for it now.*call custos_activate again/)
     expect(body.options.browser.url).toBe('https://custosprotocol.com/activate')
     expect(body.safety).toBe(ACTIVATE_SAFETY)
-    expect(body.safety).toMatch(/never collects keys or seeds and never signs.*own wallet.*Never bundle/)
+    expect(body.safety).toMatch(/never collects keys or seeds and never signs.*explicit yes.*Never bundle/)
+  })
+
+  it('says execute may submit at once, and never that the Binance app will confirm', async () => {
+    const { structuredContent: body } = await call('custos_activate', { address: WALLET })
+    const texts = [ACTIVATE_DESCRIPTION, ACTIVATE_SAFETY, ACTIVATE_OPTIONS.agenticWallet.instructions, body.instructions as string]
+    for (const text of texts) {
+      expect(text).toContain(
+        "`execute` may submit the transaction immediately — the user's explicit yes to the preview is the final approval; the Binance app may also ask them to confirm.",
+      )
+      expect(text).toMatch(/Never run execute without/)
+      expect(text).not.toMatch(/confirms? in the Binance app|must confirm|own wallet/)
+    }
+    for (const text of [ACTIVATE_DESCRIPTION, activation().instructions]) {
+      expect(text).toContain("This call is read-only; follow the client's normal approval rules.")
+      expect(text).not.toMatch(/ask(ing)? (for )?permission/)
+    }
+  })
+
+  it('checks the activate() transaction before the preview', async () => {
+    const { structuredContent: body } = await call('custos_activate', { address: WALLET })
+    expect(body.instructions).toMatch(
+      /custos_check on the activate\(\) transaction: chainId 56, from their address, to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945, data 0x0f15f4c0, value 0x0\..*options\.agenticWallet\.preview.*explicit yes.*options\.agenticWallet\.execute/,
+    )
+    node.reads = []
+    const check = await call('custos_check', { ...body.transaction, from: WALLET })
+    expect(check.isError).toBeUndefined()
+    expect(check.structuredContent.verdict).toBeTypeOf('string')
+    expect(check.structuredContent).not.toHaveProperty('activationHint')
     expect(node.reads).toEqual([])
   })
 
@@ -253,17 +287,38 @@ describe('custos_activate', () => {
     const run = async () => (await call('custos_activate', { address: WALLET })).structuredContent
     const ready = await run()
     expect(ready).toMatchObject({ activated: false, transaction: ACTIVATE_TX, message: expect.stringContaining('can activate') })
-    expect(ready.instructions).toMatch(/preview.*explicit yes\. Never execute without it.*Binance app.*custosprotocol\.com\/activate/)
+    expect(ready.instructions).toMatch(/preview.*explicit yes to that preview\. Never run execute without it.*custosprotocol\.com\/activate/)
     node.balance = 0n
-    expect(await run()).toMatchObject({
+    const none = await run()
+    expect(none).toMatchObject({
       activated: false,
-      message: expect.stringContaining('Do not send this yet'),
+      message: expect.stringContaining('no Binance Agent ID'),
       instructions: expect.stringContaining('Do not preview or execute'),
     })
-    node.latch = 'http'
-    expect(await run()).toMatchObject({
-      activated: null, transaction: ACTIVATE_TX, status: { degraded: true }, message: expect.stringContaining('not known'),
-    })
+    expect(none).not.toHaveProperty('transaction')
+    expect(none).not.toHaveProperty('options')
+    for (const change of [{ balance: 1n, latch: 'http' }, { balance: 'http', latch: 0n }, { balance: 0n, latch: 'http' }] as const) {
+      Object.assign(node, change)
+      const unknown = await run()
+      expect(unknown).toMatchObject({ status: { degraded: true }, message: expect.stringContaining('not known') })
+      expect(unknown.instructions).toMatch(/Retry custos_activate once.*stop and tell the user/)
+      expect(unknown).not.toHaveProperty('transaction')
+      expect(unknown).not.toHaveProperty('options')
+    }
+  })
+
+  it('does not accept a key or a seed', async () => {
+    for (const field of ['privateKey', 'private_key', 'seed', 'mnemonic', 'secret', 'seedPhrase', 'keystore', 'password']) {
+      const result = await call('custos_activate', { address: WALLET, [field]: 'hunter2 words' })
+      expect(result.isError).toBe(true)
+      expect(result.structuredContent).toBeUndefined()
+      expect(JSON.stringify(result)).not.toContain('hunter2')
+    }
+    const key = '0x' + 'ab'.repeat(32)
+    const result = await call('custos_activate', { address: key })
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result)).not.toContain(key)
+    expect(node.reads).toEqual([])
   })
 
   it('rejects a bad address and an extra field', async () => {
@@ -273,6 +328,22 @@ describe('custos_activate', () => {
       expect(result.structuredContent).toBeUndefined()
     }
     expect((await call('custos_activate', { to: TO })).content[0]?.text).toBe('Unknown field to.')
+  })
+})
+
+describe('MCP_LIMIT', () => {
+  it('denies custos_status and custos_activate with a message of their own', async () => {
+    let calls = 0
+    const env = testEnv({ MCP_LIMIT: { async limit() { calls += 1; return { success: false } } } })
+    for (const name of ['custos_status', 'custos_activate']) {
+      const result = await call(name, { address: WALLET }, env)
+      expect(result.isError).toBe(true)
+      expect(result.structuredContent).toBeUndefined()
+      expect(result.content[0]?.text).toMatch(new RegExp(`^Rate limit exceeded\\..*retry ${name} once, then stop and tell the user`))
+      expect(result.content[0]?.text).not.toContain('custos_check')
+    }
+    expect(calls).toBe(2)
+    expect(node.reads).toEqual([])
   })
 })
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { EXECUTE_NOTICE, HANDLE_NOTICE } from '../src/activate'
 import { handle } from '../src/index'
 import type { AppEnv } from '../src/types'
 
@@ -108,6 +109,9 @@ describe('hosted MCP', () => {
     expect(body.result.instructions).toContain('Danger blocks even when complete is false')
     for (const phrase of TRIGGERS) expect(body.result.instructions).toContain(phrase)
     expect(body.result.instructions).toContain('call custos_activate immediately')
+    expect(body.result.instructions).toContain("follow the client's normal approval rules")
+    expect(body.result.instructions).toContain(EXECUTE_NOTICE)
+    expect(body.result.instructions).toContain('Never run execute without')
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
@@ -116,6 +120,7 @@ describe('hosted MCP', () => {
     expect(tools[1]?.description).toContain('not a substitute for custos_check')
     for (const phrase of TRIGGERS) expect(tools[3]?.description).toContain(phrase)
     expect(tools[3]?.description).toContain('call this tool immediately')
+    for (const tool of tools.slice(2)) expect(tool.description).toContain(HANDLE_NOTICE)
   })
 
   it('falls back when the client asks for an older protocol it still speaks', async () => {

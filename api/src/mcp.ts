@@ -1,4 +1,4 @@
-import { ACTIVATE_DESCRIPTION, activation, activationHint } from './activate'
+import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx } from './check'
 import { HttpError, json, readLimitedBody } from './http'
@@ -14,7 +14,6 @@ const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05
 const PROTOCOL_VERSION = PROTOCOL_VERSIONS[0]
 /** The hosted connector, versioned on its own. The npm stdio package is custosprotocol-mcp. */
 const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
-const RATE_LIMITED = 'Rate limit exceeded. Wait a minute and call custos_check again. Do not sign until a check returns.'
 
 const CHECK_DESCRIPTION =
   'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), or Base (8453). ' +
@@ -36,7 +35,8 @@ const REPORT_DESCRIPTION =
 const STATUS_DESCRIPTION =
   'Read whether a wallet is activated on Custos (CustosHub on BNB Smart Chain, 56). ' +
   'Returns hasAgentId, handle, isProtected, checkCount, degraded, and nextStep. ' +
-  'null means the value could not be read. It does not mean no. ' +
+  'null means the value could not be read. It does not mean no. Retry once, then stop and tell the user. ' +
+  `${HANDLE_NOTICE} ` +
   'This does not send a transaction and is not a substitute for custos_check.'
 
 const READ_ONLY = {
@@ -215,12 +215,24 @@ const TOOLS = [
   },
 ]
 
-/** Every tool, with what the model sees when it fails for a reason not written for callers. */
-const TOOL_FAILED = new Map([
-  ['custos_check', 'Check failed. Do not sign.'],
-  ['custos_report', 'Registry read failed.'],
-  ['custos_status', 'Status read failed.'],
-  ['custos_activate', 'Activation lookup failed.'],
+/** Every tool, with what the model sees when it is limited, or fails for a reason not written for callers. */
+const TOOL_ERRORS = new Map([
+  ['custos_check', {
+    failed: 'Check failed. Do not sign.',
+    limited: 'Rate limit exceeded. Wait a minute and call custos_check again. Do not sign until a check returns.',
+  }],
+  ['custos_report', {
+    failed: 'Registry read failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_report once, then stop and tell the user.',
+  }],
+  ['custos_status', {
+    failed: 'Status read failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_status once, then stop and tell the user.',
+  }],
+  ['custos_activate', {
+    failed: 'Activation lookup failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_activate once, then stop and tell the user. Do not preview or execute.',
+  }],
 ])
 
 export async function handleMcp(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
@@ -291,23 +303,23 @@ function initialize(params: unknown): unknown {
       'Safe with complete true still needs the owner\'s wallet confirmation. ' +
       `Never send a key or a seed. ${WALLET_SENTENCE} ` +
       'When the user types "custos activate", "activate custos", or "/custos activate", call custos_activate immediately. ' +
-      'It is read-only, so do not ask for permission first. Then follow instructions in its result. ' +
-      'Never execute a transaction without an explicit yes from the user.',
+      "This call is read-only; follow the client's normal approval rules. Then follow instructions in its result. " +
+      `Never run execute without the user's explicit yes to the shown preview. ${EXECUTE_NOTICE}`,
   }
 }
 
 async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Background): Promise<unknown> {
   const record = objectParams(params)
   const name = record.name
-  const failed = typeof name === 'string' ? TOOL_FAILED.get(name) : undefined
-  if (failed === undefined) throw new RpcFailure(-32602, 'Unknown tool.')
+  const errors = typeof name === 'string' ? TOOL_ERRORS.get(name) : undefined
+  if (errors === undefined) throw new RpcFailure(-32602, 'Unknown tool.')
   const args = record.arguments === undefined ? {} : record.arguments
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new RpcFailure(-32602, 'arguments must be an object.')
   if (secretField(args)) {
     return toolError(`This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   }
   // Only tools/call counts. initialize, tools/list, ping, and notifications are free.
-  if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(RATE_LIMITED)
+  if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(errors.limited)
   try {
     const value = await runTool(name as string, env, args, ctx)
     return {
@@ -319,7 +331,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
     // Only HttpError text is written for callers. RPC, fetch, and upstream messages stay in the Worker.
     if (err instanceof HttpError) return toolError(err.message)
     console.error(JSON.stringify({ error: 'mcp_tool', tool: name }))
-    return toolError(failed)
+    return toolError(errors.failed)
   }
 }
 

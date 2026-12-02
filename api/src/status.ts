@@ -13,9 +13,9 @@ const STATUS_MS = 4_000
 
 export const NEXT_STEP = {
   protected: 'This wallet is already protected. Nothing to activate.',
-  ready: 'Ready to activate. Call custos_activate for the unsigned transaction, and let the owner confirm it in their own wallet.',
+  ready: 'Ready to activate. Call custos_activate and follow its instructions. Send nothing without an explicit yes from the owner.',
   needsAgentId: 'This wallet needs a Binance Agent ID on BNB Smart Chain before it can activate.',
-  unknown: 'Unknown, because an on-chain read failed. Call custos_status again before activating.',
+  unknown: 'Unknown, because an on-chain read failed. Retry once, then stop and tell the user. Do not activate.',
 }
 
 export interface AgentStatus {

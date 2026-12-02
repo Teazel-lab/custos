@@ -190,7 +190,7 @@ Chain 56 and chain 97 both read a live Custos registry. Chain 56 uses CustosRegi
 
 `GET /health` returns `{ "ok": true }`. `GET /report/:address?chainId=97` returns that address's registry counts. `chainId` defaults to 97. A short registry `eth_call` result is a failed read, not a zero count.
 
-`GET /status/:address` reads one wallet on chain 56 and returns `{ address, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep }`. `hasAgentId` is a Binance Agent ID balance above zero. `isProtected` and `checkCount` come from CustosHub. Each of the three is null when its read failed, and `degraded` is then true. `handle` is the same best-effort lookup as in `/stats`. Nothing is cached, so the answer is current right after an activation. An invalid address is a 400. It shares `STATS_LIMIT` with `/stats`.
+`GET /status/:address` reads one wallet on chain 56 and returns `{ address, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep }`. `hasAgentId` is a Binance Agent ID balance above zero. `isProtected` and `checkCount` come from CustosHub. Each of the three is null when its read failed, and `degraded` is then true. `handle` is the same best-effort lookup as in `/stats`. Nothing is cached, and the response has `Cache-Control: no-store`, so the answer is current right after an activation. An invalid address is a 400. It shares `STATS_LIMIT` with `/stats`.
 
 `GET /stats` is described under Activity stats.
 
@@ -307,9 +307,9 @@ Set `RPC_URL_56` and `RPC_URL_97` separately. A mainnet Alchemy URL will not ans
 
 `mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_status`, and `custos_activate`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. The same tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
 
-`custos_status` returns the `GET /status/:address` body. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways for the owner to confirm it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. With an `address`, a wallet that is already activated gets no transaction. Custos never collects keys or seeds and never signs.
+`custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 
-Type "custos activate" in a connected chatbot. It calls `custos_activate` right away and walks you through it. With an Agentic Wallet, it previews, and executes only after you say yes to the preview. You confirm in the Binance app. `--from` is the Agentic Wallet address. Leave out `--gasLimit` unless you want a specific cap.
+Type "custos activate" in a connected chatbot. It calls `custos_activate`, runs `custos_check` on the transaction, and walks you through it. With an Agentic Wallet, it previews, and must never execute without your explicit yes to the shown preview. `execute` may submit the transaction immediately — the user's explicit yes to the preview is the final approval; the Binance app may also ask them to confirm. `--from` is the Agentic Wallet address. Leave out `--gasLimit` unless you want a specific cap.
 
 ```bash
 baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945 --value 0 --inputData 0x0f15f4c0 --json

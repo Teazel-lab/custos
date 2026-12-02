@@ -92,7 +92,9 @@ async function status(request: Request, env: AppEnv, url: URL): Promise<Response
   if (request.method !== 'GET') return json({ error: 'Not found.' }, 404)
   authorize(request)
   if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-  return json(await statusFor(env, statusAddress(url.pathname.slice('/status/'.length))))
+  const response = json(await statusFor(env, statusAddress(url.pathname.slice('/status/'.length))))
+  response.headers.set('cache-control', 'no-store')
+  return response
 }
 
 function chainParam(url: URL): ChainId {
