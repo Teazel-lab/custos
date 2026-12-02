@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import * as local from "../src/activate.js";
 import { lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
@@ -53,7 +54,7 @@ describe("hosted and stdio copies", () => {
     // Not a static import: the API is outside this package's tsconfig.
     const path = "../../api/src/activate";
     const hosted = await import(/* @vite-ignore */ path) as typeof local;
-    for (const name of ["ACTIVATE_TX", "ACTIVATE_OPTIONS", "ACTIVATE_SAFETY", "ACTIVATION_HINT"] as const) {
+    for (const name of ["ACTIVATE_TX", "ACTIVATE_OPTIONS", "ACTIVATE_DESCRIPTION", "ACTIVATE_SAFETY", "ACTIVATION_HINT"] as const) {
       expect(local[name]).toEqual(hosted[name]);
     }
     expect(local.activation()).toEqual(hosted.activation());
@@ -69,6 +70,20 @@ describe("hosted and stdio copies", () => {
       data: "0x0f15f4c0",
       value: "0x0",
     });
+    const { to, data } = local.ACTIVATE_TX;
+    expect(local.ACTIVATE_OPTIONS.agenticWallet).toMatchObject({
+      preview: `baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to ${to} --value 0 --inputData ${data} --json`,
+      execute: "baw contract-call execute --requestId <requestId from preview> --json",
+    });
+  });
+
+  it("match the commands in the skill and the READMEs", () => {
+    const { preview, execute } = local.ACTIVATE_OPTIONS.agenticWallet;
+    for (const file of ["../../skill/custos/SKILL.md", "../../README.md", "../README.md"]) {
+      const text = readFileSync(new URL(file, import.meta.url), "utf8");
+      for (const part of [preview, execute, '"custos activate"']) expect(text).toContain(part);
+      expect(text).not.toContain("contract-call --help");
+    }
   });
 });
 

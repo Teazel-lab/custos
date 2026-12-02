@@ -225,10 +225,14 @@ describe('custos_activate', () => {
     expect(ACTIVATE_TX.to.toLowerCase()).toBe(HUB_56)
     expect(body.activated).toBeNull()
     expect(body).not.toHaveProperty('status')
-    expect(body.options.agenticWallet.preview).toBe('baw contract-call preview')
-    expect(body.options.agenticWallet.execute).toBe('baw contract-call execute')
+    expect(body.options.agenticWallet.preview).toBe(
+      'baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945 --value 0 --inputData 0x0f15f4c0 --json',
+    )
+    expect(body.options.agenticWallet.execute).toBe('baw contract-call execute --requestId <requestId from preview> --json')
     expect(body.options.agenticWallet.instructions).toContain('Developer mode must be enabled in the Binance app')
-    expect(body.options.agenticWallet.instructions).toContain('baw contract-call --help')
+    expect(body.options.agenticWallet.instructions).toContain('--from is the Agentic Wallet address')
+    expect(body.options.agenticWallet.instructions).toContain('explicit yes')
+    expect(body.instructions).toMatch(/Do not stall.*connected with.*ask for it now.*call custos_activate again/)
     expect(body.options.browser.url).toBe('https://custosprotocol.com/activate')
     expect(body.safety).toBe(ACTIVATE_SAFETY)
     expect(body.safety).toMatch(/never collects keys or seeds and never signs.*own wallet.*Never bundle/)
@@ -240,15 +244,22 @@ describe('custos_activate', () => {
     node.checks = 3n
     const { structuredContent: body } = await call('custos_activate', { address: WALLET })
     expect(body).toMatchObject({ activated: true, status: { handle: 'teazel.ai', checkCount: 3 } })
+    expect(body.instructions).toContain('already activated')
     expect(body).not.toHaveProperty('transaction')
     expect(body).not.toHaveProperty('options')
   })
 
   it('says whether the wallet can send it', async () => {
     const run = async () => (await call('custos_activate', { address: WALLET })).structuredContent
-    expect(await run()).toMatchObject({ activated: false, transaction: ACTIVATE_TX, message: expect.stringContaining('can activate') })
+    const ready = await run()
+    expect(ready).toMatchObject({ activated: false, transaction: ACTIVATE_TX, message: expect.stringContaining('can activate') })
+    expect(ready.instructions).toMatch(/preview.*explicit yes\. Never execute without it.*Binance app.*custosprotocol\.com\/activate/)
     node.balance = 0n
-    expect(await run()).toMatchObject({ activated: false, message: expect.stringContaining('Do not send this yet') })
+    expect(await run()).toMatchObject({
+      activated: false,
+      message: expect.stringContaining('Do not send this yet'),
+      instructions: expect.stringContaining('Do not preview or execute'),
+    })
     node.latch = 'http'
     expect(await run()).toMatchObject({
       activated: null, transaction: ACTIVATE_TX, status: { degraded: true }, message: expect.stringContaining('not known'),

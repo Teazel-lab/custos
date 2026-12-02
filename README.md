@@ -307,7 +307,14 @@ Set `RPC_URL_56` and `RPC_URL_97` separately. A mainnet Alchemy URL will not ans
 
 `mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_status`, and `custos_activate`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. The same tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
 
-`custos_status` returns the `GET /status/:address` body. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways for the owner to confirm it: the Binance Agentic Wallet CLI (`baw contract-call preview`, then `baw contract-call execute`, with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The `baw` flags are not documented here. Run `baw contract-call --help`. With an `address`, a wallet that is already activated gets no transaction. Custos never collects keys or seeds and never signs.
+`custos_status` returns the `GET /status/:address` body. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways for the owner to confirm it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. With an `address`, a wallet that is already activated gets no transaction. Custos never collects keys or seeds and never signs.
+
+Type "custos activate" in a connected chatbot. It calls `custos_activate` right away and walks you through it. With an Agentic Wallet, it previews, and executes only after you say yes to the preview. You confirm in the Binance app. `--from` is the Agentic Wallet address. Leave out `--gasLimit` unless you want a specific cap.
+
+```bash
+baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945 --value 0 --inputData 0x0f15f4c0 --json
+baw contract-call execute --requestId <requestId from preview> --json
+```
 
 On chain 56, `custos_check` may add `activationHint` when `from` holds an Agent ID and is not activated. The lookup starts after the verdict, takes at most about 1.5 seconds, and cannot change the verdict. Its result stays in memory for a minute and is not written to KV. `POST /check` does not have the field.
 

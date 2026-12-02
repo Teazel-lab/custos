@@ -10,6 +10,13 @@ MCP server for the [Custos](https://custosprotocol.com) pre-sign check. It speak
 
 `custos_activate` returns the unsigned `activate()` transaction for CustosHub on chain `56`, with the Binance Agentic Wallet CLI and browser paths. `address` is optional. A wallet that is already activated gets no transaction. The owner confirms in their own wallet. Never bundle `activate()` with another transaction.
 
+Type "custos activate" in the chatbot this server is connected to. It calls `custos_activate` right away and walks you through it: the status, then a preview, then execute after you say yes, or https://custosprotocol.com/activate. You confirm in the Binance app. `--from` is the Agentic Wallet address.
+
+```bash
+baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945 --value 0 --inputData 0x0f15f4c0 --json
+baw contract-call execute --requestId <requestId from preview> --json
+```
+
 On chain `56`, `custos_check` may add `activationHint` after the verdict, from `GET /status/<from>`. It waits at most about 1.5 seconds and never changes the verdict.
 
 Custos does not sign, broadcast, or accept a private key, seed phrase, or keystore. Do not put those in a tool call. Never use QR login or WalletConnect. Never transfer funds on your own initiative. A `safe` verdict with `complete: true` still has to be confirmed in the owner's wallet.

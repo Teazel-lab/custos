@@ -39,6 +39,10 @@ describe("stdio tools", () => {
       expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_report", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
       expect(check?.description).toContain("Danger blocks even when complete is false");
+      const activate = listed.tools.find((tool) => tool.name === "custos_activate");
+      for (const phrase of ['"custos activate"', '"activate custos"', '"/custos activate"', "call this tool immediately"]) {
+        expect(activate?.description).toContain(phrase);
+      }
     } finally {
       await session.close();
     }

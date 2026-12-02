@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { ACTIVATE_TX, activation, ACTIVATION_HINT } from "./activate.js";
+import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT } from "./activate.js";
 import { checkTransaction, lookupReport, lookupStatus, type RequestOptions, type StatusResult } from "./api.js";
 import { PACKAGE_VERSION } from "./version.js";
 
@@ -79,6 +79,7 @@ const statusOutput = z.object({
 const activateOutput = z.object({
   activated: z.boolean().nullable(),
   message: z.string(),
+  instructions: z.string(),
   safety: z.string(),
   status: statusOutput.optional(),
   transaction: z.object({ chainId: z.literal(56), to: z.string(), data: z.string(), value: z.string() }).optional(),
@@ -182,11 +183,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
     "custos_activate",
     {
       title: "Get the activation transaction",
-      description:
-        "Get the unsigned CustosHub activate() transaction for BNB Smart Chain (56), and the two ways the owner can confirm it. " +
-        "Pass address to check first whether that wallet is already activated. " +
-        "Custos never collects keys or seeds, never signs, and never broadcasts. The owner must confirm in their own wallet. " +
-        "Never bundle activate() with another transaction.",
+      description: ACTIVATE_DESCRIPTION,
       inputSchema: activateInput,
       outputSchema: activateOutput,
       annotations: READ_ONLY,

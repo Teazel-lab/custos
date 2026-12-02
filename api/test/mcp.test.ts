@@ -92,6 +92,8 @@ function post(method: string, params: unknown, id: number | string = 1, headers?
   })
 }
 
+const TRIGGERS = ['"custos activate"', '"activate custos"', '"/custos activate"']
+
 describe('hosted MCP', () => {
   it('negotiates initialize and lists the four tools', async () => {
     const response = await handle(post('initialize', {
@@ -104,12 +106,16 @@ describe('hosted MCP', () => {
     expect(body.result.protocolVersion).toBe('2025-03-26')
     expect(body.result.serverInfo.name).toBe('custos-hosted')
     expect(body.result.instructions).toContain('Danger blocks even when complete is false')
+    for (const phrase of TRIGGERS) expect(body.result.instructions).toContain(phrase)
+    expect(body.result.instructions).toContain('call custos_activate immediately')
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
     expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate'])
     expect(tools[0]?.description).toContain('Danger blocks even when complete is false')
     expect(tools[1]?.description).toContain('not a substitute for custos_check')
+    for (const phrase of TRIGGERS) expect(tools[3]?.description).toContain(phrase)
+    expect(tools[3]?.description).toContain('call this tool immediately')
   })
 
   it('falls back when the client asks for an older protocol it still speaks', async () => {

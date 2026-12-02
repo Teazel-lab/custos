@@ -1,4 +1,4 @@
-import { activation, activationHint } from './activate'
+import { ACTIVATE_DESCRIPTION, activation, activationHint } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx } from './check'
 import { HttpError, json, readLimitedBody } from './http'
@@ -38,12 +38,6 @@ const STATUS_DESCRIPTION =
   'Returns hasAgentId, handle, isProtected, checkCount, degraded, and nextStep. ' +
   'null means the value could not be read. It does not mean no. ' +
   'This does not send a transaction and is not a substitute for custos_check.'
-
-const ACTIVATE_DESCRIPTION =
-  'Get the unsigned CustosHub activate() transaction for BNB Smart Chain (56), and the two ways the owner can confirm it. ' +
-  'Pass address to check first whether that wallet is already activated. ' +
-  'Custos never collects keys or seeds, never signs, and never broadcasts. The owner must confirm in their own wallet. ' +
-  'Never bundle activate() with another transaction.'
 
 const READ_ONLY = {
   readOnlyHint: true,
@@ -123,6 +117,7 @@ const ACTIVATE_OUTPUT = {
   properties: {
     activated: BOOLEAN_OR_NULL,
     message: STRING,
+    instructions: STRING,
     safety: STRING,
     status: STATUS_OUTPUT,
     transaction: {
@@ -147,7 +142,7 @@ const ACTIVATE_OUTPUT = {
       required: ['agenticWallet', 'browser'],
     },
   },
-  required: ['activated', 'message', 'safety'],
+  required: ['activated', 'message', 'instructions', 'safety'],
   additionalProperties: false,
 }
 
@@ -294,7 +289,10 @@ function initialize(params: unknown): unknown {
       'Custos checks a transaction before it is signed. Danger blocks even when complete is false. ' +
       'Warn, or complete false when the verdict is not danger, means stop and ask the owner. ' +
       'Safe with complete true still needs the owner\'s wallet confirmation. ' +
-      `Never send a key or a seed. ${WALLET_SENTENCE}`,
+      `Never send a key or a seed. ${WALLET_SENTENCE} ` +
+      'When the user types "custos activate", "activate custos", or "/custos activate", call custos_activate immediately. ' +
+      'It is read-only, so do not ask for permission first. Then follow instructions in its result. ' +
+      'Never execute a transaction without an explicit yes from the user.',
   }
 }
 
