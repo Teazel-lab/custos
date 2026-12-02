@@ -18,7 +18,7 @@ export interface AppEnv {
    * bucket is separate from CHECK_LIMIT and larger. Missing falls back to CHECK_LIMIT.
    */
   MCP_LIMIT?: RateLimiter
-  /** GET /stats limit, so an open dashboard does not use up a caller's checks. Missing falls back to CHECK_LIMIT. */
+  /** GET /stats and GET /status limit, so reading them does not use up a caller's checks. Missing falls back to CHECK_LIMIT. */
   STATS_LIMIT?: RateLimiter
   LLM_BASE_URL: string
   LLM_MODEL: string

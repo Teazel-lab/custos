@@ -116,7 +116,33 @@ The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` 
 
 ## MCP
 
-The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The tools are `custos_check` and `custos_report`.
+The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The tools are `custos_check`, `custos_report`, `custos_status`, and `custos_activate`.
+
+On chain `56`, `custos_check` may add `activationHint`. It is separate from the verdict. Follow the verdict table first, with or without the hint.
+
+## Activation
+
+Activation marks a wallet that holds a Binance Agent ID as protected on CustosHub, BNB Smart Chain only. It is optional. `/check` works without it.
+
+`custos_status` takes `address` and returns `hasAgentId`, `handle`, `isProtected`, `checkCount`, `degraded`, and `nextStep`. `GET https://api.custosprotocol.com/status/<address>` returns the same body. `null` means the value could not be read. It does not mean no. When `degraded` is `true`, read it again before you act on a `null`.
+
+`custos_activate` takes an optional `address`. If that wallet is already activated, it says so and returns no transaction. Otherwise it returns this unsigned transaction:
+
+```json
+{
+  "chainId": 56,
+  "to": "0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945",
+  "data": "0x0f15f4c0",
+  "value": "0x0"
+}
+```
+
+Tell the owner what it does and wait for a clear yes. The owner then confirms it in one of two ways:
+
+- Binance Agentic Wallet CLI: `baw contract-call preview`, then `baw contract-call execute`. Developer mode must be enabled in the Binance app, and the owner confirms in the app. Run `baw contract-call --help` for the flags. Do not guess them.
+- Browser, MetaMask, or another Web3 wallet: `https://custosprotocol.com/activate`.
+
+Custos never collects keys or seeds and never signs. The owner must confirm in their own wallet. Never bundle `activate()` with another transaction.
 
 ## Registry lookup
 

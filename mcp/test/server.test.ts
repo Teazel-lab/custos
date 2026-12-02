@@ -32,11 +32,11 @@ afterEach(() => {
 });
 
 describe("stdio tools", () => {
-  it("lists custos_check and custos_report", async () => {
+  it("lists the four tools", async () => {
     const session = await connect(vi.fn());
     try {
       const listed = await session.client.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_check", "custos_report"]);
+      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_report", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
       expect(check?.description).toContain("Danger blocks even when complete is false");
     } finally {

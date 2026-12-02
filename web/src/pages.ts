@@ -202,7 +202,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'connectors' },
       children: [
         el('h2', { text: 'Add to ChatGPT / Claude' }),
-        el('p', { text: 'ChatGPT and Claude can add Custos by URL. The connector is public and read-only. It does not ask for a key, and it does not sign. Tools are custos_check and custos_report.' }),
+        el('p', { text: 'ChatGPT and Claude can add Custos by URL. The connector is public and read-only. It does not ask for a key, and it does not sign. Tools are custos_check, custos_report, custos_status, and custos_activate. custos_activate returns an unsigned transaction for your own wallet to confirm.' }),
         el('pre', { text: MCP_REMOTE_URL }),
         el('h3', { text: 'ChatGPT' }),
         el('p', { text: 'Settings, then Apps & Connectors, then Advanced settings. Turn on developer mode, then Create a connector and paste the URL.' }),

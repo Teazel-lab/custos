@@ -29,10 +29,17 @@ export async function blockNumber(url: string, signal: AbortSignal): Promise<num
 
 /** A short eth_call result, including `0x`, is a failed read. It is not a zero. */
 export async function hubRead(url: string, data: string, block: number, signal: AbortSignal): Promise<number> {
-  const result = await rpc(url, 'eth_call', [{ to: HUB_56, data }, hex(block)], signal)
-  const word = typeof result === 'string' ? dataWord(result) : null
-  if (word === null || word > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('hub result')
+  const word = await readWord(url, HUB_56, data, hex(block), signal)
+  if (word > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('hub result')
   return Number(word)
+}
+
+/** First word of an eth_call. A short result throws. */
+export async function readWord(url: string, to: string, data: string, block: string, signal: AbortSignal): Promise<bigint> {
+  const result = await rpc(url, 'eth_call', [{ to, data }, block], signal)
+  const word = typeof result === 'string' ? dataWord(result) : null
+  if (word === null) throw new Error('call result')
+  return word
 }
 
 export function walletCall(selector: string, address: string): string {

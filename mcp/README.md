@@ -6,6 +6,12 @@ MCP server for the [Custos](https://custosprotocol.com) pre-sign check. It speak
 
 `custos_report` reads `GET /report/<address>?chainId=`. `chainId` defaults to `97`. Base has no registry.
 
+`custos_status` reads `GET /status/<address>` on chain `56` and returns `hasAgentId`, `handle`, `isProtected`, `checkCount`, `degraded`, and `nextStep`. A null means the value could not be read.
+
+`custos_activate` returns the unsigned `activate()` transaction for CustosHub on chain `56`, with the Binance Agentic Wallet CLI and browser paths. `address` is optional. A wallet that is already activated gets no transaction. The owner confirms in their own wallet. Never bundle `activate()` with another transaction.
+
+On chain `56`, `custos_check` may add `activationHint` after the verdict, from `GET /status/<from>`. It waits at most about 1.5 seconds and never changes the verdict.
+
 Custos does not sign, broadcast, or accept a private key, seed phrase, or keystore. Do not put those in a tool call. Never use QR login or WalletConnect. Never transfer funds on your own initiative. A `safe` verdict with `complete: true` still has to be confirmed in the owner's wallet.
 
 | Result | What the agent should do |

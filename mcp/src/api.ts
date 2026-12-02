@@ -60,6 +60,18 @@ export interface ReportResult {
   message?: string;
 }
 
+export interface StatusResult {
+  address: string;
+  chainId: 56;
+  /** Null when the read failed. The same goes for the next three. */
+  hasAgentId: boolean | null;
+  handle: string | null;
+  isProtected: boolean | null;
+  checkCount: number | null;
+  degraded: boolean;
+  nextStep: string;
+}
+
 export interface RequestOptions {
   fetch?: typeof fetch;
   baseUrl?: string;
@@ -105,6 +117,20 @@ export async function lookupReport(
   });
   const payload = await readJson(response, "Registry lookup failed.");
   return parseReportResult(payload);
+}
+
+export async function lookupStatus(address: unknown, options: RequestOptions = {}, timeoutMs = 20_000): Promise<StatusResult> {
+  const target = addressField(address, "address");
+  const base = options.baseUrl ?? apiBase(options.env);
+  const response = await (options.fetch ?? fetch)(`${base}/status/${target}`, {
+    headers: {
+      accept: "application/json",
+      "user-agent": USER_AGENT,
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const payload = await readJson(response, "Status lookup failed.");
+  return parseStatusResult(payload);
 }
 
 export function parseCheckInput(input: unknown): CheckInput {
@@ -188,6 +214,21 @@ function parseReportResult(value: unknown): ReportResult {
     },
     ...(typeof body.message === "string" ? { message: body.message } : {}),
   };
+}
+
+function parseStatusResult(value: unknown): StatusResult {
+  const body = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const { address, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep } = body;
+  if (
+    typeof address !== "string" || chainId !== 56 || typeof degraded !== "boolean" || typeof nextStep !== "string" ||
+    !(hasAgentId === null || typeof hasAgentId === "boolean") ||
+    !(handle === null || typeof handle === "string") ||
+    !(isProtected === null || typeof isProtected === "boolean") ||
+    !(checkCount === null || typeof checkCount === "number")
+  ) {
+    throw new Error("The status response was not in the expected shape.");
+  }
+  return { address, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep };
 }
 
 function chainField(value: unknown): ChainId {

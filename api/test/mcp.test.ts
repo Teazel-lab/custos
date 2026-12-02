@@ -93,7 +93,7 @@ function post(method: string, params: unknown, id: number | string = 1, headers?
 }
 
 describe('hosted MCP', () => {
-  it('negotiates initialize and lists the two tools', async () => {
+  it('negotiates initialize and lists the four tools', async () => {
     const response = await handle(post('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
@@ -107,7 +107,7 @@ describe('hosted MCP', () => {
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
-    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report'])
+    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate'])
     expect(tools[0]?.description).toContain('Danger blocks even when complete is false')
     expect(tools[1]?.description).toContain('not a substitute for custos_check')
   })
@@ -127,7 +127,7 @@ describe('hosted MCP', () => {
     }
   })
 
-  it('publishes an outputSchema for both tools that matches structuredContent', async () => {
+  it('publishes an outputSchema for check and report that matches structuredContent', async () => {
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; outputSchema: { required: string[] } }[] } }).result.tools
     expect(tools[0]?.outputSchema.required).toEqual(['verdict', 'complete', 'reasons', 'providers', 'explanation'])
