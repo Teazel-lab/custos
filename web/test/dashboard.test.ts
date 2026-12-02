@@ -39,11 +39,20 @@ function stats(change: Partial<StatsResponse> = {}): StatsResponse {
   return {
     verified: {
       count: 1,
-      goal: 30,
       users: [{ address: ADDRESS, handle: 'teazel.ai', block: 136297369, timestamp: 1_796_000_000, txHash: TX }],
       indexing: false,
     },
     usage: { totalChecks: 1200, uniqueAgents: 7, uniqueAgentsCapped: false, verdicts: { safe: 600, warn: 300, danger: 300 } },
+    agents: {
+      clients: [
+        { name: 'cursor', count: 1500, connections: 12, lastSeen: '2026-12-01T22:00:00.000Z' },
+        { name: 'mcp', count: 40, connections: 0, lastSeen: '2026-12-01T21:00:00.000Z' },
+      ],
+      clientsCapped: false,
+      uniqueWallets: 7,
+      uniqueWalletsCapped: false,
+      updatedAt: '2026-12-01T22:10:00.000Z',
+    },
     degraded: false,
     updatedAt: '2026-12-02T00:00:00.000Z',
     ...change,
@@ -51,6 +60,18 @@ function stats(change: Partial<StatsResponse> = {}): StatsResponse {
 }
 
 let stop = () => {}
+
+/** Summary cards with a number, by title. */
+function tiles(root: FakeNode): Record<string, string> {
+  return Object.fromEntries(root.all('article').flatMap((tile) => {
+    const value = tile.all('p').find((node) => node.className === 'stat-value')
+    return value ? [[tile.all('h2')[0]!.textContent, value.textContent]] : []
+  }))
+}
+
+function columnsOf(root: FakeNode): FakeNode[] {
+  return root.all('div').find((node) => node.className === 'dash-columns')!.all('section')
+}
 
 async function mount(load: () => Promise<StatsResponse>): Promise<FakeNode> {
   const root = new FakeNode('main')
@@ -79,21 +100,54 @@ describe('dashboard', () => {
     expect(root.all('progress')).toHaveLength(0)
   })
 
-  it('renders the cards, the goal bar, and the table', async () => {
+  it('renders the cards and both tables, without a goal', async () => {
     const root = await mount(async () => stats())
     const text = root.textContent
-    expect(text).toContain('1 / 30')
-    expect(text).toContain('29 to go.')
+    expect(tiles(root)).toEqual({ 'Verified Agent IDs': '1', 'Connected Agents': '1', 'Total Pre-Sign Checks': '1,200' })
+    expect(text).not.toMatch(/\/ 30|goal|to go/i)
     expect(text).toContain('1,200')
     expect(text).toContain('600 (50%)')
-    expect(text).toContain('Submitted sender addresses (unverified)')
+    expect(text).toContain('Agent wallets checked: 7.')
     expect(text).not.toContain('Active Agents')
     expect(text).toContain('teazel.ai')
     expect(text).toContain('136297369')
     expect(text).not.toContain('Loading activity')
-    expect(root.all('progress')[0]?.attrs).toMatchObject({ max: '30', value: '1' })
+    expect(root.all('progress')).toHaveLength(0)
     const links = root.all('a').map((link) => link.attrs.href ?? link.href)
     expect(links).toEqual([`https://bscscan.com/address/${ADDRESS}`, `https://bscscan.com/tx/${TX}`, '/activate'])
+  })
+
+  it('puts verified agents on the left and other agents on the right', async () => {
+    const root = await mount(async () => stats())
+    const [left, right, ...rest] = columnsOf(root)
+    expect(rest).toEqual([])
+    expect(left!.all('h2')[0]!.textContent).toBe('Verified Agents')
+    expect(right!.all('h2')[0]!.textContent).toBe('Connected Agents')
+    expect(left!.textContent).toContain('teazel.ai')
+    expect(right!.textContent).not.toContain('teazel.ai')
+    expect(right!.all('td').map((node) => node.textContent)).toEqual([
+      'cursor', '1,500', '12', '2026-12-01 22:00 UTC', 'MCP, not named', '40', '0', '2026-12-01 21:00 UTC',
+    ])
+    for (const column of [left!, right!]) {
+      expect(column.all('caption')).toHaveLength(1)
+      expect(column.all('th').every((head) => head.attrs.scope === 'col')).toBe(true)
+    }
+    const css = readFileSync(join(here, '..', 'src', 'styles.css'), 'utf8')
+    expect(css).toMatch(/\.dash-columns \{ display: grid; grid-template-columns: minmax\(0, 1fr\)/)
+    expect(css).toMatch(/@media \(min-width: 800px\) \{\s+\.dash-columns \{ grid-template-columns: repeat\(2,/)
+    expect(css).not.toContain('goal-bar')
+  })
+
+  it('separates no agents from an unreadable list, and marks capped numbers', async () => {
+    const agents = stats().agents!
+    const empty = await mount(async () => stats({ agents: { ...agents, clients: [], uniqueWallets: 0, updatedAt: null } }))
+    expect(columnsOf(empty)[1]!.textContent).toContain('No agents recorded yet.')
+    expect(columnsOf(empty)[1]!.all('tr')).toHaveLength(0)
+    expect(tiles(empty)['Connected Agents']).toBe('0')
+    stop()
+    const capped = await mount(async () => stats({ agents: { ...agents, clientsCapped: true, uniqueWalletsCapped: true } }))
+    expect(tiles(capped)['Connected Agents']).toBe('1+')
+    expect(capped.textContent).toContain('Agent wallets checked: 7+.')
   })
 
   it('falls back to a short address when there is no handle or date', async () => {
@@ -105,31 +159,31 @@ describe('dashboard', () => {
   })
 
   it('separates an empty hub from a list it does not have', async () => {
-    const empty = await mount(async () => stats({ verified: { count: 0, goal: 30, users: [], indexing: false } }))
+    const empty = await mount(async () => stats({ verified: { count: 0, users: [], indexing: false } }))
     expect(empty.textContent).toContain('No Agent ID wallet has activated yet.')
-    expect(empty.textContent).toContain('0 / 30')
+    expect(tiles(empty)['Verified Agent IDs']).toBe('0')
     stop()
-    const behind = await mount(async () => stats({ verified: { count: 1, goal: 30, users: [], indexing: true } }))
+    const behind = await mount(async () => stats({ verified: { count: 1, users: [], indexing: true } }))
     expect(behind.textContent).not.toContain('No Agent ID wallet has activated yet.')
     expect(behind.textContent).toContain('Still reading activations')
   })
 
   it('shows dashes, not zeros, when a degraded API has no numbers', async () => {
     const root = await mount(async () => stats({
-      verified: { count: null, goal: 30, users: [], indexing: true }, usage: null, degraded: true, updatedAt: null,
+      verified: { count: null, users: [], indexing: true }, usage: null, agents: null, degraded: true, updatedAt: null,
     }))
     expect(root.textContent).toContain('Some data is missing or behind.')
-    expect(root.textContent).toContain('— / 30')
-    // No value attribute is an unknown progress. A value of 0 would claim zero users.
-    expect(root.all('progress')[0]?.attrs).toMatchObject({ max: '30' })
-    expect(root.all('progress')[0]?.attrs).not.toHaveProperty('value')
+    expect(tiles(root)).toEqual({ 'Verified Agent IDs': '—', 'Connected Agents': '—', 'Total Pre-Sign Checks': '—' })
+    expect(root.textContent).toContain('Agent wallets checked: —')
+    expect(root.textContent).toContain('The agent list could not be read right now.')
+    expect(root.textContent).not.toContain('No agents recorded yet.')
     expect(root.all('strong').map((node) => node.textContent)).toEqual(['—', '—', '—'])
   })
 
   it('does not count the rows when the count is unknown', async () => {
     const root = await mount(async () => stats({ verified: { ...stats().verified, count: null }, degraded: true }))
-    expect(root.textContent).toContain('— / 30')
-    expect(root.textContent).not.toContain('1 / 30')
+    expect(tiles(root)['Verified Agent IDs']).toBe('—')
+    expect(root.textContent).toContain('Chain data is missing or behind.')
     expect(root.textContent).toContain('teazel.ai')
   })
 
@@ -140,11 +194,12 @@ describe('dashboard', () => {
       return stats()
     })
     expect(root.textContent).toContain('Could not load activity.')
-    expect(root.textContent).not.toContain('/ 30')
+    expect(tiles(root)).toEqual({})
+    expect(columnsOf(root).map((column) => column.textContent.includes('Could not load this list.'))).toEqual([true, true])
     fail = false
     root.all('button')[0]?.listeners.click?.()
     await vi.advanceTimersByTimeAsync(0)
-    expect(root.textContent).toContain('1 / 30')
+    expect(tiles(root)['Verified Agent IDs']).toBe('1')
     expect(root.textContent).not.toContain('Could not load activity.')
   })
 
@@ -158,7 +213,7 @@ describe('dashboard', () => {
     await vi.advanceTimersByTimeAsync(REFRESH_MS)
     expect(calls).toBe(2)
     expect(root.textContent).toContain('last successful load')
-    expect(root.textContent).toContain('1 / 30')
+    expect(tiles(root)['Verified Agent IDs']).toBe('1')
     page.visibilityState = 'hidden'
     await vi.advanceTimersByTimeAsync(REFRESH_MS)
     expect(calls).toBe(2)
@@ -195,6 +250,27 @@ describe('stats response', () => {
     expect(() => parseStats({ ...good, verified: { ...good.verified, count: undefined } })).toThrow(/expected shape/)
     expect(() => parseStats(null)).toThrow(/expected shape/)
     expect(parseStats({ ...good, usage: null }).usage).toBeNull()
+  })
+
+  it('reads the agents section strictly, and treats a missing one as unknown', () => {
+    const good = stats()
+    const agents = good.agents!
+    expect(parseStats(good)).toEqual(good)
+    expect(parseStats({ ...good, agents: null }).agents).toBeNull()
+    expect(parseStats({ ...good, agents: undefined }).agents).toBeNull()
+    expect(parseStats({ ...good, agents: { ...agents, uniqueWallets: null } }).agents?.uniqueWallets).toBeNull()
+    const row = agents.clients[0]!
+    const bad = [
+      {}, [], { ...agents, uniqueWallets: undefined }, { ...agents, clients: [null] },
+      ...[{ name: '<b>' }, { name: 'a'.repeat(41) }, { count: -1 }, { connections: undefined }, { lastSeen: 'never' }]
+        .map((change) => ({ ...agents, clients: [{ ...row, ...change }] })),
+    ]
+    for (const item of bad) expect(() => parseStats({ ...good, agents: item }), JSON.stringify(item)).toThrow(/expected shape/)
+  })
+
+  it('does not need a goal, and ignores one from an older API', () => {
+    const good = stats()
+    expect(parseStats({ ...good, verified: { ...good.verified, goal: 30 } })).toEqual(good)
   })
 })
 

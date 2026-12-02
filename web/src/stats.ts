@@ -10,11 +10,23 @@ export interface VerifiedUser {
   txHash: string
 }
 
+export interface AgentClient {
+  /** What the client calls itself, or one of GENERIC_CLIENTS. */
+  name: string
+  /** Answered tool calls and checks. */
+  count: number
+  /** MCP connections. Not uses. */
+  connections: number
+  lastSeen: string
+}
+
+/** Rows the API uses for traffic that did not name a client it can list. */
+export const GENERIC_CLIENTS: readonly string[] = ['mcp', 'api', 'other']
+
 export interface StatsResponse {
   verified: {
     /** Null when the API has no chain read to report. It is not zero. */
     count: number | null
-    goal: number
     users: VerifiedUser[]
     indexing: boolean
   }
@@ -23,6 +35,14 @@ export interface StatsResponse {
     uniqueAgents: number
     uniqueAgentsCapped: boolean
     verdicts: { safe: number; warn: number; danger: number }
+  } | null
+  /** Null when the API could not read the client list. It is not an empty list. */
+  agents: {
+    clients: AgentClient[]
+    clientsCapped: boolean
+    uniqueWallets: number | null
+    uniqueWalletsCapped: boolean
+    updatedAt: string | null
   } | null
   degraded: boolean
   updatedAt: string | null
@@ -40,8 +60,6 @@ export function parseStats(value: unknown): StatsResponse {
   const body = record(value)
   const verified = record(body.verified)
   if (!Array.isArray(verified.users) || typeof body.degraded !== 'boolean') throw shape()
-  const goal = count(verified.goal)
-  if (goal === 0) throw shape()
   let usage: StatsResponse['usage'] = null
   if (body.usage !== null) {
     const raw = record(body.usage)
@@ -56,14 +74,35 @@ export function parseStats(value: unknown): StatsResponse {
   return {
     verified: {
       count: verified.count === null ? null : count(verified.count),
-      goal,
       users: verified.users.flatMap(user),
       indexing: verified.indexing === true,
     },
     usage,
+    agents: agents(body.agents),
     degraded: body.degraded,
-    updatedAt: typeof body.updatedAt === 'string' && Number.isFinite(Date.parse(body.updatedAt)) ? body.updatedAt : null,
+    updatedAt: date(body.updatedAt),
   }
+}
+
+/** An API from before the section existed has no `agents`. That is unknown too. */
+function agents(value: unknown): StatsResponse['agents'] {
+  if (value === null || value === undefined) return null
+  const raw = record(value)
+  if (!Array.isArray(raw.clients)) throw shape()
+  return {
+    clients: raw.clients.map(client),
+    clientsCapped: raw.clientsCapped === true,
+    uniqueWallets: raw.uniqueWallets === null ? null : count(raw.uniqueWallets),
+    uniqueWalletsCapped: raw.uniqueWalletsCapped === true,
+    updatedAt: date(raw.updatedAt),
+  }
+}
+
+function client(value: unknown): AgentClient {
+  const row = record(value)
+  const lastSeen = date(row.lastSeen)
+  if (typeof row.name !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(row.name) || lastSeen === null) throw shape()
+  return { name: row.name, count: count(row.count), connections: count(row.connections), lastSeen }
 }
 
 /** The address and hash go into explorer links, so a row with a bad one is dropped. */
@@ -86,6 +125,10 @@ function user(value: unknown): VerifiedUser[] {
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw shape()
   return value as Record<string, unknown>
+}
+
+function date(value: unknown): string | null {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null
 }
 
 function count(value: unknown): number {

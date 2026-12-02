@@ -36,8 +36,8 @@ export function withCors(request: Request, response: Response, allowDev = false,
   headers.set(
     'Access-Control-Allow-Headers',
     mcp
-      ? 'Content-Type, Authorization, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID'
-      : 'Content-Type, Authorization',
+      ? 'Content-Type, Authorization, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, X-Custos-Client'
+      : 'Content-Type, Authorization, X-Custos-Client',
   )
   headers.set('Access-Control-Max-Age', '86400')
   headers.set('Vary', 'Origin')

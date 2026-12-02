@@ -1,5 +1,6 @@
 import { isAddress } from './abi'
 import { cacheGet, cachePut } from './cache'
+import { readClients, type StoredClients } from './clients'
 import { resolveHandle } from './handles'
 import {
   ACTIVATED_COUNT,
@@ -17,7 +18,6 @@ import { plainRpc, rpcMatchesChain } from './rpc'
 import { readUsage, type Background, type Usage } from './telemetry'
 import type { AppEnv } from './types'
 
-export const VERIFIED_GOAL = 30
 export const STATS_BODY_KEY = 'stats:body'
 export const STATS_STATE_KEY = 'stats:hub:56'
 export const STATS_LEASE_KEY = 'stats:lease'
@@ -96,17 +96,37 @@ export interface StatsUser {
   checkCount: number | null
 }
 
+export interface StatsAgents {
+  /** Self-reported client names, most uses first. Counts are a floor. Not wallets, and not Agent ID holders. */
+  clients: { name: string; count: number; connections: number; lastSeen: string }[]
+  /** More names were seen than are kept. The rest are in `other`. */
+  clientsCapped: boolean
+  /** `usage.uniqueAgents`: different senders submitted to a check. Null when the counters could not be read. */
+  uniqueWallets: number | null
+  /** The wallet count is a floor. */
+  uniqueWalletsCapped: boolean
+  /** Last write of the client list. Null before the first. */
+  updatedAt: string | null
+}
+
+/**
+ * What STATS_BODY_KEY holds. `agents` is not in it: it is read when the body is served, so a new
+ * client count never causes another write of the body.
+ */
+export type StoredBody = Omit<StatsResponse, 'agents'>
+
 export interface StatsResponse {
   verified: {
     /** A value that `activatedCount()` returned, or null when unknown. Never derived from `users`. */
     count: number | null
-    goal: number
     users: StatsUser[]
     /** True while the scan has not reached the head, so `users` may be shorter than `count`. */
     indexing: boolean
   }
   /** Null when the counters could not be read. */
   usage: Usage | null
+  /** Null when the client list could not be read. */
+  agents: StatsAgents | null
   /** A source failed, or the scan is far behind the head or losing ground. */
   degraded: boolean
   /** Last successful chain read. An unchanged body is not rewritten, so a stored one can lag about 15 minutes. */
@@ -200,7 +220,7 @@ async function scheduledBody(env: AppEnv): Promise<string> {
   const [raw, tick] = await Promise.all([cacheGet(env.CACHE, STATS_BODY_KEY), cacheGet(env.CACHE, STATS_TICK_KEY)])
   const saved = parseBody(raw)
   // Requests in this isolate keep getting the fresh body instead of waiting for the scan.
-  if (saved && tick !== null) remember(saved, FOLLOW_MS)
+  if (saved && tick !== null) await remember(env, saved, FOLLOW_MS)
   return refreshBody(env, saved, true)
 }
 
@@ -211,44 +231,58 @@ async function loadBody(env: AppEnv): Promise<string> {
     cacheGet(env.CACHE, STATS_TICK_KEY),
   ])
   const saved = parseBody(raw)
-  if (saved && tick !== null) return remember(saved, FOLLOW_MS)
+  if (saved && tick !== null) return remember(env, saved, FOLLOW_MS)
   if (lease !== null) {
-    if (saved) return remember(saved, FOLLOW_MS)
+    if (saved) return remember(env, saved, FOLLOW_MS)
     // Another isolate is on its first refresh. Answer from the stored state without a chain read.
     const [{ state }, usage] = await Promise.all([loadState(env), readUsage(env.CACHE)])
-    return remember(respond({ state, synced: false, degraded: true }, usage), PLACEHOLDER_MS)
+    return remember(env, respond({ state, synced: false, degraded: true }, usage), PLACEHOLDER_MS)
   }
   await cachePut(env.CACHE, STATS_LEASE_KEY, '1', cooldown(saved))
   return refreshBody(env, saved, false)
 }
 
-async function refreshBody(env: AppEnv, saved: StatsResponse | null, scheduled: boolean): Promise<string> {
+async function refreshBody(env: AppEnv, saved: StoredBody | null, scheduled: boolean): Promise<string> {
   const [hub, usage] = await Promise.all([refreshHub(env), readUsage(env.CACHE)])
   const next = respond(hub, usage)
   if (!hub.stored) {
     // With the state unreadable, the saved body knows more than this refresh does. Without one,
     // the read of a good body may have failed too, so nothing is written over it.
-    return remember(saved ? { ...saved, degraded: true } : next, scheduled ? PLACEHOLDER_MS : COOLDOWN_INDEXING * 1_000)
+    return remember(env, saved ? { ...saved, degraded: true } : next, scheduled ? PLACEHOLDER_MS : COOLDOWN_INDEXING * 1_000)
   }
   const current = (saved && !bodyChanged(saved, next)) || (await cachePut(env.CACHE, STATS_BODY_KEY, JSON.stringify(next)))
   // Written last, and for a degraded body too: a request would meet the same failure or backlog.
   if (scheduled && current) await cachePut(env.CACHE, STATS_TICK_KEY, '1', TICK_TTL)
-  return remember(next, cooldown(next) * 1_000)
+  return remember(env, next, cooldown(next) * 1_000)
 }
 
-function remember(body: StatsResponse, ms: number): string {
-  const encoded = JSON.stringify(body)
+async function remember(env: AppEnv, body: StoredBody, ms: number): Promise<string> {
+  const encoded = JSON.stringify(withAgents(body, await readClients(env.CACHE)))
   memory = { body: encoded, until: Date.now() + ms }
   return encoded
 }
 
+function withAgents(body: StoredBody, stored: StoredClients | null): StatsResponse {
+  const { verified, usage, degraded, updatedAt } = body
+  const agents = stored && {
+    clients: stored.clients
+      .map(({ name, count, connections, lastSeen }) => ({ name, count, connections, lastSeen }))
+      .sort((a, b) => b.count - a.count || b.connections - a.connections || a.name.localeCompare(b.name)),
+    clientsCapped: stored.capped,
+    uniqueWallets: usage ? usage.uniqueAgents : null,
+    uniqueWalletsCapped: usage?.uniqueAgentsCapped ?? false,
+    updatedAt: stored.flushedAt > 0 ? new Date(stored.flushedAt).toISOString() : null,
+  }
+  return { verified, usage, agents, degraded: degraded || agents === null, updatedAt }
+}
+
 /** Seconds. */
-function cooldown(body: StatsResponse | null): number {
+function cooldown(body: StoredBody | null): number {
   return body && !body.verified.indexing ? COOLDOWN : COOLDOWN_INDEXING
 }
 
-function bodyChanged(old: StatsResponse, next: StatsResponse): boolean {
-  const data = (body: StatsResponse) => JSON.stringify({ ...body, updatedAt: null })
+function bodyChanged(old: StoredBody, next: StoredBody): boolean {
+  const data = (body: StoredBody) => JSON.stringify({ ...body, updatedAt: null })
   return data(old) !== data(next) || heartbeatDue(old.updatedAt, next.updatedAt)
 }
 
@@ -257,26 +291,28 @@ function heartbeatDue(old: string | null, next: string | null): boolean {
 }
 
 /** Null for a missing or corrupt body. The next refresh replaces it. */
-function parseBody(raw: string | null): StatsResponse | null {
+function parseBody(raw: string | null): StoredBody | null {
   if (raw === null) return null
   try {
-    const body = JSON.parse(raw) as StatsResponse
-    const { count, goal, users, indexing } = body.verified
-    const valid = naturalOrNull(count) && goal === VERIFIED_GOAL && Array.isArray(users) && users.every(validRow) &&
+    const body = JSON.parse(raw) as StoredBody
+    const { count, users, indexing } = body.verified
+    const valid = naturalOrNull(count) && Array.isArray(users) && users.every(validRow) &&
       typeof indexing === 'boolean' && typeof body.degraded === 'boolean' && validUsage(body.usage) && dateOrNull(body.updatedAt)
-    return valid ? body : null
+    // Field by field: a body from an older version also has a `goal`, which is not served again.
+    return valid
+      ? { verified: { count, users, indexing }, usage: body.usage, degraded: body.degraded, updatedAt: body.updatedAt }
+      : null
   } catch {
     return null
   }
 }
 
-function respond(hub: Omit<HubRead, 'stored'>, usage: Usage | null): StatsResponse {
+function respond(hub: Omit<HubRead, 'stored'>, usage: Usage | null): StoredBody {
   const { state, synced } = hub
   const users = live(state).sort((a, b) => a.block - b.block || a.logIndex - b.logIndex)
   return {
     verified: {
       count: state.count,
-      goal: VERIFIED_GOAL,
       users: users.map((user) => ({
         address: user.address,
         handle: user.handle,
