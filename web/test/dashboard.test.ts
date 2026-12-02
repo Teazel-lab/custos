@@ -200,18 +200,23 @@ describe('stats response', () => {
 
 describe('hub selectors used by the API', () => {
   it('match the contract ABI', () => {
-    const source = readFileSync(join(here, '..', '..', 'api', 'src', 'hub.ts'), 'utf8')
+    const source = ['hub.ts', 'status.ts', 'activate.ts']
+      .map((file) => readFileSync(join(here, '..', '..', 'api', 'src', file), 'utf8')).join('\n')
     const constant = (name: string) => new RegExp(`${name} = '(0x[0-9a-f]+)'`).exec(source)?.[1]
     expect({
       topic: constant('ACTIVATED_TOPIC'),
       count: constant('ACTIVATED_COUNT'),
       isProtected: constant('IS_PROTECTED'),
       checks: constant('CHECK_COUNT'),
+      balance: constant('BALANCE_OF'),
+      activate: /data: '(0x[0-9a-f]+)'/.exec(source)?.[1],
     }).toEqual({
       topic: toEventSelector('event Activated(address indexed wallet, uint256 timestamp)'),
       count: toFunctionSelector('function activatedCount()'),
       isProtected: toFunctionSelector('function isProtected(address)'),
       checks: toFunctionSelector('function checkCount(address)'),
+      balance: toFunctionSelector('function balanceOf(address)'),
+      activate: toFunctionSelector('function activate()'),
     })
   })
 })

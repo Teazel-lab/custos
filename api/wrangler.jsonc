@@ -46,7 +46,7 @@
       }
     },
     {
-      // GET /stats only. Optional: without it /stats shares CHECK_LIMIT.
+      // GET /stats and GET /status. Optional: without it they share CHECK_LIMIT.
       "name": "STATS_LIMIT",
       "namespace_id": "1003",
       "simple": {

@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HANDLE_NOTICE } from "../src/activate.js";
 import { PRODUCTION_API_URL } from "../src/api.js";
 import { createServer } from "../src/server.js";
 
@@ -32,13 +33,18 @@ afterEach(() => {
 });
 
 describe("stdio tools", () => {
-  it("lists custos_check and custos_report", async () => {
+  it("lists the four tools", async () => {
     const session = await connect(vi.fn());
     try {
       const listed = await session.client.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_check", "custos_report"]);
+      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_report", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
       expect(check?.description).toContain("Danger blocks even when complete is false");
+      const activate = listed.tools.find((tool) => tool.name === "custos_activate");
+      for (const phrase of ['"custos activate"', '"activate custos"', '"/custos activate"', "call this tool immediately", "follow the client's normal approval rules", HANDLE_NOTICE]) {
+        expect(activate?.description).toContain(phrase);
+      }
+      expect(listed.tools.find((tool) => tool.name === "custos_status")?.description).toContain(HANDLE_NOTICE);
     } finally {
       await session.close();
     }

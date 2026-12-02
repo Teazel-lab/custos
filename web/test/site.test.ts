@@ -156,6 +156,17 @@ describe('site copy and chain marks', () => {
     }
   })
 
+  it('tells the agent to start on the activation phrases', () => {
+    const skill = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skill', 'custos', 'SKILL.md'), 'utf8')
+    const [, frontmatter, ...body] = skill.split(/^---$/m)
+    for (const phrase of ['"custos activate"', '"activate custos"', '"/custos activate"']) {
+      expect(frontmatter).toContain(phrase)
+      expect(body.join('')).toContain(phrase)
+    }
+    expect(skill).toContain('Call `custos_activate` immediately')
+    expect(skill).toContain('Never execute without it.')
+  })
+
   it('shows planned chains as coming-soon marks without adding them to CHAINS', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("text: 'Coming soon'")

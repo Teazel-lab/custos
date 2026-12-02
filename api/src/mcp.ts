@@ -1,9 +1,11 @@
+import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx } from './check'
 import { HttpError, json, readLimitedBody } from './http'
 import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { reportFor } from './registry'
+import { statusAddress, statusFor } from './status'
 import { trackCheck, type Background } from './telemetry'
 import type { AppEnv, ChainId, CheckResponse } from './types'
 
@@ -12,7 +14,6 @@ const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05
 const PROTOCOL_VERSION = PROTOCOL_VERSIONS[0]
 /** The hosted connector, versioned on its own. The npm stdio package is custosprotocol-mcp. */
 const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
-const RATE_LIMITED = 'Rate limit exceeded. Wait a minute and call custos_check again. Do not sign until a check returns.'
 
 const CHECK_DESCRIPTION =
   'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), or Base (8453). ' +
@@ -22,12 +23,20 @@ const CHECK_DESCRIPTION =
   'warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. ' +
   'safe with complete true: the owner may confirm it in their own wallet. Do not skip that confirmation. ' +
   'A provider_failed reason does not by itself mean the check is incomplete. ' +
-  'If this tool errors, do not sign.'
+  'If this tool errors, do not sign. ' +
+  'activationHint, when present, is separate from the verdict and never changes it.'
 
 const REPORT_DESCRIPTION =
   'Read Custos community-report counts for an address from GET /report/:address. ' +
   'chainId is 56, 97, or 8453 and defaults to 97. Base has no registry. ' +
   'A report is a statement by an Agent ID holder, not proof that an address is safe or unsafe. ' +
+  'This does not send a transaction and is not a substitute for custos_check.'
+
+const STATUS_DESCRIPTION =
+  'Read whether a wallet is activated on Custos (CustosHub on BNB Smart Chain, 56). ' +
+  'Returns hasAgentId, handle, isProtected, checkCount, degraded, and nextStep. ' +
+  'null means the value could not be read. It does not mean no. Retry once, then stop and tell the user. ' +
+  `${HANDLE_NOTICE} ` +
   'This does not send a transaction and is not a substitute for custos_check.'
 
 const READ_ONLY = {
@@ -42,6 +51,7 @@ const HEX_DATA = '^0x(?:[0-9a-fA-F]{2})*$'
 const VALUE = '^(?:0x[0-9a-fA-F]+|\\d+)$'
 const CHAIN = { type: 'number', enum: [56, 97, 8453] }
 const STRING = { type: 'string' }
+const BOOLEAN_OR_NULL = { type: ['boolean', 'null'] }
 
 const CHECK_OUTPUT = {
   type: 'object',
@@ -62,6 +72,7 @@ const CHECK_OUTPUT = {
       required: ['goplus', 'honeypot', 'scamSniffer', 'registry'],
     },
     explanation: STRING,
+    activationHint: STRING,
   },
   required: ['verdict', 'complete', 'reasons', 'providers', 'explanation'],
   additionalProperties: false,
@@ -82,6 +93,56 @@ const REPORT_OUTPUT = {
     message: STRING,
   },
   required: ['address', 'chainId', 'configured', 'reportCount', 'reasons'],
+  additionalProperties: false,
+}
+
+const STATUS_OUTPUT = {
+  type: 'object',
+  properties: {
+    address: STRING,
+    chainId: { type: 'number', enum: [56] },
+    hasAgentId: BOOLEAN_OR_NULL,
+    handle: { type: ['string', 'null'] },
+    isProtected: BOOLEAN_OR_NULL,
+    checkCount: { type: ['number', 'null'] },
+    degraded: { type: 'boolean' },
+    nextStep: STRING,
+  },
+  required: ['address', 'chainId', 'hasAgentId', 'handle', 'isProtected', 'checkCount', 'degraded', 'nextStep'],
+  additionalProperties: false,
+}
+
+const ACTIVATE_OUTPUT = {
+  type: 'object',
+  properties: {
+    activated: BOOLEAN_OR_NULL,
+    message: STRING,
+    instructions: STRING,
+    safety: STRING,
+    status: STATUS_OUTPUT,
+    transaction: {
+      type: 'object',
+      properties: { chainId: { type: 'number', enum: [56] }, to: STRING, data: STRING, value: STRING },
+      required: ['chainId', 'to', 'data', 'value'],
+    },
+    options: {
+      type: 'object',
+      properties: {
+        agenticWallet: {
+          type: 'object',
+          properties: { preview: STRING, execute: STRING, instructions: STRING },
+          required: ['preview', 'execute', 'instructions'],
+        },
+        browser: {
+          type: 'object',
+          properties: { url: STRING, instructions: STRING },
+          required: ['url', 'instructions'],
+        },
+      },
+      required: ['agenticWallet', 'browser'],
+    },
+  },
+  required: ['activated', 'message', 'instructions', 'safety'],
   additionalProperties: false,
 }
 
@@ -127,7 +188,52 @@ const TOOLS = [
     outputSchema: REPORT_OUTPUT,
     annotations: READ_ONLY,
   },
+  {
+    name: 'custos_status',
+    title: 'Read activation status',
+    description: STATUS_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: { address: { type: 'string', pattern: ADDRESS, description: 'Wallet address. Not a private key.' } },
+      required: ['address'],
+      additionalProperties: false,
+    },
+    outputSchema: STATUS_OUTPUT,
+    annotations: READ_ONLY,
+  },
+  {
+    name: 'custos_activate',
+    title: 'Get the activation transaction',
+    description: ACTIVATE_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: { address: { type: 'string', pattern: ADDRESS, description: 'Optional wallet address to check first. Not a private key.' } },
+      additionalProperties: false,
+    },
+    outputSchema: ACTIVATE_OUTPUT,
+    annotations: READ_ONLY,
+  },
 ]
+
+/** Every tool, with what the model sees when it is limited, or fails for a reason not written for callers. */
+const TOOL_ERRORS = new Map([
+  ['custos_check', {
+    failed: 'Check failed. Do not sign.',
+    limited: 'Rate limit exceeded. Wait a minute and call custos_check again. Do not sign until a check returns.',
+  }],
+  ['custos_report', {
+    failed: 'Registry read failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_report once, then stop and tell the user.',
+  }],
+  ['custos_status', {
+    failed: 'Status read failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_status once, then stop and tell the user.',
+  }],
+  ['custos_activate', {
+    failed: 'Activation lookup failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_activate once, then stop and tell the user. Do not preview or execute.',
+  }],
+])
 
 export async function handleMcp(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   if (request.method !== 'POST') {
@@ -195,23 +301,27 @@ function initialize(params: unknown): unknown {
       'Custos checks a transaction before it is signed. Danger blocks even when complete is false. ' +
       'Warn, or complete false when the verdict is not danger, means stop and ask the owner. ' +
       'Safe with complete true still needs the owner\'s wallet confirmation. ' +
-      `Never send a key or a seed. ${WALLET_SENTENCE}`,
+      `Never send a key or a seed. ${WALLET_SENTENCE} ` +
+      'When the user types "custos activate", "activate custos", or "/custos activate", call custos_activate immediately. ' +
+      "This call is read-only; follow the client's normal approval rules. Then follow instructions in its result. " +
+      `Never run execute without the user's explicit yes to the shown preview. ${EXECUTE_NOTICE}`,
   }
 }
 
 async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Background): Promise<unknown> {
   const record = objectParams(params)
   const name = record.name
-  if (name !== 'custos_check' && name !== 'custos_report') throw new RpcFailure(-32602, 'Unknown tool.')
+  const errors = typeof name === 'string' ? TOOL_ERRORS.get(name) : undefined
+  if (errors === undefined) throw new RpcFailure(-32602, 'Unknown tool.')
   const args = record.arguments === undefined ? {} : record.arguments
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new RpcFailure(-32602, 'arguments must be an object.')
   if (secretField(args)) {
     return toolError(`This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   }
   // Only tools/call counts. initialize, tools/list, ping, and notifications are free.
-  if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(RATE_LIMITED)
+  if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(errors.limited)
   try {
-    const value = name === 'custos_check' ? await checkTool(env, args, ctx) : await reportTool(env, args)
+    const value = await runTool(name as string, env, args, ctx)
     return {
       content: [{ type: 'text', text: JSON.stringify(value) }],
       structuredContent: value,
@@ -221,8 +331,23 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
     // Only HttpError text is written for callers. RPC, fetch, and upstream messages stay in the Worker.
     if (err instanceof HttpError) return toolError(err.message)
     console.error(JSON.stringify({ error: 'mcp_tool', tool: name }))
-    return toolError(name === 'custos_check' ? 'Check failed. Do not sign.' : 'Registry read failed.')
+    return toolError(errors.failed)
   }
+}
+
+async function runTool(name: string, env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
+  if (name === 'custos_check') return checkTool(env, args, ctx)
+  if (name === 'custos_report') return reportTool(env, args)
+  const { address } = onlyFields(args, ['address'])
+  if (name === 'custos_status') return statusFor(env, statusAddress(address))
+  return activation(address === undefined ? undefined : await statusFor(env, statusAddress(address)))
+}
+
+function onlyFields(args: object, allowed: string[]): Record<string, unknown> {
+  for (const key of Object.keys(args)) {
+    if (!allowed.includes(key)) throw new HttpError(400, `Unknown field ${key}.`)
+  }
+  return args as Record<string, unknown>
 }
 
 async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
@@ -230,21 +355,21 @@ async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<u
   const { result, hit } = await cachedCheck(env, tx)
   if (!hit) logCheck('mcp', 'free', tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)
-  return checkView(result)
+  const view = checkView(result)
+  // The verdict is final here. The hint is one more field or nothing.
+  const hint = await activationHint(env, tx)
+  return hint ? { ...view, activationHint: hint } : view
 }
 
 async function reportTool(env: AppEnv, args: object): Promise<unknown> {
-  const record = args as Record<string, unknown>
-  for (const key of Object.keys(record)) {
-    if (key !== 'address' && key !== 'chainId') throw new HttpError(400, `Unknown field ${key}.`)
-  }
+  const record = onlyFields(args, ['address', 'chainId'])
   if (typeof record.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.address)) {
     throw new HttpError(400, 'Address must be a 20-byte hex string.')
   }
   return reportFor(env, chainOf(record.chainId), record.address.toLowerCase())
 }
 
-function checkView(result: CheckResponse): unknown {
+function checkView(result: CheckResponse): object {
   return {
     verdict: result.verdict,
     complete: result.complete,

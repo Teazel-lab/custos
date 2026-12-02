@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { EXECUTE_NOTICE, HANDLE_NOTICE } from '../src/activate'
 import { handle } from '../src/index'
 import type { AppEnv } from '../src/types'
 
@@ -92,8 +93,10 @@ function post(method: string, params: unknown, id: number | string = 1, headers?
   })
 }
 
+const TRIGGERS = ['"custos activate"', '"activate custos"', '"/custos activate"']
+
 describe('hosted MCP', () => {
-  it('negotiates initialize and lists the two tools', async () => {
+  it('negotiates initialize and lists the four tools', async () => {
     const response = await handle(post('initialize', {
       protocolVersion: '2025-03-26',
       capabilities: {},
@@ -104,12 +107,20 @@ describe('hosted MCP', () => {
     expect(body.result.protocolVersion).toBe('2025-03-26')
     expect(body.result.serverInfo.name).toBe('custos-hosted')
     expect(body.result.instructions).toContain('Danger blocks even when complete is false')
+    for (const phrase of TRIGGERS) expect(body.result.instructions).toContain(phrase)
+    expect(body.result.instructions).toContain('call custos_activate immediately')
+    expect(body.result.instructions).toContain("follow the client's normal approval rules")
+    expect(body.result.instructions).toContain(EXECUTE_NOTICE)
+    expect(body.result.instructions).toContain('Never run execute without')
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
-    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report'])
+    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate'])
     expect(tools[0]?.description).toContain('Danger blocks even when complete is false')
     expect(tools[1]?.description).toContain('not a substitute for custos_check')
+    for (const phrase of TRIGGERS) expect(tools[3]?.description).toContain(phrase)
+    expect(tools[3]?.description).toContain('call this tool immediately')
+    for (const tool of tools.slice(2)) expect(tool.description).toContain(HANDLE_NOTICE)
   })
 
   it('falls back when the client asks for an older protocol it still speaks', async () => {
@@ -127,7 +138,7 @@ describe('hosted MCP', () => {
     }
   })
 
-  it('publishes an outputSchema for both tools that matches structuredContent', async () => {
+  it('publishes an outputSchema for check and report that matches structuredContent', async () => {
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; outputSchema: { required: string[] } }[] } }).result.tools
     expect(tools[0]?.outputSchema.required).toEqual(['verdict', 'complete', 'reasons', 'providers', 'explanation'])
