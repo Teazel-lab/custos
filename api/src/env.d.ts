@@ -12,6 +12,10 @@ declare global {
     RPC_URL_8453?: string
     /** debug_traceCall for Base. Empty skips the trace tier. */
     TRACE_RPC_URL_8453?: string
+    /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
+    STATS_RPC_URL_56?: string
+    /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
+    STATS_LOG_CHUNK?: string
     /** Optional OpenAI-compatible key. Rewrites the explanation only. */
     LLM_API_KEY?: string
     /** `1` allows localhost origins. Set it in `.dev.vars` only. */

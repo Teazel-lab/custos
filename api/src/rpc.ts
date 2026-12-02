@@ -10,6 +10,8 @@ const ALLOWED = new Set([
   'eth_estimateGas',
   'eth_getCode',
   'eth_chainId',
+  'eth_blockNumber',
+  'eth_getLogs',
 ])
 
 const CODE_TTL = 600

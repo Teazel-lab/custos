@@ -18,6 +18,8 @@ export interface AppEnv {
    * bucket is separate from CHECK_LIMIT and larger. Missing falls back to CHECK_LIMIT.
    */
   MCP_LIMIT?: RateLimiter
+  /** GET /stats limit, so an open dashboard does not use up a caller's checks. Missing falls back to CHECK_LIMIT. */
+  STATS_LIMIT?: RateLimiter
   LLM_BASE_URL: string
   LLM_MODEL: string
   /** Plain JSON-RPC for chain 56. Empty falls back to the public mainnet endpoint. */
@@ -32,6 +34,10 @@ export interface AppEnv {
   RPC_URL_8453?: string
   /** debug_traceCall for Base. Empty skips the trace tier and uses simulate, then call. */
   TRACE_RPC_URL_8453?: string
+  /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
+  STATS_RPC_URL_56?: string
+  /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
+  STATS_LOG_CHUNK?: string
   LLM_API_KEY?: string
   /** Set to `1` in local dev so the API allows localhost origins. Unset in production. */
   ALLOW_DEV_ORIGINS?: string

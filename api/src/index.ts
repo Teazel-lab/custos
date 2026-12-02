@@ -6,13 +6,15 @@ import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
 import { reportFor } from './registry'
+import { statsBody } from './stats'
+import { trackCheck, type Background } from './telemetry'
 import type { AppEnv, ChainId } from './types'
 
-export async function handle(request: Request, env: AppEnv): Promise<Response> {
+export async function handle(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const allowDev = env.ALLOW_DEV_ORIGINS === '1'
   const mcp = new URL(request.url).pathname === '/mcp'
   try {
-    return withCors(request, await route(request, env), allowDev, mcp)
+    return withCors(request, await route(request, env, ctx), allowDev, mcp)
   } catch (err) {
     if (err instanceof HttpError) return withCors(request, json({ error: err.message }, err.status), allowDev, mcp)
     console.error(JSON.stringify({ error: 'unhandled' }))
@@ -21,22 +23,31 @@ export async function handle(request: Request, env: AppEnv): Promise<Response> {
 }
 
 export default {
-  fetch(request: Request, env: Env): Promise<Response> {
-    return handle(request, env)
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return handle(request, env, ctx)
   },
 } satisfies ExportedHandler<Env>
 
-async function route(request: Request, env: AppEnv): Promise<Response> {
+async function route(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const url = new URL(request.url)
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
   if (request.method === 'GET' && url.pathname === '/health') return json({ ok: true })
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
-  if (request.method === 'POST' && url.pathname === '/check') return check(request, env)
-  if (url.pathname === '/mcp') return handleMcp(request, env)
+  if (request.method === 'GET' && url.pathname === '/stats') return stats(request, env, ctx)
+  if (request.method === 'POST' && url.pathname === '/check') return check(request, env, ctx)
+  if (url.pathname === '/mcp') return handleMcp(request, env, ctx)
   return json({ error: 'Not found.' }, 404)
 }
 
-async function check(request: Request, env: AppEnv): Promise<Response> {
+async function stats(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
+  authorize(request)
+  if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  return new Response(await statsBody(env, ctx), {
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=30' },
+  })
+}
+
+async function check(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const access = authorize(request)
   if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
   const contentType = request.headers.get('Content-Type')
@@ -57,6 +68,7 @@ async function check(request: Request, env: AppEnv): Promise<Response> {
   const tx = parseTx(body)
   const { result, encoded, hit } = await cachedCheck(env, tx)
   if (!hit) logCheck('check', access.plan, tx, result)
+  trackCheck(ctx, env.CACHE, tx, result.verdict)
   return new Response(encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 
