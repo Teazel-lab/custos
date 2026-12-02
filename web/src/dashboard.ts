@@ -73,10 +73,10 @@ function notices(stats: StatsResponse): HTMLElement[] {
   if (stats.degraded) {
     items.push(el('div', {
       class: 'callout warn',
-      children: [el('p', { text: 'Some sources did not answer. This page shows the last known data, and a dash where there is none.' })],
+      children: [el('p', { text: 'Some data is missing or behind. This page shows the last known data, and a dash where there is none.' })],
     }))
   }
-  if (stats.verified.indexing && !stats.degraded) {
+  if (stats.verified.indexing && stats.verified.count !== null) {
     items.push(el('div', {
       class: 'callout',
       children: [el('p', { text: 'Still reading activations from BNB Smart Chain. The list may be shorter than the count until that finishes.' })],
@@ -97,8 +97,8 @@ export function statsView(stats: StatsResponse): HTMLElement[] {
           progress(verified.count, verified.goal),
           el('p', { class: 'muted', text: goalText(verified.count, verified.goal) }),
         ]),
-        tile('Active Agents Checked', usage ? `${number(usage.uniqueAgents)}${usage.uniqueAgentsCapped ? '+' : ''}` : '—', [
-          el('p', { class: 'muted', text: 'Unique sender wallets submitted to a check. Approximate.' }),
+        tile('Submitted sender addresses (unverified)', usage ? `${number(usage.uniqueAgents)}${usage.uniqueAgentsCapped ? '+' : ''}` : '—', [
+          el('p', { class: 'muted', text: 'Different “from” addresses sent to a check. Anyone can submit any address. Approximate.' }),
         ]),
         tile('Total Pre-Sign Checks', usage ? number(usage.totalChecks) : '—', [
           el('p', { class: 'muted', text: 'API and hosted MCP, all chains. Approximate.' }),
@@ -125,11 +125,15 @@ function tile(title: string, value: string | null, children: HTMLElement[]): HTM
   })
 }
 
-/** A native progress element. The site CSP does not allow inline styles. */
+/** A native progress element. The site CSP does not allow inline styles. No value means unknown, not zero. */
 function progress(value: number | null, goal: number): HTMLElement {
   return el('progress', {
     class: 'goal-bar',
-    attrs: { max: String(goal), value: String(Math.min(value ?? 0, goal)), 'aria-label': `Verified users toward the goal of ${goal}` },
+    attrs: {
+      max: String(goal),
+      ...(value === null ? {} : { value: String(Math.min(value, goal)) }),
+      'aria-label': `Verified users toward the goal of ${goal}`,
+    },
   })
 }
 

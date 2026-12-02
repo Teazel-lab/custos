@@ -200,7 +200,7 @@ Browser calls are allowed from `https://custosprotocol.com` and `https://www.cus
 
 ### Activity stats
 
-`GET /stats` feeds the `/dashboard` page. It is read-only and keyless, it shares `CHECK_LIMIT`, and its body is cached in KV for 60 seconds.
+`GET /stats` feeds the `/dashboard` page. It is read-only and keyless. It has its own rate limit, `STATS_LIMIT`. Without that binding it shares `CHECK_LIMIT`, and an open dashboard then uses up some of the same client's checks. The body is kept in KV and refreshed by a request, at most about every 5 minutes, or every 2 minutes while the scan is behind or the chain does not answer.
 
 ```json
 {
@@ -211,15 +211,29 @@ Browser calls are allowed from `https://custosprotocol.com` and `https://www.cus
 }
 ```
 
-A user is `{ address, handle, block, timestamp, txHash, isProtected, checkCount }`. `timestamp` is in unix seconds and comes from the `Activated` event. `handle` is a best-effort lookup at `https://agentid.prd.space.id/v1/addresses/{address}`, or null. `count` is `activatedCount()` on the chain 56 hub. `count` and `usage` are null when they could not be read and nothing is stored. They are never replaced with zero. `degraded` is true when a source failed and the body holds last-known data.
+A user is `{ address, handle, block, timestamp, txHash, isProtected, checkCount }`. `timestamp` is in unix seconds and comes from the `Activated` event. `handle` is a best-effort lookup at `https://agentid.prd.space.id/v1/addresses/{address}`, or null. `count` is the last value that `activatedCount()` on the chain 56 hub returned, or null when it is unknown. It is never the length of `users`. An old value that the list has outgrown becomes null. `usage` is null when the counters could not be read. Neither is replaced with zero. `degraded` is true when a source failed, including an `isProtected` or `checkCount` read, or when the scan is more than 10000 blocks behind the head or further behind than after the previous refresh. A missing `handle` does not set it. `updatedAt` is the last chain read without a failure. An unchanged body is not rewritten, so `updatedAt` can be about 15 minutes older than the last refresh.
 
-- **Scan.** `Activated` logs are read with `eth_getLogs` from block 135923292, at most 20 calls and about 5 seconds per request, in ranges of `STATS_LOG_CHUNK` blocks (default 2000). A range error halves the range, down to 10 blocks. The cursor and the list are stored in `CACHE` under `stats:hub:56`. Blocks within 15 of the head are left for later, and the last 100 scanned blocks are read again. When the list already has `activatedCount()` wallets, the cursor jumps to the head without a scan. `indexing` is true until the scan catches up, so the first backfill takes several requests a minute apart.
+- **Scan.** `Activated` logs are read with `eth_getLogs` from block 135923292, at most 10 calls and about 5 seconds per refresh, in ranges of `STATS_LOG_CHUNK` blocks (default 2000). A range error halves the range, down to 10 blocks, and retries. A timeout before any block was read halves it for the next refresh. A size that failed is not tried again for an hour. The cursor and the list are stored in `CACHE` under `stats:hub:56`. A corrupt entry is treated as empty and rebuilt from the chain. Blocks within 15 of the head are left for later, and the last 100 scanned blocks (or half a range, if that is less) are read again. When the list already has `activatedCount()` wallets, the cursor jumps to the head without a scan. `indexing` is true until the scan catches up.
+- **Refresh cost.** Concurrent requests in one isolate share one refresh. A lease key in KV (`stats:lease`) keeps other isolates on the saved body for the cooldown. KV has no compare-and-set and a read can be about 60 seconds old, so refreshes can still overlap sometimes. If KV writes fail, each isolate serves the body it has in memory and still refreshes at most once per cooldown. One refresh makes at most 25 outbound fetches: 3 chain reads, 10 log calls, and 3 for each of up to 4 wallets.
+- **Backfill time.** Nothing runs in the background. The scan moves only when someone requests `/stats`. With the defaults, one refresh reads at most about 20000 blocks and there is one refresh every 2 minutes, so each million blocks takes at least about 1 hour 40 minutes of steady traffic, plus the blocks produced meanwhile. It stops early once the list has `activatedCount()` wallets. An endpoint that allows only 10 blocks per call reads about 100 blocks per refresh, which is slower than the chain, so it never catches up. `/stats` then stays `degraded`. Use `STATS_RPC_URL_56` with a larger range.
+- **Seeding the cursor.** To skip the backfill, write `stats:hub:56` before the first request: `{"cursor":N,"matched":N,"chunk":2000,"count":null,"updatedAt":null,"users":[]}`. `N` must be at least 135923291 and below the first activation that is not in `users`. An activation at or below `N` that is not in `users` is never found, because a rescan starts again from `matched`. `/stats` then keeps `indexing` true and rescans on every refresh. There is no seeding script, and a seed is trusted as written, so check `N` on BscScan. Deleting the key starts again from the deploy block.
 - **Check counts.** Every answered `/check` and MCP `custos_check` adds to a total, a verdict count, and a chain count, cached answers included. They are written in `waitUntil` after the response is ready, and a KV failure is ignored. Counting starts when this version is deployed. There is no history to import.
 - **Unique wallets.** The set holds the first 16 hex characters of a SHA-256 of the lowercased `from`, in 16 shards of at most 4000. A full shard sets `uniqueAgentsCapped`, and the number is then a floor. The website's example sender is not counted. `from` is whatever the caller sent, so this counts submitted addresses and does not prove who sent them.
 - **Privacy.** No IP, calldata, target, value, or address is stored. An address is public and can be guessed, so the hash is not anonymity.
 - **Races.** KV has no atomic increment and allows one write per second per key. Counters are spread over 16 random shards, but simultaneous writes, or a write from a location with a value up to about 60 seconds old, can lose a count. Totals can be low. A wallet that was lost is added by its next check. An exact count would need a Durable Object.
 
-There is no one-time Cloudflare setup. It uses the existing `CACHE` namespace with the `stats:` prefix. Each check adds one KV write, plus one for a new wallet, which counts toward the KV daily write limit on the Workers Free plan.
+It uses the existing `CACHE` namespace with the `stats:` prefix. `STATS_LIMIT` is in `wrangler.jsonc` and needs no separate setup.
+
+**KV writes per day.** The Workers Free plan allows 1000 a day for the whole account, and `/check` caching uses the same allowance.
+
+- Each check adds one write for its counter, plus one for a new sender address. These are on top of the check's own cache writes.
+- Each `/stats` refresh writes the lease. It writes the state and the body only when they changed, or every 15 minutes or so to keep `updatedAt` and the cursor current. The RPC chain id adds about one an hour.
+- If the dashboard is open all day, that is about 500 writes a day when nothing changes, and up to about 890 when every refresh finds a change, because new checks change the body. During a backfill it is up to about 2200, which is over the Free limit. With no `/stats` traffic it is zero.
+- These are for refreshes that do not overlap. Traffic from several locations can add more.
+
+On the Free plan, seed the cursor or use Workers Paid. After the limit is reached, KV writes fail until the daily reset: `/stats` keeps answering as described above, but check counts are lost and the scan does not advance.
+
+A Cron Trigger that refreshes the body, with `/stats` only reading it, is the recommended follow-up. It would make the number of refreshes fixed, remove the need for the lease, and let the backfill run without traffic. It is not implemented.
 
 ### Setup
 
@@ -252,7 +266,7 @@ Create the cache and replace the placeholder id in `api/wrangler.jsonc`:
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), and `STATS_LIMIT`, the same size for `GET /stats` only (`1003`, optional). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test

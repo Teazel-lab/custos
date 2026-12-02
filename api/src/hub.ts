@@ -45,6 +45,8 @@ export interface ScanResult {
   cursor: number
   /** The range size that worked, for the next scan to start from. */
   chunk: number
+  /** Smallest range that was refused, or timed out before anything was read. */
+  refused: number | null
   calls: number
   failed: boolean
 }
@@ -52,14 +54,16 @@ export interface ScanResult {
 /**
  * Reads `Activated` logs from `from` to `to` in at most `maxCalls` eth_getLogs calls.
  * A range error halves the range and retries. Anything else stops the scan and keeps the
- * blocks that were read, so a failure never moves the cursor past an unread block.
+ * blocks that were read, so a failure never moves the cursor past an unread block. Running out
+ * of time before any range was read also halves it, for the next scan. There is no retry in
+ * this one, because the time is gone.
  */
 export async function scanActivations(
   url: string,
   options: { from: number; to: number; chunk: number; maxCalls: number; stop?: (found: Activation[]) => boolean },
   signal: AbortSignal,
 ): Promise<ScanResult> {
-  const result: ScanResult = { found: [], cursor: options.from - 1, chunk: options.chunk, calls: 0, failed: false }
+  const result: ScanResult = { found: [], cursor: options.from - 1, chunk: options.chunk, refused: null, calls: 0, failed: false }
   while (result.cursor < options.to && result.calls < options.maxCalls && !options.stop?.(result.found)) {
     const from = result.cursor + 1
     const to = Math.min(options.to, from + result.chunk - 1)
@@ -76,12 +80,16 @@ export async function scanActivations(
       result.cursor = to
     } catch (err) {
       const span = to - from + 1
-      if (signal.aborted || !rangeError(err) || span <= MIN_CHUNK) {
-        // Running out of time after some blocks were read is progress, not a failure.
-        result.failed = !signal.aborted || result.cursor < options.from
-        break
+      const stalled = signal.aborted && result.cursor < options.from
+      const tooLarge = !signal.aborted && rangeError(err)
+      if ((stalled || tooLarge) && span > MIN_CHUNK) {
+        result.refused = span
+        result.chunk = Math.max(MIN_CHUNK, Math.floor(span / 2))
+        if (tooLarge) continue
       }
-      result.chunk = Math.max(MIN_CHUNK, Math.floor(span / 2))
+      // Running out of time after some blocks were read is progress, not a failure.
+      result.failed = !signal.aborted || stalled
+      break
     }
   }
   return result
@@ -92,7 +100,7 @@ export function rangeError(err: unknown): boolean {
   if (!(err instanceof Error)) return false
   if (!(err instanceof RpcError)) return err.message === 'rpc http 400' || err.message === 'rpc http 413'
   const message = err.message.toLowerCase()
-  if (/rate|too many requests|per second|quota|capacity/.test(message)) return false
+  if (/\brate\b|\brate_?limit|too many requests|per second|quota|capacity/.test(message)) return false
   return err.code === -32005 || /range|limit|exceed|too (many|large|wide)|more than|maximum|response size/.test(message)
 }
 

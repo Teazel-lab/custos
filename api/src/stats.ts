@@ -1,3 +1,4 @@
+import { isAddress } from './abi'
 import { cacheGet, cachePut } from './cache'
 import { resolveHandle } from './handles'
 import {
@@ -13,29 +14,46 @@ import {
   type Activation,
 } from './hub'
 import { plainRpc, rpcMatchesChain } from './rpc'
-import { readUsage, type Usage } from './telemetry'
+import { readUsage, type Background, type Usage } from './telemetry'
 import type { AppEnv } from './types'
 
 export const VERIFIED_GOAL = 30
 export const STATS_BODY_KEY = 'stats:body'
 export const STATS_STATE_KEY = 'stats:hub:56'
-/** 60 seconds is the shortest KV expiry. */
-const BODY_TTL = 60
+export const STATS_LEASE_KEY = 'stats:lease'
+/** Seconds between refreshes once the list is complete. Each refresh writes the lease once. */
+export const COOLDOWN = 300
+/** The same while the scan is catching up or the chain is not answering. */
+export const COOLDOWN_INDEXING = 120
+/** How long an isolate repeats a body that another isolate's refresh may replace. */
+const FOLLOW_MS = 30_000
+/** How long an isolate repeats a body made without a chain read. */
+const PLACEHOLDER_MS = 5_000
+/** A shared refresh that takes longer than this was probably cancelled with its request. */
+const FLIGHT_MS = 12_000
+/** Unchanged data is still written this often, so `updatedAt` in KV is not far behind. */
+const HEARTBEAT_MS = 900_000
+/** While the list is complete, a cursor that only moved is written after this many blocks. */
+const PERSIST_BLOCKS = 2_000
 const DEADLINE_MS = 8_000
-/** Leaves time for the per-wallet reads. The next request continues from the cursor. */
-const SCAN_MS = 5_000
+/** Leaves time for the per-wallet reads. The next refresh continues from the cursor. */
+export const SCAN_MS = 5_000
 /** Blocks this close to the head are not read yet. */
 export const CONFIRMATIONS = 15
-/** Read again on every scan, in case a node answered before it had the block. */
+/** Most blocks read again on each scan, in case a node answered before it had the block. */
 export const OVERLAP = 100
 export const DEFAULT_CHUNK = 2_000
 const MAX_CHUNK = 50_000
-/** With the reads below, one request stays under 50 outbound fetches. */
-export const MAX_LOG_CALLS = 20
-const ENRICH_CAP = 6
+/** 3 chain reads, these log calls, and 3 fetches per enriched wallet: at most 25 fetches per refresh. */
+export const MAX_LOG_CALLS = 10
+const ENRICH_CAP = 4
 const HANDLE_TTL = 86_400_000
-const HANDLE_RETRY = 600_000
-const READ_TTL = 600_000
+const HANDLE_RETRY = 3_600_000
+const READ_TTL = 3_600_000
+/** How long a range that was refused or timed out is not tried again. */
+const REFUSED_TTL = 3_600_000
+/** A scan more than this many blocks short of the head is degraded, not only indexing. */
+export const FAR_BEHIND = 10_000
 
 interface StoredUser extends Activation {
   handle: string | null
@@ -51,7 +69,12 @@ interface HubState {
   /** Last block where the list matched `activatedCount()`. */
   matched: number
   chunk: number
-  /** Last `activatedCount()` that was read. */
+  /** Smallest range that was refused or timed out. The scan stays below it until REFUSED_TTL passes. */
+  refused: number | null
+  refusedAt: number
+  /** Blocks left after the last scan. Null before the first. */
+  lag: number | null
+  /** Last `activatedCount()` that was read. Null when unknown, or when the list has outgrown an old value. */
   count: number | null
   updatedAt: string | null
   users: StoredUser[]
@@ -71,7 +94,7 @@ export interface StatsUser {
 
 export interface StatsResponse {
   verified: {
-    /** Null when the chain has not been read and nothing is stored. Never a guess. */
+    /** A value that `activatedCount()` returned, or null when unknown. Never derived from `users`. */
     count: number | null
     goal: number
     users: StatsUser[]
@@ -80,28 +103,128 @@ export interface StatsResponse {
   }
   /** Null when the counters could not be read. */
   usage: Usage | null
+  /** A source failed, or the scan is far behind the head or losing ground. */
   degraded: boolean
-  /** Last successful chain read. */
+  /** Last successful chain read. An unchanged body is not rewritten, so a stored one can lag about 15 minutes. */
   updatedAt: string | null
 }
 
-/** Encoded body, cached for a minute. A degraded body is cached too, so an outage is not hammered. */
-export async function statsBody(env: AppEnv): Promise<string> {
-  const cached = await cacheGet(env.CACHE, STATS_BODY_KEY)
-  if (cached !== null) return cached
-  const encoded = JSON.stringify(await readStats(env))
-  await cachePut(env.CACHE, STATS_BODY_KEY, encoded, BODY_TTL)
+interface HubRead {
+  state: HubState
+  synced: boolean
+  degraded: boolean
+  /** False when the stored state could not be read, so `state` is not the last known one. */
+  stored: boolean
+}
+
+let memory: { body: string; until: number } | null = null
+let flight: { work: Promise<string>; started: number } | null = null
+
+/** Forgets what this isolate holds. For tests. */
+export function resetStats(): void {
+  memory = null
+  flight = null
+}
+
+/**
+ * Encoded body. One refresh runs at a time in an isolate, and an isolate refreshes at most
+ * once per cooldown even when every KV write fails. Across isolates the lease key does the
+ * same. KV has no compare-and-set and a read can be about 60 seconds old, so the lease makes
+ * overlapping refreshes rare, not impossible. An overlap repeats work and breaks nothing.
+ */
+export async function statsBody(env: AppEnv, ctx?: Background): Promise<string> {
+  for (;;) {
+    if (memory && Date.now() < memory.until) return memory.body
+    const left = flight ? FLIGHT_MS - (Date.now() - flight.started) : 0
+    if (!flight || left <= 0) break
+    const body = await within(flight.work, left)
+    if (body !== null) return body
+    // Look again: another request that was waiting may already have started the next refresh.
+  }
+  const mine = { work: loadBody(env), started: Date.now() }
+  flight = mine
+  const clear = () => { if (flight === mine) flight = null }
+  const done = mine.work.then(clear, clear)
+  try {
+    // Other requests may be waiting on this refresh, so it outlives a client that disconnects.
+    ctx?.waitUntil(done)
+  } catch {
+    // The refresh still runs with this request.
+  }
+  return mine.work
+}
+
+/** Null when the shared refresh failed or never settled. */
+async function within(work: Promise<string>, ms: number): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work.catch(() => null),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ms) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function loadBody(env: AppEnv): Promise<string> {
+  const [raw, lease] = await Promise.all([cacheGet(env.CACHE, STATS_BODY_KEY), cacheGet(env.CACHE, STATS_LEASE_KEY)])
+  const saved = parseBody(raw)
+  if (lease !== null) {
+    if (saved) return remember(saved, FOLLOW_MS)
+    // Another isolate is on its first refresh. Answer from the stored state without a chain read.
+    const [{ state }, usage] = await Promise.all([loadState(env), readUsage(env.CACHE)])
+    return remember(respond({ state, synced: false, degraded: true }, usage), PLACEHOLDER_MS)
+  }
+  await cachePut(env.CACHE, STATS_LEASE_KEY, '1', cooldown(saved))
+  const [hub, usage] = await Promise.all([refreshHub(env), readUsage(env.CACHE)])
+  // With the state unreadable, the saved body knows more than this refresh does.
+  if (!hub.stored && saved) return remember({ ...saved, degraded: true }, COOLDOWN_INDEXING * 1_000)
+  const next = respond(hub, usage)
+  if (!saved || bodyChanged(saved, next)) await cachePut(env.CACHE, STATS_BODY_KEY, JSON.stringify(next))
+  return remember(next, cooldown(next) * 1_000)
+}
+
+function remember(body: StatsResponse, ms: number): string {
+  const encoded = JSON.stringify(body)
+  memory = { body: encoded, until: Date.now() + ms }
   return encoded
 }
 
-export async function readStats(env: AppEnv): Promise<StatsResponse> {
-  const [hub, usage] = await Promise.all([refreshHub(env), readUsage(env.CACHE)])
+/** Seconds. */
+function cooldown(body: StatsResponse | null): number {
+  return body && !body.verified.indexing ? COOLDOWN : COOLDOWN_INDEXING
+}
+
+function bodyChanged(old: StatsResponse, next: StatsResponse): boolean {
+  const data = (body: StatsResponse) => JSON.stringify({ ...body, updatedAt: null })
+  return data(old) !== data(next) || heartbeatDue(old.updatedAt, next.updatedAt)
+}
+
+function heartbeatDue(old: string | null, next: string | null): boolean {
+  return next !== null && (old === null || Date.parse(next) - Date.parse(old) >= HEARTBEAT_MS)
+}
+
+/** Null for a missing or corrupt body. The next refresh replaces it. */
+function parseBody(raw: string | null): StatsResponse | null {
+  if (raw === null) return null
+  try {
+    const body = JSON.parse(raw) as StatsResponse
+    const { count, goal, users, indexing } = body.verified
+    const valid = naturalOrNull(count) && goal === VERIFIED_GOAL && Array.isArray(users) && users.every(validRow) &&
+      typeof indexing === 'boolean' && typeof body.degraded === 'boolean' && validUsage(body.usage) && dateOrNull(body.updatedAt)
+    return valid ? body : null
+  } catch {
+    return null
+  }
+}
+
+function respond(hub: Omit<HubRead, 'stored'>, usage: Usage | null): StatsResponse {
   const { state, synced } = hub
   const users = live(state).sort((a, b) => a.block - b.block || a.logIndex - b.logIndex)
-  const known = state.count !== null || synced || users.length > 0
   return {
     verified: {
-      count: known ? Math.max(state.count ?? 0, users.length) : null,
+      count: state.count,
       goal: VERIFIED_GOAL,
       users: users.map((user) => ({
         address: user.address,
@@ -120,18 +243,23 @@ export async function readStats(env: AppEnv): Promise<StatsResponse> {
   }
 }
 
-async function refreshHub(env: AppEnv): Promise<{ state: HubState; synced: boolean; degraded: boolean }> {
-  const maxChunk = chunkSize(env.STATS_LOG_CHUNK)
-  let state = freshState(maxChunk)
-  let stored = true
+async function loadState(env: AppEnv): Promise<{ state: HubState; stored: boolean; found: boolean }> {
+  const fresh = freshState(chunkSize(env.STATS_LOG_CHUNK))
   try {
-    state = parseState(await env.CACHE.get(STATS_STATE_KEY)) ?? state
+    const state = parseState(await env.CACHE.get(STATS_STATE_KEY))
+    return { state: state ?? fresh, stored: true, found: state !== null }
   } catch {
     // Unreadable is not empty. Writing now could replace a good cursor with a fresh one.
-    stored = false
+    return { state: fresh, stored: false, found: false }
   }
+}
+
+async function refreshHub(env: AppEnv): Promise<HubRead> {
+  const { state, stored, found } = await loadState(env)
+  const before = found ? structuredClone(state) : null
   let synced = false
   let degraded = !stored
+  let behind = false
   const signal = AbortSignal.timeout(DEADLINE_MS)
   try {
     const url = env.STATS_RPC_URL_56?.trim() || plainRpc(env, 56)
@@ -143,17 +271,31 @@ async function refreshHub(env: AppEnv): Promise<{ state: HubState; synced: boole
     if (count === null) degraded = true
     else state.count = count
     if (stored) {
-      const scan = await advance(url, state, target, count, maxChunk, signal)
+      const scan = await advance(url, state, target, count, chunkSize(env.STATS_LOG_CHUNK), signal)
       synced = scan.synced
       if (scan.failed) degraded = true
+      const lag = synced ? 0 : target - state.cursor
+      // Far from the head, or further from it than after the last scan.
+      behind = lag > FAR_BEHIND || (state.lag !== null && lag > state.lag)
+      state.lag = lag
     }
-    await enrich(url, state, target, signal)
+    if (!(await enrich(url, state, target, signal))) degraded = true
+    // The count only grows, so an old one below the list is wrong. The list is not a replacement for it.
+    if (count === null && state.count !== null && live(state).length > state.count) state.count = null
     if (!degraded) state.updatedAt = new Date().toISOString()
   } catch {
     degraded = true
   }
-  if (stored && !(await cachePut(env.CACHE, STATS_STATE_KEY, JSON.stringify(state)))) degraded = true
-  return { state, synced, degraded }
+  if (stored && (!before || stateChanged(before, state, synced))) {
+    if (!(await cachePut(env.CACHE, STATS_STATE_KEY, JSON.stringify(state)))) degraded = true
+  }
+  return { state, synced, degraded: degraded || behind, stored }
+}
+
+function stateChanged(old: HubState, next: HubState, synced: boolean): boolean {
+  const data = (state: HubState) => JSON.stringify({ ...state, cursor: 0, matched: 0, updatedAt: null })
+  if (data(old) !== data(next) || heartbeatDue(old.updatedAt, next.updatedAt)) return true
+  return synced ? next.cursor - old.cursor >= PERSIST_BLOCKS : next.cursor !== old.cursor
 }
 
 /**
@@ -172,13 +314,15 @@ async function advance(
 ): Promise<{ synced: boolean; failed: boolean }> {
   const wallets = (found: Activation[]) => new Set([...live(state), ...found].map((user) => user.address)).size
   const complete = (found: Activation[]) => count !== null && wallets(found) === count
+  const chunk = nextChunk(state, maxChunk)
+  // Less than one range, so a scan that reads a single range still moves the cursor.
+  const overlap = Math.min(OVERLAP, Math.floor(chunk / 2))
   const scan = await scanActivations(
     url,
     {
-      from: Math.max(HUB_56_DEPLOY_BLOCK, state.cursor - OVERLAP + 1),
+      from: Math.max(HUB_56_DEPLOY_BLOCK, state.cursor - overlap + 1),
       to: target,
-      // Try one step up from the last size that worked, so one bad answer does not stay forever.
-      chunk: Math.min(maxChunk, state.chunk * 2),
+      chunk,
       maxCalls: MAX_LOG_CALLS,
       stop: complete,
     },
@@ -186,6 +330,10 @@ async function advance(
   )
   merge(state, scan.found)
   state.chunk = scan.chunk
+  if (scan.refused !== null) {
+    state.refused = scan.refused
+    state.refusedAt = Date.now()
+  }
   state.cursor = Math.max(state.cursor, scan.cursor)
   if (complete([])) {
     state.cursor = target
@@ -198,6 +346,13 @@ async function advance(
     return { synced: false, failed: false }
   }
   return { synced: true, failed: scan.failed }
+}
+
+/** One step up from the last size, but not back to a size that just failed. That would waste a call every time. */
+function nextChunk(state: HubState, maxChunk: number): number {
+  if (state.refused !== null && Date.now() - state.refusedAt > REFUSED_TTL) state.refused = null
+  const larger = Math.min(maxChunk, state.chunk * 2)
+  return state.refused === null || larger < state.refused ? larger : Math.min(maxChunk, state.chunk)
 }
 
 /** `isProtected` is a latch. False at a confirmed block means a reorg removed the activation after it was read. */
@@ -217,9 +372,14 @@ function merge(state: HubState, found: Activation[]): void {
   }
 }
 
-/** Fills handle, isProtected, and checkCount for the few rows that are most out of date. A miss keeps the old value. */
-async function enrich(url: string, state: HubState, target: number, signal: AbortSignal): Promise<void> {
+/**
+ * Fills handle, isProtected, and checkCount for the few rows that are most out of date. A miss
+ * keeps the old value. False when a hub read failed: that row stays due and is tried again by
+ * the next refresh. A missing handle is not a failure.
+ */
+async function enrich(url: string, state: HubState, target: number, signal: AbortSignal): Promise<boolean> {
   const now = Date.now()
+  let complete = true
   const handleDue = (user: StoredUser) => now - user.handleAt > (user.handle ? HANDLE_TTL : HANDLE_RETRY)
   const readDue = (user: StoredUser) => now - user.readAt > READ_TTL
   const due = state.users
@@ -236,12 +396,14 @@ async function enrich(url: string, state: HubState, target: number, signal: Abor
       user.handle = handle ?? user.handle
       user.handleAt = now
     }
-    if (isProtected !== undefined) {
+    if (isProtected !== undefined && checks !== undefined) {
       if (isProtected !== null) user.isProtected = isProtected === 1
-      if (checks !== undefined && checks !== null) user.checkCount = checks
-      user.readAt = now
+      if (checks !== null) user.checkCount = checks
+      if (isProtected !== null && checks !== null) user.readAt = now
+      else complete = false
     }
   }))
+  return complete
 }
 
 function chunkSize(raw: string | undefined): number {
@@ -252,7 +414,7 @@ function chunkSize(raw: string | undefined): number {
 
 function freshState(chunk: number): HubState {
   const start = HUB_56_DEPLOY_BLOCK - 1
-  return { cursor: start, matched: start, chunk, count: null, updatedAt: null, users: [] }
+  return { cursor: start, matched: start, chunk, refused: null, refusedAt: 0, lag: null, count: null, updatedAt: null, users: [] }
 }
 
 /** Null for a missing or corrupt entry. Both are rebuilt from the chain. */
@@ -260,10 +422,54 @@ function parseState(raw: string | null): HubState | null {
   if (raw === null) return null
   try {
     const body = JSON.parse(raw) as HubState
-    const numbers = [body.cursor, body.matched, body.chunk]
-    if (!numbers.every((value) => Number.isSafeInteger(value) && value > 0) || !Array.isArray(body.users)) return null
-    return body
+    // These three are optional, so a seeded entry can leave them out.
+    const state: HubState = { ...body, refused: body.refused ?? null, refusedAt: body.refusedAt ?? 0, lag: body.lag ?? null }
+    const start = HUB_56_DEPLOY_BLOCK - 1
+    const valid = natural(state.cursor) && natural(state.matched) && state.matched >= start && state.cursor >= state.matched &&
+      natural(state.chunk) && state.chunk >= MIN_CHUNK && state.chunk <= MAX_CHUNK &&
+      naturalOrNull(state.refused) && natural(state.refusedAt) && naturalOrNull(state.lag) &&
+      naturalOrNull(state.count) && dateOrNull(state.updatedAt) &&
+      Array.isArray(state.users) && state.users.every(validUser)
+    return valid ? state : null
   } catch {
     return null
   }
+}
+
+function validUser(value: unknown): boolean {
+  if (!validRow(value)) return false
+  const user = value as Record<string, unknown>
+  return natural(user.logIndex) && natural(user.handleAt) && natural(user.readAt)
+}
+
+/** The fields that a stored user and a response row share. */
+function validRow(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const user = value as Record<string, unknown>
+  return typeof user.address === 'string' && /^0x[0-9a-f]{40}$/.test(user.address) && isAddress(user.address) &&
+    natural(user.block) && Number(user.block) >= HUB_56_DEPLOY_BLOCK &&
+    typeof user.txHash === 'string' && /^0x[0-9a-f]{64}$/.test(user.txHash) &&
+    naturalOrNull(user.timestamp) && naturalOrNull(user.checkCount) &&
+    (user.handle === null || (typeof user.handle === 'string' && /^[a-z0-9-]{1,63}\.ai$/.test(user.handle))) &&
+    (user.isProtected === null || typeof user.isProtected === 'boolean')
+}
+
+/** The caller catches the throw from a missing group. */
+function validUsage(usage: Usage | null): boolean {
+  if (usage === null) return true
+  const { totalChecks, uniqueAgents, uniqueAgentsCapped, verdicts, chains } = usage
+  return typeof uniqueAgentsCapped === 'boolean' &&
+    [totalChecks, uniqueAgents, verdicts.safe, verdicts.warn, verdicts.danger, chains[56], chains[97], chains[8453]].every(natural)
+}
+
+function natural(value: unknown): boolean {
+  return Number.isSafeInteger(value) && Number(value) >= 0
+}
+
+function naturalOrNull(value: unknown): boolean {
+  return value === null || natural(value)
+}
+
+function dateOrNull(value: unknown): boolean {
+  return value === null || (typeof value === 'string' && Number.isFinite(Date.parse(value)))
 }

@@ -33,16 +33,16 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
   if (request.method === 'GET' && url.pathname === '/health') return json({ ok: true })
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
-  if (request.method === 'GET' && url.pathname === '/stats') return stats(request, env)
+  if (request.method === 'GET' && url.pathname === '/stats') return stats(request, env, ctx)
   if (request.method === 'POST' && url.pathname === '/check') return check(request, env, ctx)
   if (url.pathname === '/mcp') return handleMcp(request, env, ctx)
   return json({ error: 'Not found.' }, 404)
 }
 
-async function stats(request: Request, env: AppEnv): Promise<Response> {
+async function stats(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   authorize(request)
-  if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-  return new Response(await statsBody(env), {
+  if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  return new Response(await statsBody(env, ctx), {
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=30' },
   })
 }

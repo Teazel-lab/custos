@@ -86,6 +86,8 @@ describe('dashboard', () => {
     expect(text).toContain('29 to go.')
     expect(text).toContain('1,200')
     expect(text).toContain('600 (50%)')
+    expect(text).toContain('Submitted sender addresses (unverified)')
+    expect(text).not.toContain('Active Agents')
     expect(text).toContain('teazel.ai')
     expect(text).toContain('136297369')
     expect(text).not.toContain('Loading activity')
@@ -116,9 +118,19 @@ describe('dashboard', () => {
     const root = await mount(async () => stats({
       verified: { count: null, goal: 30, users: [], indexing: true }, usage: null, degraded: true, updatedAt: null,
     }))
-    expect(root.textContent).toContain('Some sources did not answer.')
+    expect(root.textContent).toContain('Some data is missing or behind.')
     expect(root.textContent).toContain('— / 30')
+    // No value attribute is an unknown progress. A value of 0 would claim zero users.
+    expect(root.all('progress')[0]?.attrs).toMatchObject({ max: '30' })
+    expect(root.all('progress')[0]?.attrs).not.toHaveProperty('value')
     expect(root.all('strong').map((node) => node.textContent)).toEqual(['—', '—', '—'])
+  })
+
+  it('does not count the rows when the count is unknown', async () => {
+    const root = await mount(async () => stats({ verified: { ...stats().verified, count: null }, degraded: true }))
+    expect(root.textContent).toContain('— / 30')
+    expect(root.textContent).not.toContain('1 / 30')
+    expect(root.textContent).toContain('teazel.ai')
   })
 
   it('shows an error with a retry that works', async () => {

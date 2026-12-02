@@ -44,6 +44,15 @@
         "limit": 600,
         "period": 60
       }
+    },
+    {
+      // GET /stats only. Optional: without it /stats shares CHECK_LIMIT.
+      "name": "STATS_LIMIT",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
     }
   ]
 }
