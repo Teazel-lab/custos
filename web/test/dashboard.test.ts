@@ -252,7 +252,7 @@ describe('stats response', () => {
     expect(parseStats({ ...good, usage: null }).usage).toBeNull()
   })
 
-  it('reads the agents section strictly, and treats a missing one as unknown', () => {
+  it('treats a missing or malformed agents section as unknown, and keeps the rest', () => {
     const good = stats()
     const agents = good.agents!
     expect(parseStats(good)).toEqual(good)
@@ -261,11 +261,19 @@ describe('stats response', () => {
     expect(parseStats({ ...good, agents: { ...agents, uniqueWallets: null } }).agents?.uniqueWallets).toBeNull()
     const row = agents.clients[0]!
     const bad = [
-      {}, [], { ...agents, uniqueWallets: undefined }, { ...agents, clients: [null] },
+      'x', 7, {}, [], { ...agents, uniqueWallets: undefined }, { ...agents, clients: [null] },
       ...[{ name: '<b>' }, { name: 'a'.repeat(41) }, { count: -1 }, { connections: undefined }, { lastSeen: 'never' }]
         .map((change) => ({ ...agents, clients: [{ ...row, ...change }] })),
     ]
-    for (const item of bad) expect(() => parseStats({ ...good, agents: item }), JSON.stringify(item)).toThrow(/expected shape/)
+    for (const item of bad) expect(parseStats({ ...good, agents: item }), JSON.stringify(item)).toEqual({ ...good, agents: null })
+  })
+
+  it('loads the rest of the dashboard when the agents section is malformed', async () => {
+    const root = await mount(async () => parseStats({ ...stats(), agents: { clients: 'broken' } }))
+    expect(tiles(root)).toEqual({ 'Verified Agent IDs': '1', 'Connected Agents': '—', 'Total Pre-Sign Checks': '1,200' })
+    expect(columnsOf(root)[0]!.textContent).toContain('teazel.ai')
+    expect(columnsOf(root)[1]!.textContent).toContain('The agent list could not be read right now.')
+    expect(root.textContent).not.toContain('Could not load activity.')
   })
 
   it('does not need a goal, and ignores one from an older API', () => {

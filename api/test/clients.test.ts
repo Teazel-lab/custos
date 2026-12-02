@@ -88,9 +88,31 @@ describe('client names', () => {
     }
     for (const [raw, name] of Object.entries(names)) {
       expect(sanitizeClient(raw), raw).toBe(name)
-      // A stored name is validated with the same function.
+      // A clean name does not change when it is sanitized again.
       expect(sanitizeClient(name), name).toBe(name)
     }
+  })
+
+  it('keeps legitimate names that resemble a secret', () => {
+    const names = [
+      'claude-desktop', 'cursor', 'openclaw', 'custosprotocol-mcp', 'vscode', 'mcp-remote', 'task-runner', '10xdev',
+      'asia-agent', 'asia', 'akia-bot', 'desk-pk', 'disk_tool', 'foxox', `asia${'z'.repeat(15)}`, 'agent1234567890',
+    ]
+    for (const name of names) expect(sanitizeClient(name), name).toBe(name)
+  })
+
+  it('turns credential shapes into other', () => {
+    const uuid = '123e4567-e89b-12d3-a456-426614174000'
+    const prefixes = ['ghp_', 'gho_', 'github_pat_', 'sk-', 'sk_', 'pk-', 'pk_', 'xox', 'xoxb-', 'eyJ']
+    const bad = [
+      uuid, uuid.toUpperCase(), `a-${uuid}`,
+      ...prefixes.flatMap((prefix) => ['', 'bot.', 'bot_', 'bot-'].map((before) => `${before}${prefix}abc`)),
+      // Letters only, so that no other rule catches these.
+      ...['AKIA', 'ASIA'].flatMap((prefix) => ['', 'bot.', 'bot_', 'bot-'].map((before) => `${before}${prefix}${'Z'.repeat(16)}`)),
+      'ghijklmnopqrstu1', '1ghijklmnopqrstu', `bot-${'z'.repeat(20)}7`, 'agent12345678901',
+      '0xb35d6f', 'bot-0xB35D6F', 'bot0xb35d6f2d',
+    ]
+    for (const raw of bad) expect(sanitizeClient(raw), raw).toBe('other')
   })
 
   it('turns anything else into other', () => {
@@ -199,6 +221,20 @@ describe('client KV writes', () => {
     }
   })
 
+  it('checks only the shape of a stored name', async () => {
+    const row = { count: 1, connections: 0, firstSeen: '2026-12-02T10:00:00.000Z', lastSeen: '2026-12-02T10:00:00.000Z' }
+    const read = async (name: string) => {
+      const kv = new Kv()
+      kv.store.set(CLIENTS_KEY, JSON.stringify({ flushedAt: 0, capped: false, clients: [{ ...row, name }] }))
+      return readClients(kv)
+    }
+    // Stored before a rule that now refuses it. The rest of the list must stay readable.
+    for (const name of ['sk-old', 'agent12345678901', 'z'.repeat(CLIENT_NAME_MAX)]) {
+      expect((await read(name))?.clients[0]?.name, name).toBe(name)
+    }
+    for (const name of ['', '-x', 'Cursor', 'a b', '<b>', 'z'.repeat(CLIENT_NAME_MAX + 1)]) expect(await read(name), name).toBeNull()
+  })
+
   it('waits for the interval after a failed write', async () => {
     const kv = new Kv()
     kv.failPut = true
@@ -277,6 +313,18 @@ describe('client tracking on requests', () => {
     ])).toEqual({
       'claude-desktop': [0, 1], mcp: [1, 1], cursor: [1, 0], api: [1, 0], openclaw: [1, 0],
     })
+  })
+
+  it('allows the header in the CORS preflight of /check and /mcp', async () => {
+    for (const [path, origin] of [['/check', 'https://custosprotocol.com'], ['/mcp', 'https://claude.ai']] as const) {
+      const response = await handle(new Request(`https://custos.test${path}`, {
+        method: 'OPTIONS',
+        headers: { Origin: origin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type, x-custos-client' },
+      }), testEnv(new Kv()))
+      expect(response.status, path).toBe(204)
+      expect(response.headers.get('Access-Control-Allow-Origin'), path).toBe(origin)
+      expect(response.headers.get('Access-Control-Allow-Headers')?.split(', '), path).toContain(CLIENT_HEADER)
+    }
   })
 
   it('does not count failures, listings, or the website', async () => {

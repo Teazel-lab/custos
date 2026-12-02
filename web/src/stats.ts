@@ -84,17 +84,23 @@ export function parseStats(value: unknown): StatsResponse {
   }
 }
 
-/** An API from before the section existed has no `agents`. That is unknown too. */
+/**
+ * Null when the section is missing (an older API) or malformed. Both are unknown, not empty, and
+ * neither may take the on-chain list and the check counts down with it.
+ */
 function agents(value: unknown): StatsResponse['agents'] {
-  if (value === null || value === undefined) return null
-  const raw = record(value)
-  if (!Array.isArray(raw.clients)) throw shape()
-  return {
-    clients: raw.clients.map(client),
-    clientsCapped: raw.clientsCapped === true,
-    uniqueWallets: raw.uniqueWallets === null ? null : count(raw.uniqueWallets),
-    uniqueWalletsCapped: raw.uniqueWalletsCapped === true,
-    updatedAt: date(raw.updatedAt),
+  try {
+    const raw = record(value)
+    if (!Array.isArray(raw.clients)) return null
+    return {
+      clients: raw.clients.map(client),
+      clientsCapped: raw.clientsCapped === true,
+      uniqueWallets: raw.uniqueWallets === null ? null : count(raw.uniqueWallets),
+      uniqueWalletsCapped: raw.uniqueWalletsCapped === true,
+      updatedAt: date(raw.updatedAt),
+    }
+  } catch {
+    return null
   }
 }
 

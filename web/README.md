@@ -33,6 +33,8 @@ Dev server: `http://localhost:5173`. The API allows that origin.
 
 Do not put secrets in this app. Nothing here is secret.
 
+**Deploy the website BEFORE the API.** The new `GET /stats` has no `verified.goal`, and the previous website's `/dashboard` fails without it. This website works with both API versions. Until the API is deployed, the Connected Agents list is shown as unavailable. Roll back in the opposite order: the API first.
+
 Cloudflare Workers static assets, from `web/` after `npm run build`:
 
 ```bash

@@ -37,6 +37,19 @@ export const GENERIC_CLIENTS: readonly string[] = ['mcp', 'api', 'other']
 const HOUR = 3_600_000
 const RAW_MAX = 200
 const NAME = /^[a-z0-9][a-z0-9._-]*$/
+/** Shapes of addresses, IPs, and credentials. Matched against a lowercased name. */
+const SECRETS: readonly RegExp[] = [
+  /0x[0-9a-f]{6}/,
+  /[0-9a-f]{16}/,
+  /\d+[._-]\d+[._-]\d+[._-]\d+/,
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/,
+  // Only at the start of a part, so that `task-runner` is not an `sk-` key.
+  /(?:^|[._-])(?:ghp_|gho_|github_pat_|sk[-_]|pk[-_]|xox|eyj)/,
+  // AWS key ids. The length keeps `asia-agent`.
+  /(?:^|[._-])(?:akia|asia)[a-z0-9]{16}/,
+  // A run of 16 or more that mixes letters and digits.
+  /(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{16}/,
+]
 
 export interface ClientRow {
   name: string
@@ -72,21 +85,24 @@ export function resetClients(): void {
 
 /**
  * Lowercase name without a version, or `other` for anything that is not a plain product name.
- * An address, a key, or an IP can be made of allowed characters, so those are refused by shape.
+ * An address, a key, or an IP can be made of allowed characters, so common shapes of those are
+ * refused. This is best effort: a secret in another shape can pass.
  */
 export function sanitizeClient(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length > RAW_MAX) return 'other'
   let name = raw.trim().toLowerCase()
-  // Until nothing changes: a stored name must come out of this function as it went in.
+  // Until nothing changes, so that a clean name comes out of this function as it went in.
   for (let before = ''; before !== name;) {
     before = name
     name = name
       .replace(/[/@\s]+v?\d+(?:\.\d+)*(?:[-+][a-z0-9.]+)?$/, '')
       .replace(/[-_]v?\d+(?:\.\d+)+(?:[-+][a-z0-9.]+)?$/, '')
   }
-  if (name.length > CLIENT_NAME_MAX || !NAME.test(name)) return 'other'
-  if (/0x[0-9a-f]{6}|[0-9a-f]{16}|\d+[._-]\d+[._-]\d+[._-]\d+/.test(name)) return 'other'
-  return name
+  return validName(name) && !SECRETS.some((shape) => shape.test(name)) ? name : 'other'
+}
+
+function validName(name: string): boolean {
+  return name.length <= CLIENT_NAME_MAX && NAME.test(name)
 }
 
 /** The header when there is one, then the name from `initialize`, then the generic row. */
@@ -200,8 +216,9 @@ function parseClients(raw: string | null): StoredClients {
   return body
 }
 
+/** Shape only. With sanitizeClient here, a stricter rule would make an already stored list unreadable. */
 function validClient(row: ClientRow): boolean {
-  return typeof row.name === 'string' && sanitizeClient(row.name) === row.name &&
+  return typeof row.name === 'string' && validName(row.name) &&
     natural(row.count) && natural(row.connections) && isoDate(row.firstSeen) && isoDate(row.lastSeen)
 }
 
