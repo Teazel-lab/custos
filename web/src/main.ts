@@ -2,6 +2,7 @@ import '@fontsource/plus-jakarta-sans/latin-400.css'
 import '@fontsource/plus-jakarta-sans/latin-500.css'
 import '@fontsource/plus-jakarta-sans/latin-600.css'
 import '@fontsource/plus-jakarta-sans/latin-700.css'
+import { renderDashboard } from './dashboard'
 import { el, shortAddress } from './dom'
 import { renderActivate, renderDocs, renderLanding, renderMissing, renderReport, renderScanner } from './pages'
 import { currentPath, onRoute, routeLink } from './router'
@@ -13,6 +14,7 @@ const titles: Record<string, string> = {
   '/activate': 'Activate — Custos',
   '/scanner': 'Scanner — Custos',
   '/report': 'Report — Custos',
+  '/dashboard': 'Dashboard — Custos',
   '/docs': 'Docs — Custos',
 }
 
@@ -21,6 +23,7 @@ const pages: Record<string, (root: HTMLElement) => () => void> = {
   '/activate': renderActivate,
   '/scanner': renderScanner,
   '/report': renderReport,
+  '/dashboard': (root) => renderDashboard(root),
   '/docs': renderDocs,
 }
 
@@ -47,6 +50,7 @@ function boot(): void {
       routeLink('/#how', 'How it works'),
       routeLink('/scanner', 'Check'),
       routeLink('/activate', 'Agents'),
+      routeLink('/dashboard', 'Dashboard'),
       routeLink('/docs', 'Docs'),
     ],
   })

@@ -649,6 +649,50 @@ main:focus { outline: none; }
 .steps { margin: 0.4rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.7rem; }
 .error { color: #ffd0c8; }
 
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin: 1rem 0;
+}
+.stat-tile h2 { font-size: 1rem; }
+.stat-tile .muted { font-size: 0.85rem; }
+.stat-value { font-size: 2.1rem; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; }
+
+.goal-bar {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 0.6rem;
+  margin: 0.55rem 0;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 196, 186, 0.18);
+}
+.goal-bar::-webkit-progress-bar { background: rgba(255, 196, 186, 0.18); }
+.goal-bar::-webkit-progress-value { background: #ff8d78; border-radius: 999px; }
+.goal-bar::-moz-progress-bar { background: #ff8d78; border-radius: 999px; }
+
+.verdict-list { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.5rem; }
+.verdict-list li { display: flex; align-items: center; gap: 0.5rem; }
+.verdict-list strong { margin-left: auto; }
+.verdict-dot { flex: none; width: 0.65rem; height: 0.65rem; border-radius: 999px; }
+.verdict-dot-safe { background: var(--safe); }
+.verdict-dot-warn { background: var(--warn); }
+.verdict-dot-danger { background: #ff4d5e; }
+
+.table-scroll { overflow-x: auto; }
+.dash-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.dash-table th, .dash-table td {
+  padding: 0.65rem 0.75rem 0.65rem 0;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.dash-table th { color: var(--muted); font-size: 0.82rem; font-weight: 600; }
+.dash-cta { margin-top: 1rem; }
+
 footer {
   width: min(72rem, calc(100% - 2.4rem));
   margin: 0 auto;
@@ -691,6 +735,7 @@ footer {
   .stage-media img { object-position: right center; }
   .feature-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .grid-3, .split, .use-grid { grid-template-columns: minmax(0, 1fr); }
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 767px) {
@@ -716,6 +761,7 @@ footer {
   .nav-links a { padding: 0.7rem 0; }
   .feature-row { grid-template-columns: minmax(0, 1fr); }
   .chain-picker { display: grid; }
+  .stat-grid { grid-template-columns: minmax(0, 1fr); }
   .page-wrap { padding-top: 5.4rem; }
 
   .stage {

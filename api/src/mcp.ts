@@ -4,6 +4,7 @@ import { HttpError, json, readLimitedBody } from './http'
 import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { reportFor } from './registry'
+import { trackCheck, type Background } from './telemetry'
 import type { AppEnv, ChainId, CheckResponse } from './types'
 
 /** Newest first. An unknown version is answered with the newest, as the spec asks. */
@@ -128,7 +129,7 @@ const TOOLS = [
   },
 ]
 
-export async function handleMcp(request: Request, env: AppEnv): Promise<Response> {
+export async function handleMcp(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   if (request.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed.' }), {
       status: 405,
@@ -165,7 +166,7 @@ export async function handleMcp(request: Request, env: AppEnv): Promise<Response
   if (!hasId(message.id)) return rpcError(null, -32600, 'Invalid request.', 400)
   const sse = wantsSse(request)
   try {
-    const result = await dispatch(request, env, message.method, message.params)
+    const result = await dispatch(request, env, message.method, message.params, ctx)
     return rpcResult(message.id, result, sse)
   } catch (err) {
     if (err instanceof RpcFailure) return rpcError(message.id, err.code, err.message, 200, sse)
@@ -174,11 +175,11 @@ export async function handleMcp(request: Request, env: AppEnv): Promise<Response
   }
 }
 
-async function dispatch(request: Request, env: AppEnv, method: string, params: unknown): Promise<unknown> {
+async function dispatch(request: Request, env: AppEnv, method: string, params: unknown, ctx?: Background): Promise<unknown> {
   if (method === 'initialize') return initialize(params)
   if (method === 'ping') return {}
   if (method === 'tools/list') return { tools: TOOLS }
-  if (method === 'tools/call') return callTool(request, env, params)
+  if (method === 'tools/call') return callTool(request, env, params, ctx)
   throw new RpcFailure(-32601, 'Method not found.')
 }
 
@@ -198,7 +199,7 @@ function initialize(params: unknown): unknown {
   }
 }
 
-async function callTool(request: Request, env: AppEnv, params: unknown): Promise<unknown> {
+async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Background): Promise<unknown> {
   const record = objectParams(params)
   const name = record.name
   if (name !== 'custos_check' && name !== 'custos_report') throw new RpcFailure(-32602, 'Unknown tool.')
@@ -210,7 +211,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown): Promise
   // Only tools/call counts. initialize, tools/list, ping, and notifications are free.
   if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(RATE_LIMITED)
   try {
-    const value = name === 'custos_check' ? await checkTool(env, args) : await reportTool(env, args)
+    const value = name === 'custos_check' ? await checkTool(env, args, ctx) : await reportTool(env, args)
     return {
       content: [{ type: 'text', text: JSON.stringify(value) }],
       structuredContent: value,
@@ -224,10 +225,11 @@ async function callTool(request: Request, env: AppEnv, params: unknown): Promise
   }
 }
 
-async function checkTool(env: AppEnv, args: object): Promise<unknown> {
+async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const tx = parseTx(args)
   const { result, hit } = await cachedCheck(env, tx)
   if (!hit) logCheck('mcp', 'free', tx, result)
+  trackCheck(ctx, env.CACHE, tx, result.verdict)
   return checkView(result)
 }
 
