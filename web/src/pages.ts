@@ -203,7 +203,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'auto' },
       children: [
         el('h2', { text: 'Automatic pre-sign protection' }),
-        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC or Base transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions from the release after 0.2.0.' }),
+        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC or Base transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
         el('h3', { text: 'Claude Code hook' }),
         el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, blocks on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.' }),
         el('pre', { text: HOOK_SETTINGS }),
