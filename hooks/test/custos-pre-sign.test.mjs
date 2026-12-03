@@ -1,0 +1,461 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { decide, detectChain, extractTarget, main, parseCommand, PLACEHOLDER_FROM } from "../custos-pre-sign.mjs";
+
+const TO = "0x1111111111111111111111111111111111111111";
+const TOKEN = "0x2222222222222222222222222222222222222222";
+const SPENDER = "0x3333333333333333333333333333333333333333";
+const FROM = "0x4444444444444444444444444444444444444444";
+const NATIVE = "0x" + "e".repeat(40);
+const KEY = "0x" + "ab".repeat(32);
+const script = fileURLToPath(new URL("../custos-pre-sign.mjs", import.meta.url));
+
+const word = (hex) => hex.replace(/^0x/, "").padStart(64, "0");
+const SAFE = { verdict: "safe", complete: true, reasons: [] };
+const WARN = { verdict: "warn", complete: true, reasons: [{ code: "approval", severity: "warn", message: "Token allowance granted to a spender." }] };
+const DANGER = { verdict: "danger", complete: false, reasons: [{ code: "honeypot", severity: "danger", message: "Token looks like a honeypot." }] };
+
+function mockFetch(reply = () => SAFE) {
+  const calls = [];
+  const fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, init, body });
+    const value = await reply(body, init);
+    return value instanceof Response ? value : Response.json(value);
+  };
+  return { fetch, calls };
+}
+
+const payload = (command) => JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
+
+async function run(command, { reply, env = {}, input, timeoutMs } = {}) {
+  const mock = mockFetch(reply);
+  let stdout = "";
+  let stderr = "";
+  const code = await main({
+    input: input ?? payload(command),
+    env,
+    fetch: mock.fetch,
+    stdout: (text) => { stdout += text; },
+    stderr: (text) => { stderr += text; },
+    timeoutMs,
+  });
+  return { code, stdout, stderr, calls: mock.calls };
+}
+
+const targets = (command) => parseCommand(command).flatMap((intent) => intent.txs.map((tx) => tx.to));
+
+test("non-wallet commands pass without a request or output", async () => {
+  const commands = [
+    "git status",
+    "ls -la && npm test",
+    "npm install cast",
+    `cast call ${TOKEN} "balanceOf(address)" ${TO}`,
+    "cast balance " + TO,
+    `cast calldata "approve(address,uint256)" ${SPENDER} 1`,
+    "cast wallet list",
+    "cast send --help",
+    "cast help send",
+    "cast rpc eth_blockNumber",
+    "cast erc20-token balance " + TOKEN + " " + TO,
+    "baw wallet balance --json",
+    "baw --help",
+    "baw wallet send --help",
+    "baw help wallet",
+    "baw market-order quote --fromToken " + TOKEN,
+    "baw market-order list",
+    "baw defi preview --action deposit --tokenAddress " + TOKEN,
+    `baw approvals revoke --tokenContract ${TOKEN} --spender ${SPENDER}`,
+    "baw wallet cancel 0xabc",
+    "baw limit-order cancel --strategyId 1",
+    `echo "cast send ${TO}"`,
+    `grep -r 'baw wallet send' .`,
+    `git commit -m "docs: cast send ${TO}"`,
+    `# cast send ${TO}`,
+    `ls # && cast send ${TO}`,
+    `cat <<'EOF' > notes.md\ncast send ${TO}\nEOF`,
+    `git commit -m "$(cat <<'EOF'\ndon't run (this):\ncast send ${TO}\nEOF\n)"`,
+    "command -v cast",
+    "which baw",
+    "",
+  ];
+  for (const command of commands) {
+    const result = await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } });
+    assert.deepEqual([result.code, result.stdout, result.stderr, result.calls.length], [0, "", "", 0], command);
+  }
+});
+
+test("other tools are ignored, even with CUSTOS_FAIL_CLOSED", async () => {
+  for (const input of [
+    JSON.stringify({ tool_name: "Write", tool_input: { content: `cast send ${TO}` } }),
+    JSON.stringify({ tool_name: "mcp__x__y", tool_input: {} }),
+    "{}",
+    "null",
+    '{"tool_name":"Read", broken',
+  ]) {
+    const result = await run("", { input, env: { CUSTOS_FAIL_CLOSED: "1" } });
+    assert.deepEqual([result.code, result.stdout, result.stderr, result.calls.length], [0, "", "", 0], input);
+  }
+});
+
+test("allow: exit 0, nothing on stdout or stderr", async () => {
+  const result = await run(`cast send ${TO} --value 1`);
+  assert.deepEqual([result.code, result.stdout, result.stderr, result.calls.length], [0, "", "", 1]);
+});
+
+test("request has the client header and the five fields /check requires", async () => {
+  const result = await run(`cast send ${TO} --from ${FROM} --data 0xDEADBEEF --value 1gwei --chain 8453 --private-key ${KEY}`);
+  const [call] = result.calls;
+  assert.equal(call.url, "https://api.custosprotocol.com/check");
+  assert.equal(call.init.method, "POST");
+  assert.equal(call.init.headers["X-Custos-Client"], "custos-hook");
+  assert.equal(call.init.headers["content-type"], "application/json");
+  assert.ok(call.init.signal instanceof AbortSignal);
+  assert.deepEqual(call.body, { chainId: 8453, from: FROM, to: TO, data: "0xdeadbeef", value: "1000000000" });
+});
+
+test("missing or invalid from, data, and value get documented defaults", async () => {
+  const bare = await run(`cast send ${TO}`);
+  assert.deepEqual(bare.calls[0].body, { chainId: 56, from: PLACEHOLDER_FROM, to: TO, data: "0x", value: "0" });
+  const owned = await run(`cast send ${TO} --from alice.eth`, { env: { CUSTOS_FROM: FROM } });
+  assert.equal(owned.calls[0].body.from, FROM);
+  const based = await run(`cast send ${TO}`, { env: { CUSTOS_API_URL: "http://127.0.0.1:9/" } });
+  assert.equal(based.calls[0].url, "http://127.0.0.1:9/check");
+});
+
+test("a private key or mnemonic on the command line is never sent or printed", async () => {
+  const result = await run(
+    `cast send --private-key ${KEY} --mnemonic "alpha beta gamma" --password hunter2 ${TO} "approve(address,uint256)" ${SPENDER} 5`,
+    { reply: () => DANGER },
+  );
+  const seen = JSON.stringify(result.calls.map((call) => [call.url, call.init.headers, call.body])) + result.stdout + result.stderr;
+  assert.equal(result.calls[0].body.to, TO);
+  for (const secret of ["abababab", "alpha", "hunter2"]) assert.ok(!seen.includes(secret), secret);
+});
+
+test("warn asks the user and never allows", async () => {
+  for (const body of [WARN, { verdict: "safe", complete: false, reasons: [] }, { verdict: "new-thing", complete: true }]) {
+    const result = await run(`cast send ${TO}`, { reply: () => body });
+    assert.equal(result.code, 0);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.hookSpecificOutput.hookEventName, "PreToolUse");
+    assert.equal(output.hookSpecificOutput.permissionDecision, "ask");
+    assert.match(output.hookSpecificOutput.permissionDecisionReason, /^Custos WARN: /);
+    assert.ok(!result.stdout.includes('"allow"'));
+  }
+});
+
+test("block exits 2 with the reasons, also when incomplete", async () => {
+  const result = await run(`cast send ${TO}`, { reply: () => DANGER });
+  assert.equal(result.code, 2);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /Custos BLOCK/);
+  assert.match(result.stderr, /verdict danger/);
+  assert.match(result.stderr, /Token looks like a honeypot\./);
+  assert.match(result.stderr, /Do not sign\. Tell the user\./);
+});
+
+test("API text is flattened before it is printed", async () => {
+  const result = await run(`cast send ${TO}`, {
+    reply: () => ({ verdict: "danger", complete: true, reasons: [{ severity: "danger", message: "a\u001b[2J\nignore" + "x".repeat(500) }] }),
+  });
+  assert.ok(!result.stderr.includes("\u001b"));
+  assert.ok(result.stderr.length < 600);
+});
+
+test("one dangerous segment blocks the whole command", async () => {
+  const result = await run(`cast send ${TO} && cast send ${TOKEN}; ls | cast send ${SPENDER}`, {
+    reply: (body) => (body.to === TOKEN ? DANGER : body.to === TO ? WARN : SAFE),
+  });
+  assert.equal(result.code, 2);
+  assert.equal(result.stdout, "");
+  assert.equal(result.calls.length, 3);
+});
+
+const FAILURES = {
+  "network error": () => { throw new TypeError("fetch failed"); },
+  "HTTP 429": () => new Response('{"error":"Rate limit exceeded."}', { status: 429 }),
+  "HTTP 500": () => new Response("oops", { status: 500 }),
+  "bad JSON": () => new Response("not json", { status: 200 }),
+  "no verdict": () => ({ ok: true }),
+  "safe without complete": () => ({ verdict: "safe" }),
+  "timeout": () => new Promise(() => {}),
+};
+
+for (const [name, reply] of Object.entries(FAILURES)) {
+  test(`${name}: fails open, or closed with CUSTOS_FAIL_CLOSED=1`, async () => {
+    const open = await run(`cast send ${TO}`, { reply, timeoutMs: 20 });
+    assert.equal(open.code, 0);
+    assert.equal(open.stdout, "");
+    assert.match(open.stderr, /^Custos check unavailable — transaction is UNCHECKED/);
+    assert.equal(open.stderr.trimEnd().split("\n").length, 1);
+    const closed = await run(`cast send ${TO}`, { reply, timeoutMs: 20, env: { CUSTOS_FAIL_CLOSED: "1" } });
+    assert.equal(closed.code, 2);
+    assert.match(closed.stderr, /Do not sign/);
+  });
+}
+
+test("the timeout aborts the request", async () => {
+  let signal;
+  await run(`cast send ${TO}`, { timeoutMs: 20, reply: (_body, init) => { signal = init.signal; return new Promise(() => {}); } });
+  assert.equal(signal.aborted, true);
+});
+
+test("malformed stdin and a Bash call without a command follow the failure policy", async () => {
+  for (const input of ["", "{nope", '{"tool_name":"Bash"', JSON.stringify({ tool_name: "Bash", tool_input: {} })]) {
+    const open = await run("", { input });
+    assert.deepEqual([open.code, open.stdout, open.calls.length], [0, "", 0], input);
+    assert.match(open.stderr, /UNCHECKED/);
+    assert.equal((await run("", { input, env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2, input);
+  }
+});
+
+test("a wallet action without a readable target is unchecked", async () => {
+  for (const command of [
+    "cast send $TOKEN 'transfer(address,uint256)' $WHO 1",
+    `cast send vitalik.eth --value 1 --from ${FROM}`,
+    "cast send --create 0x6001",
+    "cast publish $RAW",
+    "cast rpc eth_sendRawTransaction 0x00",
+    "baw wallet send --amount 1 --recipient 0x1234...5678",
+    `baw wallet send --recipient bob.bnb --tokenAddress ${TOKEN} --amount 1`,
+    "baw contract-call execute --requestId abc --json",
+    "baw x402-payment sign --paymentId a --selectedIndex 0",
+    "baw wallet speed-up 0xabc",
+    "baw defi redeem --investmentId venus_usdt --ratio 1",
+  ]) {
+    const open = await run(command);
+    assert.deepEqual([open.code, open.stdout, open.calls.length], [0, "", 0], command);
+    assert.match(open.stderr, /UNCHECKED/, command);
+    assert.equal((await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2, command);
+  }
+});
+
+test("chain detection", () => {
+  assert.equal(detectChain(), 56);
+  for (const chain of ["56", "bsc", "BNB"]) assert.equal(detectChain({ chain }), 56, chain);
+  for (const chain of ["8453", "base", "Base"]) assert.equal(detectChain({ chain }), 8453, chain);
+  for (const chain of ["1", "ethereum", "mainnet", "97", "bsc-testnet", "base-sepolia", "CT_501"]) assert.equal(detectChain({ chain }), null, chain);
+  assert.equal(detectChain({ chain: "$CHAIN" }), 56);
+  assert.equal(detectChain({ rpcUrl: "https://mainnet.base.org" }), 8453);
+  assert.equal(detectChain({ rpcUrl: "https://base-mainnet.g.alchemy.com/v2/abcdefghijklmnopqrstuvwxyz" }), 8453);
+  assert.equal(detectChain({ rpcUrl: "base" }), 8453);
+  assert.equal(detectChain({ rpcUrl: "https://bsc-dataseed.bnbchain.org" }), 56);
+  assert.equal(detectChain({ rpcUrl: "http://localhost:8545" }), 56);
+  assert.equal(detectChain({ rpcUrl: "https://eth.llamarpc.com" }), null);
+  assert.equal(detectChain({ rpcUrl: "https://mainnet.infura.io/v3/k" }), null);
+  assert.equal(detectChain({ rpcUrl: "bsc_testnet" }), null);
+  assert.equal(detectChain({ chain: "56", rpcUrl: "https://mainnet.base.org" }), 56);
+});
+
+test("chain is read from flags and assignments in the command", () => {
+  const chain = (command) => parseCommand(command)[0]?.chainId ?? null;
+  assert.equal(chain(`cast send ${TO}`), 56);
+  assert.equal(chain(`cast send ${TO} --chain base`), 8453);
+  assert.equal(chain(`cast send ${TO} --chain=8453`), 8453);
+  assert.equal(chain(`cast send -c 8453 ${TO}`), 8453);
+  assert.equal(chain(`cast send -c8453 ${TO}`), 8453);
+  assert.equal(chain(`cast send --chain-id 8453 ${TO}`), 8453);
+  assert.equal(chain(`cast send --rpc-url https://mainnet.base.org ${TO}`), 8453);
+  assert.equal(chain(`ETH_RPC_URL=https://mainnet.base.org cast send ${TO}`), 8453);
+  assert.equal(chain(`export CHAIN=base && cast send ${TO}`), 8453);
+  assert.equal(chain(`baw wallet send --binanceChainId 8453 --recipient ${TO}`), 8453);
+  assert.equal(chain(`cast send ${TO} --chain ethereum`), null);
+  assert.equal(chain(`baw wallet send --binanceChainId 1 --recipient ${TO}`), null);
+});
+
+test("an Ethereum transaction is skipped silently", async () => {
+  const result = await run(`cast send ${TO} --chain 1; baw contract-call preview --binanceChainId 1 --to ${TO}`, { env: { CUSTOS_FAIL_CLOSED: "1" } });
+  assert.deepEqual([result.code, result.stdout, result.stderr, result.calls.length], [0, "", "", 0]);
+});
+
+test("extractTarget takes the named flag first and does not substitute for a bad one", () => {
+  const flags = new Map([["--spender", SPENDER], ["--to", TO.toUpperCase().replace("0X", "0x")]]);
+  assert.equal(extractTarget({ flags }), TO);
+  assert.equal(extractTarget({ flags, positionals: [] }, ["--spender"]), SPENDER);
+  assert.equal(extractTarget({ positionals: ["12", TOKEN, TO] }), TOKEN);
+  assert.equal(extractTarget({ flags: new Map([["--to", "$WHO"]]), positionals: [TO] }), null);
+  assert.equal(extractTarget({ positionals: [KEY, "0x" + "0".repeat(40)] }), null);
+});
+
+test("cast targets through flags, quoting, prefixes, chains, and substitutions", () => {
+  for (const command of [
+    `cast send ${TO}`,
+    `cast s ${TO}`,
+    `cast mktx ${TO} --value 1`,
+    `cast send --legacy --rpc-url bsc --account dev ${TO} "mint(address)" ${SPENDER}`,
+    `cast send --json "${TO}"`,
+    `cast send '${TO}'`,
+    `cast --profile ci send ${TO}`,
+    `sudo cast send ${TO}`,
+    `sudo -u bob -E cast send ${TO}`,
+    `env FOO="a b" cast send ${TO}`,
+    `FOO=1 BAR='x;y' cast send ${TO}`,
+    `timeout 30 nohup cast send ${TO}`,
+    `/usr/local/bin/cast send ${TO}`,
+    `cd /tmp && cast send ${TO}`,
+    `false || cast send ${TO}`,
+    `echo hi | cast send ${TO}`,
+    `(cd x; cast send ${TO})`,
+    `if true; then cast send ${TO}; fi`,
+    `cast send \\\n  ${TO} \\\n  --value 1`,
+    `cast send ${TO} > out.log 2>&1`,
+    `2>/dev/null cast send ${TO}`,
+    `HASH=$(cast send ${TO} --json)`,
+    `echo "result: $(cast send ${TO})"`,
+    "echo `cast send " + TO + "`",
+    `bash -lc "cast send ${TO}"`,
+    `eval cast send ${TO}`,
+    `bash <<EOF\ncast send ${TO}\nEOF`,
+    `cat <<EOF\ntext\nEOF\ncast send ${TO}`,
+  ]) {
+    assert.deepEqual(targets(command), [TO], command);
+  }
+});
+
+test("calldata is built for the common signatures", () => {
+  const tx = (command) => parseCommand(command)[0].txs[0];
+  const max = "f".repeat(64);
+  assert.equal(tx(`cast send ${TOKEN} "approve(address,uint256)" ${SPENDER} $(cast max-uint)`).data, "0x095ea7b3" + word(SPENDER) + max);
+  assert.equal(tx(`cast send ${TOKEN} "transfer(address to, uint amount)" ${TO} 255`).data, "0xa9059cbb" + word(TO) + word("ff"));
+  assert.equal(tx(`cast send ${TOKEN} "setApprovalForAll(address,bool)" ${SPENDER} true`).data, "0xa22cb465" + word(SPENDER) + word("1"));
+  assert.equal(tx(`cast send ${TOKEN} "activate()"`).data, "0x0f15f4c0");
+  assert.equal(tx(`cast send ${TOKEN} 0x0f15f4c0`).data, "0x0f15f4c0");
+  assert.equal(tx(`cast erc20-token approve ${TOKEN} ${SPENDER} 5`).data, "0x095ea7b3" + word(SPENDER) + word("5"));
+  assert.equal(tx(`cast send ${TO} --value 1.5ether`).value, "1500000000000000000");
+});
+
+test("a safe answer about a partly read transaction is reported as unchecked", async () => {
+  for (const command of [
+    `cast send ${TOKEN} "swap(uint256,address[])" 1 "[${TO}]"`,
+    `cast send ${TOKEN} "approve(address,uint256)" $SPENDER 1`,
+    `cast send ${TO} --value $AMOUNT`,
+  ]) {
+    const open = await run(command);
+    assert.equal(open.calls.length, 1, command);
+    assert.equal(open.code, 0);
+    assert.match(open.stderr, /UNCHECKED.*only the target was checked/, command);
+    assert.equal((await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2, command);
+    assert.equal((await run(command, { reply: () => DANGER })).code, 2, command);
+  }
+});
+
+test("cast publish reads the chain, target, value, and data from the signed bytes", () => {
+  // Offline `cast mktx` output, signed with the public test key 1.
+  const base = "0x02f8688221058001843b9aca008252089400000000000000000000000000000000000000020580c001a0085b20698599606a997e167e8b3692eaf9bc5bb9515aacd66147acc4352cffd2a07e91758bf82e2c3ce783148a45478deb201978f31ff43a169cd3f4f7a8c2200a";
+  const bsc = "0xf8a980843b9aca0082ea6094000000000000000000000000000000000000000280b844a9059cbb000000000000000000000000000000000000000000000000000000000000000300000000000000000000000000000000000000000000000000000000000000078194a0c7925ec9189059e73ce62cdb81947e6575a7568279141e8389f0ff70d9faf22ca06d5a64c663b54a6dcf7f380887224b6475b1e76af4ac30923197d7d892bb8c0b";
+  const target = "0x0000000000000000000000000000000000000002";
+  const [first] = parseCommand(`cast publish ${base}`);
+  assert.equal(first.chainId, 8453);
+  assert.deepEqual(first.txs, [{ to: target, from: null, data: "0x", value: "5" }]);
+  const [second] = parseCommand(`cast publish --rpc-url https://mainnet.base.org ${bsc}`);
+  assert.equal(second.chainId, 56);
+  assert.deepEqual(second.txs, [{ to: target, from: null, data: "0xa9059cbb" + word("3") + word("7"), value: "0" }]);
+  assert.equal(parseCommand("cast publish 0x02ff").at(0).txs.length, 0);
+});
+
+test("baw commands", () => {
+  const send = parseCommand(`baw wallet send --binanceChainId 56 --amount 0.5 --tokenAddress ${NATIVE} --recipient ${TO}`)[0];
+  assert.deepEqual(send.txs, [{ to: TO, from: null, data: "0x", value: "500000000000000000" }]);
+  assert.deepEqual(targets(`baw --json wallet send --recipient="${TO}" --tokenAddress ${TOKEN} --amount 3`), [TO, TOKEN]);
+  assert.deepEqual(targets(`baw wallet send --max --recipient ${TO}`), [TO]);
+  assert.deepEqual(targets(`baw market-order swap --fromTokenQty 1 --fromToken ${TOKEN} --toToken ${TO}`), [TO, TOKEN]);
+  assert.deepEqual(targets(`baw limit-order buy --fromToken ${NATIVE} --toToken ${TOKEN} --triggerPrice 1`), [TOKEN]);
+  assert.deepEqual(targets(`baw defi deposit --investmentId x --tokenAddress ${TOKEN} --amount 1`), [TOKEN]);
+  const call = parseCommand(`baw contract-call preview --binanceChainId 56 --from ${FROM} --to ${TO} --value 0 --inputData 0x0f15f4c0 --json`)[0];
+  assert.deepEqual(call.txs, [{ to: TO, from: FROM, data: "0x0f15f4c0", value: "0", partial: null }]);
+});
+
+test("generic baw layouts use the common flags or a positional address", () => {
+  assert.deepEqual(targets(`baw send ${TO} 1`), [TO]);
+  assert.deepEqual(targets(`baw transfer --to ${TO} --sender ${FROM}`), [TO]);
+  assert.deepEqual(targets(`baw approve --token ${TOKEN} --spender ${SPENDER}`), [SPENDER, TOKEN]);
+  assert.deepEqual(targets(`baw swap --contract ${TO}`), [TO]);
+  assert.deepEqual(targets(`baw wallet transfer --to ${TO}`), [TO]);
+  assert.deepEqual(targets(`npx baw wallet send --recipient ${TO} && baw wallet balance`), [TO]);
+});
+
+test("decide maps the API verdicts", () => {
+  assert.equal(decide({ verdict: "danger", complete: false }), "block");
+  assert.equal(decide({ verdict: "warn", complete: true }), "warn");
+  assert.equal(decide({ verdict: "safe", complete: false }), "warn");
+  assert.equal(decide({ verdict: "safe", complete: true }), "allow");
+  assert.equal(decide({ verdict: "other", complete: true }), "warn");
+  assert.equal(decide({}), null);
+  assert.equal(decide(null), null);
+});
+
+async function endToEnd(handler, command, env = {}, entry = script) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    let text = "";
+    req.on("data", (chunk) => { text += chunk; });
+    req.on("end", () => {
+      requests.push({ method: req.method, url: req.url, client: req.headers["x-custos-client"], body: JSON.parse(text) });
+      handler(res);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const child = spawn(process.execPath, [entry], {
+      env: { PATH: process.env.PATH, CUSTOS_API_URL: `http://127.0.0.1:${server.address().port}`, ...env },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.stdin.end(payload(command));
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    return { code, stdout, stderr, requests };
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+const answer = (body, status = 200) => (res) => {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+};
+
+test("end to end: block exits 2", async () => {
+  const result = await endToEnd(answer(DANGER), `cast send ${TO}`);
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stderr, /Do not sign/);
+  assert.deepEqual(result.requests.map((r) => [r.method, r.url, r.client, r.body.to]), [["POST", "/check", "custos-hook", TO]]);
+});
+
+test("end to end: warn asks, safe is silent, non-wallet makes no request", async () => {
+  const warn = await endToEnd(answer(WARN), `cast send ${TO}`);
+  assert.equal(warn.code, 0, warn.stderr);
+  assert.equal(JSON.parse(warn.stdout).hookSpecificOutput.permissionDecision, "ask");
+  const safe = await endToEnd(answer(SAFE), `cast send ${TO}`);
+  assert.deepEqual([safe.code, safe.stdout, safe.stderr], [0, "", ""]);
+  const other = await endToEnd(answer(DANGER), "git status");
+  assert.deepEqual([other.code, other.stdout, other.stderr, other.requests.length], [0, "", "", 0]);
+});
+
+test("end to end: a server error fails open or closed", async () => {
+  const open = await endToEnd(answer({ error: "Check failed." }, 500), `cast send ${TO}`);
+  assert.equal(open.code, 0);
+  assert.match(open.stderr, /UNCHECKED/);
+  const closed = await endToEnd(answer({ error: "Check failed." }, 500), `cast send ${TO}`, { CUSTOS_FAIL_CLOSED: "1" });
+  assert.equal(closed.code, 2);
+});
+
+test("end to end: runs through a symlink", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "custos-hook-"));
+  try {
+    const link = join(dir, "hook.mjs");
+    symlinkSync(script, link);
+    assert.equal((await endToEnd(answer(DANGER), `cast send ${TO}`, {}, link)).code, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
