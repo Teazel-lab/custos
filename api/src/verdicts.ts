@@ -30,9 +30,12 @@ import type { AppEnv, ChainId, KvStore, Tx, Verdict } from './types'
  *   Lookups go through readOnly(), because getCode and rpcMatchesChain otherwise cache to KV.
  * - A repeat makes no KV access here, but only in the same isolate and for RECENT_MS. After that it
  *   costs one read of VERDICTS_KEY and still 0 writes, by design, so that lost hits repair themselves.
- * This does not include what /check itself writes: about 8 for an uncached check of a new target.
- * That traffic can use up the plan before this cap matters. Use Workers Paid for the contest period.
- * See Verdict tracking in README.md.
+ * This does not include what /check itself writes: about 8 for an uncached check of a new target, plus
+ * the ScamSniffer list refresh in reputation.ts. When `scam:ready` expires (SCAM_TTL, 6 hours), a check
+ * writes one key per distinct first address byte (up to 256) and `scam:ready`: up to 257 per refresh,
+ * and up to about 1,028 a day at about 4 refreshes. With regular check traffic the existing usage can
+ * already exceed 1,000 a day, so Workers Paid is a requirement for running the contest.
+ * DAILY_WRITE_CAP is only this feature's own ceiling. See Verdict tracking in README.md.
  *
  * Races. KV has no compare-and-set, and a read can be about 60 seconds old, so two isolates can
  * overwrite each other's hit. Three things repair that. The record is read again just before each
@@ -41,8 +44,9 @@ import type { AppEnv, ChainId, KvStore, Tx, Verdict } from './types'
  * finds it missing and adds it again, with the time of that check.
  * The cap is summed over isolates (`writers`), and an isolate restores its own count on each write.
  * A stale sum lets the cap be passed by about the staleness window / COALESCE_MS for each active
- * isolate: 60 s / 1.5 s = about 40 writes times the isolates that write at the same time. One isolate
- * never makes more than DAILY_WRITE_CAP attempts.
+ * isolate: 60 s / 1.5 s = about 40 writes times the isolates that write at the same time. That
+ * is an estimate and not a bound: an isolate whose count was overwritten and that never writes again
+ * is not counted. One isolate never makes more than DAILY_WRITE_CAP attempts a day.
  *
  * Seed VERDICTS_KEY with a valid empty record before the bounty. A null read is treated as empty, and
  * KV caches a missing key, so a location can briefly overwrite the first hits.

@@ -13,8 +13,9 @@ import type { KvStore } from './types'
  * server is stateless, so a later `tools/call` does not, and it goes to the generic `mcp` row
  * unless it has the optional X-Custos-Client header. A /check without the header goes to `api`.
  *
- * KV write budget. The Workers Free plan has 1,000 writes a day for everything, and the rest of
- * this Worker already uses about 500. No request writes here. Observations wait in memory and are
+ * KV write budget. The Workers Free plan has 1,000 writes a day for everything. The
+ * cron alone uses about 500, verdict tracking can add about 200, and /check adds its own writes. See
+ * the KV write budgets in README.md. No request writes here. Observations wait in memory and are
  * flushed at most once per FLUSH_MIN_INTERVAL, which is checked in the isolate and again against
  * `flushedAt` in the stored value: 86,400 s / 1,200 s = 72 writes a day, below the ceiling of 96.
  * KV has no compare-and-set and a read can be about 60 seconds old, so two isolates can still
