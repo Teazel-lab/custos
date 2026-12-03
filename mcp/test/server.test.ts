@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +34,23 @@ afterEach(() => {
 });
 
 describe("stdio tools", () => {
+  it("returns the pre-sign instructions from initialize", async () => {
+    const session = await connect(vi.fn());
+    try {
+      const instructions = session.client.getInstructions() ?? "";
+      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically"]) {
+        expect(instructions).toContain(phrase);
+      }
+      expect(instructions.length).toBeLessThanOrEqual(900);
+      // The hosted server keeps its own copy of the same text.
+      const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
+      const block = /const PRESIGN_INSTRUCTIONS =\n([\s\S]*?)\n\n/.exec(hosted)?.[1] ?? "";
+      expect([...block.matchAll(/^ +(['"])(.*)\1(?: \+)?$/gm)].map((match) => match[2]).join("")).toBe(instructions);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("lists the four tools", async () => {
     const session = await connect(vi.fn());
     try {
@@ -40,6 +58,9 @@ describe("stdio tools", () => {
       expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_report", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
       expect(check?.description).toContain("Danger blocks even when complete is false");
+      expect(check?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/);
+      expect(check?.description).toContain("On BLOCK (verdict danger) stop");
+      expect(check?.description).toContain("On WARN warn the user");
       const activate = listed.tools.find((tool) => tool.name === "custos_activate");
       for (const phrase of ['"custos activate"', '"activate custos"', '"/custos activate"', "call this tool immediately", "follow the client's normal approval rules", HANDLE_NOTICE]) {
         expect(activate?.description).toContain(phrase);
