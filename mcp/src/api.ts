@@ -1,7 +1,14 @@
-import { USER_AGENT } from "./version.js";
+import { CLIENT_HEADERS, USER_AGENT } from "./version.js";
 
 /** Live Custos API. Override with CUSTOS_API_URL for a local worker. */
 export const PRODUCTION_API_URL = "https://api.custosprotocol.com";
+
+/** On every request to the API. */
+const API_HEADERS = {
+  accept: "application/json",
+  "user-agent": USER_AGENT,
+  ...CLIENT_HEADERS,
+};
 
 const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value"]);
 const SECRET_FIELDS = new Set([
@@ -92,11 +99,7 @@ export async function checkTransaction(input: unknown, options: RequestOptions =
   const base = options.baseUrl ?? apiBase(options.env);
   const response = await (options.fetch ?? fetch)(`${base}/check`, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json",
-      "user-agent": USER_AGENT,
-    },
+    headers: { "content-type": "application/json", ...API_HEADERS },
     body: JSON.stringify(tx),
     signal: AbortSignal.timeout(20_000),
   });
@@ -113,10 +116,7 @@ export async function lookupReport(
   const chain = chainField(chainId);
   const base = options.baseUrl ?? apiBase(options.env);
   const response = await (options.fetch ?? fetch)(`${base}/report/${target}?chainId=${chain}`, {
-    headers: {
-      accept: "application/json",
-      "user-agent": USER_AGENT,
-    },
+    headers: API_HEADERS,
     signal: AbortSignal.timeout(20_000),
   });
   const payload = await readJson(response, "Registry lookup failed.");
@@ -127,10 +127,7 @@ export async function lookupStatus(address: unknown, options: RequestOptions = {
   const target = addressField(address, "address");
   const base = options.baseUrl ?? apiBase(options.env);
   const response = await (options.fetch ?? fetch)(`${base}/status/${target}`, {
-    headers: {
-      accept: "application/json",
-      "user-agent": USER_AGENT,
-    },
+    headers: API_HEADERS,
     signal: AbortSignal.timeout(timeoutMs),
   });
   const payload = await readJson(response, "Status lookup failed.");

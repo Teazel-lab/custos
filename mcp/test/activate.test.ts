@@ -32,12 +32,14 @@ interface ToolResult {
   structuredContent?: Record<string, unknown>;
 }
 
-/** Answers /check, and /status with `status`. Returns the paths that were requested. */
+/** Answers /check, and /status with `status`. Returns the requested paths and the client header of each. */
 async function session(status: () => Response | Promise<Response>) {
   const paths: string[] = [];
-  const fetchMock = vi.fn(async (url: string) => {
+  const clients: (string | null)[] = [];
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const path = url.slice(PRODUCTION_API_URL.length);
     paths.push(path);
+    clients.push(new Headers(init?.headers).get("X-Custos-Client"));
     return path === "/check" ? Response.json(CHECK) : status();
   });
   const client = new Client({ name: "custos-test", version: "0.0.0" });
@@ -46,7 +48,7 @@ async function session(status: () => Response | Promise<Response>) {
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
   const call = async (name: string, args: Record<string, unknown>) =>
     await client.callTool({ name, arguments: args }) as ToolResult;
-  return { paths, call };
+  return { paths, clients, call };
 }
 
 describe("hosted and stdio copies", () => {
@@ -103,10 +105,11 @@ describe("hosted and stdio copies", () => {
 describe("custos_status", () => {
   it("reads GET /status and keeps null values", async () => {
     const body = { ...STATUS, hasAgentId: null, handle: null, checkCount: null, degraded: true };
-    const { call, paths } = await session(() => Response.json(body));
+    const { call, paths, clients } = await session(() => Response.json(body));
     const result = await call("custos_status", { address: WALLET });
     expect(result.structuredContent).toEqual(body);
     expect(paths).toEqual([`/status/${WALLET}`]);
+    expect(clients).toEqual(["custosprotocol-mcp"]);
   });
 
   it("surfaces an API error, a bad shape, and a bad address", async () => {
@@ -132,9 +135,10 @@ describe("custos_status", () => {
 
 describe("custos_activate", () => {
   it("returns the payload for a wallet that can activate", async () => {
-    const { call } = await session(() => Response.json(STATUS));
+    const { call, clients } = await session(() => Response.json(STATUS));
     const result = await call("custos_activate", { address: WALLET });
     expect(result.structuredContent).toMatchObject({ activated: false, transaction: local.ACTIVATE_TX, options: local.ACTIVATE_OPTIONS });
+    expect(clients).toEqual(["custosprotocol-mcp"]);
   });
 
   it("returns no payload for a wallet without an Agent ID", async () => {
@@ -196,11 +200,12 @@ describe("custos_check activation hint", () => {
   const tx = { chainId: 56, from: WALLET, to: TO, data: "0x", value: "0" };
 
   it("adds one field, and looks the wallet up once", async () => {
-    const { call, paths } = await session(() => Response.json(STATUS));
+    const { call, paths, clients } = await session(() => Response.json(STATUS));
     const result = await call("custos_check", tx);
     expect(result.structuredContent).toEqual({ ...CHECK, activationHint: local.ACTIVATION_HINT });
     await call("custos_check", tx);
     expect(paths).toEqual(["/check", `/status/${WALLET}`, "/check"]);
+    expect(clients).toEqual(paths.map(() => "custosprotocol-mcp"));
   });
 
   it("is absent for other chains, the activation itself, and any other status", async () => {
