@@ -4,7 +4,7 @@ MCP server for the [Custos](https://custosprotocol.com) pre-sign check. It speak
 
 `custos_check` posts `{ chainId, from, to, data, value }` to `POST /check` and returns `verdict`, `complete`, `reasons`, `providers`, and `explanation`. `chainId` is `56` (BNB Smart Chain), `97` (BSC testnet), or `8453` (Base).
 
-The server sends `instructions` on `initialize` telling the model to call `custos_check` before it prepares, signs, or broadcasts a BSC or Base transaction, approval, or swap. Models usually comply, but that is not guaranteed. The published `custosprotocol-mcp` 0.2.0 does not send them; they arrive with the next release. For enforcement in Claude Code, see Automatic Pre-Sign Protection in the repository README.
+The server sends `instructions` on `initialize` telling the model to call `custos_check` before it prepares, signs, or broadcasts a BSC or Base transaction, approval, or swap. Models usually comply, but that is not guaranteed. `custosprotocol-mcp` sends them starting with 0.2.1 (0.2.0 does not). For enforcement in Claude Code, see Automatic Pre-Sign Protection in the repository README.
 
 `custos_report` reads `GET /report/<address>?chainId=`. `chainId` defaults to `97`. Base has no registry.
 
