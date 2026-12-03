@@ -16,7 +16,7 @@ import {
 } from './hub'
 import { plainRpc, rpcMatchesChain } from './rpc'
 import { readUsage, type Background, type Usage } from './telemetry'
-import type { AppEnv } from './types'
+import type { AppEnv, KvStore } from './types'
 
 export const STATS_BODY_KEY = 'stats:body'
 export const STATS_STATE_KEY = 'stats:hub:56'
@@ -328,6 +328,12 @@ function respond(hub: Omit<HubRead, 'stored'>, usage: Usage | null): StoredBody 
     degraded: hub.degraded || usage === null,
     updatedAt: state.updatedAt,
   }
+}
+
+/** Handles by lowercase wallet, from the stored body. One KV read. Empty when there is no usable body. */
+export async function cachedHandles(kv: KvStore): Promise<Map<string, string | null>> {
+  const body = parseBody(await cacheGet(kv, STATS_BODY_KEY))
+  return new Map(body?.verified.users.map((user) => [user.address.toLowerCase(), user.handle]))
 }
 
 async function loadState(env: AppEnv): Promise<{ state: HubState; stored: boolean; found: boolean }> {

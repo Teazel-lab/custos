@@ -67,6 +67,12 @@ export async function canActivate(env: AppEnv, address: string, ms: number): Pro
   return holds(balance) === true && flag(latch) === false
 }
 
+/** The hub's `isProtected`, or null when the read failed. Throws nothing, and is bounded by `ms`. */
+export async function protectedOnHub(env: AppEnv, address: string, ms: number): Promise<boolean | null> {
+  const [latch] = await readWallet(env, address, [[HUB_56, IS_PROTECTED]], ms)
+  return flag(latch)
+}
+
 /** Protection is a latch that outlives the token, so a missing Agent ID alone does not settle it. */
 function nextStep(hasAgentId: boolean | null, isProtected: boolean | null): string {
   if (isProtected === true) return NEXT_STEP.protected
