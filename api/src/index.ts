@@ -11,6 +11,7 @@ import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { trackCheck, type Background } from './telemetry'
 import type { AppEnv, ChainId } from './types'
+import { leaderboard, LEADERBOARD_MAX, trackVerdict, walletVerdicts } from './verdicts'
 
 export async function handle(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const allowDev = env.ALLOW_DEV_ORIGINS === '1'
@@ -40,6 +41,9 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
   if (url.pathname.startsWith('/status/')) return status(request, env, url)
   if (request.method === 'GET' && url.pathname === '/stats') return stats(request, env, ctx)
+  const wallet = /^\/v1\/wallets\/([^/]*)\/verdicts$/.exec(url.pathname)
+  if (request.method === 'GET' && wallet) return verdicts(request, env, wallet[1] ?? '')
+  if (request.method === 'GET' && url.pathname === '/v1/leaderboard') return board(request, env, url)
   if (request.method === 'POST' && url.pathname === '/check') return check(request, env, ctx)
   if (url.pathname === '/mcp') return handleMcp(request, env, ctx)
   return json({ error: 'Not found.' }, 404)
@@ -76,6 +80,7 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (!hit) logCheck('check', access.plan, tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
+  trackVerdict(ctx, env, tx, result.verdict)
   return new Response(encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 
@@ -100,6 +105,38 @@ async function status(request: Request, env: AppEnv, url: URL): Promise<Response
   const response = json(await statusFor(env, statusAddress(url.pathname.slice('/status/'.length))))
   response.headers.set('cache-control', 'no-store')
   return response
+}
+
+async function verdicts(request: Request, env: AppEnv, raw: string): Promise<Response> {
+  return readVerdictStore(request, env, () => {
+    // Not statusAddress: the zero address is a valid address with no verdicts.
+    if (!/^0x[0-9a-fA-F]{40}$/.test(raw)) throw new HttpError(400, 'Address must be a 20-byte hex string.')
+    return walletVerdicts(env, raw.toLowerCase())
+  })
+}
+
+async function board(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  return readVerdictStore(request, env, () => {
+    const raw = url.searchParams.get('limit') ?? String(LEADERBOARD_MAX)
+    const limit = /^\d{1,2}$/.test(raw) ? Number(raw) : 0
+    if (limit < 1 || limit > LEADERBOARD_MAX) throw new HttpError(400, `limit must be 1 to ${LEADERBOARD_MAX}.`)
+    return leaderboard(env, limit)
+  })
+}
+
+/** Uses the read-only limit. An unreadable store is a 502, never an empty list that a grader would score as 0. */
+async function readVerdictStore(request: Request, env: AppEnv, read: () => Promise<unknown>): Promise<Response> {
+  authorize(request)
+  if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  try {
+    const response = json(await read())
+    // KV can already be about a minute behind. A second cache on top would make grading later still.
+    response.headers.set('cache-control', 'no-store')
+    return response
+  } catch (err) {
+    if (err instanceof HttpError) throw err
+    return json({ error: 'Verdict read failed.' }, 502)
+  }
 }
 
 function chainParam(url: URL): ChainId {

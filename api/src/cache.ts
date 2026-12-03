@@ -27,3 +27,8 @@ export async function cacheDelete(kv: KvStore, key: string): Promise<void> {
     // The check still finishes. The next 4012 deletes the token again.
   }
 }
+
+/** Reads `kv` and drops writes, for lookups that must not use the daily write allowance. */
+export function readOnly(kv: KvStore): KvStore {
+  return { get: (key) => kv.get(key), put: async () => {}, delete: async () => {} }
+}

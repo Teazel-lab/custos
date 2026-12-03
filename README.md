@@ -192,7 +192,7 @@ Chain 56 and chain 97 both read a live Custos registry. Chain 56 uses CustosRegi
 
 `GET /status/:address` reads one wallet on chain 56 and returns `{ address, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep }`. `hasAgentId` is a Binance Agent ID balance above zero. `isProtected` and `checkCount` come from CustosHub. Each of the three is null when its read failed, and `degraded` is then true. `handle` is the same best-effort lookup as in `/stats`. Nothing is cached, and the response has `Cache-Control: no-store`, so the answer is current right after an activation. An invalid address is a 400. It shares `STATS_LIMIT` with `/stats`.
 
-`GET /stats` is described under Activity stats.
+`GET /stats` is described under Activity stats. `GET /v1/wallets/:address/verdicts` and `GET /v1/leaderboard` are described under Verdict tracking.
 
 Signals run together under one deadline of about 10 seconds. A provider that times out or errors becomes an info reason (`provider_failed`) and the rest of the check still finishes. When ScamSniffer misses, neither GoPlus nor Honeypot.is returns a usable token record, or GoPlus address security misses a required spender or contract `to`, `complete` is false and the verdict is no better than `warn` (the score is then at most 85 if nothing else fired). Honeypot.is needs no API key. Its docs say `X-API-KEY` is optional and not required yet, so the Worker does not send one. A flagged Honeypot.is answer is cached for about 6 hours, a clean simulation for about 30 minutes, and a partial body for about 90 seconds. An HTTP error is not cached. Chain 97 still skips GoPlus and Honeypot.is. GoPlus address and token calls wait about 8 seconds. When `GOPLUS_APP_KEY` and `GOPLUS_APP_SECRET` are both set, those calls send a GoPlus access token. The Worker POSTs `app_key`, unix `time`, and `sign` (`sha1` of `app_key`, `time`, and `app_secret` concatenated) to `https://api.gopluslabs.io/api/v1/token`. GoPlus documents `expires_in` as seconds until the token expires. Its token-security page shows `Authorization: Bearer <access_token>`, but a live call rejects that prefix with code 4012, so the header value is the bare token. The token is stored in KV in the clear under `goplus:auth:` (anyone who can read that namespace can read it) until a minute before `expires_in`, at least 60 seconds, and at most one day. A missing `expires_in` is cached for 5 minutes. The token request itself waits about 3 seconds and is not tied to one check's deadline. HTTP 401 or GoPlus code 4022 (invalid token in the official SDK's error list) refreshes it once. A bare HTTP 403 does not. A data call (`token_security` or `address_security`) that returns code 4012 refreshes the token once, because that code is also what a stale or revoked token returns. If the new token also gets 4012, or the refresh cannot issue a different token, the rejected token is deleted and that call is tried once with no `Authorization` header. Once that header has been rejected twice, later GoPlus calls skip it for about 2 minutes even if the headerless call fails. That short marker is not the credential backoff. The first data call in a Worker that returns code 4029, or HTTP 429, opens a cooldown of about 60 seconds and is retried once after a 300–700ms pause. Other calls in that window fail immediately with `GoPlus rate limited` and do not retry. The cooldown deadline is stored in KV, and a deadline that has already passed does not start a new window. If `/token` fails for any reason, the security call goes out without a token, and further token fetches are skipped for about 2 minutes. The one-hour backoff for codes 4010, 4011, and 4012 applies only to `/token`, where those codes mean a bad key or signature. The key, secret, and token are never logged or returned. If either secret is missing, GoPlus stays unauthenticated. A failed call adds an info `provider_failed` reason that names only that miss, such as `GoPlus did not answer (HTTP 403); other providers were used where possible.` or `GoPlus did not answer (rate limited); other providers were used where possible.` The reason never says the check is incomplete. The explanation adds `This check is incomplete.` only when `complete` is false. Workers Logs record the HTTP status, GoPlus code or message, or a timeout or network error, and they do not include the key, secret, or token. Reputation calls send `User-Agent: CustosProtocol/1.0 (+https://api.custosprotocol.com)`. A token record that includes `is_honeypot` (`0` or `1`) and `cannot_sell_all`, and an address with a security flag set, are cached for about 6 hours. An address whose flags are all zero is cached for about 30 minutes. An empty or partial GoPlus body is cached for about 90 seconds, and a partial token still counts as unknown. A honeypot or cannot-sell flag on that partial record is still applied. The transaction target, when it is one of those unindexed tokens, adds `unknown_token` (`warn`). A failed GoPlus security response is not written to KV. A `/check` response that contains `provider_failed` is not stored in the 60 second check cache, so the next identical request tries again. Token and address reputation on chain 56 use honeypot.is, GoPlus, and the public ScamSniffer blacklist. GoPlus `address_security` is one address per request. Chain 97 skips honeypot.is and GoPlus and adds `unsupported_on_testnet`. An optional OpenAI-compatible model may rewrite the explanation. It cannot change `verdict`. A reply that says "safe" when the verdict is not safe, or that drops a reason code, falls back to the template. The explanation always says to confirm the transaction in the caller's own wallet.
 
@@ -200,9 +200,70 @@ Results are cached in KV. Cache errors are ignored. The check cache is about 60 
 
 Browser calls are allowed from `https://custosprotocol.com` and `https://www.custosprotocol.com`. `http://localhost`, `http://127.0.0.1`, and `http://[::1]` (any port) are allowed only when `ALLOW_DEV_ORIGINS=1`. Set that in `.dev.vars` for `wrangler dev`. Leave it unset in production.
 
+### Verdict tracking
+
+Custos records which contracts an activated wallet's checks flagged, so a third party can read them. Both endpoints are keyless and `GET` only. They share `STATS_LIMIT` with `/stats` and `/status` (60 a minute per IP), write nothing to KV, and send `Cache-Control: no-store`. Browser calls follow the origin rule above, so other sites must call them from a server. The internal verdict `warn` is `WARN` here and `danger` is `BLOCK`.
+
+`GET /v1/wallets/:address/verdicts`
+
+```json
+{
+  "wallet": "0x...",
+  "isProtected": true,
+  "hasAgentId": true,
+  "handle": "teazel.ai",
+  "uniqueCount": 1,
+  "warnBlockCount": 1,
+  "capped": false,
+  "verdicts": [{ "target": "0x...", "chainId": 56, "verdict": "BLOCK", "timestamp": "2026-12-03T00:00:00.000Z" }]
+}
+```
+
+- `verdicts` is oldest first. `uniqueCount` and `warnBlockCount` are always equal, because only WARN and BLOCK are stored.
+- `isProtected` and `hasAgentId` are read live from chain 56 and are null when the read failed. `handle` is best effort, third-party text, and can be null. Entries were recorded while the wallet was activated, and they are returned whatever `isProtected` is now. Check it for eligibility, and retry on null.
+- A valid address without verdicts is a 200 with an empty list. An invalid address is a 400, and a rate-limited call is a 429. If the stored record cannot be read, the answer is a 502, never an empty list. Do not score a 502 as zero.
+
+`GET /v1/leaderboard?limit=50`
+
+```json
+{ "updatedAt": "2026-12-03T00:00:00.000Z", "entries": [{ "wallet": "0x...", "handle": "teazel.ai", "warnBlockCount": 12, "lastVerdictAt": "2026-12-03T00:00:00.000Z" }] }
+```
+
+- Most targets first, then the earliest `lastVerdictAt`, then the address. `limit` is 1 to 50 and defaults to 50. Anything else is a 400. An empty board is `{ "updatedAt": null, "entries": [] }`.
+- `handle` comes from the stored `/stats` body, so there is no RPC call. It is null until the cron has resolved that wallet.
+
+**What counts.** A `POST /check` or a hosted `custos_check` call, cached answers included, adds an entry only when all of these hold:
+
+1. The verdict is `warn` or `danger`.
+2. The chain is 56 or 8453. Testnet does not count.
+3. `from` and `to` are valid and different addresses.
+4. `from` is activated: `isProtected` is true on CustosHub on chain 56, whichever chain the check is on. An isolate keeps a true answer for 10 minutes and any other for 1 minute, so checks in the first minute after an activation may not count.
+5. `to` has contract code on that chain. An EOA and an EIP-7702 delegation do not count. A known contract is remembered for 1 hour.
+6. This (wallet, chain, target) is not stored yet. The first record is never changed, so a later BLOCK does not replace a WARN.
+
+A failed read in 4 or 5 does not count. Recording runs after the response and cannot change it. Only the wallet, target, chain, verdict, and time of the check are stored.
+
+**What it does not prove.**
+
+- `from` is not authenticated. Anyone can submit a check that names another activated wallet, which adds to that wallet's count and can use up the shared limits below.
+- The verdict is about the transaction, not only `to`. An unlimited approval of a legitimate token to any spender is a BLOCK with that token as the target. A check that is incomplete because a provider failed is a WARN. A high count is not proof of that many malicious contracts, so review the targets before paying a reward.
+
+**Limits.** 500 targets per wallet (`capped` is then true), 300 wallets, and 20000 targets over all wallets, which is about 1.6 MB. What does not fit is dropped. Nothing is evicted.
+
+**Storage and races.** Everything is in one key, `verdicts:v1`. A key per wallet would need a second write per hit for the leaderboard, and another for the daily counter. An isolate waits 1.5 seconds and writes the hits that arrived together at once, which also respects the limit of one write per second per key. KV has no compare-and-set, and a read can be about 60 seconds old, so writes from two isolates can overwrite each other. The record is read again before each write, and an isolate carries its own hits of the last 2 minutes into its next write with their original times. A hit that is still lost is added by the next check of that target at least 2 minutes later, with the time of that check, so it loses its place in time. A hit is also lost when a write fails. New hits can take about a minute to show in another location. Deleting the key starts again, but an isolate that wrote in the last 2 minutes can bring those hits back. A corrupt record is neither served nor overwritten.
+
+**KV writes of this feature.**
+
+- Steady state: at most one write per new (wallet, chain, target), so tens a day.
+- Worst case: 200 a day (`DAILY_WRITE_CAP` in `api/src/verdicts.ts`). 570 for the cron and the client list + 200 = 770 of 1000. The counter is stored inside the same record, so it costs nothing. After the cap, new targets are dropped until the next UTC day and are recorded when they are checked again. The cap is shared by all wallets.
+- The cap is exact within an isolate. Over isolates it is a sum that a race can undercount, so it can be passed by up to one write per overlap. It is not a hard account-wide guarantee. That would need a Durable Object.
+- Safe checks, testnet, duplicates, wallets that are not activated, targets without code, and reads of both endpoints: 0.
+
+**These numbers leave out what `/check` itself writes.** One uncached check of a new target makes about 8 KV writes for provider caches, code, and counters. The 230 writes a day that are left then cover about 30 such checks (about 50 if this feature writes nothing). After that, KV writes fail until the daily reset, verdict writes included. Use Workers Paid before running a contest on these endpoints.
+
 ### Activity stats
 
-`GET /stats` feeds the `/dashboard` page. It is read-only and keyless. It has a rate limit apart from checks, `STATS_LIMIT`, shared with `GET /status`. Without that binding it shares `CHECK_LIMIT`, and an open dashboard then uses up some of the same client's checks. A Cron Trigger refreshes the body in KV every 5 minutes, and `GET /stats` reads it from there. A request refreshes it only when the body is missing or the cron has not kept it current for 15 minutes.
+`GET /stats` feeds the `/dashboard` page. It is read-only and keyless. It has a rate limit apart from checks, `STATS_LIMIT`, shared with `GET /status` and `GET /v1/*`. Without that binding it shares `CHECK_LIMIT`, and an open dashboard then uses up some of the same client's checks. A Cron Trigger refreshes the body in KV every 5 minutes, and `GET /stats` reads it from there. A request refreshes it only when the body is missing or the cron has not kept it current for 15 minutes.
 
 ```json
 {
@@ -227,7 +288,7 @@ A user is `{ address, handle, block, timestamp, txHash, isProtected, checkCount 
 - **Agents.** `agents.clients` lists MCP and API clients as `{ name, count, connections, lastSeen }`. `count` is answered tool calls and checks. `connections` is MCP `initialize` requests and is not part of `count`. `lastSeen` is rounded down to the hour. `uniqueWallets` is `usage.uniqueAgents` again, a floor when `uniqueWalletsCapped` is true, and null when the counters could not be read. These are not Agent ID holders. `verified` is a separate, on-chain list, and the two are never added up.
 - **Client names.** A client can send an optional `X-Custos-Client: my-agent` header on `POST /check` and `POST /mcp`. Without it, `initialize` uses `clientInfo.name`. The hosted MCP server is stateless, so a `tools/call` without the header cannot be tied to an earlier `initialize` and is counted under `mcp`. A `/check` without it is counted under `api`. Checks from the Custos website are not counted as an agent. Names are self-reported and prove nothing. They are lowercased, the version is dropped, and anything that is not 1 to 40 characters of `a-z 0-9 . _ -` (starting with a letter or digit) becomes `other`. So do common shapes of addresses, IPs, UUIDs, and API keys or tokens, and any run of 16 or more characters that mixes letters and digits. That filter is best effort and cannot recognize every secret. Names are public in `/stats`, so never put a secret or personal data in one. At most 50 names are kept. Later ones are counted under `other`, and `clientsCapped` is then true.
 - **Client counts are a floor.** They wait in memory and are written to `stats:clients` at most about every 20 minutes. An evicted isolate, a failed write, or two overlapping flushes lose some. A corrupt entry is not overwritten. Delete the key to start again.
-- **Privacy.** No IP, User-Agent, calldata, target, value, or address is stored. An address is public and can be guessed, so the hash is not anonymity.
+- **Privacy.** In these stats, no IP, User-Agent, calldata, target, value, or address is stored. Verdict tracking stores the wallet and target of a flagged check by an activated wallet. An address is public and can be guessed, so the hash is not anonymity.
 - **Races.** KV has no atomic increment and allows one write per second per key. Counters are spread over 16 random shards, but simultaneous writes, or a write from a location with a value up to about 60 seconds old, can lose a count. Totals can be low. A wallet that was lost is added by its next check. An exact count would need a Durable Object.
 
 **Deploy order: deploy the website BEFORE the API.** This version of `/stats` no longer has `verified.goal`. The previous website requires it, and its `/dashboard` shows an error without it. The new website works with both API versions: with the previous API it ignores `goal` and shows the agent list as unavailable. To roll back, go in the opposite order: the API first, then the website.
@@ -240,6 +301,7 @@ It uses the existing `CACHE` namespace with the `stats:` prefix. `STATS_LIMIT` i
 - Each cron run writes the tick, 288 a day. It writes the state and the body only when they changed, or every 15 minutes or so to keep `updatedAt` and the cursor current. The RPC chain id adds about one an hour.
 - Without the client list, that is about 500 writes a day when nothing changes, about 700 during a backfill, when the state changes on every run, and at most about 890 when every run changes both, because new checks change the body. It does not depend on `/stats` traffic, and it is not zero without any.
 - The client list adds at most 72 a day: 86400 seconds / 1200 (`FLUSH_MIN_INTERVAL` in `api/src/clients.ts`). An isolate waits that long plus up to 5 random minutes, and it also skips the write when `flushedAt` in the stored value is younger than the interval. No request adds its own write, and nothing is written when nothing is pending. KV has no compare-and-set, so two isolates can rarely flush at the same moment. The limit aimed for is 96, and the 24 spare writes are for that.
+- Verdict tracking adds at most about 200 a day. See Verdict tracking.
 - `agents` is read when the body is served and is not part of the stored body, so a new client count never makes the cron or `/stats` write.
 - Reading a fresh body writes nothing. The fallback adds one lease write per on-demand refresh, plus the state and the body when they changed, and only while the body is missing or stale.
 - Before the cron, requests drove every refresh: the same 500 to 890 with the dashboard open all day, up to about 2200 during a backfill, and more with traffic from several locations. Those numbers apply again if the cron is not attached.
@@ -279,7 +341,7 @@ Create the cache and replace the placeholder id in `api/wrangler.jsonc`:
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), and `STATS_LIMIT`, the same size for `GET /stats` and `GET /status` (`1003`, optional). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), and `STATS_LIMIT`, the same size for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test
