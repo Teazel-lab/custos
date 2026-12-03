@@ -9,6 +9,8 @@
  *
  *   danger                  exit 2, the reason goes to stderr, Claude Code blocks the call
  *   warn, or complete false stdout JSON with permissionDecision "ask"
+ *   unresolved chain, or    "ask", or exit 2 with CUSTOS_FAIL_CLOSED=1
+ *   more than 8 targets
  *   safe and complete       exit 0, no output
  *   could not check         exit 0 with a stderr warning, or exit 2 with CUSTOS_FAIL_CLOSED=1
  *
@@ -16,20 +18,24 @@
  * not seen. Recognized:
  *   baw   wallet send, market-order swap, limit-order buy|sell, contract-call preview|execute,
  *         defi deposit|redeem|lp-add|lp-remove|claim, wallet speed-up, sign-message execute,
- *         x402-payment sign, and generic send|transfer|approve|swap layouts
+ *         x402-payment sign, prediction trade place-order|redeem, and generic
+ *         send|transfer|approve|swap layouts
  *   cast  send, mktx, publish, erc20-token transfer|approve|mint|burn|permit, batch-send,
  *         batch-mktx, rpc eth_send*
  * `approvals revoke`, `wallet cancel`, and `limit-order cancel` only withdraw something and pass.
  *
  * /check requires chainId, from, to, data, and value. What the command does not say is sent
- * as: from = CUSTOS_FROM or the placeholder 0x…0001, data = 0x, value = 0.
+ * as: from = ETH_FROM (cast), CUSTOS_FROM, or the placeholder 0x…0001, data = 0x, value = 0.
+ * A 32-byte value is the size of a private key and is never sent as calldata or value.
  */
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const DEFAULT_API_URL = "https://api.custosprotocol.com";
 export const PLACEHOLDER_FROM = "0x0000000000000000000000000000000000000001";
-const TIMEOUT_MS = 8_000;
+export const TIMEOUT_MS = 12_000;
+/** detectChain's answer when a chain or RPC was given but cannot be told apart. */
+export const UNRESOLVED = "unresolved";
 const MAX_CHECKS = 8;
 const MAX_DEPTH = 6;
 const UNAVAILABLE = "Custos check unavailable — transaction is UNCHECKED";
@@ -192,6 +198,14 @@ const WRAPPERS = {
   npx: ["-p", "--package"],
   bunx: ["-p", "--package"],
 };
+/** Package managers that are wrappers only with these subcommands, and their flags that take a value. */
+const RUNNERS = {
+  pnpm: { subcommands: ["dlx", "exec"], flags: ["-C", "--dir", "-F", "--filter", "--package"] },
+  yarn: { subcommands: ["dlx"], flags: ["--cwd", "-p", "--package"] },
+  bun: { subcommands: ["x"], flags: ["--cwd", "-p", "--package"] },
+};
+/** `baw` by its command or package name, with or without a version. */
+const BAW_PACKAGE = /^(?:@binance\/agentic-wallet|baw)(?:@[^/]*)?$/;
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/;
 
 /** Strips keywords, assignments, and wrappers. `env` holds the assignments that were seen. */
@@ -204,6 +218,18 @@ function unwrap(words) {
     if (assignment) { env[assignment[1]] = assignment[2]; i += 1; continue; }
     if (KEYWORDS.has(word)) { i += 1; continue; }
     const name = baseName(word);
+    if (Object.hasOwn(RUNNERS, name)) {
+      const { subcommands, flags } = RUNNERS[name];
+      const skip = (from) => {
+        let at = from;
+        while (at < words.length && words[at].startsWith("-")) at += flags.includes(words[at]) ? 2 : 1;
+        return at;
+      };
+      const at = skip(i + 1);
+      if (!subcommands.includes(words[at])) break;
+      i = skip(at + 1);
+      continue;
+    }
     if (!Object.hasOwn(WRAPPERS, name)) break;
     i += 1;
     while (i < words.length && words[i].startsWith("-")) {
@@ -216,21 +242,35 @@ function unwrap(words) {
   return { rest: words.slice(i), env };
 }
 
-/** Separates flags from positionals. `takesValue(flag)` says whether the next word belongs to it. */
-function readArgs(args, takesValue, shortAttached = "") {
+const WORD32 = /^0x[0-9a-fA-F]{64}$/;
+
+/**
+ * Separates flags from positionals. `takesValue(flag)` says whether the next word belongs to it.
+ * With `isSwitch`, a flag that is neither is unknown: a 32-byte word after it may be a key,
+ * so it is dropped.
+ */
+function readArgs(args, takesValue, shortAttached = "", isSwitch = null) {
   const flags = new Map();
   const positionals = [];
+  let unknown = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === "--") { positionals.push(...args.slice(i + 1)); break; }
     if (!/^-(?:-[A-Za-z]|[A-Za-z])/.test(arg)) { positionals.push(arg); continue; }
     const equals = arg.indexOf("=");
-    if (equals > 0) flags.set(arg.slice(0, equals), arg.slice(equals + 1));
-    else if (!arg.startsWith("--") && arg.length > 2 && shortAttached.includes(arg[1])) flags.set(arg.slice(0, 2), arg.slice(2));
+    const attached = !arg.startsWith("--") && arg.length > 2 && shortAttached.includes(arg[1]);
+    const name = equals > 0 ? arg.slice(0, equals) : attached ? arg.slice(0, 2) : arg;
+    const strange = isSwitch !== null && !takesValue(name) && !isSwitch(name);
+    if (strange) unknown = true;
+    if (equals > 0) flags.set(name, arg.slice(equals + 1));
+    else if (attached) flags.set(name, arg.slice(2));
     else if (takesValue(arg) && i + 1 < args.length) { flags.set(arg, args[i + 1]); i += 1; }
-    else flags.set(arg, true);
+    else {
+      flags.set(arg, true);
+      if (strange && WORD32.test(args[i + 1] ?? "")) i += 1;
+    }
   }
-  return { flags, positionals };
+  return { flags, positionals, unknown };
 }
 
 function flag(flags, ...names) {
@@ -247,32 +287,66 @@ const BSC_NAMES = new Set(["56", "0x38", "bsc", "bnb", "binance", "bnb-chain", "
 const BASE_NAMES = new Set(["8453", "0x2105", "base", "base-mainnet", "base_mainnet"]);
 const TESTNET = /testnet|sepolia|goerli|holesky|chapel|prebsc|fuji|amoy/;
 const OTHER_NETWORK = /(?:^|[^a-z])(?:eth|ethereum|arb|arbitrum|polygon|matic|optimism|opt|avax|avalanche|solana|linea|scroll|zksync)(?:[^a-z]|$)|mainnet\.infura/;
+const BSC_TOKENS = ["bsc", "bnb", "binance", "bnbchain"];
+const isUnexpanded = (text) => /[$`]/.test(text);
 
+/** A hint from the names of the variables in the text. The values are not looked up. */
+function chainFromVariable(text) {
+  const names = [...String(text).matchAll(/\$\{?([A-Za-z_]\w*)/g)].map((match) => match[1]).join(" ").toLowerCase().replaceAll("coinbase", "");
+  if (TESTNET.test(names)) return UNRESOLVED;
+  const base = /base/.test(names);
+  const bsc = /bsc|bnb/.test(names);
+  return base === bsc ? UNRESOLVED : base ? 8453 : 56;
+}
+
+/** Matches whole host labels and path words, so `coinbase` is not `base`. */
 function chainFromRpc(url) {
-  const text = String(url).toLowerCase();
+  const raw = String(url);
+  const text = raw.toLowerCase();
   // Only the host and short path parts. A long path part is usually an API key.
   const match = /^[a-z]+:\/\/(?:[^/@]*@)?([^/?#]*)([^?#]*)/.exec(text);
-  const name = match ? [match[1], ...match[2].split("/").filter((part) => part.length <= 20)].join("/") : text;
+  const parts = match ? [match[1], ...match[2].split("/").filter((part) => part.length <= 20)] : text.split("/");
+  const name = parts.filter((part) => !isUnexpanded(part)).join("/");
   if (TESTNET.test(name)) return null;
-  if (name.includes("base")) return 8453;
-  if (/bsc|bnb|binance/.test(name)) return 56;
+  const tokens = name.split(/[^a-z0-9]+/);
+  // opBNB is chain 204, though its public RPC sits under bnbchain.
+  if (tokens.includes("opbnb")) return null;
+  if (tokens.includes("base")) return 8453;
+  if (tokens.some((token) => BSC_TOKENS.includes(token))) return 56;
   if (OTHER_NETWORK.test(name)) return null;
-  return 56;
+  return isUnexpanded(raw) ? chainFromVariable(raw) : UNRESOLVED;
 }
 
 /**
- * 56, 8453, or null for a chain Custos does not cover. Nothing said means 56.
- * An explicit chain wins over the RPC URL. An unexpanded variable says nothing.
+ * 56, 8453, null for a chain Custos does not cover, or UNRESOLVED. Nothing said means 56.
+ * An explicit chain wins over the RPC URL. An unexpanded variable is judged by its name.
  */
 export function detectChain({ chain, rpcUrl } = {}) {
-  if (typeof chain === "string" && chain !== "" && !chain.includes("$")) {
+  const hasRpc = typeof rpcUrl === "string" && rpcUrl !== "";
+  if (typeof chain === "string" && chain !== "") {
+    if (isUnexpanded(chain)) {
+      const hint = chainFromVariable(chain);
+      return hint === UNRESOLVED && hasRpc ? chainFromRpc(rpcUrl) : hint;
+    }
     const name = chain.trim().toLowerCase();
     if (BSC_NAMES.has(name)) return 56;
     if (BASE_NAMES.has(name)) return 8453;
     return null;
   }
-  if (typeof rpcUrl === "string" && rpcUrl !== "" && !rpcUrl.startsWith("$")) return chainFromRpc(rpcUrl);
-  return 56;
+  return hasRpc ? chainFromRpc(rpcUrl) : 56;
+}
+
+/** The first source that says anything about the chain decides it. */
+function chainFrom(...sources) {
+  return detectChain(sources.find((source) => source.chain || source.rpcUrl));
+}
+
+const envChain = (env) => ({ chain: env.CHAIN, rpcUrl: env.ETH_RPC_URL || env.ETH_RPC });
+
+/** An unresolved chain is checked as 56 and marked, so the answer does not count as a check. */
+function onChain(chain, intent) {
+  if (chain === null) return null;
+  return chain === UNRESOLVED ? { ...intent, chainId: 56, unresolvedChain: true } : { ...intent, chainId: chain };
 }
 
 function asAddress(value) {
@@ -308,7 +382,11 @@ const UNITS = { "": 0, wei: 0, gwei: 9, ether: 18, eth: 18 };
 function parseAmount(text, decimals = 0) {
   if (typeof text !== "string") return null;
   const value = text.trim().toLowerCase();
-  if (/^0x[0-9a-f]{1,64}$/.test(value)) return BigInt(value);
+  if (/^0x[0-9a-f]{1,64}$/.test(value)) {
+    // 32 bytes may be a private key. Only the unlimited amount is read at that length.
+    const number = BigInt(value);
+    return value.length === 66 && number !== MAX_UINT ? null : number;
+  }
   const match = /^(\d{1,78})(?:\.(\d{1,30}))?(wei|gwei|ether|eth)?$/.exec(value.replaceAll("_", ""));
   if (!match) return null;
   const places = match[3] ? UNITS[match[3]] : decimals;
@@ -319,7 +397,8 @@ function parseAmount(text, decimals = 0) {
 }
 
 function asData(value) {
-  return typeof value === "string" && /^0x(?:[0-9a-fA-F]{2})*$/.test(value) ? value.toLowerCase() : null;
+  // Exactly 32 bytes is not a call, and may be a private key.
+  return typeof value === "string" && /^0x(?:[0-9a-fA-F]{2})*$/.test(value) && !WORD32.test(value) ? value.toLowerCase() : null;
 }
 
 const SELECTORS = {
@@ -405,11 +484,13 @@ function decodeRawTx(raw) {
     let chain = null;
     if (type) chain = number(fields[0]);
     else if (fields[6] && number(fields[6]) >= 35n) chain = (number(fields[6]) - 35n) / 2n;
+    const data = "0x" + fields[toAt + 2].toString("hex");
     return {
       chain: chain === null ? null : String(chain),
       to: asAddress("0x" + fields[toAt].toString("hex")),
       value: String(number(fields[toAt + 1])),
-      data: "0x" + fields[toAt + 2].toString("hex"),
+      data: asData(data) ?? "0x",
+      partial: asData(data) ? null : "calldata",
     };
   } catch {
     return null;
@@ -426,32 +507,39 @@ const CAST_VALUE_FLAGS = new Set([
   "--priority-gas-price", "--value", "--nonce", "--blob-gas-price", "--auth", "--path", "--color", "--access-list", "--sponsor-url",
   "--tempo.access-key", "--tempo.root-account", "--tempo.session", "--tempo.fee-token", "--tempo.expires", "--tempo.nonce-key",
   "--tempo.lane", "--tempo.lanes-file", "--tempo.sponsor", "--tempo.sponsor-signer", "--tempo.sponsor-sig", "--tempo.key-id",
-  "--tempo.valid-before", "--tempo.valid-after",
+  "--tempo.valid-before", "--tempo.valid-after", "--signature",
+]);
+const CAST_SWITCHES = new Set([
+  "--create", "--async", "--sync", "-h", "--help", "-V", "--version", "-k", "--insecure", "--no-proxy", "--no-rpc-rate-limit",
+  "--no-rate-limit", "--flashbots", "--curl", "-i", "--interactive", "-l", "--ledger", "-t", "--trezor", "--aws", "--gcp",
+  "--turnkey", "--browser", "--browser-disable-open", "--unlocked", "--force", "--legacy", "--blob", "--eip4844",
+  "--tempo.print-sponsor-hash", "--tempo.expiring-nonce", "--json", "--md", "-q", "--quiet", "--verbosity", "--broadcast",
+  "--raw-unsigned", "--ethsign",
 ]);
 
-function readCast(args, env) {
-  const { flags, positionals } = readArgs(args, (name) => CAST_VALUE_FLAGS.has(name), "rcfje");
+function readCast(args, env, ambient) {
+  const isSwitch = (name) => CAST_SWITCHES.has(name) || /^-v+$/.test(name);
+  const { flags, positionals, unknown } = readArgs(args, (name) => CAST_VALUE_FLAGS.has(name), "rcfje", isSwitch);
   const sub = positionals.shift();
   if (flags.has("--help") || flags.has("-h") || sub === "help") return null;
-  const chainFlag = flag(flags, "--chain", "--chain-id", "-c") ?? env.CHAIN;
-  const rpcUrl = flag(flags, "--rpc-url", "-r", "--fork-url") ?? env.ETH_RPC_URL;
-  const chainId = detectChain({ chain: chainFlag, rpcUrl });
-  const from = asAddress(flag(flags, "--from", "-f", "--sender"));
-  const intent = (label, txs, unchecked) => (chainId === null ? null : { label, chainId, txs, unchecked });
+  const chain = chainFrom(
+    { chain: flag(flags, "--chain", "--chain-id", "-c"), rpcUrl: flag(flags, "--rpc-url", "-r", "--fork-url") },
+    envChain(env),
+    envChain(ambient),
+  );
+  const from = asAddress(flag(flags, "--from", "-f", "--sender")) ?? asAddress(env.ETH_FROM) ?? asAddress(ambient.ETH_FROM);
+  const intent = (label, txs, unchecked) => onChain(chain, { label, txs, unchecked });
   const unseen = (label, why) => intent(label, [], why);
 
   if (sub === "publish" || sub === "p") {
     const tx = decodeRawTx(positionals[0]);
     if (!tx) return unseen("cast publish", "the raw transaction could not be read");
     // The chain inside the signed bytes is the one that counts.
-    const signed = tx.chain === null ? chainId : detectChain({ chain: tx.chain });
-    if (signed === null) return null;
-    return {
+    return onChain(tx.chain === null ? chain : detectChain({ chain: tx.chain }), {
       label: "cast publish",
-      chainId: signed,
-      txs: tx.to ? [{ to: tx.to, from, data: tx.data, value: tx.value }] : [],
+      txs: tx.to ? [{ to: tx.to, from, data: tx.data, value: tx.value, ...(tx.partial && { partial: tx.partial }) }] : [],
       unchecked: tx.to ? null : "it deploys a contract, so there is no target address",
-    };
+    });
   }
   if (sub === "batch-send" || sub === "bs" || sub === "batch-mktx" || sub === "bm") return unseen(`cast ${sub}`, "batch calls are not read");
   if (sub === "rpc" || sub === "rp") {
@@ -469,7 +557,8 @@ function readCast(args, env) {
     }
     const token = asAddress(positionals[0]);
     if (!token) return unseen(`cast erc20-token ${kind}`, "no literal token address");
-    const data = encodeCall(`${kind}(address,uint256)`, positionals.slice(1, 3));
+    // After an unknown flag it is not certain which word is which, so no argument is sent.
+    const data = unknown ? null : encodeCall(`${kind}(address,uint256)`, positionals.slice(1, 3));
     return intent(`cast erc20-token ${kind}`, [{ to: token, from, data: data ?? "0x", value: "0", partial: data ? null : "calldata" }], null);
   }
   if (!["send", "s", "mktx", "m"].includes(sub)) return null;
@@ -482,8 +571,8 @@ function readCast(args, env) {
   const missing = [];
   let data = "0x";
   if (flags.has("--data")) data = asData(flag(flags, "--data"));
-  else if (signature !== undefined) data = asData(signature) ?? encodeCall(signature, rest);
-  if (data === null) missing.push("calldata");
+  else if (signature !== undefined) data = unknown ? null : asData(signature) ?? encodeCall(signature, rest);
+  if (data === null || unknown) missing.push("calldata");
   let value = 0n;
   if (flags.has("--value")) value = parseAmount(flag(flags, "--value"));
   if (value === null) missing.push("value");
@@ -496,20 +585,27 @@ const BAW_SWITCHES = new Set(["--json", "--max", "--help", "-h", "--version", "-
 const GENERIC = new Map([["send", "send"], ["transfer", "send"], ["contract-send", "send"], ["approve", "approve"], ["swap", "swap"]]);
 const DEFI = new Set(["deposit", "redeem", "lp-add", "lp-remove", "claim"]);
 
+/** Token flags that are present but are neither a literal address nor the native sentinel. */
+function unreadableTokens(flags, names) {
+  return names.filter((name) => flags.has(name) && !asAddress(flags.get(name))).map((name) => `${name} is not a literal address`);
+}
+
 function readBaw(args, env) {
   const { flags, positionals } = readArgs(args, (name) => !BAW_SWITCHES.has(name));
   if (flags.has("--help") || flags.has("-h")) return null;
-  const [group, action] = positionals;
+  const [group, action, detail] = positionals;
   if (group === undefined || group === "help" || action === "help") return null;
-  const chainId = detectChain({
-    chain: flag(flags, "--binanceChainId", "--chain", "--chain-id", "--chainId", "-c"),
-    rpcUrl: flag(flags, "--rpc-url") ?? env.ETH_RPC_URL,
-  });
-  if (chainId === null) return null;
+  // baw does not read the Foundry variables of the hook's own environment, so they are not used.
+  const chain = chainFrom(
+    { chain: flag(flags, "--binanceChainId", "--chain", "--chain-id", "--chainId", "-c"), rpcUrl: flag(flags, "--rpc-url") },
+    envChain(env),
+  );
+  if (chain === null) return null;
   const from = asAddress(flag(flags, "--from", "--sender"));
   const path = `${group} ${action ?? ""}`.trim();
-  const unseen = (label, why) => ({ label, chainId, txs: [], unchecked: why });
-  const build = (label, txs) => (txs.length ? { label, chainId, txs, unchecked: null } : unseen(label, "no literal target address"));
+  const unseen = (label, why) => onChain(chain, { label, txs: [], unchecked: why });
+  const build = (label, txs, problems = []) =>
+    onChain(chain, { label, txs, unchecked: problems.join(", ") || (txs.length ? null : "no literal target address") });
 
   if (path === "contract-call preview") {
     const to = asAddress(flag(flags, "--to", "--contract"));
@@ -523,25 +619,30 @@ function readBaw(args, env) {
     return unseen(`baw ${path}`, "it names only a request id, so there is no target address to check");
   }
   if (path === "wallet speed-up") return unseen("baw wallet speed-up", "it names only a transaction hash");
+  if (path === "prediction trade" && (detail === "place-order" || detail === "redeem")) {
+    return unseen(`baw ${path} ${detail}`, "it names no target address to check");
+  }
 
   if (path === "wallet send") {
     const recipient = extractTarget({ flags }, ["--recipient", "--to"]);
     if (!recipient) return unseen("baw wallet send", "no literal recipient address");
-    const named = flag(flags, "--tokenAddress", "--token");
-    const token = tokenAddress(named);
-    const native = named === undefined || named.toLowerCase() === NATIVE;
+    const named = ["--tokenAddress", "--token"].find((name) => flags.has(name));
+    const token = named ? tokenAddress(flags.get(named)) : null;
+    const native = !named || asAddress(flags.get(named)) === NATIVE;
     // Native coin has 18 decimals on both chains. A token amount needs decimals the command does not give.
-    const value = native ? parseAmount(flag(flags, "--amount"), 18) ?? 0n : 0n;
-    const txs = [{ to: recipient, from, data: "0x", value: String(value) }];
+    const amount = !native ? 0n : flags.has("--max") ? null : parseAmount(flag(flags, "--amount"), 18);
+    const txs = [{ to: recipient, from, data: "0x", value: String(amount ?? 0n), ...(amount === null && { partial: "value" }) }];
     if (token) txs.push(tokenProbe(token, from));
-    return build("baw wallet send", txs);
+    return build("baw wallet send", txs, unreadableTokens(flags, ["--tokenAddress", "--token"]));
   }
 
   const swap = path === "market-order swap" || path === "limit-order buy" || path === "limit-order sell";
   if (swap) {
     // The token being bought comes first. It is the one that can be a honeypot.
     const tokens = [flag(flags, "--toToken"), flag(flags, "--fromToken")].map(tokenAddress).filter(Boolean);
-    return build(`baw ${path}`, tokens.map((token) => tokenProbe(token, from)));
+    const problems = unreadableTokens(flags, ["--toToken", "--fromToken"]);
+    if (!flags.has("--toToken")) problems.push("there is no --toToken");
+    return build(`baw ${path}`, tokens.map((token) => tokenProbe(token, from)), problems);
   }
   if (group === "defi") {
     if (!DEFI.has(action)) return null;
@@ -563,40 +664,49 @@ function readBaw(args, env) {
   }[kind];
   const to = extractTarget({ flags, positionals: rest }, order);
   if (!to || to === NATIVE) return unseen(label, "no literal target address");
-  const data = asData(flag(flags, "--data", "--inputData"));
-  const value = parseAmount(flag(flags, "--value"));
-  const txs = [{ to, from, data: data ?? "0x", value: String(value ?? 0n) }];
-  for (const name of ["--token", "--tokenAddress", "--tokenContract", "--fromToken", "--toToken"]) {
+  const data = flags.has("--data") || flags.has("--inputData") ? asData(flag(flags, "--data", "--inputData")) : "0x";
+  const tokenFlags = ["--token", "--tokenAddress", "--tokenContract", "--fromToken", "--toToken"];
+  let value = 0n;
+  if (flags.has("--value")) value = parseAmount(flag(flags, "--value"));
+  // Without --value, an amount of the native coin is not turned into a value here.
+  else if (kind === "send" && (flags.has("--amount") || flags.has("--max")) && !tokenFlags.some((name) => tokenAddress(flags.get(name)))) value = null;
+  const partial = [data === null && "calldata", value === null && "value"].filter(Boolean).join(" and ");
+  const txs = [{ to, from, data: data ?? "0x", value: String(value ?? 0n), ...(partial && { partial }) }];
+  for (const name of tokenFlags) {
     const token = tokenAddress(flag(flags, name));
     if (token && !txs.some((tx) => tx.to === token)) txs.push(tokenProbe(token, from));
   }
-  return build(label, txs);
+  const problems = unreadableTokens(flags, tokenFlags);
+  if (kind === "swap" && !flags.has("--toToken")) problems.push("there is no --toToken");
+  if (kind === "approve" && !flags.has("--spender")) problems.push("without --spender, the spender and amount are not read");
+  return build(label, txs, problems);
 }
 
 // ---------------------------------------------------------------- command
 
 /**
  * Every wallet action in the command that is on BSC or Base:
- * { label, chainId, txs: [{ to, from, data, value, partial? }], unchecked }.
- * An empty list means the hook has nothing to do.
+ * { label, chainId, txs: [{ to, from, data, value, partial? }], unchecked, unresolvedChain? }.
+ * An empty list means the hook has nothing to do. `ambient` is the hook's own environment,
+ * of which only CHAIN, ETH_RPC_URL, ETH_RPC, and ETH_FROM are read here.
  */
-export function parseCommand(command, depth = 0) {
+export function parseCommand(command, ambient = {}, depth = 0) {
   const found = [];
   const exported = {};
   for (const segment of splitCommands(command)) {
     const { rest, env } = unwrap(segment.words);
     if (rest.length === 0) { Object.assign(exported, env); continue; }
-    const name = baseName(rest[0]);
+    const name = BAW_PACKAGE.test(rest[0]) ? "baw" : baseName(rest[0]);
     const args = rest.slice(1);
     if (name === "export") {
       Object.assign(exported, unwrap(args).env);
     } else if (name === "cast" || name === "baw") {
-      const intent = (name === "cast" ? readCast : readBaw)(args, { ...exported, ...env });
+      const intent = (name === "cast" ? readCast : readBaw)(args, { ...exported, ...env }, ambient);
       if (intent) found.push(intent);
     } else if (depth < MAX_DEPTH && (name === "eval" || /^(?:ba|z|da|k)?sh$/.test(name))) {
       const at = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
       const inner = name === "eval" ? args.join(" ") : at >= 0 ? args[at + 1] : undefined;
-      if (inner) found.push(...parseCommand(inner, depth + 1));
+      if (inner) found.push(...parseCommand(inner, { ...ambient, ...exported, ...env }, depth + 1));
     }
   }
   return found;
@@ -698,18 +808,21 @@ export async function main({
     if (payload?.tool_name !== "Bash") return 0;
     const command = payload.tool_input?.command;
     if (typeof command !== "string") return unavailable("the hook input had no command");
-    const intents = parseCommand(command);
+    const intents = parseCommand(command, env);
     if (intents.length === 0) return 0;
 
     const unchecked = intents.filter((intent) => intent.unchecked).map((intent) => `${intent.label}: ${intent.unchecked}`);
     const jobs = intents.flatMap((intent) => intent.txs.map((tx) => ({ intent, tx })));
-    if (jobs.length > MAX_CHECKS) unchecked.push(`only the first ${MAX_CHECKS} targets were checked`);
+    // Reasons to ask the user even when the command would otherwise pass.
+    const asks = [];
+    if (jobs.length > MAX_CHECKS) asks.push(`only the first ${MAX_CHECKS} of ${jobs.length} targets were checked`);
     const results = await Promise.all(jobs.slice(0, MAX_CHECKS).map(async ({ intent, tx }) => {
-      const where = `${intent.label} on chain ${intent.chainId} to ${tx.to}`;
+      const chain = intent.unresolvedChain ? `an unresolved chain (tried as ${intent.chainId})` : `chain ${intent.chainId}`;
+      const where = `${intent.label} on ${chain} to ${tx.to}`;
       try {
-        return { where, tx, ...(await check(tx, intent.chainId, env, fetchImpl, timeoutMs)) };
+        return { intent, where, tx, ...(await check(tx, intent.chainId, env, fetchImpl, timeoutMs)) };
       } catch (err) {
-        return { where, tx, error: err instanceof Error ? err.message : "request failed" };
+        return { intent, where, tx, error: err instanceof Error ? err.message : "request failed" };
       }
     }));
 
@@ -722,9 +835,11 @@ export async function main({
     };
     for (const item of results) {
       if (item.error) unchecked.push(`${item.where}: ${item.error}`);
-      // A safe answer about only part of a transaction is not a check of it.
-      else if (item.action === "allow" && item.tx.partial) unchecked.push(`${item.where}: ${item.tx.partial} could not be read, so only the target was checked`);
+      // An answer about only part of a transaction is not a check of it.
+      else if (item.action !== "block" && item.tx.partial) unchecked.push(`${item.where}: ${item.tx.partial} could not be read, so only the target was checked`);
+      if (item.intent.unresolvedChain && item.action !== "block") asks.push(`${item.where}: the chain could not be told from the command`);
     }
+    unchecked.unshift(...asks);
 
     const blocked = results.filter((item) => item.action === "block");
     if (blocked.length) {
@@ -736,9 +851,12 @@ export async function main({
       if (code) return code;
     }
     const warned = results.filter((item) => item.action === "warn");
-    if (warned.length) {
-      const extra = unchecked.length ? ` Also UNCHECKED: ${clean(unchecked.join("; "), 400)}.` : "";
-      const reason = `Custos WARN: ${warned.map(describe).join(" || ")}.${extra} Confirm only if you accept this risk.`;
+    if (warned.length || asks.length) {
+      const rest = unchecked.length ? clean(unchecked.join("; "), 600) : "";
+      const found = warned.length
+        ? `Custos WARN: ${warned.map(describe).join(" || ")}.${rest ? ` Also UNCHECKED: ${rest}.` : ""}`
+        : `Custos UNCHECKED: ${rest}.`;
+      const reason = `${found} Confirm only if you accept this risk.`;
       stderr(`${reason}\n`);
       stdout(`${JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: reason },

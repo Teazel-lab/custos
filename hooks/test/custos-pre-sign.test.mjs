@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { decide, detectChain, extractTarget, main, parseCommand, PLACEHOLDER_FROM } from "../custos-pre-sign.mjs";
+import { decide, detectChain, extractTarget, main, parseCommand, PLACEHOLDER_FROM, TIMEOUT_MS, UNRESOLVED } from "../custos-pre-sign.mjs";
 
 const TO = "0x1111111111111111111111111111111111111111";
 const TOKEN = "0x2222222222222222222222222222222222222222";
@@ -242,12 +242,12 @@ test("chain detection", () => {
   for (const chain of ["56", "bsc", "BNB"]) assert.equal(detectChain({ chain }), 56, chain);
   for (const chain of ["8453", "base", "Base"]) assert.equal(detectChain({ chain }), 8453, chain);
   for (const chain of ["1", "ethereum", "mainnet", "97", "bsc-testnet", "base-sepolia", "CT_501"]) assert.equal(detectChain({ chain }), null, chain);
-  assert.equal(detectChain({ chain: "$CHAIN" }), 56);
+  assert.equal(detectChain({ chain: "$CHAIN" }), UNRESOLVED);
   assert.equal(detectChain({ rpcUrl: "https://mainnet.base.org" }), 8453);
   assert.equal(detectChain({ rpcUrl: "https://base-mainnet.g.alchemy.com/v2/abcdefghijklmnopqrstuvwxyz" }), 8453);
   assert.equal(detectChain({ rpcUrl: "base" }), 8453);
   assert.equal(detectChain({ rpcUrl: "https://bsc-dataseed.bnbchain.org" }), 56);
-  assert.equal(detectChain({ rpcUrl: "http://localhost:8545" }), 56);
+  assert.equal(detectChain({ rpcUrl: "http://localhost:8545" }), UNRESOLVED);
   assert.equal(detectChain({ rpcUrl: "https://eth.llamarpc.com" }), null);
   assert.equal(detectChain({ rpcUrl: "https://mainnet.infura.io/v3/k" }), null);
   assert.equal(detectChain({ rpcUrl: "bsc_testnet" }), null);
@@ -389,6 +389,217 @@ test("decide maps the API verdicts", () => {
   assert.equal(decide({ verdict: "other", complete: true }), "warn");
   assert.equal(decide({}), null);
   assert.equal(decide(null), null);
+});
+
+test("an unexpanded chain or RPC variable is judged by its name", () => {
+  for (const text of ["$BASE_RPC_URL", "${BASE_RPC}", "$base_rpc", "https://$BASE_HOST/v1"]) assert.equal(detectChain({ rpcUrl: text }), 8453, text);
+  for (const text of ["$BSC_RPC_URL", "${BNB_RPC}"]) assert.equal(detectChain({ rpcUrl: text }), 56, text);
+  for (const text of ["$RPC_URL", "${X}", "$1", "$(cat rpc.txt)", "`cat rpc.txt`", "$COINBASE_RPC", "$BASE_SEPOLIA_RPC", "$BASE_OR_BSC", "https://rpc.example/$KEY"]) {
+    assert.equal(detectChain({ rpcUrl: text }), UNRESOLVED, text);
+  }
+  assert.equal(detectChain({ chain: "$BASE_CHAIN_ID" }), 8453);
+  assert.equal(detectChain({ chain: "${X}" }), UNRESOLVED);
+  assert.equal(detectChain({ chain: "$CHAIN", rpcUrl: "https://mainnet.base.org" }), 8453);
+  assert.equal(detectChain({ rpcUrl: "https://base-mainnet.g.alchemy.com/v2/$KEY" }), 8453);
+  assert.equal(detectChain({ rpcUrl: "https://mainnet.infura.io/v3/$KEY" }), null);
+});
+
+test("RPC hosts match by whole labels", () => {
+  for (const url of ["https://1rpc.io/base", "https://base.llamarpc.com"]) assert.equal(detectChain({ rpcUrl: url }), 8453, url);
+  for (const url of ["https://1rpc.io/bnb", "https://bsc-dataseed1.binance.org", "https://rpc.ankr.com/bsc"]) assert.equal(detectChain({ rpcUrl: url }), 56, url);
+  for (const url of ["https://coinbase.example", "https://database.example", "https://1rpc.io/op", "https://rpc.example.com", "mainnet"]) {
+    assert.equal(detectChain({ rpcUrl: url }), UNRESOLVED, url);
+  }
+  for (const url of ["https://coinbase-eth.example", "https://opbnb-mainnet-rpc.bnbchain.org"]) assert.equal(detectChain({ rpcUrl: url }), null, url);
+});
+
+test("a variable RPC URL is checked on the chain its name says", async () => {
+  for (const command of [`cast send ${TO} --rpc-url $BASE_RPC_URL`, `cast send ${TO} --chain $BASE_CHAIN`, `baw wallet send --binanceChainId \${BASE_ID} --recipient ${TO} --amount 1`]) {
+    const result = await run(command, { reply: (body) => (body.chainId === 8453 ? DANGER : SAFE) });
+    assert.equal(result.code, 2, command);
+  }
+});
+
+test("an unresolved chain asks on a safe answer, and blocks when failing closed", async () => {
+  for (const command of [
+    `cast send ${TO} --rpc-url $RPC_URL`,
+    `cast send ${TO} --rpc-url https://rpc.example.com`,
+    `cast send ${TO} --chain $CHAIN`,
+    `cast send ${TO} --chain \${X}`,
+    `baw wallet send --binanceChainId $CHAIN --recipient ${TO} --amount 1`,
+  ]) {
+    const open = await run(command);
+    assert.equal(open.code, 0, command);
+    assert.equal(open.calls[0].body.chainId, 56, command);
+    const { permissionDecision, permissionDecisionReason } = JSON.parse(open.stdout).hookSpecificOutput;
+    assert.equal(permissionDecision, "ask", command);
+    assert.match(permissionDecisionReason, /^Custos UNCHECKED: .*chain could not be told/, command);
+    for (const reply of [() => SAFE, () => WARN]) {
+      assert.equal((await run(command, { reply, env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2, command);
+    }
+    assert.equal((await run(command, { reply: () => DANGER })).code, 2, command);
+  }
+});
+
+test("the hook's own environment names the chain only when the command does not", async () => {
+  const chain = (command, env) => parseCommand(command, env)[0]?.chainId ?? null;
+  const base = "https://mainnet.base.org";
+  assert.equal(chain(`cast send ${TO}`, {}), 56);
+  assert.equal(chain(`cast send ${TO}`, { CHAIN: "base" }), 8453);
+  assert.equal(chain(`cast send ${TO}`, { ETH_RPC_URL: base }), 8453);
+  assert.equal(chain(`cast send ${TO}`, { ETH_RPC: base }), 8453);
+  assert.equal(chain(`cast send ${TO}`, { ETH_RPC_URL: "https://eth.llamarpc.com" }), null);
+  assert.equal(chain(`cast send ${TO} --chain bsc`, { CHAIN: "base" }), 56);
+  assert.equal(chain(`cast send ${TO} --rpc-url bsc`, { CHAIN: "base" }), 56);
+  assert.equal(chain(`ETH_RPC_URL=${base} cast send ${TO}`, { CHAIN: "bsc" }), 8453);
+  assert.equal(chain(`export CHAIN=base; bash -c "cast send ${TO}"`, {}), 8453);
+  assert.equal(parseCommand(`cast send ${TO}`, { ETH_RPC_URL: "http://localhost:8545" })[0].unresolvedChain, true);
+  // baw does not read the Foundry variables.
+  assert.equal(chain(`baw wallet send --recipient ${TO}`, { ETH_RPC_URL: "https://eth.llamarpc.com" }), 56);
+  assert.equal((await run(`cast send ${TO}`, { env: { ETH_RPC_URL: base } })).calls[0].body.chainId, 8453);
+});
+
+test("an unreadable baw token leaves the command unchecked but checks the rest", async () => {
+  for (const [command, checked] of [
+    [`baw market-order swap --fromToken ${TOKEN} --toToken $TOK`, [TOKEN]],
+    [`baw market-order swap --fromToken ${TOKEN}`, [TOKEN]],
+    [`baw market-order swap --fromToken $TOK --toToken ${TOKEN}`, [TOKEN]],
+    [`baw limit-order buy --fromToken ${TOKEN} --toToken PEPE`, [TOKEN]],
+    [`baw limit-order sell --fromToken ${TOKEN} --toToken=$TOK`, [TOKEN]],
+    [`baw wallet send --recipient ${TO} --tokenAddress $TOK --amount 1`, [TO]],
+    [`baw wallet send --recipient ${TO} --token USDT --amount 1`, [TO]],
+    [`baw swap --contract ${TO}`, [TO]],
+    [`baw send --to ${TO} --token $TOK`, [TO]],
+    [`baw approve 0x2222222222222222222222222222222222222222 ${SPENDER} 5`, [TOKEN]],
+  ]) {
+    const open = await run(command);
+    assert.deepEqual(open.calls.map((call) => call.body.to), checked, command);
+    assert.match(open.stderr, /UNCHECKED/, command);
+    assert.equal((await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2, command);
+    assert.equal((await run(command, { reply: () => DANGER })).code, 2, command);
+  }
+  for (const command of [
+    `baw market-order swap --fromToken ${NATIVE} --toToken ${TOKEN}`,
+    `baw market-order swap --fromToken ${TOKEN} --toToken ${NATIVE}`,
+    `baw wallet send --recipient ${TO} --tokenAddress ${NATIVE} --amount 1`,
+    `baw wallet send --recipient ${TO} --tokenAddress ${TOKEN} --max`,
+    `baw approve --token ${TOKEN} --spender ${SPENDER}`,
+  ]) {
+    assert.equal((await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 0, command);
+  }
+});
+
+test("an unreadable amount, --max, data, or value is a partial check", async () => {
+  for (const [command, missing] of [
+    [`baw wallet send --recipient ${TO} --amount $A`, "value"],
+    [`baw wallet send --recipient ${TO} --max`, "value"],
+    [`baw wallet send --recipient ${TO} --tokenAddress ${NATIVE} --max`, "value"],
+    [`baw wallet send --recipient ${TO}`, "value"],
+    [`baw send --to ${TO} --value $V`, "value"],
+    [`baw send --to ${TO} --amount $A`, "value"],
+    [`baw transfer --to ${TO} --max`, "value"],
+    [`baw send --to ${TO} --data $D`, "calldata"],
+    [`baw send --to ${TO} --data $D --value $V`, "calldata and value"],
+  ]) {
+    assert.equal(parseCommand(command)[0].txs[0].partial, missing, command);
+    for (const reply of [() => SAFE, () => WARN]) {
+      assert.equal((await run(command, { reply, env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2, command);
+    }
+    assert.match((await run(command)).stderr, /UNCHECKED.*could not be read/, command);
+  }
+});
+
+test("a 32-byte value is never sent as calldata or value, whatever flag precedes it", async () => {
+  const bare = KEY.slice(2);
+  for (const command of [
+    `cast send ${TO} --privatekey ${KEY}`,
+    `cast send ${TO} --private-keys ${KEY}`,
+    `cast send --privatekey ${KEY} ${TO}`,
+    `cast send --private-keys ${KEY} ${TO}`,
+    `cast send --privatekey=${KEY} ${TO}`,
+    `cast --private-keys ${KEY} send ${TO}`,
+    `cast send ${TO} "approve(address,uint256)" ${SPENDER} --privatekey ${KEY}`,
+    `cast send ${TO} "approve(address,uint256)" ${SPENDER} --legacy ${KEY}`,
+    `cast erc20-token approve ${TOKEN} ${SPENDER} --private-keys ${KEY}`,
+    `cast mktx ${TO} ${KEY}`,
+    `cast send ${TO} --data ${KEY}`,
+    `cast send ${TO} --value ${KEY}`,
+    `cast publish ${KEY}`,
+    `cast publish --privatekey ${KEY}`,
+    `baw contract-call preview --to ${TO} --inputData ${KEY}`,
+    `baw send --to ${TO} --data ${KEY} --value ${KEY}`,
+    `baw wallet send --recipient ${TO} --amount ${KEY}`,
+  ]) {
+    for (const reply of [() => SAFE, () => DANGER]) {
+      const result = await run(command, { reply });
+      const seen = result.calls.map((call) => call.init.body).join() + result.stdout + result.stderr;
+      assert.ok(!seen.toLowerCase().includes(bare), command);
+      assert.ok(!seen.includes(BigInt(KEY).toString()), command);
+    }
+    assert.equal((await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2, command);
+  }
+  // baw reads the word after any flag as its value, so nothing of it is used.
+  const other = await run(`baw send ${TO} --privatekey ${KEY}`, { reply: () => DANGER });
+  assert.ok(!(other.calls[0].init.body + other.stderr).includes(bare));
+});
+
+test("an unknown cast flag stops positional calldata and marks the transaction partial", () => {
+  const [intent] = parseCommand(`cast send ${TO} --shiny 0xdeadbeef`);
+  assert.deepEqual(intent.txs, [{ to: TO, from: null, data: "0x", value: "0", partial: "calldata" }]);
+  const [known] = parseCommand(`cast send --legacy --json -vvv ${TO} 0xdeadbeef`);
+  assert.deepEqual(known.txs, [{ to: TO, from: null, data: "0xdeadbeef", value: "0", partial: null }]);
+});
+
+test("package runners reach baw", () => {
+  for (const prefix of [
+    "npx @binance/agentic-wallet", "npx -y @binance/agentic-wallet@1.12.0", "npx baw@latest", "pnpm dlx @binance/agentic-wallet",
+    "pnpm --silent dlx baw@1", "pnpm exec baw", "pnpm -C app exec -- baw", "bunx @binance/agentic-wallet@latest", "yarn dlx @binance/agentic-wallet",
+    "yarn dlx -p @binance/agentic-wallet baw",
+  ]) {
+    assert.deepEqual(targets(`${prefix} wallet send --recipient ${TO} --amount 1`), [TO], prefix);
+  }
+  for (const command of ["npm install @binance/agentic-wallet", "pnpm add @binance/agentic-wallet", "yarn add baw", "pnpm test", "npx -y @binance/agentic-wallet --help"]) {
+    assert.deepEqual(parseCommand(command), [], command);
+  }
+});
+
+test("prediction orders and redemptions are recognized but unchecked", async () => {
+  for (const command of ["baw prediction trade place-order --marketId 1 --json", "baw prediction trade redeem --marketId 1"]) {
+    const open = await run(command);
+    assert.deepEqual([open.code, open.calls.length], [0, 0], command);
+    assert.match(open.stderr, /UNCHECKED/, command);
+    assert.equal((await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2, command);
+  }
+  assert.deepEqual(parseCommand("baw prediction market list; baw prediction order list"), []);
+});
+
+test("the sender is --from, then ETH_FROM, then CUSTOS_FROM", async () => {
+  const sender = async (command, env) => (await run(command, { env })).calls[0].body.from;
+  const env = { ETH_FROM: SPENDER, CUSTOS_FROM: TOKEN };
+  assert.equal(await sender(`cast send ${TO} --from ${FROM}`, env), FROM);
+  assert.equal(await sender(`cast send ${TO}`, env), SPENDER);
+  assert.equal(await sender(`ETH_FROM=${FROM} cast send ${TO}`, env), FROM);
+  assert.equal(await sender(`cast send ${TO}`, { CUSTOS_FROM: TOKEN }), TOKEN);
+});
+
+test("more than 8 targets asks, or blocks when failing closed", async () => {
+  const command = Array.from({ length: 9 }, () => `cast send ${TO}`).join("; ");
+  const open = await run(command);
+  assert.deepEqual([open.code, open.calls.length], [0, 8]);
+  const output = JSON.parse(open.stdout).hookSpecificOutput;
+  assert.equal(output.permissionDecision, "ask");
+  assert.match(output.permissionDecisionReason, /only the first 8 of 9 targets were checked/);
+  assert.equal((await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2);
+  assert.equal((await run(command, { reply: () => DANGER })).code, 2);
+  const eight = await run(Array.from({ length: 8 }, () => `cast send ${TO}`).join("; "));
+  assert.deepEqual([eight.code, eight.stdout, eight.stderr], [0, "", ""]);
+});
+
+test("the request timeout is 12 seconds, under the documented hook timeout", () => {
+  assert.equal(TIMEOUT_MS, 12_000);
+  const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  const timeout = Number(/custos-pre-sign\.mjs",\s*"timeout": (\d+)/.exec(readme)?.[1]);
+  assert.ok(timeout >= 15 && timeout * 1000 > TIMEOUT_MS);
 });
 
 async function endToEnd(handler, command, env = {}, entry = script) {
