@@ -87,7 +87,7 @@ async function main() {
   assertBody(payload);
   const response = await fetch(`${API}/check`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill" },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(20_000),
   });

@@ -82,7 +82,7 @@ curl -s -X POST https://api.custosprotocol.com/check \
 ```ts
 const response = await fetch("https://api.custosprotocol.com/check", {
   method: "POST",
-  headers: { "content-type": "application/json" },
+  headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill" },
   body: JSON.stringify({
     chainId: 56,
     from: "0x0000000000000000000000000000000000000001",

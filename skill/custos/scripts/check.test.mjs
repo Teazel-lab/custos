@@ -20,7 +20,9 @@ test("danger blocks even when complete is false", () => {
 });
 
 test("check.mjs exits 3 when the API returns danger and complete false", async () => {
-  const server = createServer((_req, res) => {
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, client: req.headers["x-custos-client"] });
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({
       verdict: "danger",
@@ -37,6 +39,7 @@ test("check.mjs exits 3 when the API returns danger and complete false", async (
     assert.equal(result.code, 3, result.stderr);
     assert.match(result.stdout, /"action": "block"/);
     assert.match(result.stdout, /"complete": false/);
+    assert.deepEqual(requests, [{ method: "POST", url: "/check", client: "custos-skill" }]);
   } finally {
     server.close();
   }
