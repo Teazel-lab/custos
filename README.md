@@ -444,29 +444,34 @@ Add it to `.claude/settings.json` in a project, or to `~/.claude/settings.json` 
 | `danger` | **Blocks** the command (exit 2) and tells Claude the reasons. |
 | `warn`, or `complete: false` | **Asks** you to confirm (`permissionDecision: "ask"`). |
 | `safe` and `complete: true` | Nothing. Your normal permission rules still apply. It never answers `allow`. |
-| Could not check | Lets the command through with an `UNCHECKED` warning on stderr, which Claude Code does not show to the model. With `CUSTOS_FAIL_CLOSED=1` it blocks. |
+| The chain cannot be told from the command, or there are more than 8 targets | **Asks** you to confirm. With `CUSTOS_FAIL_CLOSED=1` it blocks. |
+| Could not otherwise check, in whole or in part | Lets the command through with an `UNCHECKED` warning on stderr, which Claude Code does not show to the model (a `warn` on the part that was checked still asks). With `CUSTOS_FAIL_CLOSED=1` it blocks. |
 | Anything it does not recognize, or another chain | Ignored: no request and no output. |
 
-It recognizes `baw` (`wallet send`, `market-order swap`, `limit-order buy` and `sell`, `contract-call preview` and `execute`, `defi deposit`, `redeem`, `lp-add`, `lp-remove`, and `claim`, `wallet speed-up`, `sign-message execute`, `x402-payment sign`, and generic `send`, `transfer`, `approve`, and `swap` layouts) and `cast` (`send`, `mktx`, `publish`, `erc20-token`, `batch-send`, `batch-mktx`, and `rpc eth_send*` or `eth_sign*`). `approvals revoke`, `wallet cancel`, and `limit-order cancel` pass, so you can always take something back. The chain is 56 unless the command says otherwise (`--chain`, `--chain-id`, `-c`, `--binanceChainId`, `--rpc-url`, `CHAIN=`, or `ETH_RPC_URL=`).
+It recognizes `baw` (`wallet send`, `market-order swap`, `limit-order buy` and `sell`, `contract-call preview` and `execute`, `defi deposit`, `redeem`, `lp-add`, `lp-remove`, and `claim`, `wallet speed-up`, `sign-message execute`, `x402-payment sign`, `prediction trade place-order` and `redeem`, and generic `send`, `transfer`, `approve`, and `swap` layouts) and `cast` (`send`, `mktx`, `publish`, `erc20-token`, `batch-send`, `batch-mktx`, and `rpc eth_send*` or `eth_sign*`). `approvals revoke`, `wallet cancel`, and `limit-order cancel` pass, so you can always take something back. `baw` is also recognized as `@binance/agentic-wallet` or `baw@<version>` through `npx`, `bunx`, `pnpm dlx`, `pnpm exec`, or `yarn dlx`.
+
+The chain comes from the command (`--chain`, `--chain-id`, `-c`, `--binanceChainId`, `--rpc-url`, or a `CHAIN=`, `ETH_RPC_URL=`, or `ETH_RPC=` assignment). For `cast`, when the command says nothing, the same three variables are read from the hook's own environment. It is 56 only when nothing names a chain. An RPC URL is matched by whole host labels and path words (`base`, `bsc`, `bnb`). A variable that is not expanded is judged by its name: `$BASE_RPC_URL` is 8453 and `$BSC_RPC` is 56. Anything else, such as `$RPC_URL`, `localhost`, or an unknown host, is unresolved: the target is tried on 56, and the answer does not count as a check.
 
 | Environment variable | Meaning |
 | --- | --- |
-| `CUSTOS_FAIL_CLOSED` | `1` blocks whenever a recognized wallet command could not be checked. |
+| `CUSTOS_FAIL_CLOSED` | `1` blocks when the hook runs and knows it could not fully check a recognized wallet command: no answer from the API, no literal target, a token, amount, value, or calldata it cannot read, an unresolved chain, an action that names no address, or more than 8 targets. |
 | `CUSTOS_API_URL` | API base. Default `https://api.custosprotocol.com`. |
-| `CUSTOS_FROM` | Your public wallet address, used when the command has no `--from`. |
+| `CUSTOS_FROM` | Your public wallet address, used when the command has no `--from` and, for `cast`, there is no `ETH_FROM`. |
 
 Limits:
 
-- It reads the command text with a heuristic. Shell variables, aliases, functions, scripts, other tools, and other wallets are not seen. It is a guard against mistakes, not a sandbox against an agent that tries to get around it.
+- It reads the command text with a heuristic. The values of shell variables, and aliases, functions, scripts, other tools, and other wallets are not seen. It is a guard against mistakes, not a sandbox against an agent that tries to get around it.
+- `forge script --broadcast` and `forge create --broadcast` are **not covered**. Some shell forms are missed too, such as text piped or here-stringed into a shell, `bash -ce`, `find -exec`, and `watch`.
 - Only Bash is covered. MCP wallet tools and anything signed elsewhere still rely on the instructions.
 - Only BSC (56) and Base (8453).
-- `/check` needs all five fields. Without `--from` or `CUSTOS_FROM` the sender is the placeholder `0x0000000000000000000000000000000000000001`, so the simulation is not of your wallet and can warn or pass differently.
+- `/check` needs all five fields. Without `--from`, `ETH_FROM` (`cast`), or `CUSTOS_FROM` the sender is the placeholder `0x0000000000000000000000000000000000000001`, so the simulation is not of your wallet and can warn or pass differently.
 - A `baw` send, swap, or DeFi command does not contain calldata. The recipient is checked, and each token is probed with `transfer(from, 0)`. That is a check of the addresses, not of the final transaction. For the full transaction, use `baw contract-call preview` or `custos_check` with the real calldata.
-- `cast` calldata is rebuilt only for a few common signatures (such as `approve`, `transfer`, and `setApprovalForAll`), or taken from `--data`. For anything else only the target is checked, and a safe answer counts as unchecked.
-- `baw contract-call execute`, `sign-message execute`, `x402-payment sign`, and `wallet speed-up` name no address, so they are always unchecked. With `CUSTOS_FAIL_CLOSED=1` they are blocked, including the execute step after a checked preview.
+- `cast` calldata is rebuilt only for a few common signatures (such as `approve`, `transfer`, and `setApprovalForAll`), or taken from `--data`. For anything else, including a command with a flag the hook does not know, the check is partial and does not count as a full one.
+- `baw contract-call execute`, `sign-message execute`, `x402-payment sign`, `wallet speed-up`, and `prediction trade place-order` and `redeem` name no address, so they are always unchecked. With `CUSTOS_FAIL_CLOSED=1` they are blocked, including the execute step after a checked preview.
+- Each request to the API is given 12 seconds. Keep the hook `timeout` at 15 or more.
 - It **fails open** by default. If Node is missing, the path is wrong, or Claude Code times the hook out, the command is not blocked, even with `CUSTOS_FAIL_CLOSED=1`.
 
-Privacy: for a recognized command the hook sends only the chain id, the target address, the sender, the calldata, and the value to `api.custosprotocol.com`, with the header `X-Custos-Client: custos-hook`. It does not send the command text, and it never reads or sends a key or seed. As with any check, a WARN or BLOCK from an activated sender on a contract is recorded (see Verdict tracking).
+Privacy: for a recognized command the hook sends only the chain id, the target address, the sender, the calldata, and the value to `api.custosprotocol.com`, with the header `X-Custos-Client: custos-hook`. It does not send the command text or an RPC URL. It does not use key or seed options, and never sends a 32-byte value (the size of a private key) as calldata or value. From its environment it reads only `CUSTOS_API_URL`, `CUSTOS_FAIL_CLOSED`, `CUSTOS_FROM`, `CHAIN`, `ETH_RPC_URL`, `ETH_RPC`, and `ETH_FROM`. As with any check, a WARN or BLOCK from an activated sender on a contract is recorded (see Verdict tracking).
 
 Tests: `cd hooks && npm test`.
 
