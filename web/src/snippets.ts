@@ -80,6 +80,23 @@ export const MCP_GENERIC = `{
   }
 }`
 
+export const HOOK_SETTINGS = `{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/to/custos/hooks/custos-pre-sign.mjs",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}`
+
 export const VERDICT_RULES = [
   {
     id: 'block',
