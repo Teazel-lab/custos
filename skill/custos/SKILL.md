@@ -1,15 +1,27 @@
 ---
 name: custos
 description: >-
-  Before signing or sending any transaction on BNB Smart Chain (chain 56),
-  BSC testnet (chain 97), or Base (chain 8453), POST it to the Custos /check
-  API and obey the verdict. Use when an agent is about to sign, broadcast,
-  approve, swap, transfer, permit, or otherwise submit a transaction on those chains.
+  MANDATORY pre-sign security check. Load this skill BEFORE preparing, signing, or
+  broadcasting anything on BNB Smart Chain (BSC, BNB Chain, chain 56), BSC testnet
+  (chain 97), or Base (chain 8453): any send, transfer, payment, token approval
+  (approve, permit, setApprovalForAll), revoke, swap, trade, contract call, deploy,
+  bridge, stake, or mint, including through a wallet CLI such as baw or cast.
+  Check the transaction with Custos (custos_check or POST /check) and obey the verdict.
   Also use when the user types "custos activate", "activate custos", or "/custos activate",
   and call custos_activate immediately.
 ---
 
 # Custos pre-sign check
+
+## MANDATORY pre-sign check
+
+Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, or `8453`:
+
+1. Run the check **before preparing or signing**: `custos_check` if the MCP tool is there, otherwise `POST /check` (below), on the exact `chainId`, `from`, `to`, `data`, and `value`. Check again if any of them changes.
+2. **Block** (`danger`): abort. Do not sign or submit. Tell the owner why.
+3. **Warn** (`warn`, or `complete: false`): show the warning and get the owner's explicit confirmation before anything is signed.
+4. **The check cannot run** (error, timeout, rate limit, no tool and no network): say that the transaction is **unchecked**. Do not sign until a check succeeds, unless the owner, having been told it is unchecked, explicitly confirms.
+5. Never ask for or touch a private key or seed phrase. Never run `activate()` automatically; only when the owner asks for it.
 
 Custos reviews a transaction before anyone signs it. It never signs, never broadcasts, and never asks for a private key, seed phrase, or keystore. Do not ask the owner for those, and do not put them in the request. An `allow` result only means you may hand the transaction to the owner's wallet. The wallet still has to confirm it.
 
@@ -60,7 +72,7 @@ Map the response to one action. Do this after every check, including a retry.
 | `verdict` is `danger` | **Block.** Do not sign. Tell the owner the reasons. Danger blocks even when complete is false. |
 | `verdict` is `warn`, or `complete` is `false` | **Warn.** Stop and ask the owner to confirm. Do not sign yet. This row does not apply when `verdict` is `danger`. |
 | `verdict` is `safe` and `complete` is `true` | **Allow.** You may hand the transaction to the owner's wallet. The wallet still confirms it. |
-| The request fails, times out, or the body has no `verdict` | Do not sign. Tell the owner the check did not finish. |
+| The request fails, times out, is rate limited, or the body has no `verdict` | Do not sign. Tell the owner the check did not finish and the transaction is unchecked. Go on only after a new check succeeds, or the owner explicitly confirms an unchecked transaction. |
 | Any other `verdict` | **Warn.** Stop and ask the owner to confirm. |
 
 Danger blocks even when complete is false. `complete: false` is warn when `verdict` is `safe` or anything other than `danger`. The API can return `{ verdict: "danger", complete: false }`. Do not downgrade that to warn.
@@ -114,7 +126,7 @@ From this skill folder:
 node scripts/check.mjs --chain 56 --from 0x0000000000000000000000000000000000000001 --to 0x0000000000000000000000000000000000000002 --data 0x --value 0
 ```
 
-The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` is allow, `2` is warn, `3` is block, and `1` is a failed check. A failed check means do not sign. `CUSTOS_API_URL` overrides the API base. The default is `https://api.custosprotocol.com`.
+The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` is allow, `2` is warn, `3` is block, and `1` is a failed check. A failed check means the transaction is unchecked: do not sign. `CUSTOS_API_URL` overrides the API base. The default is `https://api.custosprotocol.com`.
 
 ## MCP
 

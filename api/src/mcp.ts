@@ -17,7 +17,20 @@ const PROTOCOL_VERSION = PROTOCOL_VERSIONS[0]
 /** The hosted connector, versioned on its own. The npm stdio package is custosprotocol-mcp. */
 const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
 
+/** Sent on initialize. mcp/src/server.ts has the same text. */
+const PRESIGN_INSTRUCTIONS =
+  'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56) or Base (8453) transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
+  'Pass chainId, from, to, data, and value of that exact transaction, and check again if any of them changes. ' +
+  'BLOCK (verdict danger): stop, do not sign or submit, and explain why. Danger blocks even when complete is false. ' +
+  "WARN (verdict warn, or complete false): show the warning and require the user's explicit confirmation. " +
+  "Safe with complete true still needs the user's wallet confirmation. " +
+  'If the check fails, times out, or is rate limited, do not sign until a check succeeds, or tell the user it is unchecked and ask for explicit confirmation. ' +
+  'Never send a private key or seed phrase. ' +
+  "Never activate() automatically: only on the user's explicit request."
+
 const CHECK_DESCRIPTION =
+  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56) or Base (8453) transaction, token approval, or swap. ' +
+  'On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. ' +
   'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), or Base (8453). ' +
   'Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. ' +
   'Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. ' +
@@ -25,7 +38,7 @@ const CHECK_DESCRIPTION =
   'warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. ' +
   'safe with complete true: the owner may confirm it in their own wallet. Do not skip that confirmation. ' +
   'A provider_failed reason does not by itself mean the check is incomplete. ' +
-  'If this tool errors, do not sign. ' +
+  'If this tool errors, do not sign until a check succeeds, or tell the user it is unchecked and ask for explicit confirmation. ' +
   'activationHint, when present, is separate from the verdict and never changes it.'
 
 const REPORT_DESCRIPTION =
@@ -310,10 +323,7 @@ function initialize(params: unknown): unknown {
     capabilities: { tools: { listChanged: false } },
     serverInfo: SERVER_INFO,
     instructions:
-      'Custos checks a transaction before it is signed. Danger blocks even when complete is false. ' +
-      'Warn, or complete false when the verdict is not danger, means stop and ask the owner. ' +
-      'Safe with complete true still needs the owner\'s wallet confirmation. ' +
-      `Never send a key or a seed. ${WALLET_SENTENCE} ` +
+      `${PRESIGN_INSTRUCTIONS} ${WALLET_SENTENCE} ` +
       'When the user types "custos activate", "activate custos", or "/custos activate", call custos_activate immediately. ' +
       "This call is read-only; follow the client's normal approval rules. Then follow instructions in its result. " +
       `Never run execute without the user's explicit yes to the shown preview. ${EXECUTE_NOTICE}`,

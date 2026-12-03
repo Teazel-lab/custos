@@ -386,6 +386,95 @@ Set `RPC_URL_56` and `RPC_URL_97` separately. A mainnet Alchemy URL will not ans
 
 `skill/custos/SKILL.md` is an Agent Skill. An agent that loads it POSTs to `https://api.custosprotocol.com/check` before signing on chain 56, 97, or 8453. `danger` is block even when `complete` is false: do not sign, and tell the owner. `warn`, or `complete: false` on any other verdict, stops and asks the owner to confirm. `safe` with `complete: true` may go to the owner's wallet, which still confirms it. `skill/custos/scripts/check.mjs` prints that action. It does not take a key.
 
+## Automatic Pre-Sign Protection
+
+Three layers make an agent check a BSC (56) or Base (8453) transaction before it is signed. Custos only returns a verdict. None of these layers signs, sends, or asks for a key, and none replaces the wallet confirmation.
+
+### MCP instructions and the skill (soft)
+
+Both MCP servers send `instructions` on `initialize`: call `custos_check` before preparing, signing, or broadcasting any transaction, approval, or swap; stop on BLOCK (`danger`); on WARN ask the user. The `custos_check` tool description says the same, and the description of `skill/custos` makes an agent load the skill for those tasks. This is **soft** enforcement. Models usually comply, but it is not guaranteed, and some clients ignore `instructions`.
+
+The hosted connector has the new text once the API is deployed. The local npm server picks it up only after the next `custosprotocol-mcp` release (0.2.0 does not send it).
+
+### Rule block for CLAUDE.md or a system prompt
+
+```text
+## Custos pre-sign rule
+- Before preparing, signing, or broadcasting any BNB Smart Chain (56) or Base (8453) transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
+- BLOCK (verdict danger): stop. Do not sign or submit. Explain why.
+- WARN (verdict warn, or complete false): show the warning and wait for my explicit confirmation.
+- If the check fails, times out, or is rate limited: do not sign until a check succeeds, or tell me it is unchecked and wait for my explicit confirmation.
+- Never ask for or send a private key or seed phrase. Never run activate() unless I ask for it.
+```
+
+### Claude Code hook (hard, for the commands it recognizes)
+
+`hooks/custos-pre-sign.mjs` is a `PreToolUse` hook that runs before a Bash command does. It needs Node 18 or newer and no packages. Clone this repository, or download the one file and read it before you use it:
+
+```bash
+git clone https://github.com/Teazel-lab/custos.git
+# or only the hook
+mkdir -p ~/.claude/hooks
+curl -fsSL https://raw.githubusercontent.com/Teazel-lab/custos/main/hooks/custos-pre-sign.mjs -o ~/.claude/hooks/custos-pre-sign.mjs
+```
+
+Add it to `.claude/settings.json` in a project, or to `~/.claude/settings.json` for every project, with the absolute path of your copy:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/to/custos/hooks/custos-pre-sign.mjs",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+| Result | What the hook does |
+| --- | --- |
+| `danger` | **Blocks** the command (exit 2) and tells Claude the reasons. |
+| `warn`, or `complete: false` | **Asks** you to confirm (`permissionDecision: "ask"`). |
+| `safe` and `complete: true` | Nothing. Your normal permission rules still apply. It never answers `allow`. |
+| The chain cannot be told from the command, or there are more than 8 targets | **Asks** you to confirm. With `CUSTOS_FAIL_CLOSED=1` it blocks. |
+| Could not otherwise check, in whole or in part | Lets the command through with an `UNCHECKED` warning on stderr, which Claude Code does not show to the model (a `warn` on the part that was checked still asks). With `CUSTOS_FAIL_CLOSED=1` it blocks. |
+| Anything it does not recognize, or another chain | Ignored: no request and no output. |
+
+It recognizes `baw` (`wallet send`, `market-order swap`, `limit-order buy` and `sell`, `contract-call preview` and `execute`, `defi deposit`, `redeem`, `lp-add`, `lp-remove`, and `claim`, `wallet speed-up`, `sign-message execute`, `x402-payment sign`, `prediction trade place-order` and `redeem`, and generic `send`, `transfer`, `approve`, and `swap` layouts) and `cast` (`send`, `mktx`, `publish`, `erc20-token`, `batch-send`, `batch-mktx`, and `rpc eth_send*` or `eth_sign*`). `approvals revoke`, `wallet cancel`, and `limit-order cancel` pass, so you can always take something back. `baw` is also recognized as `@binance/agentic-wallet` or `baw@<version>` through `npx`, `bunx`, `pnpm dlx`, `pnpm exec`, or `yarn dlx`.
+
+The chain comes from the command (`--chain`, `--chain-id`, `-c`, `--binanceChainId`, or `--rpc-url`). For `cast` only, when no flag names it, a `CHAIN=`, `ETH_RPC_URL=`, or `ETH_RPC=` assignment in the command counts, and then the same three variables in the hook's own environment. `baw` does not read them, so they never choose its chain. It is 56 only when nothing names a chain. An RPC URL is matched by whole host labels and path words (`base`, `bsc`, `bnb`). A variable that is not expanded is judged by the whole `_`-separated words of its name: `bsc` or `bnb` means 56, and `base` means 8453 only right before `RPC`, `CHAIN`, or `MAINNET` (`$BASE_RPC_URL` is 8453 and `$BSC_RPC` is 56). An RPC URL that adds text after a leading variable (`$BASE_RPC/eth`), or whose literal text disagrees with the variable name, is unresolved. So is anything else, such as `$RPC_URL`, `$BASE_URL`, `$DATABASE_URL`, `localhost`, or an unknown host. When the chain is unresolved, the target is tried on 56, and the answer does not count as a check.
+
+| Environment variable | Meaning |
+| --- | --- |
+| `CUSTOS_FAIL_CLOSED` | `1` blocks when the hook runs and knows it could not fully check a recognized wallet command: no answer from the API, no literal target, a token, amount, value, or calldata it cannot read, an unresolved chain, an action that names no address, or more than 8 targets. |
+| `CUSTOS_API_URL` | API base. Default `https://api.custosprotocol.com`. |
+| `CUSTOS_FROM` | Your public wallet address, used when the command has no `--from` and, for `cast`, there is no `ETH_FROM`. |
+
+Limits:
+
+- It reads the command text with a heuristic. The values of shell variables, and aliases, functions, scripts, other tools, and other wallets are not seen. It is a guard against mistakes, not a sandbox against an agent that tries to get around it.
+- `forge script --broadcast` and `forge create --broadcast` are **not covered**. Some shell forms are missed too, such as text piped or here-stringed into a shell, `bash -ce`, `find -exec`, and `watch`.
+- Only Bash is covered. MCP wallet tools and anything signed elsewhere still rely on the instructions.
+- Only BSC (56) and Base (8453).
+- `/check` needs all five fields. Without `--from`, `ETH_FROM` (`cast`), or `CUSTOS_FROM` the sender is the placeholder `0x0000000000000000000000000000000000000001`, so the simulation is not of your wallet and can warn or pass differently.
+- A `baw` send, swap, or DeFi command does not contain calldata. The recipient is checked, and each token is probed with `transfer(from, 0)`. That is a check of the addresses, not of the final transaction. For the full transaction, use `baw contract-call preview` or `custos_check` with the real calldata.
+- `cast` calldata is rebuilt only for a few common signatures (such as `approve`, `transfer`, and `setApprovalForAll`), or taken from `--data`. For anything else, including a command with a flag the hook does not know, the check is partial and does not count as a full one.
+- `baw contract-call execute`, `sign-message execute`, `x402-payment sign`, `wallet speed-up`, and `prediction trade place-order` and `redeem` name no address, so they are always unchecked. With `CUSTOS_FAIL_CLOSED=1` they are blocked, including the execute step after a checked preview.
+- Each request to the API is given 12 seconds. Keep the hook `timeout` at 15 or more.
+- It **fails open** by default. If Node is missing, the path is wrong, or Claude Code times the hook out, the command is not blocked, even with `CUSTOS_FAIL_CLOSED=1`.
+
+Privacy: for a recognized command the hook sends only the chain id, the target address, the sender, the calldata, and the value to `api.custosprotocol.com`, with the header `X-Custos-Client: custos-hook`. It does not send the command text or an RPC URL. It does not use key or seed options, and never sends a 32-byte value (the size of a private key) as calldata or value. From its environment it reads only `CUSTOS_API_URL`, `CUSTOS_FAIL_CLOSED`, `CUSTOS_FROM`, `CHAIN`, `ETH_RPC_URL`, `ETH_RPC`, and `ETH_FROM`. As with any check, a WARN or BLOCK from an activated sender on a contract is recorded (see Verdict tracking).
+
+Tests: `cd hooks && npm test`.
+
 ## MCP
 
 `mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_status`, and `custos_activate`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. The same tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.

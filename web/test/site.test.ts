@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { applyAddressPaste, buildCheckRequest, EXAMPLE_SENDER, parseCheckResponse, parseReportResponse, reportUrl, severityClass } from '../src/api'
 import { validateReportTarget } from '../src/chain'
 import { API_BASE, CHAINS, contractsReady } from '../src/config'
-import { CHECK_CURL, CHECK_FETCH, MCP_CURSOR, MCP_REMOTE_URL, VERDICT_RULES } from '../src/snippets'
+import { CHECK_CURL, CHECK_FETCH, HOOK_SETTINGS, MCP_CURSOR, MCP_REMOTE_URL, VERDICT_RULES } from '../src/snippets'
 import { shouldAddChain, transactionCall } from '../src/wallet'
 
 describe('addresses', () => {
@@ -154,6 +154,20 @@ describe('site copy and chain marks', () => {
       expect(decide(source, { verdict: 'warn', complete: true })).toBe('warn')
       expect(decide(source, { verdict: 'safe', complete: true })).toBe('allow')
     }
+  })
+
+  it('documents automatic pre-sign protection with a hook that exists', () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+    const pages = readFileSync(join(root, 'src', 'pages.ts'), 'utf8')
+    expect(pages).toContain('Automatic pre-sign protection')
+    const settings = JSON.parse(HOOK_SETTINGS) as { hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] } }
+    expect(settings.hooks.PreToolUse[0]?.matcher).toBe('Bash')
+    expect(settings.hooks.PreToolUse[0]?.hooks[0]?.command).toContain('hooks/custos-pre-sign.mjs')
+    expect(statSync(join(root, '..', 'hooks', 'custos-pre-sign.mjs')).isFile()).toBe(true)
+    const readme = readFileSync(join(root, '..', 'README.md'), 'utf8')
+    expect(readme).toContain('## Automatic Pre-Sign Protection')
+    const skill = readFileSync(join(root, '..', 'skill', 'custos', 'SKILL.md'), 'utf8')
+    expect(skill).toContain('## MANDATORY pre-sign check')
   })
 
   it('tells the agent to start on the activation phrases', () => {

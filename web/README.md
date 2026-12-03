@@ -5,7 +5,7 @@ Static site for [custosprotocol.com](https://custosprotocol.com). It talks to th
 Pages:
 
 - `/` — hero, how a check works, use cases, a curl example, contract links
-- `/docs` — skill install, MCP config, curl and fetch, verdict rules
+- `/docs` — skill install, automatic pre-sign protection, MCP config, curl and fetch, verdict rules
 - `/activate` — Agents: connect an injected wallet, read Agent ID, read `isProtected`, call `CustosHub.activate`
 - `/scanner` — Check: `POST /check` and `GET /report/<address>`
 - `/dashboard` — activations, connected agents, and check counts from `GET /stats`, refreshed each minute, no wallet

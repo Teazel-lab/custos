@@ -93,6 +93,17 @@ const HINT_MS = 1_500;
 const HINT_TTL_MS = 60_000;
 const HINT_MAX = 1_000;
 
+/** Sent on initialize. api/src/mcp.ts has the same text. */
+const INSTRUCTIONS =
+  "ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56) or Base (8453) transaction, token approval (approve, permit, setApprovalForAll), or swap. " +
+  "Pass chainId, from, to, data, and value of that exact transaction, and check again if any of them changes. " +
+  "BLOCK (verdict danger): stop, do not sign or submit, and explain why. Danger blocks even when complete is false. " +
+  "WARN (verdict warn, or complete false): show the warning and require the user's explicit confirmation. " +
+  "Safe with complete true still needs the user's wallet confirmation. " +
+  "If the check fails, times out, or is rate limited, do not sign until a check succeeds, or tell the user it is unchecked and ask for explicit confirmation. " +
+  "Never send a private key or seed phrase. " +
+  "Never activate() automatically: only on the user's explicit request.";
+
 const READ_ONLY = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -101,7 +112,7 @@ const READ_ONLY = {
 } as const;
 
 export function createServer(options: RequestOptions = {}): McpServer {
-  const server = new McpServer({ name: "custosprotocol-mcp", version: PACKAGE_VERSION });
+  const server = new McpServer({ name: "custosprotocol-mcp", version: PACKAGE_VERSION }, { instructions: INSTRUCTIONS });
   const hint = activationHints(options);
 
   server.registerTool(
@@ -109,6 +120,8 @@ export function createServer(options: RequestOptions = {}): McpServer {
     {
       title: "Check a transaction",
       description:
+        "MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56) or Base (8453) transaction, token approval, or swap. " +
+        "On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. " +
         "Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), or Base (8453). " +
         "Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. " +
         "Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. " +
@@ -116,7 +129,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
         "warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. " +
         "safe with complete true: the owner may confirm it in their own wallet. Do not skip that confirmation. " +
         "A provider_failed reason does not by itself mean the check is incomplete. " +
-        "If this tool errors, do not sign. " +
+        "If this tool errors, do not sign until a check succeeds, or tell the user it is unchecked and ask for explicit confirmation. " +
         "activationHint, when present, is separate from the verdict and never changes it.",
       inputSchema: checkInput,
       outputSchema: checkOutput,
