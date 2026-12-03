@@ -18,15 +18,21 @@ import type { AppEnv, ChainId, KvStore, Tx, Verdict } from './types'
  * leaderboard index and a third for a shared daily counter. One key makes all three one write, lets
  * hits that arrive together share it, and lets the leaderboard read one value.
  *
- * KV write budget. The Workers Free plan has 1,000 writes a day, and the cron and the client list
- * use about 570 of them.
+ * KV write budget. The Workers Free plan has 1,000 writes a day. On a quiet day the cron (about 96
+ * body writes) and the client list (at most 72) use about 570 of them.
  * - Steady state: at most one write per new (wallet, chain, target), so tens a day. Hits that arrive
  *   in one isolate within COALESCE_MS share a write.
- * - Worst case: DAILY_WRITE_CAP = 200, so 570 + 200 = 770. The counter is inside the record it counts.
+ * - Quiet-day worst case: DAILY_WRITE_CAP = 200, so 570 + 200 = 770. The counter is inside the record
+ *   it counts.
+ * - Busy-day worst case: about 570 + 192 + 200 = 960. Checks change `usage`, so the cron can write the
+ *   stats body on all 288 runs instead of about 96. A /stats backfill can add about 192 more.
  * - Safe checks, testnet, duplicates, wallets that are not activated, and targets without code: 0.
  *   Lookups go through readOnly(), because getCode and rpcMatchesChain otherwise cache to KV.
+ * - A repeat makes no KV access here, but only in the same isolate and for RECENT_MS. After that it
+ *   costs one read of VERDICTS_KEY and still 0 writes, by design, so that lost hits repair themselves.
  * This does not include what /check itself writes: about 8 for an uncached check of a new target.
- * That traffic can use up the plan before this cap matters. See Verdict tracking in README.md.
+ * That traffic can use up the plan before this cap matters. Use Workers Paid for the contest period.
+ * See Verdict tracking in README.md.
  *
  * Races. KV has no compare-and-set, and a read can be about 60 seconds old, so two isolates can
  * overwrite each other's hit. Three things repair that. The record is read again just before each
@@ -34,15 +40,19 @@ import type { AppEnv, ChainId, KvStore, Tx, Verdict } from './types'
  * original time. After RECENT_MS it no longer trusts its memory, so a later check of a lost target
  * finds it missing and adds it again, with the time of that check.
  * The cap is summed over isolates (`writers`), and an isolate restores its own count on each write.
- * An isolate that was overwritten and never writes again is not counted, so the cap can be passed by
- * the number of such overlaps. One isolate never makes more than DAILY_WRITE_CAP attempts.
+ * A stale sum lets the cap be passed by about the staleness window / COALESCE_MS for each active
+ * isolate: 60 s / 1.5 s = about 40 writes times the isolates that write at the same time. One isolate
+ * never makes more than DAILY_WRITE_CAP attempts.
+ *
+ * Seed VERDICTS_KEY with a valid empty record before the bounty. A null read is treated as empty, and
+ * KV caches a missing key, so a location can briefly overwrite the first hits.
  */
 export const VERDICTS_KEY = 'verdicts:v1'
 /** Writes of VERDICTS_KEY per UTC day, over all isolates. Later hits are dropped until the next day. */
 export const DAILY_WRITE_CAP = 200
 export const MAX_TARGETS_PER_WALLET = 500
 export const MAX_WALLETS = 300
-/** Over all wallets: about 1.6 MB, which keeps a read-modify-write to a few milliseconds of CPU. */
+/** Over all wallets: about 1.6 MB. A read-modify-write took about 4 ms locally (Node, M3). Not measured on Workers. */
 export const MAX_TARGETS_TOTAL = 20_000
 /** Wait before a write. Also the gap between writes in an isolate: KV allows one a second per key. */
 export const COALESCE_MS = 1_500
