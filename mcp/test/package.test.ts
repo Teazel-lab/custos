@@ -15,7 +15,7 @@ describe("package metadata", () => {
 
   it("publishes as custosprotocol-mcp", () => {
     expect(pkg.name).toBe("custosprotocol-mcp");
-    expect(pkg.version).toBe("0.1.2");
+    expect(pkg.version).toBe("0.2.0");
     expect(PACKAGE_VERSION).toBe(pkg.version);
     expect(USER_AGENT).toBe(`custosprotocol-mcp/${pkg.version}`);
     expect(pkg.license).toBe("MIT");
@@ -28,7 +28,7 @@ describe("package metadata", () => {
     const api = readFileSync(new URL("../src/api.ts", import.meta.url), "utf8");
     expect(server).toContain("PACKAGE_VERSION");
     expect(api).toContain("USER_AGENT");
-    expect(server).not.toMatch(/version:\s*"0\.1\./);
-    expect(api).not.toMatch(/custosprotocol-mcp\/0\.1\./);
+    expect(server).not.toMatch(/version:\s*"\d+\.\d+\./);
+    expect(api).not.toMatch(/custosprotocol-mcp\/\d+\.\d+\./);
   });
 });

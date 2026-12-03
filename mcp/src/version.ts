@@ -21,3 +21,5 @@ export function packageVersion(): string {
 
 export const PACKAGE_VERSION = packageVersion();
 export const USER_AGENT = `custosprotocol-mcp/${PACKAGE_VERSION}`;
+/** Names this client to the API. A fixed product name: no version, address, or user text. */
+export const CLIENT_HEADERS = { "X-Custos-Client": "custosprotocol-mcp" } as const;

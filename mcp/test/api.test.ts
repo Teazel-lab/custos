@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiBase, checkTransaction, lookupReport, PRODUCTION_API_URL } from "../src/api.js";
+import { apiBase, checkTransaction, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
+import { USER_AGENT } from "../src/version.js";
 
 const FROM = "0x0000000000000000000000000000000000000001";
 const TO = "0x0000000000000000000000000000000000000002";
@@ -18,6 +19,17 @@ const CHECK = {
   explanation: "Verdict: warn. GoPlus did not answer (rate limited); other providers were used where possible.",
   checkedAt: "2026-11-26T00:00:00.000Z",
 };
+
+/** Every header the API gets. The client name is a literal here, so a change to it fails. */
+const HEADERS = {
+  accept: "application/json",
+  "user-agent": USER_AGENT,
+  "x-custos-client": "custosprotocol-mcp",
+};
+
+function sentHeaders(init?: RequestInit) {
+  return Object.fromEntries(new Headers(init?.headers));
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -46,6 +58,7 @@ describe("custos_check", () => {
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(String(url)).toBe("https://api.custosprotocol.com/check");
     expect(init?.method).toBe("POST");
+    expect(sentHeaders(init)).toEqual({ ...HEADERS, "content-type": "application/json" });
     expect(JSON.parse(String(init?.body))).toEqual({ chainId: 56, from: FROM, to: TO, data: "0x", value: "0" });
     expect(result).toEqual({
       verdict: "warn",
@@ -99,6 +112,7 @@ describe("custos_report", () => {
     }));
     const result = await lookupReport(TO, 97, { fetch: fetchMock, baseUrl: PRODUCTION_API_URL });
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${PRODUCTION_API_URL}/report/${TO}?chainId=97`);
+    expect(sentHeaders(fetchMock.mock.calls[0]?.[1])).toEqual(HEADERS);
     expect(result.reportCount).toBe("2");
     expect(result.reasons.honeypot).toBe("1");
   });
@@ -115,5 +129,24 @@ describe("custos_report", () => {
     const result = await lookupReport(TO, 8453, { fetch: fetchMock, baseUrl: PRODUCTION_API_URL });
     expect(result.configured).toBe(false);
     expect(result.message).toMatch(/Base has no registry/);
+  });
+});
+
+describe("custos_status", () => {
+  it("reads the status with the client header", async () => {
+    const status = {
+      address: TO,
+      chainId: 56,
+      hasAgentId: true,
+      handle: null,
+      isProtected: false,
+      checkCount: 0,
+      degraded: false,
+      nextStep: "Ready to activate.",
+    };
+    const fetchMock = vi.fn(async (_input: Parameters<typeof fetch>[0], _init?: RequestInit) => Response.json(status));
+    expect(await lookupStatus(TO, { fetch: fetchMock, baseUrl: PRODUCTION_API_URL })).toEqual(status);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${PRODUCTION_API_URL}/status/${TO}`);
+    expect(sentHeaders(fetchMock.mock.calls[0]?.[1])).toEqual(HEADERS);
   });
 });
