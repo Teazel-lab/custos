@@ -290,18 +290,41 @@ const OTHER_NETWORK = /(?:^|[^a-z])(?:eth|ethereum|arb|arbitrum|polygon|matic|op
 const BSC_TOKENS = ["bsc", "bnb", "binance", "bnbchain"];
 const isUnexpanded = (text) => /[$`]/.test(text);
 
+/** `base` is an everyday word (BASE_URL), so it names the chain only right before one of these. */
+const AFTER_BASE = new Set(["rpc", "chain", "mainnet"]);
+
 /** A hint from the names of the variables in the text. The values are not looked up. */
 function chainFromVariable(text) {
-  const names = [...String(text).matchAll(/\$\{?([A-Za-z_]\w*)/g)].map((match) => match[1]).join(" ").toLowerCase().replaceAll("coinbase", "");
-  if (TESTNET.test(names)) return UNRESOLVED;
-  const base = /base/.test(names);
-  const bsc = /bsc|bnb/.test(names);
-  return base === bsc ? UNRESOLVED : base ? 8453 : 56;
+  const names = [...String(text).matchAll(/\$\{?([A-Za-z_]\w*)/g)].map((match) => match[1].toLowerCase());
+  if (names.some((name) => TESTNET.test(name))) return UNRESOLVED;
+  const words = names.map((name) => name.split(/[_-]+/));
+  const base = words.some((parts) => parts.some((part, i) => part === "base" && AFTER_BASE.has(parts[i + 1])));
+  const bsc = words.some((parts) => parts.includes("bsc") || parts.includes("bnb"));
+  // A BSC name that also says `base` anywhere is not clear either.
+  if (bsc) return words.some((parts) => parts.includes("base")) ? UNRESOLVED : 56;
+  return base ? 8453 : UNRESOLVED;
+}
+
+/** One or more variables or substitutions at the start of a text. */
+const LEADING_VARIABLES = /^(?:\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+)+/;
+
+/**
+ * A URL with unexpanded parts. Text added after a leading variable, or literal text that
+ * says something else than the variable names, leaves the chain unresolved.
+ */
+function chainFromRpc(url) {
+  const raw = String(url);
+  if (!isUnexpanded(raw)) return chainFromLiteral(raw);
+  const leading = LEADING_VARIABLES.exec(raw)?.[0];
+  if (leading && leading.length < raw.length) return UNRESOLVED;
+  const literal = chainFromLiteral(raw);
+  const hint = chainFromVariable(raw);
+  if (literal === UNRESOLVED) return hint;
+  return hint === UNRESOLVED || hint === literal ? literal : UNRESOLVED;
 }
 
 /** Matches whole host labels and path words, so `coinbase` is not `base`. */
-function chainFromRpc(url) {
-  const raw = String(url);
+function chainFromLiteral(raw) {
   const text = raw.toLowerCase();
   // Only the host and short path parts. A long path part is usually an API key.
   const match = /^[a-z]+:\/\/(?:[^/@]*@)?([^/?#]*)([^?#]*)/.exec(text);
@@ -314,7 +337,7 @@ function chainFromRpc(url) {
   if (tokens.includes("base")) return 8453;
   if (tokens.some((token) => BSC_TOKENS.includes(token))) return 56;
   if (OTHER_NETWORK.test(name)) return null;
-  return isUnexpanded(raw) ? chainFromVariable(raw) : UNRESOLVED;
+  return UNRESOLVED;
 }
 
 /**
@@ -544,7 +567,8 @@ function readCast(args, env, ambient) {
   if (sub === "batch-send" || sub === "bs" || sub === "batch-mktx" || sub === "bm") return unseen(`cast ${sub}`, "batch calls are not read");
   if (sub === "rpc" || sub === "rp") {
     const method = positionals.find((item) => /^eth_(?:send|sign)/.test(item));
-    return method ? unseen(`cast rpc ${method}`, "raw RPC parameters are not read") : null;
+    // The length cap keeps a 32-byte value stuck to the method name out of the label.
+    return method ? unseen(`cast rpc ${/^\w{1,40}$/.test(method) ? method : "eth_*"}`, "raw RPC parameters are not read") : null;
   }
   if (sub === "erc20-token" || sub === "erc20") {
     const action = positionals.shift();
@@ -590,16 +614,13 @@ function unreadableTokens(flags, names) {
   return names.filter((name) => flags.has(name) && !asAddress(flags.get(name))).map((name) => `${name} is not a literal address`);
 }
 
-function readBaw(args, env) {
+function readBaw(args) {
   const { flags, positionals } = readArgs(args, (name) => !BAW_SWITCHES.has(name));
   if (flags.has("--help") || flags.has("-h")) return null;
   const [group, action, detail] = positionals;
   if (group === undefined || group === "help" || action === "help") return null;
-  // baw does not read the Foundry variables of the hook's own environment, so they are not used.
-  const chain = chainFrom(
-    { chain: flag(flags, "--binanceChainId", "--chain", "--chain-id", "--chainId", "-c"), rpcUrl: flag(flags, "--rpc-url") },
-    envChain(env),
-  );
+  // baw does not read the Foundry variables, assigned in the command or not, so only flags count.
+  const chain = detectChain({ chain: flag(flags, "--binanceChainId", "--chain", "--chain-id", "--chainId", "-c"), rpcUrl: flag(flags, "--rpc-url") });
   if (chain === null) return null;
   const from = asAddress(flag(flags, "--from", "--sender"));
   const path = `${group} ${action ?? ""}`.trim();
@@ -655,7 +676,8 @@ function readBaw(args, env) {
   const first = GENERIC.get(group);
   const kind = first ?? GENERIC.get(action);
   if (!kind) return null;
-  const label = `baw ${first ? group : path}`;
+  // Not from the words of the command: an unknown first word may be a key.
+  const label = `baw ${kind}`;
   const rest = positionals.slice(first ? 1 : 2);
   const order = {
     send: ["--to", "--recipient", "--contract", "--tokenContract", "--token", "--tokenAddress"],

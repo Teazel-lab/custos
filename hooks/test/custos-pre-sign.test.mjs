@@ -392,7 +392,7 @@ test("decide maps the API verdicts", () => {
 });
 
 test("an unexpanded chain or RPC variable is judged by its name", () => {
-  for (const text of ["$BASE_RPC_URL", "${BASE_RPC}", "$base_rpc", "https://$BASE_HOST/v1"]) assert.equal(detectChain({ rpcUrl: text }), 8453, text);
+  for (const text of ["$BASE_RPC_URL", "${BASE_RPC}", "$base_rpc", "https://$BASE_RPC_HOST/v1", "$MY_BASE_MAINNET", "$BASE_CHAIN"]) assert.equal(detectChain({ rpcUrl: text }), 8453, text);
   for (const text of ["$BSC_RPC_URL", "${BNB_RPC}"]) assert.equal(detectChain({ rpcUrl: text }), 56, text);
   for (const text of ["$RPC_URL", "${X}", "$1", "$(cat rpc.txt)", "`cat rpc.txt`", "$COINBASE_RPC", "$BASE_SEPOLIA_RPC", "$BASE_OR_BSC", "https://rpc.example/$KEY"]) {
     assert.equal(detectChain({ rpcUrl: text }), UNRESOLVED, text);
@@ -414,7 +414,7 @@ test("RPC hosts match by whole labels", () => {
 });
 
 test("a variable RPC URL is checked on the chain its name says", async () => {
-  for (const command of [`cast send ${TO} --rpc-url $BASE_RPC_URL`, `cast send ${TO} --chain $BASE_CHAIN`, `baw wallet send --binanceChainId \${BASE_ID} --recipient ${TO} --amount 1`]) {
+  for (const command of [`cast send ${TO} --rpc-url $BASE_RPC_URL`, `cast send ${TO} --chain $BASE_CHAIN`, `baw wallet send --binanceChainId \${BASE_CHAIN_ID} --recipient ${TO} --amount 1`]) {
     const result = await run(command, { reply: (body) => (body.chainId === 8453 ? DANGER : SAFE) });
     assert.equal(result.code, 2, command);
   }
@@ -457,6 +457,53 @@ test("the hook's own environment names the chain only when the command does not"
   // baw does not read the Foundry variables.
   assert.equal(chain(`baw wallet send --recipient ${TO}`, { ETH_RPC_URL: "https://eth.llamarpc.com" }), 56);
   assert.equal((await run(`cast send ${TO}`, { env: { ETH_RPC_URL: base } })).calls[0].body.chainId, 8453);
+});
+
+test("assignments in the command do not choose the chain of a baw command", async () => {
+  const deposit = `baw defi deposit --investmentId x --tokenAddress ${TOKEN} --amount 1`;
+  for (const command of [
+    `CHAIN=1 ${deposit}`,
+    `export CHAIN=mainnet; ${deposit}`,
+    `CHAIN=1; ${deposit}`,
+    `export ETH_RPC_URL=https://eth.llamarpc.com; ${deposit}`,
+    `ETH_RPC=https://eth.llamarpc.com ${deposit}`,
+    `CHAIN=base bash -c "${deposit}"`,
+  ]) {
+    const result = await run(command, { reply: () => DANGER });
+    assert.equal(result.code, 2, command);
+    assert.deepEqual(result.calls.map((call) => call.body.chainId), [56], command);
+  }
+});
+
+test("a 32-byte word in a command is never printed", async () => {
+  const bare = KEY.slice(2);
+  for (const command of [`baw ${KEY} send`, `baw ${KEY} send ${TO}`, `baw ${KEY} approve --spender ${SPENDER}`, `cast rpc eth_send${KEY}`]) {
+    for (const reply of [() => SAFE, () => WARN, () => DANGER]) {
+      for (const env of [{}, { CUSTOS_FAIL_CLOSED: "1" }]) {
+        const result = await run(command, { reply, env });
+        assert.ok(!(result.stdout + result.stderr).includes(bare), command);
+      }
+    }
+  }
+  assert.match((await run(`baw ${KEY} send`)).stderr, /UNCHECKED.*baw send:/);
+});
+
+test("a variable RPC URL with added or disagreeing text is unresolved, not skipped", async () => {
+  for (const url of ["$BASE_RPC/eth", "${BASE_RPC}/eth", "$BASE_RPC/v1", "$BSC_RPC/base", "$(cat rpc.txt)/eth", "${BASE_RPC:-https://eth.llamarpc.com}", "https://$BASE_RPC_HOST/eth", "https://eth.llamarpc.com/$BASE_RPC", "https://bsc.example/$BASE_RPC"]) {
+    assert.equal(detectChain({ rpcUrl: url }), UNRESOLVED, url);
+  }
+  const command = `cast send ${TO} --rpc-url $BASE_RPC/eth`;
+  assert.equal(JSON.parse((await run(command)).stdout).hookSpecificOutput.permissionDecision, "ask");
+  assert.equal((await run(command, { env: { CUSTOS_FAIL_CLOSED: "1" } })).code, 2);
+  assert.equal((await run(command, { reply: () => DANGER })).code, 2);
+});
+
+test("variable name hints use whole words", () => {
+  for (const text of ["$DATABASE_URL", "$BASE_URL", "$BASE", "$API_BASE_URL", "$DATABASE_RPC", "$BASEURL", "$BSCSCAN_URL", "$OPBNB_RPC", "https://$BASE_HOST/v1"]) {
+    assert.equal(detectChain({ rpcUrl: text }), UNRESOLVED, text);
+    assert.equal(detectChain({ chain: text }), UNRESOLVED, text);
+  }
+  for (const text of ["$BASE_RPC", "$BASE_RPC_URL", "$BASE_CHAIN", "$BASE_MAINNET"]) assert.equal(detectChain({ rpcUrl: text }), 8453, text);
 });
 
 test("an unreadable baw token leaves the command unchecked but checks the rest", async () => {
