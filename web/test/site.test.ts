@@ -259,6 +259,26 @@ describe('favicons and social image', () => {
   })
 })
 
+describe('web analytics', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+  it('loads the Cloudflare Web Analytics beacon once, at the end of the body', () => {
+    const html = readFileSync(join(root, 'index.html'), 'utf8')
+    const snippet = `<!-- Cloudflare Web Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "d98c0bf69e20493abab792f75fd18a93"}'></script><!-- End Cloudflare Web Analytics -->`
+    expect(html.split(snippet)).toHaveLength(2)
+    expect(html).toMatch(/<!-- End Cloudflare Web Analytics -->\s*<\/body>/)
+  })
+
+  it('lets the beacon load and report under the content security policy', () => {
+    const headers = readFileSync(join(root, 'public', '_headers'), 'utf8')
+    const policy = /Content-Security-Policy:(.*)/.exec(headers)?.[1] ?? ''
+    const sources = (name: string) =>
+      policy.split(';').map((part) => part.trim().split(/\s+/)).find(([directive]) => directive === name)?.slice(1) ?? []
+    expect(sources('script-src')).toContain('https://static.cloudflareinsights.com')
+    expect(sources('connect-src')).toContain('https://cloudflareinsights.com')
+  })
+})
+
 function pngSize(path: string): [number, number] {
   const data = readFileSync(path)
   expect(data.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
