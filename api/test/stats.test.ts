@@ -31,7 +31,17 @@ import {
   TICK_TTL,
   type StatsResponse,
 } from '../src/stats'
-import { AGENT_SHARD_MAX, agentKey, COUNTER_SHARDS, counterKey, EXAMPLE_SENDER, readUsage, recordCheck } from '../src/telemetry'
+import {
+  AGENT_SHARD_MAX,
+  agentKey,
+  COUNTER_SHARDS,
+  counterKey,
+  EXAMPLE_SENDER,
+  readChecks,
+  readUsage,
+  recordCheck,
+  WALLET_SHARD_MAX,
+} from '../src/telemetry'
 import type { AppEnv } from '../src/types'
 
 /** The first real activation, as a fixture. */
@@ -229,7 +239,10 @@ describe('GET /stats', () => {
     const body = await stats(testEnv(kv))
     expect(body.verified).toEqual({
       count: 1,
-      users: [{ address: TEAZEL, handle: 'teazel.ai', block: TEAZEL_BLOCK, timestamp: TIME, txHash: TEAZEL_TX, isProtected: true, checkCount: 4 }],
+      users: [{
+        address: TEAZEL, handle: 'teazel.ai', block: TEAZEL_BLOCK, timestamp: TIME, txHash: TEAZEL_TX, isProtected: true, checkCount: 4,
+        apiChecks: { total: 0, safe: 0, warn: 0, danger: 0 },
+      }],
       indexing: false,
     })
     expect(body.usage).toEqual({
@@ -1003,5 +1016,156 @@ describe('check telemetry', () => {
       expect(await response.json()).toHaveProperty('verdict')
     }
     await expect(recordCheck(failing, { chainId: 56, from: TEAZEL }, 'safe')).resolves.toBeUndefined()
+  })
+})
+
+describe('API checks per wallet', () => {
+  const NONE = { total: 0, safe: 0, warn: 0, danger: 0 }
+  const activated = () => chain({ events: [{ wallet: TEAZEL, block: TEAZEL_BLOCK, tx: TEAZEL_TX }], head: TEAZEL_BLOCK + 100 })
+  const seeded = () => {
+    const kv = new Kv()
+    const cursor = TEAZEL_BLOCK - 100
+    kv.store.set(STATS_STATE_KEY, JSON.stringify({ cursor, matched: cursor, chunk: 2_000, count: null, updatedAt: null, users: [] }))
+    return kv
+  }
+  const record = async (kv: Kv, from: string, ...verdicts: ('safe' | 'warn' | 'danger')[]) => {
+    for (const verdict of verdicts) await recordCheck(kv, { chainId: 56, from }, verdict)
+  }
+  /** What every counter shard holds, by wallet hash. */
+  const rows = (kv: Kv) => Array.from({ length: COUNTER_SHARDS }, (_, shard) => kv.store.get(counterKey(shard)))
+    .flatMap((raw) => (raw === undefined ? [] : Object.keys(JSON.parse(raw).wallets ?? {})))
+
+  it('shows an activated wallet its verdicts, and nothing about any other wallet', async () => {
+    install(activated())
+    const kv = seeded()
+    await record(kv, TEAZEL, 'safe', 'safe', 'warn', 'danger')
+    await record(kv, TEAZEL.toUpperCase().replace('0X', '0x'), 'danger')
+    await record(kv, SECOND, 'warn', 'warn', 'warn')
+    const body = await stats(testEnv(kv))
+    expect(body.verified.users).toHaveLength(1)
+    expect(body.verified.users[0]).toMatchObject({
+      address: TEAZEL,
+      checkCount: 4,
+      apiChecks: { total: 5, safe: 2, warn: 1, danger: 2 },
+    })
+    expect(body.usage).toMatchObject({ totalChecks: 8, uniqueAgents: 2 })
+    expect(Object.keys(body.usage!).sort()).toEqual(['chains', 'totalChecks', 'uniqueAgents', 'uniqueAgentsCapped', 'verdicts'])
+    const served = JSON.stringify(body)
+    expect(served).not.toContain(SECOND.slice(2))
+    for (const hash of rows(kv)) expect(served).not.toContain(hash)
+  })
+
+  it('shows checks from before the activation once the wallet is listed', async () => {
+    const kv = seeded()
+    await record(kv, TEAZEL, 'safe', 'warn')
+    install(chain({ head: TEAZEL_BLOCK - 50 }))
+    expect((await stats(testEnv(kv))).verified.users).toEqual([])
+    resetStats()
+    kv.store.delete(STATS_LEASE_KEY)
+    install(activated())
+    expect((await stats(testEnv(kv))).verified.users[0]?.apiChecks).toEqual({ total: 2, safe: 1, warn: 1, danger: 0 })
+  })
+
+  it('gives zeros to a listed wallet with no counted check', async () => {
+    install(activated())
+    const kv = seeded()
+    await record(kv, SECOND, 'safe')
+    expect((await stats(testEnv(kv))).verified.users[0]?.apiChecks).toEqual(NONE)
+  })
+
+  it('counts the submitted from on /check and custos_check, and the same transaction again', async () => {
+    install(activated())
+    const kv = seeded()
+    const work: Promise<unknown>[] = []
+    const ctx = { waitUntil: (promise: Promise<unknown>) => { work.push(promise) } }
+    const env = testEnv(kv)
+    // Nothing proves that TEAZEL sent any of these.
+    const claimed = { chainId: 97, from: TEAZEL, to: SECOND, data: '0x', value: '0' }
+    const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: claimed } }
+    for (const [path, body] of [['/check', claimed], ['/check', claimed], ['/mcp', call]] as const) {
+      const request = new Request(`https://custos.test${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      expect((await handle(request, env, ctx)).status).toBe(200)
+      await Promise.all(work)
+    }
+    expect((await stats(env)).verified.users[0]?.apiChecks?.total).toBe(3)
+  })
+
+  it('keeps no row for the website example sender', async () => {
+    const kv = new Kv()
+    await record(kv, EXAMPLE_SENDER, 'danger')
+    expect(rows(kv)).toEqual([])
+    const checks = await readChecks(kv)
+    expect(checks?.usage.totalChecks).toBe(1)
+    expect(await checks!.forWallet(EXAMPLE_SENDER)).toEqual(NONE)
+  })
+
+  it('adds to a value written before per-wallet counts, without inventing history', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const kv = new Kv()
+    const old = { total: 7, verdicts: { safe: 7, warn: 0, danger: 0 }, chains: { 56: 7, 97: 0, 8453: 0 } }
+    kv.store.set(counterKey(0), JSON.stringify(old))
+    await record(kv, TEAZEL, 'warn')
+    const checks = await readChecks(kv)
+    expect(checks?.usage.totalChecks).toBe(8)
+    expect(await checks!.forWallet(TEAZEL)).toEqual({ total: 1, safe: 0, warn: 1, danger: 0 })
+  })
+
+  it('writes no extra key for the wallet count', async () => {
+    const kv = new Kv()
+    await record(kv, TEAZEL, 'safe')
+    kv.puts = []
+    await record(kv, TEAZEL, 'safe')
+    expect(kv.puts).toHaveLength(1)
+    expect(kv.puts[0]).toMatch(/^stats:checks:/)
+  })
+
+  it('takes no new wallet into a full shard and keeps counting the others', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const kv = new Kv()
+    await record(kv, TEAZEL, 'safe')
+    const value = JSON.parse(kv.store.get(counterKey(0))!)
+    for (let i = 1; i < WALLET_SHARD_MAX; i++) value.wallets[`other${i}`] = [1, 0, 0]
+    kv.store.set(counterKey(0), JSON.stringify(value))
+    await record(kv, SECOND, 'safe')
+    await record(kv, TEAZEL, 'danger')
+    const checks = await readChecks(kv)
+    expect(rows(kv)).toHaveLength(WALLET_SHARD_MAX)
+    expect(checks?.usage.totalChecks).toBe(3)
+    expect(await checks!.forWallet(SECOND)).toEqual(NONE)
+    expect(await checks!.forWallet(TEAZEL)).toEqual({ total: 2, safe: 1, warn: 0, danger: 1 })
+  })
+
+  it.each([
+    ['a failed read', (kv: Kv) => { kv.failKeys = [counterKey(0)] }],
+    ['a corrupt value', (kv: Kv) => { kv.store.set(counterKey(0), 'broken') }],
+    ['a corrupt wallet row', (kv: Kv) => {
+      const value = JSON.parse(kv.store.get(counterKey(0))!)
+      value.wallets.bad = [1, -1, 0]
+      kv.store.set(counterKey(0), JSON.stringify(value))
+    }],
+  ])('neither overwrites counts nor reports zeros after %s', async (_, damage) => {
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    install(activated())
+    const kv = seeded()
+    await record(kv, TEAZEL, 'warn')
+    damage(kv)
+    const before = kv.store.get(counterKey(0))
+    await record(kv, TEAZEL, 'safe')
+    expect(kv.store.get(counterKey(0))).toBe(before)
+    const body = await stats(testEnv(kv))
+    expect(body).toMatchObject({ usage: null, degraded: true })
+    expect(body.verified.users[0]).toMatchObject({ address: TEAZEL, apiChecks: null })
+  })
+
+  it('serves a stored body from before the field with null counts', async () => {
+    install(activated())
+    const kv = seeded()
+    await stats(testEnv(kv))
+    const saved = JSON.parse(kv.store.get(STATS_BODY_KEY)!)
+    delete saved.verified.users[0].apiChecks
+    kv.store.set(STATS_BODY_KEY, JSON.stringify(saved))
+    kv.store.set(STATS_TICK_KEY, '1')
+    resetStats()
+    expect((await stats(testEnv(kv))).verified.users[0]).toMatchObject({ address: TEAZEL, apiChecks: null })
   })
 })

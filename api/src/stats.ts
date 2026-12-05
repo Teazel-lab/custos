@@ -15,7 +15,7 @@ import {
   type Activation,
 } from './hub'
 import { plainRpc, rpcMatchesChain } from './rpc'
-import { readUsage, type Background, type Usage } from './telemetry'
+import { readChecks, type ApiChecks, type Background, type Checks, type Usage } from './telemetry'
 import type { AppEnv, KvStore } from './types'
 
 export const STATS_BODY_KEY = 'stats:body'
@@ -94,6 +94,13 @@ export interface StatsUser {
   isProtected: boolean | null
   /** `checkCount` on the hub. Self-reported by the wallet with `logCheck`. */
   checkCount: number | null
+  /**
+   * Answered `/check` and `custos_check` calls that named this wallet as `from`, on every chain,
+   * since per-wallet counting was deployed. Not `checkCount`. `from` is not authenticated, so
+   * anyone can add to these. A floor. Null when the counters could not be read, or when the stored
+   * body is older than this field. It does not mean zero.
+   */
+  apiChecks: ApiChecks | null
 }
 
 export interface StatsAgents {
@@ -235,16 +242,16 @@ async function loadBody(env: AppEnv): Promise<string> {
   if (lease !== null) {
     if (saved) return remember(env, saved, FOLLOW_MS)
     // Another isolate is on its first refresh. Answer from the stored state without a chain read.
-    const [{ state }, usage] = await Promise.all([loadState(env), readUsage(env.CACHE)])
-    return remember(env, respond({ state, synced: false, degraded: true }, usage), PLACEHOLDER_MS)
+    const [{ state }, checks] = await Promise.all([loadState(env), readChecks(env.CACHE)])
+    return remember(env, await respond({ state, synced: false, degraded: true }, checks), PLACEHOLDER_MS)
   }
   await cachePut(env.CACHE, STATS_LEASE_KEY, '1', cooldown(saved))
   return refreshBody(env, saved, false)
 }
 
 async function refreshBody(env: AppEnv, saved: StoredBody | null, scheduled: boolean): Promise<string> {
-  const [hub, usage] = await Promise.all([refreshHub(env), readUsage(env.CACHE)])
-  const next = respond(hub, usage)
+  const [hub, checks] = await Promise.all([refreshHub(env), readChecks(env.CACHE)])
+  const next = await respond(hub, checks)
   if (!hub.stored) {
     // With the state unreadable, the saved body knows more than this refresh does. Without one,
     // the read of a good body may have failed too, so nothing is written over it.
@@ -296,24 +303,31 @@ function parseBody(raw: string | null): StoredBody | null {
   try {
     const body = JSON.parse(raw) as StoredBody
     const { count, users, indexing } = body.verified
-    const valid = naturalOrNull(count) && Array.isArray(users) && users.every(validRow) &&
+    const valid = naturalOrNull(count) && Array.isArray(users) && users.every(validRow) && users.every(validApiChecks) &&
       typeof indexing === 'boolean' && typeof body.degraded === 'boolean' && validUsage(body.usage) && dateOrNull(body.updatedAt)
     // Field by field: a body from an older version also has a `goal`, which is not served again.
     return valid
-      ? { verified: { count, users, indexing }, usage: body.usage, degraded: body.degraded, updatedAt: body.updatedAt }
+      ? {
+          // A body from before `apiChecks` does not know the counts.
+          verified: { count, users: users.map((user) => ({ ...user, apiChecks: user.apiChecks ?? null })), indexing },
+          usage: body.usage,
+          degraded: body.degraded,
+          updatedAt: body.updatedAt,
+        }
       : null
   } catch {
     return null
   }
 }
 
-function respond(hub: Omit<HubRead, 'stored'>, usage: Usage | null): StoredBody {
+/** Per-wallet counts are looked up only for the listed users, so no other wallet's count leaves KV. */
+async function respond(hub: Omit<HubRead, 'stored'>, checks: Checks | null): Promise<StoredBody> {
   const { state, synced } = hub
   const users = live(state).sort((a, b) => a.block - b.block || a.logIndex - b.logIndex)
   return {
     verified: {
       count: state.count,
-      users: users.map((user) => ({
+      users: await Promise.all(users.map(async (user) => ({
         address: user.address,
         handle: user.handle,
         block: user.block,
@@ -321,11 +335,12 @@ function respond(hub: Omit<HubRead, 'stored'>, usage: Usage | null): StoredBody 
         txHash: user.txHash,
         isProtected: user.isProtected,
         checkCount: user.checkCount,
-      })),
+        apiChecks: checks ? await checks.forWallet(user.address) : null,
+      }))),
       indexing: !synced,
     },
-    usage,
-    degraded: hub.degraded || usage === null,
+    usage: checks?.usage ?? null,
+    degraded: hub.degraded || checks === null,
     updatedAt: state.updatedAt,
   }
 }
@@ -545,6 +560,13 @@ function validRow(value: unknown): boolean {
     naturalOrNull(user.timestamp) && naturalOrNull(user.checkCount) &&
     (user.handle === null || (typeof user.handle === 'string' && /^[a-z0-9-]{1,63}\.ai$/.test(user.handle))) &&
     (user.isProtected === null || typeof user.isProtected === 'boolean')
+}
+
+/** Missing in a body from an older version. */
+function validApiChecks(user: StatsUser): boolean {
+  const checks = user.apiChecks
+  return checks === undefined || checks === null ||
+    [checks.total, checks.safe, checks.warn, checks.danger].every(natural)
 }
 
 /** The caller catches the throw from a missing group. */
