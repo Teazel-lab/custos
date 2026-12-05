@@ -3,9 +3,13 @@ import type { ChainId, KvStore, Tx, Verdict } from './types'
 /**
  * Aggregate check counts, kept in the CACHE namespace under `stats:`.
  *
- * Stored: a total, a count per verdict, a count per chain, and a set of truncated SHA-256
- * hashes of `from`. Not stored: `to`, calldata, value, IP, or the address itself. An address
- * is public and guessable, so a hash hides it from a casual reader of KV and nobody else.
+ * Stored: a total, a count per verdict, a count per chain, a set of truncated SHA-256
+ * hashes of `from`, and a count per verdict for each of those hashes. Not stored: `to`, calldata,
+ * value, IP, or the address itself. An address is public and guessable, so a hash hides it from
+ * a casual reader of KV and nobody else.
+ *
+ * `from` is whatever the caller sent and is not authenticated. A per-wallet count says that checks
+ * named this wallet, not that its owner made them.
  *
  * KV has no atomic increment. Counters are read, changed, and written on one of
  * COUNTER_SHARDS keys picked at random. Two writes to one key at the same time, or a write
@@ -13,12 +17,19 @@ import type { ChainId, KvStore, Tx, Verdict } from './types'
  * KV also refuses more than one write per second to a key. Every one of those loses a count,
  * so the totals can be low and are not inflated by a race.
  *
+ * Per-wallet counts live in the same value as the aggregate counters, so one write carries both
+ * and GET /stats needs no further read. A wallet can therefore have a row in every counter shard,
+ * and its count is the sum of them. A full shard takes no new wallets, so counts are a floor.
+ * Counting started when this was deployed. The hashes stored before then carry no counts.
+ *
  * Wallets go to a shard chosen by their own hash, so the same wallet is never in two shards.
  * A wallet lost to a race is added again by its next check. A full shard takes no more
  * wallets, and the count is then a floor (`uniqueAgentsCapped`).
  */
 export const COUNTER_SHARDS = 16
 export const AGENT_SHARD_MAX = 4_000
+/** Most wallets with counts in one counter shard, about 60 KB. A check reads and rewrites one shard. */
+export const WALLET_SHARD_MAX = 2_000
 const AGENT_SHARDS = [...'0123456789abcdef']
 const HASH_CHARS = 16
 
@@ -30,10 +41,24 @@ export interface Background {
   waitUntil(promise: Promise<unknown>): void
 }
 
+/** safe, warn, danger. */
+type Tally = [number, number, number]
+const TALLY_SLOT: Record<Verdict, 0 | 1 | 2> = { safe: 0, warn: 1, danger: 2 }
+
 export interface Counters {
   total: number
   verdicts: Record<Verdict, number>
   chains: Record<ChainId, number>
+  /** By wallet hash. Missing in a value written before per-wallet counts. */
+  wallets?: Record<string, Tally>
+}
+
+/** Answered checks that named one wallet as `from`, on every chain. */
+export interface ApiChecks {
+  total: number
+  safe: number
+  warn: number
+  danger: number
 }
 
 export interface Usage {
@@ -42,6 +67,12 @@ export interface Usage {
   uniqueAgentsCapped: boolean
   verdicts: Record<Verdict, number>
   chains: Record<ChainId, number>
+}
+
+export interface Checks {
+  usage: Usage
+  /** Zeros for a wallet with no counted check. The caller decides which wallets may be shown. */
+  forWallet(address: string): Promise<ApiChecks>
 }
 
 /** Queues the write behind the response. It cannot throw into the check or delay it. */
@@ -57,11 +88,19 @@ export function trackCheck(ctx: Background | undefined, kv: KvStore | undefined,
 /** Never rejects. A failed read skips the write, so an outage cannot reset a counter. */
 export async function recordCheck(kv: KvStore | undefined, tx: Pick<Tx, 'chainId' | 'from'>, verdict: Verdict): Promise<void> {
   if (!kv) return
-  await Promise.allSettled([countCheck(kv, tx.chainId, verdict), rememberAgent(kv, tx.from)])
+  const address = tx.from.toLowerCase()
+  // A hash that cannot be made loses the wallet, not the check.
+  const hash = address === EXAMPLE_SENDER ? null : await walletHash(address).catch(() => null)
+  await Promise.allSettled([countCheck(kv, tx.chainId, verdict, hash), hash === null ? null : rememberAgent(kv, hash)])
 }
 
 /** Null means the counters could not be read. It does not mean zero. */
 export async function readUsage(kv: KvStore | undefined): Promise<Usage | null> {
+  return (await readChecks(kv))?.usage ?? null
+}
+
+/** The aggregate and per-wallet counts, from one read of each key. Null as for readUsage. */
+export async function readChecks(kv: KvStore | undefined): Promise<Checks | null> {
   if (!kv) return null
   try {
     const [counters, agents] = await Promise.all([
@@ -78,31 +117,49 @@ export async function readUsage(kv: KvStore | undefined): Promise<Usage | null> 
       sum.chains[97] += item.chains[97]
       sum.chains[8453] += item.chains[8453]
     }
-    return {
+    const usage: Usage = {
       totalChecks: sum.total,
       uniqueAgents: agents.reduce((count, shard) => count + new Set(shard).size, 0),
       uniqueAgentsCapped: agents.some((shard) => shard.length >= AGENT_SHARD_MAX),
       verdicts: sum.verdicts,
       chains: sum.chains,
     }
+    return { usage, forWallet: async (address) => walletSum(counters, await walletHash(address.toLowerCase())) }
   } catch {
     return null
   }
 }
 
-async function countCheck(kv: KvStore, chainId: ChainId, verdict: Verdict): Promise<void> {
+function walletSum(shards: Counters[], hash: string): ApiChecks {
+  const sum: ApiChecks = { total: 0, safe: 0, warn: 0, danger: 0 }
+  for (const { wallets } of shards) {
+    const [safe, warn, danger] = wallets?.[hash] ?? [0, 0, 0]
+    sum.total += safe + warn + danger
+    sum.safe += safe
+    sum.warn += warn
+    sum.danger += danger
+  }
+  return sum
+}
+
+async function countCheck(kv: KvStore, chainId: ChainId, verdict: Verdict, hash: string | null): Promise<void> {
   const key = counterKey(Math.floor(Math.random() * COUNTER_SHARDS))
   const counters = parseCounters(await kv.get(key))
   counters.total += 1
   counters.verdicts[verdict] += 1
   counters.chains[chainId] += 1
+  if (hash !== null) countWallet(counters, hash, verdict)
   await kv.put(key, JSON.stringify(counters))
 }
 
-async function rememberAgent(kv: KvStore, from: string): Promise<void> {
-  const address = from.toLowerCase()
-  if (address === EXAMPLE_SENDER) return
-  const hash = (await sha256(`custos-agent:${address}`)).slice(0, HASH_CHARS)
+function countWallet(counters: Counters, hash: string, verdict: Verdict): void {
+  const wallets = (counters.wallets ??= {})
+  if (!wallets[hash] && Object.keys(wallets).length >= WALLET_SHARD_MAX) return
+  const tally = (wallets[hash] ??= [0, 0, 0])
+  tally[TALLY_SLOT[verdict]] += 1
+}
+
+async function rememberAgent(kv: KvStore, hash: string): Promise<void> {
   const key = agentKey(hash.charAt(0))
   const agents = parseAgents(await kv.get(key))
   if (agents.includes(hash) || agents.length >= AGENT_SHARD_MAX) return
@@ -130,8 +187,17 @@ function parseCounters(raw: string | null): Counters {
     body.total, body.verdicts.safe, body.verdicts.warn, body.verdicts.danger,
     body.chains[56], body.chains[97], body.chains[8453],
   ]
-  if (!values.every((value) => Number.isSafeInteger(value) && value >= 0)) throw new Error('counter shape')
+  if (!values.every(natural) || (body.wallets !== undefined && !validWallets(body.wallets))) throw new Error('counter shape')
   return body
+}
+
+function validWallets(wallets: unknown): boolean {
+  return typeof wallets === 'object' && wallets !== null && !Array.isArray(wallets) &&
+    Object.values(wallets).every((tally) => Array.isArray(tally) && tally.length === 3 && tally.every(natural))
+}
+
+function natural(value: unknown): boolean {
+  return Number.isSafeInteger(value) && Number(value) >= 0
 }
 
 function parseAgents(raw: string | null): string[] {
@@ -139,6 +205,11 @@ function parseAgents(raw: string | null): string[] {
   const body = JSON.parse(raw) as unknown
   if (!Array.isArray(body) || !body.every((item) => typeof item === 'string')) throw new Error('agent shape')
   return body
+}
+
+/** `address` must be lowercase. */
+async function walletHash(address: string): Promise<string> {
+  return (await sha256(`custos-agent:${address}`)).slice(0, HASH_CHARS)
 }
 
 async function sha256(text: string): Promise<string> {
