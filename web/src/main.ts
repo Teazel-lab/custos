@@ -2,6 +2,7 @@ import '@fontsource/plus-jakarta-sans/latin-400.css'
 import '@fontsource/plus-jakarta-sans/latin-500.css'
 import '@fontsource/plus-jakarta-sans/latin-600.css'
 import '@fontsource/plus-jakarta-sans/latin-700.css'
+import { renderWalletAudit, walletFromPath } from './audit'
 import { renderDashboard } from './dashboard'
 import { el, shortAddress } from './dom'
 import { renderActivate, renderDocs, renderLanding, renderMissing, renderReport, renderScanner } from './pages'
@@ -107,14 +108,15 @@ function boot(): void {
     const path = currentPath()
     document.body.dataset.page = path === '/' ? 'home' : 'inner'
     setMenu(false)
-    document.title = titles[path] ?? 'Custos'
+    const wallet = walletFromPath(path)
+    document.title = titles[path] ?? (wallet ? `Wallet ${shortAddress(wallet)} — Custos` : 'Custos')
     markCurrent(nav, path)
     const pathChanged = path !== active
     if (pathChanged) {
       cleanup()
       outlet.replaceChildren()
       outlet.className = path === '/' ? 'home-main' : 'page-wrap'
-      const render = pages[path] ?? renderMissing
+      const render = pages[path] ?? (wallet ? (root: HTMLElement) => renderWalletAudit(root, wallet) : renderMissing)
       cleanup = render(outlet)
       active = path
       outlet.focus({ preventScroll: true })

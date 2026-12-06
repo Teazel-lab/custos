@@ -1,3 +1,4 @@
+import { trackAudit, walletChecks } from './audit'
 import { authorize, secretField } from './auth'
 import { trackClient } from './clients'
 import { cachedCheck, logCheck, parseTx } from './check'
@@ -43,6 +44,8 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (request.method === 'GET' && url.pathname === '/stats') return stats(request, env, ctx)
   const wallet = /^\/v1\/wallets\/([^/]*)\/verdicts$/.exec(url.pathname)
   if (request.method === 'GET' && wallet) return verdicts(request, env, wallet[1] ?? '')
+  const trail = /^\/v1\/wallets\/([^/]*)\/checks$/.exec(url.pathname)
+  if (request.method === 'GET' && trail) return checks(request, env, trail[1] ?? '')
   if (request.method === 'GET' && url.pathname === '/v1/leaderboard') return board(request, env, url)
   if (request.method === 'POST' && url.pathname === '/check') return check(request, env, ctx)
   if (url.pathname === '/mcp') return handleMcp(request, env, ctx)
@@ -81,6 +84,7 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   trackCheck(ctx, env.CACHE, tx, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   trackVerdict(ctx, env, tx, result.verdict)
+  trackAudit(ctx, env, tx, result, 'api')
   return new Response(encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 
@@ -112,6 +116,14 @@ async function verdicts(request: Request, env: AppEnv, raw: string): Promise<Res
     // Not statusAddress: the zero address is a valid address with no verdicts.
     if (!/^0x[0-9a-fA-F]{40}$/.test(raw)) throw new HttpError(400, 'Address must be a 20-byte hex string.')
     return walletVerdicts(env, raw.toLowerCase())
+  })
+}
+
+/** The audit trail of one wallet. One KV read, no writes, no RPC. Same limit and 502 rule as verdicts. */
+async function checks(request: Request, env: AppEnv, raw: string): Promise<Response> {
+  return readVerdictStore(request, env, () => {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(raw)) throw new HttpError(400, 'Address must be a 20-byte hex string.')
+    return walletChecks(env, raw.toLowerCase())
   })
 }
 

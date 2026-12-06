@@ -684,6 +684,21 @@ main:focus { outline: none; }
 .dash-note { margin-top: 0.7rem; font-size: 0.85rem; }
 .dash-cta { margin-top: 1rem; }
 
+.pill.safe { color: var(--safe); border-color: var(--safe); }
+.wallet-search { margin: 0 0 1rem; max-width: 42rem; }
+.wallet-search-row { display: flex; gap: 0.6rem; }
+.wallet-search-row input { flex: 1; min-width: 0; }
+.wallet-search-row .button { flex: none; }
+.wallet-search .error:empty { display: none; }
+.wallet-address code { overflow-wrap: anywhere; }
+.audit-nav { margin-bottom: 0.9rem; }
+.audit-table td.reasons-cell { white-space: normal; min-width: 18rem; }
+.audit-table .reasons { margin: 0 0 0.35rem; }
+.audit-table .reasons code { font-size: 0.8rem; }
+@media (max-width: 560px) {
+  .wallet-search-row { flex-direction: column; }
+}
+
 footer {
   width: min(72rem, calc(100% - 2.4rem));
   margin: 0 auto;

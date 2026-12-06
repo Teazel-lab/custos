@@ -487,6 +487,7 @@ describe('GET /v1/wallets/:address/verdicts', () => {
       isProtected: true,
       hasAgentId: true,
       handle: 'teazel.ai',
+      checkCount: 4,
       uniqueCount: 2,
       warnBlockCount: 2,
       capped: false,
@@ -513,7 +514,7 @@ describe('GET /v1/wallets/:address/verdicts', () => {
   it('returns the record with null status fields when the chain is down', async () => {
     kv.seed({ [wallet]: [line(target)] })
     node.down = true
-    expect(await read(wallet)).toMatchObject({ isProtected: null, hasAgentId: null, uniqueCount: 1 })
+    expect(await read(wallet)).toMatchObject({ isProtected: null, hasAgentId: null, checkCount: null, uniqueCount: 1 })
   })
 
   it('refuses an invalid address', async () => {

@@ -8,6 +8,11 @@ export interface VerifiedUser {
   /** Unix seconds. */
   timestamp: number | null
   txHash: string
+  /** `checkCount` on CustosHub, from the wallet's own `logCheck` calls. Null or missing when unknown. */
+  checkCount?: number | null
+  isProtected?: boolean | null
+  /** Answered API and MCP checks that named this wallet since per-wallet counting began. Null when unknown. */
+  apiChecks?: { total: number; safe: number; warn: number; danger: number } | null
 }
 
 export interface AgentClient {
@@ -125,7 +130,23 @@ function user(value: unknown): VerifiedUser[] {
     block: Number(row.block),
     timestamp: typeof time === 'number' && Number.isSafeInteger(time) && time > 0 && time < 8.64e12 ? time : null,
     txHash: row.txHash,
+    // Only when the API sent them, so a row from an older API keeps its shape.
+    ...('checkCount' in row ? { checkCount: natural(row.checkCount) ? Number(row.checkCount) : null } : {}),
+    ...('isProtected' in row ? { isProtected: typeof row.isProtected === 'boolean' ? row.isProtected : null } : {}),
+    ...('apiChecks' in row ? { apiChecks: apiChecks(row.apiChecks) } : {}),
   }]
+}
+
+/** Null for a missing or malformed count: unknown, not zero. */
+function apiChecks(value: unknown): VerifiedUser['apiChecks'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  if (![raw.total, raw.safe, raw.warn, raw.danger].every(natural)) return null
+  return { total: Number(raw.total), safe: Number(raw.safe), warn: Number(raw.warn), danger: Number(raw.danger) }
+}
+
+function natural(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }
 
 function record(value: unknown): Record<string, unknown> {

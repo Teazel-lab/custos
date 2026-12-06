@@ -351,6 +351,12 @@ export async function cachedHandles(kv: KvStore): Promise<Map<string, string | n
   return new Map(body?.verified.users.map((user) => [user.address.toLowerCase(), user.handle]))
 }
 
+/** Lowercase addresses of activated wallets, from the stored body. One KV read. Empty when there is no usable body. */
+export async function cachedActivations(kv: KvStore): Promise<Set<string>> {
+  const body = parseBody(await cacheGet(kv, STATS_BODY_KEY))
+  return new Set(body?.verified.users.map((user) => user.address.toLowerCase()))
+}
+
 async function loadState(env: AppEnv): Promise<{ state: HubState; stored: boolean; found: boolean }> {
   const fresh = freshState(chunkSize(env.STATS_LOG_CHUNK))
   try {

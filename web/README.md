@@ -9,6 +9,7 @@ Pages:
 - `/activate` — Agents: connect an injected wallet, read Agent ID, read `isProtected`, call `CustosHub.activate`
 - `/scanner` — Check: `POST /check` and `GET /report/<address>`
 - `/dashboard` — activations, connected agents, and check counts from `GET /stats`, refreshed each minute, no wallet
+- `/wallet/<address>` — one wallet's audit trail: Agent ID and activation, every recorded API check (`GET /v1/wallets/<address>/checks`), flagged contracts (`GET /v1/wallets/<address>/verdicts`), and the on-chain `logCheck` count. Lookup by 0x address only, no wallet. Against an API without `/checks` the page says the check log did not load
 - `/report` — Agent ID holders call `CustosRegistry.report`
 
 Wallet access is the browser extension already installed (MetaMask, Binance Wallet, or any other EIP-6963 / `window.ethereum` provider). There is no QR-code login and no seed phrase field. A transaction is sent only after the matching button click, and the wallet still has to confirm it.
