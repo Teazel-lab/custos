@@ -1,9 +1,17 @@
+import { isPermit2, knownSpender } from './spenders'
 import type { Reason } from './types'
 
 export const WALLET_SENTENCE =
   'This check does not sign or send the transaction. Confirm it in your own wallet.'
 
 export const UNLIMITED = 'Unlimited token allowance.'
+
+export const UNLIMITED_PERMIT2 =
+  'Unlimited allowance to Uniswap Permit2. Any Permit2 signature you sign later can move this token; only sign Permit2 messages from apps you trust.'
+
+export function unlimitedKnown(name: string): string {
+  return `Unlimited token allowance to a well-known router (${name}). Prefer approving only the amount you need.`
+}
 export const APPROVAL = 'Token allowance granted to a spender.'
 export const APPROVAL_FOR_ALL = 'Operator approval for an entire collection.'
 export const PERMIT = 'Permit signature that can grant an allowance.'
@@ -41,6 +49,20 @@ export function providerReason(name: string, detail?: string): Reason {
 function publicCause(name: string, detail: string): string {
   const prefix = `${name} `
   return detail.startsWith(prefix) ? detail.slice(prefix.length) : detail
+}
+
+/**
+ * An unlimited ERC-20 allowance to one spender. A canonical spender on the allowlist (spenders.ts) is
+ * a warning; any other spender is danger. Not for operator approvals (`approval_for_all`).
+ */
+export function unlimitedApproval(chainId: number, spender: string | null | undefined): Reason {
+  const name = knownSpender(chainId, spender)
+  if (name) {
+    // Permit2 is not a router: the allowance is then spent by whatever Permit2 signatures the user signs.
+    const message = isPermit2(spender) ? UNLIMITED_PERMIT2 : unlimitedKnown(name)
+    return { code: 'unlimited_approval_known', severity: 'warn', message }
+  }
+  return { code: 'unlimited_approval', severity: 'danger', message: UNLIMITED }
 }
 
 export function approvalToEoa(spender: string): Reason {

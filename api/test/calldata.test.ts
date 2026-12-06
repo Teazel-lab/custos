@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { decodeCalldata } from '../src/calldata'
+import { knownSpender } from '../src/spenders'
 import type { Tx } from '../src/types'
 
 const USER = '0x0000000000000000000000000000000000000001'
@@ -104,5 +105,120 @@ describe('calldata', () => {
   it('flags an unlimited increaseAllowance', () => {
     const decoded = decodeCalldata(tx(TOKEN, encode('39509351', [BigInt(SPENDER), MAX])))
     expect(decoded.reasons[0]?.severity).toBe('danger')
+  })
+})
+
+describe('unlimited allowance to a known spender', () => {
+  const PANCAKE_V2 = '0x10ed43c718714eb63d5aa57b78b54704e256024e'
+  const UNIVERSAL = '0x1a0a18ac4becddbd6389559687d1a73d8927e416'
+  const bsc = (to: string, data: string): Tx => ({ chainId: 56, from: USER, to, data, value: 0n })
+  const codes = (decoded: { reasons: { code: string }[] }) => decoded.reasons.map((reason) => reason.code)
+
+  it('warns instead of blocking an unlimited approve to the PancakeSwap V2 router on BSC', () => {
+    const decoded = decodeCalldata(bsc(TOKEN, encode('095ea7b3', [BigInt(PANCAKE_V2), MAX])))
+    expect(decoded.reasons).toEqual([{
+      code: 'unlimited_approval_known',
+      severity: 'warn',
+      message: 'Unlimited token allowance to a well-known router (PancakeSwap V2 Router). Prefer approving only the amount you need.',
+    }])
+    expect(decoded.approvals[0]).toMatchObject({ spender: PANCAKE_V2, unlimited: true })
+    expect(decoded.spenders).toContain(PANCAKE_V2)
+  })
+
+  it('still blocks the same amount to an unknown spender on BSC', () => {
+    const decoded = decodeCalldata(bsc(TOKEN, encode('095ea7b3', [BigInt(SPENDER), MAX])))
+    expect(decoded.reasons).toEqual([{ code: 'unlimited_approval', severity: 'danger', message: 'Unlimited token allowance.' }])
+  })
+
+  it('matches the spender case-insensitively', () => {
+    const mixed = decodeCalldata(bsc(TOKEN, '0x095ea7b3' + '0'.repeat(24) + '10ED43C718714eb63d5aA57B78B54704E256024E' + 'f'.repeat(64)))
+    expect(codes(mixed)).toEqual(['unlimited_approval_known'])
+    expect(knownSpender(56, '0x10ED43C718714eb63d5aA57B78B54704E256024E')).toBe('PancakeSwap V2 Router')
+    expect(knownSpender(56, PANCAKE_V2.toUpperCase().replace('0X', '0x'))).toBe('PancakeSwap V2 Router')
+    expect(knownSpender(56, SPENDER)).toBeNull()
+    expect(knownSpender(56, '__proto__')).toBeNull()
+    expect(knownSpender(56, null)).toBeNull()
+  })
+
+  it('does not trust a known address on any chain other than 56', () => {
+    for (const chainId of [97, 8453] as const) {
+      const decoded = decodeCalldata({ chainId, from: USER, to: TOKEN, data: encode('095ea7b3', [BigInt(PANCAKE_V2), MAX]), value: 0n })
+      expect(codes(decoded)).toEqual(['unlimited_approval'])
+      expect(decoded.reasons[0]?.severity).toBe('danger')
+    }
+  })
+
+  it('applies to increaseAllowance and EIP-2612 / DAI permit', () => {
+    expect(codes(decodeCalldata(bsc(TOKEN, encode('39509351', [BigInt(PANCAKE_V2), MAX]))))).toEqual(['unlimited_approval_known'])
+    const permit = decodeCalldata(bsc(TOKEN, encode('d505accf', [BigInt(USER), BigInt(PANCAKE_V2), MAX, 1n, 27n, 1n, 1n])))
+    expect(codes(permit)).toEqual(['unlimited_approval_known'])
+    const dai = decodeCalldata(bsc(TOKEN, encode('8fcbaf0c', [BigInt(USER), BigInt(PERMIT2), 0n, 1n, 1n, 27n, 1n, 1n])))
+    expect(dai.reasons[0]).toMatchObject({ code: 'unlimited_approval_known', severity: 'warn' })
+    expect(dai.reasons[0]?.message).toContain('Uniswap Permit2')
+    const daiUnknown = decodeCalldata(bsc(TOKEN, encode('8fcbaf0c', [BigInt(USER), BigInt(SPENDER), 0n, 1n, 1n, 27n, 1n, 1n])))
+    expect(codes(daiUnknown)).toEqual(['unlimited_approval'])
+  })
+
+  it('warns on a Permit2 approve and permit to a known router, and blocks an unknown one', () => {
+    const amount = (1n << 160n) - 1n
+    const approve = decodeCalldata(bsc(PERMIT2, encode('87517c45', [BigInt(TOKEN), BigInt(UNIVERSAL), amount, 1n])))
+    expect(codes(approve)).toEqual(['permit2', 'unlimited_approval_known'])
+    expect(approve.reasons[1]?.message).toContain('PancakeSwap Universal Router')
+    const permit = decodeCalldata(bsc(PERMIT2, encode('2b67b570', [BigInt(USER), BigInt(TOKEN), amount, 1n, 1n, BigInt(UNIVERSAL), 1n, 64n])))
+    expect(codes(permit)).toEqual(['permit2', 'unlimited_approval_known'])
+    const unknown = decodeCalldata(bsc(PERMIT2, encode('87517c45', [BigInt(TOKEN), BigInt(SPENDER), amount, 1n])))
+    expect(codes(unknown)).toEqual(['permit2', 'unlimited_approval'])
+  })
+
+  it('decides a Permit2 batch by its one spender', () => {
+    const batch = (spender: string) =>
+      '0x2a2d80d1' +
+      [BigInt(USER), 0x60n, 0x1e0n, 0x60n, BigInt(spender), 1n, 2n, BigInt(TOKEN), 1n << 159n, 1n, 1n, BigInt(PERMIT2), 5n, 1n, 1n, 0x20n, 0n]
+        .map((value) => value.toString(16).padStart(64, '0'))
+        .join('')
+    const known = decodeCalldata(bsc(PERMIT2, batch(UNIVERSAL)))
+    expect(known.approvals.map((approval) => approval.unlimited)).toEqual([true, false])
+    expect(codes(known)).toEqual(['permit2', 'unlimited_approval_known'])
+    expect(codes(decodeCalldata(bsc(PERMIT2, batch(SPENDER))))).toEqual(['permit2', 'unlimited_approval'])
+  })
+
+  it('keeps setApprovalForAll to a known spender as danger', () => {
+    const decoded = decodeCalldata(bsc(TOKEN, encode('a22cb465', [BigInt(PANCAKE_V2), 1n])))
+    expect(decoded.reasons).toEqual([expect.objectContaining({ code: 'approval_for_all', severity: 'danger' })])
+  })
+
+  it('leaves a finite approve to a known router as a plain approval', () => {
+    expect(codes(decodeCalldata(bsc(TOKEN, encode('095ea7b3', [BigInt(PANCAKE_V2), 5n]))))).toEqual(['approval'])
+  })
+
+  it('treats a known spender with non-zero high address bytes as unknown', () => {
+    const dirty = (address: string) => (0xdeadn << 200n) | BigInt(address)
+    for (const selector of ['095ea7b3', '39509351']) {
+      const decoded = decodeCalldata(bsc(TOKEN, encode(selector, [dirty(PANCAKE_V2), MAX])))
+      expect(decoded.reasons).toEqual([expect.objectContaining({ code: 'unlimited_approval', severity: 'danger' })])
+    }
+    const permit = decodeCalldata(bsc(TOKEN, encode('d505accf', [BigInt(USER), dirty(PANCAKE_V2), MAX, 1n, 27n, 1n, 1n])))
+    expect(codes(permit)).toEqual(['unlimited_approval'])
+    const dai = decodeCalldata(bsc(TOKEN, encode('8fcbaf0c', [BigInt(USER), dirty(PERMIT2), 0n, 1n, 1n, 27n, 1n, 1n])))
+    expect(codes(dai)).toEqual(['unlimited_approval'])
+    const amount = (1n << 160n) - 1n
+    const permit2 = decodeCalldata(bsc(PERMIT2, encode('87517c45', [BigInt(TOKEN), dirty(UNIVERSAL), amount, 1n])))
+    expect(codes(permit2)).toEqual(['permit2', 'unlimited_approval'])
+    const batch =
+      '0x2a2d80d1' +
+      [BigInt(USER), 0x60n, 0x1e0n, 0x60n, dirty(UNIVERSAL), 1n, 1n, BigInt(TOKEN), 1n << 159n, 1n, 1n, 0x20n, 0n]
+        .map((value) => value.toString(16).padStart(64, '0'))
+        .join('')
+    expect(codes(decodeCalldata(bsc(PERMIT2, batch)))).toEqual(['permit2', 'unlimited_approval'])
+  })
+
+  it('gives an unlimited ERC-20 approve to Permit2 its own warning', () => {
+    const decoded = decodeCalldata(bsc(TOKEN, encode('095ea7b3', [BigInt(PERMIT2), MAX])))
+    expect(decoded.reasons).toEqual([{
+      code: 'unlimited_approval_known',
+      severity: 'warn',
+      message:
+        'Unlimited allowance to Uniswap Permit2. Any Permit2 signature you sign later can move this token; only sign Permit2 messages from apps you trust.',
+    }])
   })
 })
