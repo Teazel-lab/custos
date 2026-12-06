@@ -1,3 +1,4 @@
+import { walletPath, walletSearch } from './audit'
 import { bscscanAddress, bscscanTx } from './config'
 import { el, externalLink, shortAddress } from './dom'
 import { routeLink } from './router'
@@ -42,6 +43,7 @@ export function renderDashboard(root: HTMLElement, load: () => Promise<StatsResp
       ],
     }),
     notice,
+    walletSearch(),
     body,
   )
   body.append(placeholder('Loading activity…', true))
@@ -226,7 +228,7 @@ function usersView(stats: StatsResponse): HTMLElement {
   return table(
     'Verified Agents',
     'Activated Agent ID wallets, newest first',
-    ['Agent ID', 'Wallet', 'Activated', 'Block', 'Transaction'],
+    ['Agent ID', 'Wallet', 'Activated', 'Block', 'Transaction', 'Audit trail'],
     [...users].sort((a, b) => b.block - a.block).map(userRow),
   )
 }
@@ -239,6 +241,8 @@ function userRow(user: VerifiedUser): HTMLElement {
       el('td', { text: user.timestamp === null ? '—' : dateTime(user.timestamp * 1_000) }),
       el('td', { text: String(user.block) }),
       el('td', { children: [externalLink(bscscanTx(56, user.txHash), shortAddress(user.txHash))] }),
+      // By address. The handle is display text and never a lookup key.
+      el('td', { children: [routeLink(walletPath(user.address), 'View checks')] }),
     ],
   })
 }

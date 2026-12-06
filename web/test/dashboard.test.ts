@@ -114,7 +114,7 @@ describe('dashboard', () => {
     expect(text).not.toContain('Loading activity')
     expect(root.all('progress')).toHaveLength(0)
     const links = root.all('a').map((link) => link.attrs.href ?? link.href)
-    expect(links).toEqual([`https://bscscan.com/address/${ADDRESS}`, `https://bscscan.com/tx/${TX}`, '/activate'])
+    expect(links).toEqual([`https://bscscan.com/address/${ADDRESS}`, `https://bscscan.com/tx/${TX}`, `/wallet/${ADDRESS}`, '/activate'])
   })
 
   it('puts verified agents on the left and other agents on the right', async () => {
