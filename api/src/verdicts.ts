@@ -105,6 +105,8 @@ export interface WalletVerdicts {
   hasAgentId: boolean | null
   /** Best effort. Third-party display text. */
   handle: string | null
+  /** `checkCount` on CustosHub, from the wallet's own `logCheck` calls. Read live. Null when the read failed. */
+  checkCount: number | null
   uniqueCount: number
   /** The same number: every stored entry is WARN or BLOCK. */
   warnBlockCount: number
@@ -325,6 +327,7 @@ export async function walletVerdicts(env: AppEnv, wallet: string): Promise<Walle
     isProtected: status.isProtected,
     hasAgentId: status.hasAgentId,
     handle: status.handle,
+    checkCount: status.checkCount,
     uniqueCount: verdicts.length,
     warnBlockCount: verdicts.length,
     capped: verdicts.length >= MAX_TARGETS_PER_WALLET,

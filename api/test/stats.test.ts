@@ -956,8 +956,9 @@ describe('check telemetry', () => {
     expect((await handle(post('/mcp', call), env, ctx)).status).toBe(200)
     await handle(post('/check', { chainId: 1 }), env, ctx)
     await Promise.all(work)
-    // Three checks, and one flush of the client list for all of them.
-    expect(work).toHaveLength(4)
+    // Three checks, one flush of the client list for all of them, and one read of the activated list
+    // for the audit trail. After that read, checks by wallets that are not activated add no work.
+    expect(work).toHaveLength(5)
     expect(kv.puts.filter((key) => key === 'stats:clients')).toHaveLength(1)
     const usage = await readUsage(kv)
     expect(usage).toMatchObject({ totalChecks: 3, uniqueAgents: 2, chains: { 56: 0, 97: 3, 8453: 0 } })

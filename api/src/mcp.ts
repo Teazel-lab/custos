@@ -10,6 +10,7 @@ import { statusAddress, statusFor } from './status'
 import { trackCheck, type Background } from './telemetry'
 import type { AppEnv, ChainId, CheckResponse } from './types'
 import { trackVerdict } from './verdicts'
+import { trackAudit } from './audit'
 
 /** Newest first. An unknown version is answered with the newest, as the spec asks. */
 const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const
@@ -379,6 +380,7 @@ async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<u
   if (!hit) logCheck('mcp', 'free', tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)
   trackVerdict(ctx, env, tx, result.verdict)
+  trackAudit(ctx, env, tx, result, 'mcp')
   const view = checkView(result)
   // The verdict is final here. The hint is one more field or nothing.
   const hint = await activationHint(env, tx)

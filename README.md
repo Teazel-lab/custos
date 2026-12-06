@@ -212,6 +212,7 @@ Custos records which contracts an activated wallet's checks flagged, so a third 
   "isProtected": true,
   "hasAgentId": true,
   "handle": "teazel.ai",
+  "checkCount": 3,
   "uniqueCount": 1,
   "warnBlockCount": 1,
   "capped": false,
@@ -220,6 +221,7 @@ Custos records which contracts an activated wallet's checks flagged, so a third 
 ```
 
 - `verdicts` is oldest first. `uniqueCount` and `warnBlockCount` are always equal, because only WARN and BLOCK are stored.
+- `checkCount` is the wallet's `checkCount` on CustosHub (its own on-chain `logCheck` calls), read live and null when the read failed. Individual `CheckLogged` events are not indexed.
 - `isProtected` and `hasAgentId` are read live from chain 56 and are null when the read failed. `handle` is best effort, third-party text, and can be null. Entries were recorded while the wallet was activated, and they are returned whatever `isProtected` is now. Check it for eligibility, and retry on null.
 - A valid address without verdicts is a 200 with an empty list. An invalid address is a 400, and a rate-limited call is a 429. If the stored record cannot be read, the answer is a 502, never an empty list. Do not score a 502 as zero.
 
@@ -271,6 +273,27 @@ A failed read in 4 or 5 does not count. Recording runs after the response and ca
 - **Seed `verdicts:v1` before the bounty.** A null read is treated as an empty record. KV also caches a missing key for a short time, so a location that looked before the first write can still read null and briefly overwrite the first hits. Write a valid empty record in advance, and only while the key does not exist, because this replaces what is there: `npx wrangler kv key put --binding CACHE --remote verdicts:v1 '{"updatedAt":null,"day":"","writers":{},"wallets":{}}'`. Wait a few minutes before the start.
 - **CPU at the 20000-target cap is not measured on Workers Free**, which allows 10 ms per request. Local only, with Node 24 on an Apple M3 and a synthetic record of 19999 targets (1.57 MB): a read-modify-write took a median of 3.7 ms (5.7 ms at most), and a leaderboard read 2.8 ms (3.2 ms at most), with an in-memory KV. This does not predict Workers CPU time, and the rest of the request counts too.
 
+### Wallet audit trail
+
+`GET /v1/wallets/:address/checks` returns every answered `POST /check` and hosted `custos_check` that named an activated wallet as `from`, on chains 56, 97, and 8453, SAFE included. The website shows it at `https://custosprotocol.com/wallet/<address>`. Lookup is by address only. Same rules as the verdict endpoints: keyless, `GET` only, `STATS_LIMIT`, `Cache-Control: no-store`, 400 for an invalid address, and 502 (never an empty list) when the stored log cannot be read. One KV read, no writes, no RPC.
+
+```json
+{
+  "wallet": "0x...",
+  "recordingSince": "2026-12-06T09:00:00.000Z",
+  "updatedAt": "2026-12-06T10:05:00.000Z",
+  "count": 1,
+  "dropped": 0,
+  "checks": [{ "id": "1a2b3c4d", "timestamp": "2026-12-06T10:00:00.000Z", "chainId": 56, "target": "0x...", "verdict": "BLOCK", "score": 5, "complete": true, "via": "api", "reasons": [{ "code": "unlimited_approval", "severity": "danger", "message": "..." }] }]
+}
+```
+
+- `checks` is newest first. `verdict` is `SAFE`, `WARN`, or `BLOCK` for the API's `safe`, `warn`, and `danger`. `via` is `api` or `mcp`. At most 8 reasons are kept per check, with messages trimmed to 240 characters. Calldata, value, IP, and User-Agent are not stored.
+- **History starts when this Worker version was deployed.** Earlier checks were never stored with their details, so they cannot be backfilled. `recordingSince` is the first recorded check in the wallet's storage shard.
+- Only wallets listed as activated in the stored `/stats` body are recorded. The cron refreshes that body every 5 minutes and an isolate keeps the list for 1 minute, so checks in the first minutes after an activation may be missed. `from` is not authenticated, so an entry says a check named this wallet, not that its owner sent it.
+- The newest 100 checks per wallet are kept, and older ones are counted in `dropped`. A shard holds at most 100 wallets and 3000 checks, and drops its oldest checks first.
+- **KV.** Four keys in the existing `CACHE` namespace, `audit:v1:0` to `audit:v1:3`, chosen by the wallet's first hex digit. No new binding. Nothing is written in the request: checks wait about 2 seconds in the isolate and go out in one read and one write per shard from `waitUntil`. Each shard stops at 40 writes per UTC day over all isolates (counted inside the record, as for verdicts), so the feature adds at most about 160 writes a day plus the race overshoot described above. Checks after a shard's cap are not recorded until the next UTC day. After an isolate has read the activated list, a check by a wallet that is not on it costs no I/O. A failed or corrupt read skips the write, so an outage never wipes the log. A lost race or a failed write can lose entries, so the log is a floor.
+
 ### Activity stats
 
 `GET /stats` feeds the `/dashboard` page. It is read-only and keyless. It has a rate limit apart from checks, `STATS_LIMIT`, shared with `GET /status` and `GET /v1/*`. Without that binding it shares `CHECK_LIMIT`, and an open dashboard then uses up some of the same client's checks. A Cron Trigger refreshes the body in KV every 5 minutes, and `GET /stats` reads it from there. A request refreshes it only when the body is missing or the cron has not kept it current for 15 minutes.
@@ -320,6 +343,7 @@ It uses the existing `CACHE` namespace with the `stats:` prefix. `STATS_LIMIT` i
 - Without the client list, that is about 500 writes a day when nothing changes, about 700 during a backfill, when the state changes on every run, and at most about 890 when every run changes both, because new checks change the body. It does not depend on `/stats` traffic, and it is not zero without any.
 - The client list adds at most 72 a day: 86400 seconds / 1200 (`FLUSH_MIN_INTERVAL` in `api/src/clients.ts`). An isolate waits that long plus up to 5 random minutes, and it also skips the write when `flushedAt` in the stored value is younger than the interval. No request adds its own write, and nothing is written when nothing is pending. KV has no compare-and-set, so two isolates can rarely flush at the same moment. The limit aimed for is 96, and the 24 spare writes are for that.
 - Verdict tracking adds at most about 200 a day, plus the overshoot described in Verdict tracking.
+- The wallet audit trail adds at most about 160 a day (4 shards × 40), plus the same kind of overshoot. See Wallet audit trail.
 - `agents` is read when the body is served and is not part of the stored body, so a new client count never makes the cron or `/stats` write.
 - Reading a fresh body writes nothing. The fallback adds one lease write per on-demand refresh, plus the state and the body when they changed, and only while the body is missing or stale.
 - Before the cron, requests drove every refresh: the same 500 to 890 with the dashboard open all day, up to about 2200 during a backfill, and more with traffic from several locations. Those numbers apply again if the cron is not attached.
@@ -388,7 +412,7 @@ Set `RPC_URL_56` and `RPC_URL_97` separately. A mainnet Alchemy URL will not ans
 
 ## Website
 
-`web/` is the static site for custosprotocol.com. It calls this API from the browser and asks the user's own wallet to confirm `activate` or `report`. It does not take a key. Local dev and Cloudflare deploy steps are in `web/README.md`.
+`web/` is the static site for custosprotocol.com. It calls this API from the browser and asks the user's own wallet to confirm `activate` or `report`. It does not take a key. `/wallet/<address>` is a read-only audit trail of one wallet (see Wallet audit trail). The dashboard links each verified user there by address and has a search box that accepts only a 0x address, not an Agent ID handle. Local dev and Cloudflare deploy steps are in `web/README.md`.
 
 ## Skill
 
