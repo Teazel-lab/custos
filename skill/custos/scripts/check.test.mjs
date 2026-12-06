@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { actionFor } from "./check.mjs";
+import { actionFor, logBody } from "./check.mjs";
 
 const FROM = "0x0000000000000000000000000000000000000001";
 const TO = "0x0000000000000000000000000000000000000002";
@@ -66,3 +66,91 @@ function runCheck(port) {
     child.on("close", (code) => resolve({ code, stdout, stderr }));
   });
 }
+
+const HUB = "0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945";
+const LOG_ARGS = ["log", "--chain", "56", "--from", FROM, "--to", TO, "--data", "0x095ea7b3", "--value", "0", "--verdict", "safe", "--complete", "false"];
+
+function runScript(port, args) {
+  const child = spawn(process.execPath, [script, ...args], {
+    env: { ...process.env, CUSTOS_API_URL: `http://127.0.0.1:${port}` },
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => { stdout += chunk; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  return new Promise((resolve) => {
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+async function withApi(reply, run) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      requests.push({ method: req.method, url: req.url, client: req.headers["x-custos-client"], body: body ? JSON.parse(body) : null });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(reply));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const address = server.address();
+  try {
+    return await run(address && typeof address === "object" ? address.port : 0, requests);
+  } finally {
+    server.close();
+  }
+}
+
+test("log builds the body from the flags, for chain 56 only", () => {
+  const args = { chain: "56", from: FROM, to: TO, verdict: "safe", complete: "false" };
+  assert.deepEqual(logBody(args), { chainId: 56, from: FROM, to: TO, data: "0x", value: "0", verdict: "safe", complete: false });
+  assert.equal("complete" in logBody({ ...args, complete: undefined }), false);
+});
+
+test("log prints the transaction and the baw command, and POSTs only to /log-check", async () => {
+  const reply = {
+    activated: true, to: HUB, chainId: 56, value: "0", data: "0xdbfe3d6e", txHash: "0x" + "ab".repeat(32),
+    verdict: "safe", verdictCode: 1, baw: `baw contract-call preview --binanceChainId 56 --from ${FROM} --to ${HUB} --value 0 --inputData 0xdbfe3d6e --json`,
+  };
+  await withApi(reply, async (port, requests) => {
+    const result = await runScript(port, LOG_ARGS);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), reply);
+    assert.deepEqual(requests, [{
+      method: "POST", url: "/log-check", client: "custos-skill",
+      body: { chainId: 56, from: FROM, to: TO, data: "0x095ea7b3", value: "0", verdict: "safe", complete: false },
+    }]);
+  });
+});
+
+test("log exits 4 and prints no baw command for a wallet that is not activated", async () => {
+  await withApi({ activated: false, txHash: "0x" + "ab".repeat(32), verdict: "warn", verdictCode: 1, instructions: "Call custos_activate." }, async (port) => {
+    const result = await runScript(port, LOG_ARGS);
+    assert.equal(result.code, 4, result.stderr);
+    assert.doesNotMatch(result.stdout, /baw contract-call/);
+  });
+});
+
+test("log refuses other chains, a bad verdict, and secrets, without a request", async () => {
+  await withApi({}, async (port, requests) => {
+    const base = ["log", "--from", FROM, "--to", TO, "--verdict", "safe"];
+    const cases = [
+      [[...base, "--chain", "8453"], /only available on BNB Smart Chain/],
+      [[...base.slice(0, -1), "green", "--chain", "56"], /--verdict must be/],
+      [[...base, "--chain", "56", "--complete", "maybe"], /--complete must be/],
+      [[...base, "--chain", "56", "--privateKey", "0x1"], /does not accept a key or a seed/],
+      [[...base, "--chain", "56", "--seed", "x"], /does not accept a key or a seed/],
+      [[...base, "--chain", "56", "--pairingCode", "x"], /Unknown argument/],
+    ];
+    for (const [args, pattern] of cases) {
+      const result = await runScript(port, args);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, pattern);
+    }
+    assert.deepEqual(requests, []);
+  });
+});

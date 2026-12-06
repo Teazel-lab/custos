@@ -19,6 +19,17 @@ baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --
 baw contract-call execute --requestId <requestId from preview> --json
 ```
 
+`custos_log_check` is the one-step "record this check on-chain" for an activated wallet on BNB Smart Chain (56) only. After a `custos_check`, the agent **offers** it ("record this check on-chain: costs a little BNB gas, you approve it in your Binance app") and calls the tool only when the user says yes. It takes the checked `chainId` (56), `from`, `to`, `data`, `value`, plus the `verdict` and `complete` of the check result, and returns the exact CustosHub `logCheck(bytes32 txHash, uint8 verdict)` transaction (`to` `0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945`, `chainId` 56, `value` `"0"`, `data`), the `txHash`, the `verdictCode`, and a ready `baw contract-call preview` command (`baw`) with its `bawExecute` follow-up. If the wallet is not activated it returns no transaction and points to `custos_activate`; if the hub cannot be read it returns the transaction with a warning that it reverts if the wallet is not activated.
+
+- `txHash` is `keccak256(abi.encode(uint256 chainId, address from, address to, bytes data, uint256 value))` of the transaction that was reviewed, not executed, so anyone can recompute it. `verdict` is recorded as `safe` 0, `warn` 1, `danger` 2. A `safe` verdict with `complete: false` is recorded as 1 (warn). The verdict is self-reported by the wallet.
+- Hard rules: Custos never signs or sends anything, and the `baw` command is never run automatically. The agent runs the preview only after the user's yes, shows it, and runs `bawExecute` only after an explicit yes to that preview. `execute` may submit the transaction immediately — the user's explicit yes to the preview is the final approval; the Binance app may also ask them to confirm. `value` is always 0, so only gas is spent and nothing is transferred. Custos never asks for or accepts keys, seeds, mnemonics, or pairing codes, and stores no session. Other chains return an error.
+- Hosted API: `POST /log-check` takes `{ chainId: 56, from, to, data, value, verdict, complete? }` (unknown fields and keys or seeds are rejected) and returns `{ activated, to, chainId, value, data, txHash, verdict, verdictCode, baw, bawExecute, message, instructions, safety, note }`. It uses the read-only `STATS_LIMIT` and writes nothing to KV. The skill helper prints the same with `node scripts/check.mjs log --chain 56 --from 0x... --to 0x... --data 0x --value 0 --verdict safe [--complete false]`; it only prints, and exits `4` when the wallet is not activated.
+
+```bash
+baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945 --value 0 --inputData 0xdbfe3d6e<txHash><verdictCode as a 32-byte word> --json
+baw contract-call execute --requestId <requestId from preview> --json
+```
+
 On chain `56`, `custos_check` may add `activationHint` after the verdict, from `GET /status/<from>`. It waits at most about 1.5 seconds and never changes the verdict.
 
 Custos does not sign, broadcast, or accept a private key, seed phrase, or keystore. Do not put those in a tool call. Never use QR login or WalletConnect. Never transfer funds on your own initiative. A `safe` verdict with `complete: true` still has to be confirmed in the owner's wallet.
