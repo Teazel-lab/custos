@@ -3,6 +3,7 @@ import { trackClient } from './clients'
 import { cachedCheck, logCheck, parseTx } from './check'
 import { withCors } from './cors'
 import { HttpError, json, readLimitedBody } from './http'
+import { logCheckPayload, parseLogCheck } from './logcheck'
 import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
@@ -45,6 +46,7 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (request.method === 'GET' && wallet) return verdicts(request, env, wallet[1] ?? '')
   if (request.method === 'GET' && url.pathname === '/v1/leaderboard') return board(request, env, url)
   if (request.method === 'POST' && url.pathname === '/check') return check(request, env, ctx)
+  if (request.method === 'POST' && url.pathname === '/log-check') return logCheckRoute(request, env)
   if (url.pathname === '/mcp') return handleMcp(request, env, ctx)
   return json({ error: 'Not found.' }, 404)
 }
@@ -55,6 +57,32 @@ async function stats(request: Request, env: AppEnv, ctx?: Background): Promise<R
   return new Response(await statsBody(env, ctx), {
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=30' },
   })
+}
+
+/**
+ * Builds the unsigned logCheck() transaction. Read-only, so it uses the read limit. It writes no KV
+ * (no counters, no cache, no client tracking), because the Workers Free plan allows 1000 KV writes a day.
+ */
+async function logCheckRoute(request: Request, env: AppEnv): Promise<Response> {
+  authorize(request)
+  if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  const response = json(await logCheckPayload(env, parseLogCheck(await readJsonBody(request))))
+  response.headers.set('cache-control', 'no-store')
+  return response
+}
+
+async function readJsonBody(request: Request): Promise<unknown> {
+  const contentType = request.headers.get('Content-Type')
+  if (contentType && !contentType.toLowerCase().includes('application/json')) {
+    throw new HttpError(415, 'Content-Type must be application/json.')
+  }
+  try {
+    const text = await readLimitedBody(request)
+    return text ? JSON.parse(text) : null
+  } catch (err) {
+    if (err instanceof HttpError) throw err
+    throw new HttpError(400, 'Body must be JSON.')
+  }
 }
 
 async function check(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {

@@ -155,6 +155,6 @@ export async function activationHint(env: AppEnv, tx: Tx): Promise<string | unde
 }
 
 /** The RPC chain id lookup can read its KV entry here but not write one. */
-function withoutWrites(env: AppEnv): AppEnv {
+export function withoutWrites(env: AppEnv): AppEnv {
   return { ...env, CACHE: { get: (key) => env.CACHE.get(key), async put() {}, async delete() {} } }
 }

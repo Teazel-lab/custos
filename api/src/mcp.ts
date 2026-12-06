@@ -3,6 +3,7 @@ import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx } from './check'
 import { trackClient } from './clients'
 import { HttpError, json, readLimitedBody } from './http'
+import { LOG_CHECK_DESCRIPTION, logCheckPayload, parseLogCheck } from './logcheck'
 import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { reportFor } from './registry'
@@ -26,7 +27,8 @@ const PRESIGN_INSTRUCTIONS =
   "Safe with complete true still needs the user's wallet confirmation. " +
   'If the check fails, times out, or is rate limited, do not sign until a check succeeds, or tell the user it is unchecked and ask for explicit confirmation. ' +
   'Never send a private key or seed phrase. ' +
-  "Never activate() automatically: only on the user's explicit request."
+  "Never activate() automatically: only on the user's explicit request. " +
+  'After a BSC check for an activated wallet, OFFER custos_log_check (records it on-chain; the user approves in the Binance app). Never without a yes.'
 
 const CHECK_DESCRIPTION =
   'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56) or Base (8453) transaction, token approval, or swap. ' +
@@ -161,6 +163,28 @@ const ACTIVATE_OUTPUT = {
   additionalProperties: false,
 }
 
+const LOG_CHECK_OUTPUT = {
+  type: 'object',
+  properties: {
+    activated: BOOLEAN_OR_NULL,
+    message: STRING,
+    instructions: STRING,
+    safety: STRING,
+    to: STRING,
+    chainId: { type: 'number', enum: [56] },
+    value: { type: 'string', enum: ['0'] },
+    data: STRING,
+    txHash: STRING,
+    verdict: STRING,
+    verdictCode: { type: 'number', enum: [0, 1, 2] },
+    baw: STRING,
+    bawExecute: STRING,
+    note: STRING,
+  },
+  required: ['activated', 'message', 'instructions', 'safety', 'txHash', 'verdict', 'verdictCode', 'note'],
+  additionalProperties: false,
+}
+
 const TOOLS = [
   {
     name: 'custos_check',
@@ -228,6 +252,33 @@ const TOOLS = [
     outputSchema: ACTIVATE_OUTPUT,
     annotations: READ_ONLY,
   },
+  {
+    name: 'custos_log_check',
+    title: 'Get the record-this-check transaction',
+    description: LOG_CHECK_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chainId: { type: 'number', enum: [56], description: 'Only 56 (BNB Smart Chain).' },
+        from: { type: 'string', pattern: ADDRESS, description: 'The activated wallet that reviewed the transaction. Not a private key.' },
+        to: { type: 'string', pattern: ADDRESS, description: 'Target of the checked transaction.' },
+        data: { type: 'string', pattern: HEX_DATA, description: 'Calldata of the checked transaction, or 0x when empty.' },
+        value: {
+          anyOf: [
+            { type: 'string', pattern: VALUE },
+            { type: 'integer', minimum: 0 },
+          ],
+          description: 'Native value in wei of the checked transaction.',
+        },
+        verdict: { type: 'string', enum: ['safe', 'warn', 'danger'], description: 'The verdict custos_check returned.' },
+        complete: { type: 'boolean', description: 'The complete field custos_check returned. Defaults to true. safe with false is recorded as warn.' },
+      },
+      required: ['chainId', 'from', 'to', 'data', 'value', 'verdict'],
+      additionalProperties: false,
+    },
+    outputSchema: LOG_CHECK_OUTPUT,
+    annotations: READ_ONLY,
+  },
 ]
 
 /** Every tool, with what the model sees when it is limited, or fails for a reason not written for callers. */
@@ -247,6 +298,10 @@ const TOOL_ERRORS = new Map([
   ['custos_activate', {
     failed: 'Activation lookup failed.',
     limited: 'Rate limit exceeded. Wait a minute and retry custos_activate once, then stop and tell the user. Do not preview or execute.',
+  }],
+  ['custos_log_check', {
+    failed: 'Log-check lookup failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_log_check once, then stop and tell the user. Do not preview or execute.',
   }],
 ])
 
@@ -361,6 +416,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
 async function runTool(name: string, env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   if (name === 'custos_check') return checkTool(env, args, ctx)
   if (name === 'custos_report') return reportTool(env, args)
+  if (name === 'custos_log_check') return logCheckPayload(env, parseLogCheck(args))
   const { address } = onlyFields(args, ['address'])
   if (name === 'custos_status') return statusFor(env, statusAddress(address))
   return activation(address === undefined ? undefined : await statusFor(env, statusAddress(address)))

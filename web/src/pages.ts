@@ -215,7 +215,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'connectors' },
       children: [
         el('h2', { text: 'Add to ChatGPT / Claude' }),
-        el('p', { text: 'ChatGPT and Claude can add Custos by URL. The connector is public and read-only. It does not ask for a key, and it does not sign. Tools are custos_check, custos_report, custos_status, and custos_activate. custos_activate returns an unsigned transaction. Nothing may be executed without your explicit yes.' }),
+        el('p', { text: 'ChatGPT and Claude can add Custos by URL. The connector is public and read-only. It does not ask for a key, and it does not sign. Tools are custos_check, custos_report, custos_status, custos_activate, and custos_log_check. custos_activate and custos_log_check (which records a check on-chain from an activated wallet, BNB Smart Chain only) return an unsigned transaction. Value is always 0, only gas is spent, and nothing may be executed without your explicit yes.' }),
         el('pre', { text: MCP_REMOTE_URL }),
         el('h3', { text: 'ChatGPT' }),
         el('p', { text: 'Settings, then Apps & Connectors, then Advanced settings. Turn on developer mode, then Create a connector and paste the URL.' }),

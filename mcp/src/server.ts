@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
 import { checkTransaction, lookupReport, lookupStatus, type RequestOptions, type StatusResult } from "./api.js";
+import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
 const chainId = z.union([z.literal(56), z.literal(97), z.literal(8453)]);
@@ -30,6 +31,37 @@ const statusInput = z.object({
 
 const activateInput = z.object({
   address: address.optional().describe("Optional wallet address to check first. Not a private key."),
+}).strict();
+
+const logCheckInput = z.object({
+  chainId: z.literal(56, { errorMap: () => ({ message: "Recording a check on-chain is only available on BNB Smart Chain (chainId 56)." }) })
+    .describe("Only 56 (BNB Smart Chain)."),
+  from: address.describe("The activated wallet that reviewed the transaction. Not a private key."),
+  to: address.describe("Target of the checked transaction."),
+  data: z.string().regex(/^0x(?:[0-9a-fA-F]{2})*$/, "even-length hex").describe("Calldata of the checked transaction, or 0x when empty."),
+  value: z.union([
+    z.string().regex(/^(?:0x[0-9a-fA-F]+|\d+)$/, "decimal or hex amount"),
+    z.number().int().nonnegative(),
+  ]).describe("Native value in wei of the checked transaction."),
+  verdict: z.enum(["safe", "warn", "danger"]).describe("The verdict custos_check returned."),
+  complete: z.boolean().optional().describe("The complete field custos_check returned. Defaults to true. safe with false is recorded as warn."),
+}).strict();
+
+const logCheckOutput = z.object({
+  activated: z.boolean().nullable(),
+  message: z.string(),
+  instructions: z.string(),
+  safety: z.string(),
+  to: z.string().optional(),
+  chainId: z.literal(56).optional(),
+  value: z.literal("0").optional(),
+  data: z.string().optional(),
+  txHash: z.string(),
+  verdict: z.string(),
+  verdictCode: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+  baw: z.string().optional(),
+  bawExecute: z.string().optional(),
+  note: z.string(),
 }).strict();
 
 const checkOutput = z.object({
@@ -102,7 +134,8 @@ const INSTRUCTIONS =
   "Safe with complete true still needs the user's wallet confirmation. " +
   "If the check fails, times out, or is rate limited, do not sign until a check succeeds, or tell the user it is unchecked and ask for explicit confirmation. " +
   "Never send a private key or seed phrase. " +
-  "Never activate() automatically: only on the user's explicit request.";
+  "Never activate() automatically: only on the user's explicit request. " +
+  "After a BSC check for an activated wallet, OFFER custos_log_check (records it on-chain; the user approves in the Binance app). Never without a yes.";
 
 const READ_ONLY = {
   readOnlyHint: true,
@@ -209,6 +242,31 @@ export function createServer(options: RequestOptions = {}): McpServer {
         const target = args.address.toLowerCase();
         // An API outage makes the status unknown, and an unknown status returns no payload.
         return jsonResult(activation(await lookupStatus(target, options).catch(() => unknownStatus(target))));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_log_check",
+    {
+      title: "Get the record-this-check transaction",
+      description: LOG_CHECK_DESCRIPTION,
+      inputSchema: logCheckInput,
+      outputSchema: logCheckOutput,
+      annotations: READ_ONLY,
+    },
+    async (args): Promise<CallToolResult> => {
+      try {
+        const from = args.from.toLowerCase();
+        if (/^0x0{40}$/.test(from) || /^0x0{40}$/.test(args.to)) throw new Error("from and to must not be the zero address.");
+        const value = BigInt(args.value);
+        if (value >= 1n << 256n) throw new Error("value is out of range.");
+        const tx = { chainId: 56 as const, from, to: args.to.toLowerCase(), data: args.data.toLowerCase(), value };
+        // The hash and calldata need no network. Only the activation state does, and an outage leaves it unknown.
+        const activated = await lookupStatus(from, options).then((status) => status.isProtected, () => null);
+        return jsonResult(logCheckPayload(tx, args.verdict, args.complete ?? true, activated));
       } catch (err) {
         return toolError(err);
       }

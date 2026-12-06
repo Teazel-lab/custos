@@ -4,6 +4,9 @@
  * Custos does not sign. This script does not accept a key or a seed.
  *
  * node scripts/check.mjs --chain 56 --from 0x... --to 0x... --data 0x --value 0
+ * node scripts/check.mjs log --chain 56 --from 0x... --to 0x... --data 0x --value 0 --verdict safe [--complete false]
+ *   Prints the unsigned CustosHub logCheck() transaction and a ready `baw contract-call preview` command that
+ *   record the check on-chain. It only prints. It never runs baw, never signs, and never sends.
  * CUSTOS_API_URL overrides the default https://api.custosprotocol.com
  */
 import { realpathSync } from "node:fs";
@@ -11,6 +14,7 @@ import { pathToFileURL } from "node:url";
 
 const API = (process.env.CUSTOS_API_URL || "https://api.custosprotocol.com").replace(/\/$/, "");
 const FIELDS = new Set(["chainId", "from", "to", "data", "value"]);
+const LOG_FIELDS = new Set([...FIELDS, "verdict", "complete"]);
 const SECRET = new Set([
   "privatekey",
   "private_key",
@@ -48,12 +52,12 @@ export function actionFor(body) {
   return "warn";
 }
 
-function assertBody(payload) {
+function assertBody(payload, fields = FIELDS) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) fail("Body must be a JSON object.");
   for (const key of Object.keys(payload)) {
     const normalized = key.toLowerCase().replaceAll("-", "_");
     if (SECRET.has(normalized)) fail("Custos does not accept a key or a seed, and it never signs.");
-    if (!FIELDS.has(key)) fail(`Unknown field ${key}.`);
+    if (!fields.has(key)) fail(`Unknown field ${key}.`);
   }
 }
 
@@ -63,7 +67,53 @@ async function readStdin() {
   return chunks.join("");
 }
 
+/** The /log-check body from the flags. Only BNB Smart Chain, and verdict and complete are the check result. */
+export function logBody(args) {
+  for (const key of Object.keys(args)) {
+    if (SECRET.has(key.toLowerCase().replaceAll("-", "_"))) fail("Custos does not accept a key or a seed, and it never signs.");
+    if (!["chain", "from", "to", "data", "value", "verdict", "complete"].includes(key)) fail(`Unknown argument --${key}.`);
+  }
+  const chainId = Number(args.chain);
+  if (chainId !== 56) fail("Recording a check on-chain is only available on BNB Smart Chain (--chain 56).");
+  if (!["safe", "warn", "danger"].includes(args.verdict)) fail("--verdict must be safe, warn, or danger.");
+  if (args.complete !== undefined && args.complete !== "true" && args.complete !== "false") fail("--complete must be true or false.");
+  return {
+    chainId,
+    from: args.from,
+    to: args.to,
+    data: args.data ?? "0x",
+    value: args.value ?? "0",
+    verdict: args.verdict,
+    ...(args.complete === undefined ? {} : { complete: args.complete === "true" }),
+  };
+}
+
+async function log(argv) {
+  const args = parseArgs(argv);
+  const payload = logBody(args);
+  assertBody(payload, LOG_FIELDS);
+  const response = await fetch(`${API}/log-check`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(20_000),
+  });
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    fail("Log-check lookup failed.");
+  }
+  if (!response.ok) fail(body && typeof body.error === "string" ? body.error : "Log-check lookup failed.");
+  if (!body || typeof body.txHash !== "string" || typeof body.verdictCode !== "number") fail("The log-check response was not in the expected shape.");
+  // Print only. Whoever runs this offers the baw command to the user and runs it only after an explicit yes.
+  console.log(JSON.stringify(body, null, 2));
+  // 4: the wallet is not activated, so there is no transaction to send.
+  process.exit(body.activated === false || typeof body.baw !== "string" ? 4 : 0);
+}
+
 async function main() {
+  if (process.argv[2] === "log") return log(process.argv.slice(3));
   const args = parseArgs(process.argv.slice(2));
   let payload;
   if (args.chain !== undefined || args.from !== undefined || args.to !== undefined) {

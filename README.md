@@ -485,7 +485,7 @@ Tests: `cd hooks && npm test`.
 
 ## MCP
 
-`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_status`, and `custos_activate`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. The same tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
+`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. The same tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
 
 `custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 
@@ -493,6 +493,17 @@ Type "custos activate" in a connected chatbot. It calls `custos_activate`, runs 
 
 ```bash
 baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945 --value 0 --inputData 0x0f15f4c0 --json
+baw contract-call execute --requestId <requestId from preview> --json
+```
+
+`custos_log_check` is the one-step "record this check on-chain" for an activated wallet on BNB Smart Chain (56) only. After a `custos_check`, the agent **offers** it ("record this check on-chain: costs a little BNB gas, you approve it in your Binance app") and calls the tool only when the user says yes. It takes the checked `chainId` (56), `from`, `to`, `data`, `value`, plus the `verdict` and `complete` of the check result, and returns the exact CustosHub `logCheck(bytes32 txHash, uint8 verdict)` transaction (`to` `0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945`, `chainId` 56, `value` `"0"`, `data`), the `txHash`, the `verdictCode`, and a ready `baw contract-call preview` command (`baw`) with its `bawExecute` follow-up. If the wallet is not activated it returns no transaction and points to `custos_activate`; if the hub cannot be read it returns the transaction with a warning that it reverts if the wallet is not activated.
+
+- `txHash` is `keccak256(abi.encode(uint256 chainId, address from, address to, bytes data, uint256 value))` of the transaction that was reviewed, not executed, so anyone can recompute it. `verdict` is recorded as `safe` 0, `warn` 1, `danger` 2. A `safe` verdict with `complete: false` is recorded as 1 (warn). The verdict is self-reported by the wallet.
+- Hard rules: Custos never signs or sends anything, and the `baw` command is never run automatically. The agent runs the preview only after the user's yes, shows it, and runs `bawExecute` only after an explicit yes to that preview. `execute` may submit the transaction immediately — the user's explicit yes to the preview is the final approval; the Binance app may also ask them to confirm. `value` is always 0, so only gas is spent and nothing is transferred. Custos never asks for or accepts keys, seeds, mnemonics, or pairing codes, and stores no session. Other chains return an error.
+- Hosted API: `POST /log-check` takes `{ chainId: 56, from, to, data, value, verdict, complete? }` (unknown fields and keys or seeds are rejected) and returns `{ activated, to, chainId, value, data, txHash, verdict, verdictCode, baw, bawExecute, message, instructions, safety, note }`. It uses the read-only `STATS_LIMIT` and writes nothing to KV. The skill helper prints the same with `node scripts/check.mjs log --chain 56 --from 0x... --to 0x... --data 0x --value 0 --verdict safe [--complete false]`; it only prints, and exits `4` when the wallet is not activated.
+
+```bash
+baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --to 0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945 --value 0 --inputData 0xdbfe3d6e<txHash><verdictCode as a 32-byte word> --json
 baw contract-call execute --requestId <requestId from preview> --json
 ```
 

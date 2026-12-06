@@ -3,7 +3,7 @@ import { EXECUTE_NOTICE, HANDLE_NOTICE } from '../src/activate'
 import { handle } from '../src/index'
 import type { AppEnv } from '../src/types'
 
-const PRESIGN = ['custos_check', 'BSC, 56', 'Base (8453)', 'setApprovalForAll', 'BLOCK', 'WARN', 'unchecked', 'Never send a private key', 'Never activate() automatically']
+const PRESIGN = ['custos_check', 'BSC, 56', 'Base (8453)', 'setApprovalForAll', 'BLOCK', 'WARN', 'unchecked', 'Never send a private key', 'Never activate() automatically', 'OFFER custos_log_check']
 const FROM = '0x0000000000000000000000000000000000000001'
 const TO = '0x0000000000000000000000000000000000000002'
 
@@ -118,7 +118,7 @@ describe('hosted MCP', () => {
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
-    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate'])
+    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check'])
     expect(tools[0]?.description).toContain('Danger blocks even when complete is false')
     expect(tools[0]?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/)
     expect(tools[0]?.description).toContain('On BLOCK (verdict danger) stop')
@@ -126,7 +126,7 @@ describe('hosted MCP', () => {
     expect(tools[1]?.description).toContain('not a substitute for custos_check')
     for (const phrase of TRIGGERS) expect(tools[3]?.description).toContain(phrase)
     expect(tools[3]?.description).toContain('call this tool immediately')
-    for (const tool of tools.slice(2)) expect(tool.description).toContain(HANDLE_NOTICE)
+    for (const tool of tools.slice(2, 4)) expect(tool.description).toContain(HANDLE_NOTICE)
   })
 
   it('falls back when the client asks for an older protocol it still speaks', async () => {
