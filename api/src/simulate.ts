@@ -8,7 +8,7 @@ import {
   REVERTED,
   TRACE_UNAVAILABLE,
   UNKNOWN_CALLDATA,
-  UNLIMITED,
+  unlimitedApproval,
   VALUE_UNSIMULATED,
   approvalToEoa,
   eoaDelegated,
@@ -405,19 +405,25 @@ async function flagCounterparties(
   if (signal.aborted) throw new Error('trace timed out')
   if (codeFailed) reasons.push(providerReason('Code lookup'))
 
+  // One reason per kind of approval, token, and spender, so a limited approval (possibly a fake log)
+  // cannot hide a later unlimited approval to the same spender. Spender reasons stay once per spender.
   const seenApproval = new Set<string>()
+  const seenSpender = new Set<string>()
   for (const approval of acc.approvals) {
     if (approval.owner !== user) continue
-    const key = `${approval.operator ? 'all' : 'one'}:${approval.spender}`
+    const type = approval.operator ? 'all' : approval.unlimited ? 'max' : 'one'
+    const key = `${type}:${approval.token}:${approval.spender}`
     if (seenApproval.has(key)) continue
     seenApproval.add(key)
     if (approval.operator) {
       reasons.push({ code: 'approval_for_all', severity: 'danger', message: APPROVAL_FOR_ALL })
     } else if (approval.unlimited) {
-      reasons.push({ code: 'unlimited_approval', severity: 'danger', message: UNLIMITED })
+      reasons.push(unlimitedApproval(tx.chainId, approval.spender))
     } else {
       reasons.push({ code: 'approval', severity: 'warn', message: APPROVAL })
     }
+    if (seenSpender.has(approval.spender)) continue
+    seenSpender.add(approval.spender)
     const kind = kinds.get(approval.spender)
     if (kind === 'delegated') reasons.push(eoaDelegated(approval.spender))
     if (kind === 'eoa' || kind === 'delegated') reasons.push(approvalToEoa(approval.spender))

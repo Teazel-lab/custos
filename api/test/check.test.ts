@@ -24,7 +24,7 @@ import {
 import { GOPLUS_ADDRESS_CLEAN_TTL, GOPLUS_EMPTY_TTL, GOPLUS_RECORD_TTL, GOPLUS_TIMEOUT_MS, honeypotTtl } from '../src/reputation'
 import { handle } from '../src/index'
 import { stateCompleteness } from '../src/explain'
-import { INCOMPLETE_NOTE, providerReason, WALLET_SENTENCE } from '../src/messages'
+import { INCOMPLETE_NOTE, providerReason, UNLIMITED_PERMIT2, WALLET_SENTENCE } from '../src/messages'
 import { clientKey } from '../src/ratelimit'
 import { classifyRpcError, rpc, RpcError } from '../src/rpc'
 import { withTimeout } from '../src/time'
@@ -2587,6 +2587,226 @@ describe('GoPlus auth', () => {
       expect(calls.some((url) => url.includes('gopluslabs.io'))).toBe(false)
     } finally {
       calls.restore()
+    }
+  })
+})
+
+describe('unlimited allowance to a known spender', () => {
+  const PANCAKE_V2 = '0x10ed43c718714eb63d5aa57b78b54704e256024e'
+  const PERMIT2 = '0x000000000022d473030f116ddee9f6b43ac78ba3'
+  const codes = (body: CheckBody) => body.reasons.map((reason) => reason.code)
+  const traceApprovals = (spenders: string[]) => (body: RpcRequest) => {
+    if (body.method !== 'debug_traceCall') return undefined
+    return rpcOk({
+      from: USER,
+      to: TOKEN,
+      value: '0x0',
+      logs: spenders.map((spender) => ({
+        address: TOKEN,
+        topics: [APPROVAL_TOPIC, word(BigInt(USER)), word(BigInt(spender))],
+        data: word(MAX),
+      })),
+    })
+  }
+
+  it('returns WARN for an unlimited approve to the PancakeSwap V2 router, scored like a finite approve', async () => {
+    const calls = installFetch()
+    try {
+      const unlimited = await (await post(testEnv(), tx(encode('095ea7b3', [BigInt(PANCAKE_V2), MAX]), 56))).json() as CheckBody
+      const finite = await (await post(testEnv(), tx(encode('095ea7b3', [BigInt(PANCAKE_V2), 5n]), 56))).json() as CheckBody
+      expect(unlimited.verdict).toBe('warn')
+      expect(codes(unlimited)).toContain('unlimited_approval_known')
+      expect(codes(unlimited)).not.toContain('unlimited_approval')
+      expect(unlimited.reasons.find((reason) => reason.code === 'unlimited_approval_known')?.severity).toBe('warn')
+      expect(unlimited.reasons.some((reason) => reason.severity === 'danger')).toBe(false)
+      expect(unlimited.explanation).toContain('Verdict: warn.')
+      expect(unlimited.explanation).toContain('PancakeSwap V2 Router')
+      expect(finite.verdict).toBe('warn')
+      expect(unlimited.score).toBe(finite.score)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('still returns BLOCK for the same amount to an unknown spender', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(testEnv(), tx(encode('095ea7b3', [BigInt(SPENDER), MAX]), 56))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(body.score).toBeLessThanOrEqual(30)
+      expect(codes(body)).toContain('unlimited_approval')
+      expect(codes(body)).not.toContain('unlimited_approval_known')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('does not trust the PancakeSwap address on Base', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(testEnv(), tx(encode('095ea7b3', [BigInt(PANCAKE_V2), MAX]), 8453))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('unlimited_approval')
+      expect(codes(body)).not.toContain('unlimited_approval_known')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('escalates to BLOCK when GoPlus flags the known spender', async () => {
+    const calls = installFetch(undefined, (url) => {
+      if (url.includes(`/address_security/${PANCAKE_V2}`)) return { code: 1, result: { phishing_activities: '1', cybercrime: '0' } }
+      return undefined
+    })
+    try {
+      const body = await (await post(testEnv(), tx(encode('095ea7b3', [BigInt(PANCAKE_V2), MAX]), 56))).json() as CheckBody
+      expect(calls.some((url) => url.includes(`/address_security/${PANCAKE_V2}`))).toBe(true)
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toEqual(expect.arrayContaining(['unlimited_approval_known', 'address_malicious']))
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('warns on a trace approval to a known spender and blocks when an unknown spender is mixed in', async () => {
+    const known = installFetch(traceApprovals([PANCAKE_V2]))
+    try {
+      const body = await (await post(testEnv({ TRACE_RPC_URL_56: 'https://trace.test' }), tx('0x', 56))).json() as CheckBody
+      expect(body.simulation.mode).toBe('trace')
+      expect(body.simulation.approvals[0]).toMatchObject({ spender: PANCAKE_V2, unlimited: true })
+      expect(codes(body)).toContain('unlimited_approval_known')
+      expect(codes(body)).not.toContain('unlimited_approval')
+      expect(body.verdict).toBe('warn')
+    } finally {
+      known.restore()
+    }
+    const mixed = installFetch(traceApprovals([PANCAKE_V2, SPENDER]))
+    try {
+      const body = await (await post(testEnv({ TRACE_RPC_URL_56: 'https://trace.test' }), tx('0x', 56))).json() as CheckBody
+      expect(body.simulation.mode).toBe('trace')
+      expect(codes(body)).toEqual(expect.arrayContaining(['unlimited_approval_known', 'unlimited_approval']))
+      expect(body.verdict).toBe('danger')
+    } finally {
+      mixed.restore()
+    }
+  })
+
+  it('still flags a known spender address with no code as an EOA', async () => {
+    const calls = installFetch((body) => {
+      if (body.method === 'eth_getCode' && String(body.params[0]).toLowerCase() === PANCAKE_V2) return rpcOk('0x')
+      return traceApprovals([PANCAKE_V2])(body)
+    })
+    try {
+      const body = await (await post(testEnv({ TRACE_RPC_URL_56: 'https://trace.test' }), tx('0x', 56))).json() as CheckBody
+      expect(codes(body)).toEqual(expect.arrayContaining(['unlimited_approval_known', 'approval_to_eoa']))
+      expect(body.verdict).toBe('danger')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('returns WARN with the Permit2 message for an unlimited ERC-20 approve to Permit2', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(testEnv(), tx(encode('095ea7b3', [BigInt(PERMIT2), MAX]), 56))).json() as CheckBody
+      expect(body.verdict).toBe('warn')
+      expect(codes(body)).not.toContain('unlimited_approval')
+      const reason = body.reasons.find((item) => item.code === 'unlimited_approval_known')
+      expect(reason?.severity).toBe('warn')
+      expect(reason?.message).toBe(UNLIMITED_PERMIT2)
+      expect(reason?.message).not.toContain('router')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('treats a spender word with non-zero high bytes as unknown', async () => {
+    const calls = installFetch()
+    try {
+      const dirty = (1n << 200n) | BigInt(PANCAKE_V2)
+      const body = await (await post(testEnv(), tx(encode('095ea7b3', [dirty, MAX]), 56))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('unlimited_approval')
+      expect(codes(body)).not.toContain('unlimited_approval_known')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('escalates to BLOCK when ScamSniffer lists the known spender', async () => {
+    const calls = installFetch(undefined, (url) => {
+      if (!url.startsWith('https://raw.githubusercontent.com/scamsniffer/')) return undefined
+      return [PANCAKE_V2]
+    })
+    try {
+      const body = await (await post(testEnv(), tx(encode('095ea7b3', [BigInt(PANCAKE_V2), MAX]), 56))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toEqual(expect.arrayContaining(['unlimited_approval_known', 'scam_blacklist']))
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('does not trust the PancakeSwap address on chain 97', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(testEnv(), tx(encode('095ea7b3', [BigInt(PANCAKE_V2), MAX]), 97))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('unlimited_approval')
+      expect(codes(body)).not.toContain('unlimited_approval_known')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('warns on an eth_simulateV1 approval to a known spender', async () => {
+    const calls = installFetch((body) => {
+      if (body.method !== 'eth_simulateV1') return undefined
+      return rpcOk([{
+        calls: [{
+          status: '0x1',
+          returnData: '0x',
+          logs: [{ address: TOKEN, topics: [APPROVAL_TOPIC, word(BigInt(USER)), word(BigInt(PANCAKE_V2))], data: word(MAX) }],
+        }],
+      }])
+    })
+    try {
+      const body = await (await post(testEnv(), tx('0x', 56))).json() as CheckBody
+      expect(body.simulation.mode).toBe('simulate')
+      expect(body.simulation.approvals[0]).toMatchObject({ spender: PANCAKE_V2, unlimited: true })
+      expect(codes(body)).toContain('unlimited_approval_known')
+      expect(codes(body)).not.toContain('unlimited_approval')
+      expect(body.verdict).toBe('warn')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('does not let a limited approval hide a later unlimited approval to the same spender', async () => {
+    const OTHER = '0x0000000000000000000000000000000000000004'
+    const approvalLog = (address: string, amount: bigint) => ({
+      address,
+      topics: [APPROVAL_TOPIC, word(BigInt(USER)), word(BigInt(SPENDER))],
+      data: word(amount),
+    })
+    for (const logs of [
+      // A limited approval on another token (e.g. a fake log from the called contract) first.
+      [approvalLog(OTHER, 5n), approvalLog(TOKEN, MAX)],
+      // A limited then an unlimited approval on the same token.
+      [approvalLog(TOKEN, 5n), approvalLog(TOKEN, MAX)],
+    ]) {
+      const calls = installFetch((body) => {
+        if (body.method !== 'debug_traceCall') return undefined
+        return rpcOk({ from: USER, to: TOKEN, value: '0x0', logs })
+      })
+      try {
+        const body = await (await post(testEnv({ TRACE_RPC_URL_56: 'https://trace.test' }), tx('0x', 56))).json() as CheckBody
+        expect(body.simulation.mode).toBe('trace')
+        expect(codes(body)).toEqual(expect.arrayContaining(['approval', 'unlimited_approval']))
+        expect(body.verdict).toBe('danger')
+      } finally {
+        calls.restore()
+      }
     }
   })
 })

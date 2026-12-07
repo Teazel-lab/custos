@@ -1,5 +1,6 @@
-import { addressAt, isAddress, selectorOf, strip0x, toAddress, wordAt } from './abi'
-import { APPROVAL, APPROVAL_FOR_ALL, PERMIT, PERMIT2, TRANSFER_FROM, UNLIMITED } from './messages'
+import { addressAt, isAddress, isCleanAddressWord, selectorOf, strip0x, toAddress, wordAt } from './abi'
+import { APPROVAL, APPROVAL_FOR_ALL, PERMIT, PERMIT2, TRANSFER_FROM, unlimitedApproval } from './messages'
+import { PERMIT2_ADDRESS } from './spenders'
 import type { Approval, Reason, Tx } from './types'
 
 const APPROVE = '095ea7b3'
@@ -14,7 +15,6 @@ const PERMIT2_BATCH = '2a2d80d1'
 const TRANSFER = 'a9059cbb'
 const SAFE_TRANSFER = '42842e0e'
 const SAFE_TRANSFER_DATA = 'b88d4fde'
-const PERMIT2_ADDRESS = '0x000000000022d473030f116ddee9f6b43ac78ba3'
 const ZERO = '0x' + '0'.repeat(40)
 
 /** ERC-20 / permit amounts at or above 2^128 are treated as unlimited. */
@@ -90,7 +90,7 @@ export function decodeCalldata(tx: Tx): DecodedCall {
         operator: false,
         unlimited,
       })
-      reasons.push(unlimited ? unlimitedReason() : approvalReason())
+      reasons.push(unlimited ? unlimitedApproval(tx.chainId, allowlistable(tx.data, 0, spender)) : approvalReason())
     } else {
       reasons.push(approvalReason())
       if (isAddress(to)) tokens.add(to)
@@ -134,7 +134,11 @@ export function decodeCalldata(tx: Tx): DecodedCall {
     } else if (isAddress(to)) {
       tokens.add(to)
     }
-    reasons.push(unlimited ? unlimitedReason() : { code: 'permit', severity: 'warn', message: PERMIT })
+    reasons.push(
+      unlimited
+        ? unlimitedApproval(tx.chainId, allowlistable(tx.data, 1, spender))
+        : { code: 'permit', severity: 'warn', message: PERMIT },
+    )
   }
 
   if (selector === TRANSFER_FROM_SELECTOR) {
@@ -179,7 +183,7 @@ function decodePermit2Approve(tx: Tx, reasons: Reason[], addApproval: (approval:
     operator: false,
     unlimited,
   })
-  if (unlimited) reasons.push(unlimitedReason())
+  if (unlimited) reasons.push(unlimitedApproval(tx.chainId, allowlistable(tx.data, 1, spender)))
 }
 
 function decodePermit2Permit(tx: Tx, reasons: Reason[], addApproval: (approval: Approval) => void): void {
@@ -198,7 +202,7 @@ function decodePermit2Permit(tx: Tx, reasons: Reason[], addApproval: (approval: 
     operator: false,
     unlimited,
   })
-  if (unlimited) reasons.push(unlimitedReason())
+  if (unlimited) reasons.push(unlimitedApproval(tx.chainId, allowlistable(tx.data, 5, spender)))
 }
 
 function decodePermit2Batch(tx: Tx, reasons: Reason[], addApproval: (approval: Approval) => void): void {
@@ -220,7 +224,8 @@ function decodePermit2Batch(tx: Tx, reasons: Reason[], addApproval: (approval: A
       unlimited: rowUnlimited,
     })
   }
-  if (unlimited) reasons.push(unlimitedReason())
+  // PermitBatch has a single `spender` field in the struct, shared by every row.
+  if (unlimited) reasons.push(unlimitedApproval(tx.chainId, decoded.spenderClean ? decoded.spender : null))
 }
 
 interface PermitDetail {
@@ -228,7 +233,9 @@ interface PermitDetail {
   amount: bigint
 }
 
-function readPermitBatch(data: string): { owner: string | null; spender: string | null; details: PermitDetail[] } | null {
+function readPermitBatch(
+  data: string,
+): { owner: string | null; spender: string | null; spenderClean: boolean; details: PermitDetail[] } | null {
   const args = strip0x(data).slice(8)
   const owner = wordFrom(args, 0)
   const batchOffset = wordFrom(args, 32)
@@ -251,7 +258,7 @@ function readPermitBatch(data: string): { owner: string | null; spender: string 
     if (token === null || amount === null) return null
     details.push({ token: toAddress(token), amount })
   }
-  return { owner: toAddress(owner), spender: toAddress(spender), details }
+  return { owner: toAddress(owner), spender: toAddress(spender), spenderClean: spender >> 160n === 0n, details }
 }
 
 function wordFrom(args: string, byteOffset: number): bigint | null {
@@ -262,14 +269,18 @@ function wordFrom(args: string, byteOffset: number): bigint | null {
   return BigInt('0x' + hex)
 }
 
+/**
+ * The spender to look up on the allowlist. A word with non-zero high 12 bytes is not a cleanly
+ * encoded address, so it is treated as unknown (null) and the unlimited approval stays danger.
+ */
+function allowlistable(data: string, index: number, spender: string | null): string | null {
+  return isCleanAddressWord(data, index) ? spender : null
+}
+
 function permit2Reason(): Reason {
   return { code: 'permit2', severity: 'warn', message: PERMIT2 }
 }
 
 function approvalReason(): Reason {
   return { code: 'approval', severity: 'warn', message: APPROVAL }
-}
-
-function unlimitedReason(): Reason {
-  return { code: 'unlimited_approval', severity: 'danger', message: UNLIMITED }
 }

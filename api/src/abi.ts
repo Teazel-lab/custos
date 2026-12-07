@@ -26,6 +26,12 @@ export function addressAt(data: string, index: number): string | null {
   return toAddress(word)
 }
 
+/** The word at `index` is a cleanly ABI-encoded address: its high 12 bytes are zero. */
+export function isCleanAddressWord(data: string, index: number): boolean {
+  const word = wordAt(data, index)
+  return word !== null && word >> 160n === 0n
+}
+
 export function topicAddress(topic: string): string {
   return toAddress(BigInt(topic))
 }
