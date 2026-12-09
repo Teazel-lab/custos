@@ -480,13 +480,13 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `GOPLUS_APP_KEY` | No | GoPlus app key. Used only when `GOPLUS_APP_SECRET` is set as well. |
 | `GOPLUS_APP_SECRET` | No | GoPlus app secret. Used only when `GOPLUS_APP_KEY` is set as well. Never logged. |
 
-Create the cache and replace the placeholder id in `api/wrangler.jsonc`:
+The `CACHE` binding in `api/wrangler.jsonc` already points at the existing production KV namespace `CUSTOS_CACHE` (id `e571571f8c054693888c30ba0ec9a26c`). Only create a new one for a fresh account, then replace that id:
 
 ```bash
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), and `STATS_LIMIT`, the same size for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (`1002`), `TOKEN_LIMIT` for `GET /token` (`1004`), and `STATS_LIMIT`, the same size for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test
