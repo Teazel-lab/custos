@@ -2,11 +2,13 @@ import {
   applyAddressPaste,
   buildCheckRequest,
   fetchReport,
+  fetchToken,
   postCheck,
   severityClass,
   type CheckResponse,
   type ReportResponse,
   type ScannerFields,
+  type TokenScanResponse,
 } from './api'
 import { activateWallet, chainError, readAgent, readProtected, reportTarget, type AgentRead } from './chain'
 import {
@@ -356,6 +358,7 @@ export function renderScanner(root: HTMLElement): () => void {
       ],
     }),
     output,
+    tokenScanner(),
   )
 
   const form = root.querySelector('form')
@@ -364,6 +367,77 @@ export function renderScanner(root: HTMLElement): () => void {
     button.click()
   })
   return () => {}
+}
+
+/** Token scan: GET /token/:chainId/:address. Read-only, no wallet. */
+function tokenScanner(): HTMLElement {
+  let chainId: ChainId = 56
+  const address = input({ placeholder: '0x… token contract' })
+  const output = el('div', { class: 'stack' })
+  const error = el('p', { class: 'error' })
+  const button = el('button', { class: 'button', text: 'Scan token', attrs: { type: 'button' } })
+  const form = el('form', {
+    class: 'panel form',
+    attrs: { action: '#' },
+    children: [
+      el('h2', { text: 'Token scan' }),
+      el('p', { class: 'muted', text: 'Looks for honeypots, high taxes, owner privileges, upgradeable code, thin or unlocked liquidity, and Custos registry reports. Free data only; a source that is down is shown, not guessed.' }),
+      el('div', { class: 'field', children: [el('span', { text: 'Chain' }), chainPicker(chainId, (next) => { chainId = next })] }),
+      field('Token address', address),
+      el('div', { class: 'row', children: [button] }),
+      error,
+    ],
+  })
+  button.addEventListener('click', () => {
+    error.textContent = ''
+    output.replaceChildren(el('p', { class: 'muted', text: 'Scanning…' }))
+    button.disabled = true
+    void fetchToken(address.value, chainId)
+      .then((report) => output.replaceChildren(renderTokenScan(report)))
+      .catch((err: unknown) => {
+        output.replaceChildren()
+        error.textContent = err instanceof Error ? err.message : 'Token scan failed.'
+      })
+      .finally(() => { button.disabled = false })
+  })
+  form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    button.click()
+  })
+  return el('div', { class: 'stack', children: [form, output] })
+}
+
+export function renderTokenScan(report: TokenScanResponse): HTMLElement {
+  const signals = Object.entries(report.signals)
+    .filter(([, value]) => value !== null && !(Array.isArray(value) && value.length === 0))
+    .map(([name, value]) => [name, typeof value === 'object' ? JSON.stringify(value) : String(value)] as const)
+  return el('article', {
+    class: `panel verdict verdict-${report.verdict}`,
+    children: [
+      el('p', { class: 'eyebrow', text: 'Token scan' }),
+      chainName(report.chainId),
+      el('h2', { text: report.verdict }),
+      el('p', { class: 'meta', text: `Risk score ${report.score}/100 (higher is riskier) · goplus ${report.sources.goplus} · rpc ${report.sources.rpc} · registry ${report.sources.registry}` }),
+      el('p', { class: 'muted', text: report.address }),
+      report.reasons.length
+        ? el('ul', {
+            class: 'reasons',
+            children: report.reasons.map((reason) => el('li', {
+              children: [
+                el('span', { class: `pill ${severityClass(reason.severity)}`, text: severityClass(reason.severity) }),
+                el('span', { text: `${reason.code}: ${reason.message}` }),
+              ],
+            })),
+          })
+        : el('p', { text: 'No risk signals were found in the data that was available.' }),
+      el('details', {
+        children: [
+          el('summary', { text: 'Signals' }),
+          el('ul', { class: 'reasons', children: signals.map(([name, value]) => el('li', { children: [el('span', { text: `${name}: ${value}` })] })) }),
+        ],
+      }),
+    ],
+  })
 }
 
 export function renderMissing(root: HTMLElement): () => void {

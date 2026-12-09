@@ -6,9 +6,11 @@ import { HttpError } from './http'
 import { providerReason, UNSUPPORTED_TESTNET } from './messages'
 import { REGISTRIES, registrySignal, type RegistryState } from './registry'
 import { checkAddresses, checkTokens, type AddressReputation, type TokenReputation } from './reputation'
+import { chainProfile } from './chains'
 import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
-import type { AppEnv, CheckResponse, ProviderState, Providers, Reason, Tx, Verdict } from './types'
+import { scanTargets, scanToken } from './token'
+import type { AppEnv, ChainId, CheckResponse, ProviderState, Providers, Reason, TokenReportSummary, Tx, Verdict } from './types'
 
 const TOKEN_CAP = 5
 const ADDRESS_CAP = 8
@@ -38,7 +40,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const moreAddresses = unique(sim.spenders)
     .filter((address) => !addresses.includes(address))
     .slice(0, Math.max(0, ADDRESS_CAP - addresses.length))
-  const [extraTokens, extraAddresses, extraRegistry] = await Promise.all([
+  const [extraTokens, extraAddresses, extraRegistry, scan] = await Promise.all([
     moreTokens.length
       ? checkTokens(env, tx.chainId, moreTokens, deadline, tx.to).catch(() => failedTokens(moreTokens))
       : emptyTokens(),
@@ -48,6 +50,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     moreAddresses.length && REGISTRIES[tx.chainId]
       ? registrySignal(env, tx.chainId, moreAddresses, deadline).catch(() => failedRegistry())
       : { reasons: [], state: 'skipped' as RegistryState },
+    tokenScans(env, tx, deadline),
   ])
 
   const reasons = dedupe([
@@ -59,6 +62,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     ...extraTokens.reasons,
     ...extraAddresses.reasons,
     ...extraRegistry.reasons,
+    ...scan.reasons,
     ...(tx.chainId === 97 ? [unsupportedTestnet()] : []),
   ])
   const providers: Providers = {
@@ -75,7 +79,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const checkedAddresses = new Set([...addresses, ...moreAddresses])
   const addressGap = await goplusAddressGap(env, tx, decoded, sim, [addressRep, extraAddresses], checkedAddresses, deadline)
   const judged = applyReputationCap(judge(reasons), providers, tokenGap || addressGap)
-  return {
+  const result: CheckResponse = {
     verdict: judged.verdict,
     score: judged.score,
     complete: judged.complete,
@@ -85,6 +89,41 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     explanation: stateCompleteness(judged.complete, await explain(env, judged.verdict, reasons, deadline)),
     checkedAt: new Date().toISOString(),
   }
+  if (scan.reports.length > 0) result.tokenReports = scan.reports
+  return result
+}
+
+/**
+ * Token scan for the token a transaction approves, transfers, or buys (at most 2, cached). Only a warn or
+ * danger scan adds reasons, and only its warn/danger reasons, so a clean token leaves the verdict alone. A
+ * failed scan adds nothing: this can raise a verdict, never lower one. Chain 97 has no token reputation data.
+ */
+async function tokenScans(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<{ reasons: Reason[]; reports: TokenReportSummary[] }> {
+  if (!chainProfileHasTokens(tx.chainId)) return { reasons: [], reports: [] }
+  const targets = scanTargets(tx)
+  const settled = await Promise.all(targets.map((token) => scanToken(env, tx.chainId, token, signal).catch(() => null)))
+  const reasons: Reason[] = []
+  const reports: TokenReportSummary[] = []
+  for (const report of settled) {
+    if (!report) continue
+    reports.push({
+      address: report.address,
+      score: report.score,
+      verdict: report.verdict,
+      reasons: report.reasons.map((reason) => reason.code),
+      sources: report.sources,
+    })
+    if (report.verdict === 'safe') continue
+    for (const reason of report.reasons) {
+      if (reason.severity === 'info' || reason.code === 'TOKEN_DATA_PARTIAL') continue
+      reasons.push({ code: reason.code, severity: reason.severity, message: `Token ${report.address}: ${reason.message}` })
+    }
+  }
+  return { reasons, reports }
+}
+
+function chainProfileHasTokens(chainId: ChainId): boolean {
+  return chainProfile(chainId).tokenReputation
 }
 
 /**

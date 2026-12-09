@@ -200,6 +200,35 @@ Results are cached in KV. Cache errors are ignored. The check cache is about 60 
 
 Browser calls are allowed from `https://custosprotocol.com` and `https://www.custosprotocol.com`. `http://localhost`, `http://127.0.0.1`, and `http://[::1]` (any port) are allowed only when `ALLOW_DEV_ORIGINS=1`. Set that in `.dev.vars` for `wrangler dev`. Leave it unset in production.
 
+### Token scanner
+
+`GET /token/:chainId/:address` (chain 56, 97, or 8453) scans one token and returns `{ chainId, address, score, verdict, reasons, signals, sources, updatedAt }`. `score` is 0 to 100, higher is riskier. `verdict` is `safe`, `warn`, or `danger`. Each reason is `{ code, severity, message }`. It is read-only, shares `STATS_LIMIT` with `/status`, and a repeat scan is served from KV for 10 minutes (60 seconds when a source was down).
+
+`sources` is `{ goplus: ok | unavailable | rate_limited, rpc: ok | partial, registry: ok | unavailable }`. A source that failed is named there and nothing is guessed from it. Base has no registry, so its `registry` is always `unavailable` and is not a gap.
+
+**Signals** (all best-effort, free sources only): GoPlus honeypot, `cannot_sell_all`, buy and sell tax, `is_mintable`, `transfer_pausable`, `is_blacklisted`, `slippage_modifiable`, `hidden_owner`, `can_take_back_ownership`, `owner_change_balance`, `is_proxy`, DEX liquidity, LP holders, and top holders; `eth_getCode` (no code, and a selector scan for mint, pause, blacklist, fee/tax/max-tx setters, and `excludeFromFee`, on the implementation too for a proxy); EIP-1967 implementation and admin slots through `eth_getStorageAt`; `owner()` through `eth_call` (0x0 or 0xdead is renounced); and Custos registry reports (`reasons[1]` is honeypot). Liquidity, LP lock, and holders are `null` when GoPlus has no data, and `null` adds no points.
+
+**Scoring** is the capped sum of these points. Reason codes are in capitals.
+
+| Points | Condition (code) |
+| --- | --- |
+| 100, danger | GoPlus honeypot or cannot sell all (`TOKEN_HONEYPOT`), a Custos registry honeypot report (`TOKEN_REGISTRY_REPORTED`), sell tax of 50% or more (`TOKEN_HIGH_SELL_TAX`), no contract code (`NOT_A_CONTRACT`) |
+| 50, danger | owner can change balances (`TOKEN_OWNER_CHANGE_BALANCE`) |
+| 40 / 70 | registry reports, 5 or more is 70 (`TOKEN_REGISTRY_REPORTED`) |
+| 40 / 25 / 10 | sell tax 20% / 10% / 5% or more |
+| 40 / 30 / 15 | buy tax 50% / 20% / 10% or more (`TOKEN_HIGH_BUY_TAX`) |
+| 30 | owner can take back ownership (`TOKEN_TAKE_BACK_OWNERSHIP`), hidden owner (`TOKEN_HIDDEN_OWNER`) |
+| 30 / 15 | liquidity under $1k / $10k (`TOKEN_LOW_LIQUIDITY`); top 10 holders 80% / 50% or more (`TOKEN_HOLDER_CONCENTRATION`, locked, burned, and pair addresses excluded) |
+| 20 | mintable (`TOKEN_MINTABLE`), upgradeable proxy (`TOKEN_UPGRADEABLE`), under 50% of LP locked or burned (`TOKEN_LP_UNLOCKED`) |
+| 15 | pausable (`TOKEN_PAUSABLE`), blacklist (`TOKEN_BLACKLIST`), fee, tax, or limit setter (`TOKEN_FEE_SETTER`) |
+| 5 | ownership not renounced (`TOKEN_OWNER_NOT_RENOUNCED`, info) |
+
+Mint, pause, blacklist, fee setter, and upgradeable points are halved when ownership is renounced, and skipped for the canonical USDT and USDC in `chains.ts`. Reasons of 15 points or more are `warn`, smaller ones are `info`. The verdict is `danger` when any reason is danger, `warn` at a score of 30 or more, otherwise `safe`. When GoPlus is down on a chain it normally covers (56 and 8453), a scan that would otherwise be safe is `warn` with `TOKEN_DATA_PARTIAL`, and the RPC and registry signals are still returned. Chain 97 has no GoPlus coverage, so it never gets that penalty.
+
+**In `/check`.** When the calldata approves, permits, or transfers a token (`approve`, `increaseAllowance`, `permit`, `transfer`, `transferFrom`), or is a Uniswap V2 style swap whose path is decodable, the scan runs for up to 2 tokens (the output token first) on chains 56 and 8453, through the same cache. A `warn` or `danger` scan adds its warn and danger reasons to the check. This only raises a verdict; it never lowers one and the existing logic is unchanged. A scan that fails adds nothing. The response gains `tokenReports: [{ address, score, verdict, reasons, sources }]`. Both `custos_scan_token` (MCP) and the Token scan form on `/scanner` call this endpoint.
+
+**Limitations.** The scanner reads only free sources, so it cannot see everything. A token GoPlus has not indexed has no tax, liquidity, or holder data, and a fresh token can show as `TOKEN_DATA_PARTIAL`. The selector scan looks for known function names in bytecode, so it misses renamed functions and flags look-alikes. Honeypot detection is GoPlus plus the registry. It does not simulate a sell here (that is Honeypot.is in `/check`, outside this scan). Swap decoding covers Uniswap V2 style paths only. V3 and Universal Router paths are not decoded, so those tokens are not scanned from calldata. A `safe` score is the absence of known signals, not a guarantee.
+
 ### Verdict tracking
 
 Custos records which contracts an activated wallet's checks flagged, so a third party can read them. Both endpoints are keyless and `GET` only. They share `STATS_LIMIT` with `/stats` and `/status` (60 a minute per IP), write nothing to KV, and send `Cache-Control: no-store`. Browser calls follow the origin rule above, so other sites must call them from a server. The internal verdict `warn` is `WARN` here and `danger` is `BLOCK`.
@@ -583,7 +612,7 @@ Tests: `cd hooks && npm test`.
 
 ## MCP
 
-`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. The same tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
+`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_scan_token`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. `custos_scan_token` is stdio only for now. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
 
 `custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 

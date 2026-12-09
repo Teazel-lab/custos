@@ -71,6 +71,17 @@ export interface ReportResult {
   message?: string;
 }
 
+export interface TokenScanResult {
+  chainId: ChainId;
+  address: string;
+  score: number;
+  verdict: "safe" | "warn" | "danger";
+  reasons: Reason[];
+  signals: Record<string, unknown>;
+  sources: { goplus: string; rpc: string; registry: string };
+  updatedAt: string;
+}
+
 export interface StatusResult {
   address: string;
   chainId: 56;
@@ -137,6 +148,53 @@ export async function lookupReport(
   });
   const payload = await readJson(response, "Registry lookup failed.");
   return parseReportResult(payload);
+}
+
+export async function scanToken(
+  address: unknown,
+  chainId: unknown,
+  options: RequestOptions = {},
+): Promise<TokenScanResult> {
+  const target = addressField(address, "address");
+  const chain = chainField(chainId);
+  const base = options.baseUrl ?? apiBase(options.env);
+  const response = await (options.fetch ?? fetch)(`${base}/token/${chain}/${target}`, {
+    headers: API_HEADERS,
+    signal: AbortSignal.timeout(20_000),
+  });
+  return parseTokenScan(await readJson(response, "Token scan failed."));
+}
+
+function parseTokenScan(value: unknown): TokenScanResult {
+  const bad = () => new Error("The token scan response was not in the expected shape.");
+  if (!value || typeof value !== "object") throw bad();
+  const body = value as Record<string, unknown>;
+  const sources = body.sources as Record<string, unknown> | undefined;
+  if (
+    typeof body.address !== "string" || typeof body.score !== "number" || typeof body.updatedAt !== "string" ||
+    (body.verdict !== "safe" && body.verdict !== "warn" && body.verdict !== "danger") ||
+    !Array.isArray(body.reasons) || !body.signals || typeof body.signals !== "object" ||
+    !sources || typeof sources.goplus !== "string" || typeof sources.rpc !== "string" || typeof sources.registry !== "string"
+  ) {
+    throw bad();
+  }
+  const reasons: Reason[] = [];
+  for (const item of body.reasons) {
+    if (!item || typeof item !== "object") continue;
+    const reason = item as Record<string, unknown>;
+    if (typeof reason.code !== "string" || typeof reason.message !== "string") continue;
+    reasons.push({ code: reason.code, severity: typeof reason.severity === "string" ? reason.severity : "info", message: reason.message });
+  }
+  return {
+    chainId: chainField(body.chainId),
+    address: body.address,
+    score: body.score,
+    verdict: body.verdict,
+    reasons,
+    signals: body.signals as Record<string, unknown>,
+    sources: { goplus: sources.goplus, rpc: sources.rpc, registry: sources.registry },
+    updatedAt: body.updatedAt,
+  };
 }
 
 export async function lookupStatus(address: unknown, options: RequestOptions = {}, timeoutMs = 20_000): Promise<StatusResult> {

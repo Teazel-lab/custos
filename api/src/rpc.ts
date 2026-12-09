@@ -9,6 +9,7 @@ const ALLOWED = new Set([
   'eth_call',
   'eth_estimateGas',
   'eth_getCode',
+  'eth_getStorageAt',
   'eth_chainId',
   'eth_blockNumber',
   'eth_getLogs',

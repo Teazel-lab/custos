@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getAddress } from 'viem'
 import { describe, expect, it } from 'vitest'
-import { applyAddressPaste, buildCheckRequest, EXAMPLE_SENDER, parseCheckResponse, parseReportResponse, reportUrl, severityClass } from '../src/api'
+import { applyAddressPaste, buildCheckRequest, EXAMPLE_SENDER, parseCheckResponse, parseReportResponse, parseTokenResponse, reportUrl, tokenUrl, severityClass } from '../src/api'
 import { validateReportTarget } from '../src/chain'
 import { API_BASE, CHAINS, contractsReady } from '../src/config'
 import { CHECK_CURL, CHECK_FETCH, HOOK_SETTINGS, MCP_CURSOR, MCP_REMOTE_URL, VERDICT_RULES } from '../src/snippets'
@@ -303,5 +303,26 @@ describe('wallet guards', () => {
     expect(shouldAddChain({ code: 4902 })).toBe(true)
     expect(shouldAddChain({ code: -32603, data: { originalError: { code: 4902 } } })).toBe(true)
     expect(shouldAddChain({ code: 4001 })).toBe(false)
+  })
+})
+
+describe('token scan client', () => {
+  const report = {
+    chainId: 56, address: '0x1d2f0da169ceb9fc7b3144628db156f3f6c60dbe', score: 100, verdict: 'danger',
+    reasons: [{ code: 'TOKEN_HONEYPOT', severity: 'danger', message: 'x' }, { bad: true }],
+    signals: { honeypot: true }, sources: { goplus: 'ok', rpc: 'ok', registry: 'ok' }, updatedAt: '2026-01-01T00:00:00Z',
+  }
+
+  it('builds the token URL with a lowercase address and rejects a bad one', () => {
+    expect(tokenUrl(getAddress('0x1d2f0da169ceb9fc7b3144628db156f3f6c60dbe'), 56)).toBe(
+      'https://api.custosprotocol.com/token/56/0x1d2f0da169ceb9fc7b3144628db156f3f6c60dbe',
+    )
+    expect(() => tokenUrl('nope', 56)).toThrow(/20-byte/)
+  })
+
+  it('parses a report, dropping malformed reasons, and rejects a wrong shape', () => {
+    expect(parseTokenResponse(report).reasons).toHaveLength(1)
+    expect(() => parseTokenResponse({ ...report, verdict: 'maybe' })).toThrow(/expected shape/)
+    expect(() => parseTokenResponse(null)).toThrow(/expected shape/)
   })
 })

@@ -110,6 +110,16 @@ export interface CheckResponse {
   checkedAt: string
   /** Present only when the agent has an owner-set spending policy, or it could not be read. */
   policy?: { applied: boolean; hash?: string; spendRecorded?: boolean }
+  /** Token scans run for the tokens in this transaction (at most 2), when the calldata touches a token. */
+  tokenReports?: TokenReportSummary[]
+}
+
+export interface TokenReportSummary {
+  address: string
+  score: number
+  verdict: Verdict
+  reasons: string[]
+  sources: { goplus: string; rpc: string; registry: string }
 }
 
 export interface Tx {
