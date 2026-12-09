@@ -282,16 +282,29 @@ Fields (all optional; addresses are lowercased, deduplicated and sorted; at most
 | Field | Meaning |
 | --- | --- |
 | `maxValuePerTx` | Native wei string. A check with a larger `value` is `danger` (`POLICY_MAX_VALUE`). |
-| `dailyCap` | Native wei string. Rolling 24 hours of this agent's checks on this chain whose final verdict is not `danger`. Over it is `danger` (`POLICY_DAILY_CAP`). |
-| `allowlist` | If non-empty, `to`, every approve/permit spender, transfer recipient and token must be listed (`POLICY_NOT_ALLOWLISTED`, `danger`). |
+| `dailyCap` | Native wei string. Rolling 24 hours of this agent's checks on this chain whose final verdict is not `danger`, **counting only checks the agent signed** (see below). Over it is `danger` (`POLICY_DAILY_CAP`). |
+| `allowlist` | If non-empty, `to`, every approve/permit spender, transfer recipient and token must be listed (`POLICY_NOT_ALLOWLISTED`, `danger`). Only recipients Custos can decode are checked: a call with other call data (router swaps, `multicall`, `execute`) is `danger` with `POLICY_UNVERIFIED_CALLDATA`, because its payout address cannot be compared to the list. |
 | `blocklist` | Any listed address among those is `danger` (`POLICY_BLOCKLISTED`). |
 | `denyUnlimitedApprovals` | An unlimited approval is `danger` (`POLICY_UNLIMITED_APPROVAL`). Without a policy, the well-known-router warning is unchanged. |
 
-The policy is looked up by the check's `from`. When one applies, the response carries `policy: { applied: true, hash }`. If the policy store cannot be read, the check still answers with a `warn` reason `POLICY_UNAVAILABLE` and `policy: { applied: false }`. The threat check and its 60 second cache are unchanged; policies are read fresh on every `/check`. `/mcp` custos_check does not apply policies yet.
+The policy is looked up by the check's `from`. When one applies, the response carries `policy: { applied: true, hash }`. If the policy store cannot be read, the check still answers with a `warn` reason `POLICY_UNAVAILABLE` and `policy: { applied: false }`. The threat check and its 60 second cache are unchanged; policies are read fresh on every `/check`. Hosted `/mcp` `custos_check` applies the same policy and returns `policy` in its result.
+
+**Daily cap counts only authenticated checks.** `/check` has no API key and anyone can name any `from`, so spend is never recorded from an anonymous request: a third party could otherwise use up a victim's cap. A check adds to the cap only when it carries `X-Custos-Agent-Auth: <expiry>.<signature>`, where the signature is an EIP-191 `personal_sign` by the `from` wallet over
+
+```
+Custos check authorization
+Domain: custosprotocol.com
+Request: <lowercase hex SHA-256 of "chainId|from|to|data|value">
+Expires: <expiry>
+```
+
+`expiry` is unix seconds, in the future and at most 60 seconds ahead. Any other check (no header, a wrong signer, another request's signature) is still compared with the recorded total and can be `danger` against it, but writes nothing. Hosted `/mcp` and the stdio MCP cannot sign, so they enforce every other limit but never add to a daily cap. An agent that wants a daily cap must sign its checks. Spend is kept as running totals in 25 hourly buckets (the current hour and the 24 before it, so nothing is forgotten before it is 24 hours old); nothing in the window is ever evicted. The same request seen again within 60 seconds is one payment; after that it counts again.
+
+**Owner.** A policy can name an `owner` address (optional `owner` field, part of the signed message as `Owner: 0x…` or `Owner: none`). The first write may be signed by the agent or by the owner it names. Once an owner is stored, every later change or delete must be signed by that owner, and an `owner` field in a later request transfers ownership. Without an owner the agent wallet can change or delete its own policy, including loosening it, so an agent that holds its own key (and a prompt-injected one) can lift its limits with a free signature: **set an owner that is a separate wallet.** Only EOA signatures (`ecrecover`) are supported. Smart-contract wallets (EIP-1271) cannot sign a policy, so a Safe or other smart account cannot be the agent or the owner. A stored record that is unreadable counts as nonce 0 so a signed write can replace it.
 
 Routes:
 
-- `GET /policy/:chainId/:address` is public: `{ agent, chainId, policy, hash, nonce, updatedAt }` (`policy` is `null` when none is set).
+- `GET /policy/:chainId/:address` is public: `{ agent, chainId, policy, hash, owner, nonce, updatedAt }` (`policy` is `null` when none is set).
 - `POST /policy/message` takes the request below without a signature and returns the exact `message` to sign. It writes nothing.
 - `PUT` or `POST /policy` stores a signed policy. `DELETE /policy` (or `action: "delete"`) removes it. Writes use the check rate limit.
 
@@ -300,6 +313,7 @@ Routes:
   "action": "set",
   "agent": "0xYourAgentWallet",
   "chainId": 56,
+  "owner": "0xOptionalSeparateOwnerWallet",
   "policy": {
     "maxValuePerTx": "100000000000000000",
     "dailyCap": "1000000000000000000",
@@ -320,6 +334,7 @@ Custos spending policy
 Domain: custosprotocol.com
 Action: set
 Agent: 0xyouragentwallet
+Owner: 0xowner or none
 Chain: 56
 Policy hash: 0x…keccak256 of the canonical JSON below
 Nonce: 1765281600000
@@ -328,7 +343,7 @@ Expires: 1765282200
 
 The policy hash is keccak256 of `{"allowlist":[…],"blocklist":[…],"dailyCap":"…"|null,"denyUnlimitedApprovals":bool,"maxValuePerTx":"…"|null}` (keys in that order, no spaces). A delete carries `keccak256("delete")` instead. `expiry` is unix seconds, in the future and at most one hour ahead. `nonce` must be a positive integer greater than the last one stored for that agent and chain, so a signature cannot be replayed (a delete keeps the nonce). A KV write is not atomic, so two simultaneous writes for one agent can race.
 
-Storage reuses the existing `CACHE` KV namespace, so no new binding is needed: `policy:<chainId>:<agent>` (the policy, one write per change) and `policy-spend:<chainId>:<agent>` (at most 200 pruned `[timestamp, wei, requestId]` rows, written only for an agent with a `dailyCap`, with a 24 hour TTL). Checking the same transaction again does not count twice.
+Storage reuses the existing `CACHE` KV namespace, so no new binding is needed: `policy:<chainId>:<agent>` (the policy, one write per change) and `policy-spend:<chainId>:<agent>` (25 hourly running totals plus up to 100 recent request ids, fixed size, written only for an agent with a `dailyCap` on a signed check). KV is eventually consistent, so parallel checks and writes can race.
 
 MCP: `custos_get_policy(address, chainId)` is read-only and calls `GET /policy`.
 

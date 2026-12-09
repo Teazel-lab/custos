@@ -6,7 +6,7 @@ import { withCors } from './cors'
 import { HttpError, json, readLimitedBody } from './http'
 import { logCheckPayload, parseLogCheck } from './logcheck'
 import { WALLET_SENTENCE } from './messages'
-import { applyPolicy, parseAgent, parseChainId, previewPolicyMessage, publicPolicy, readPolicy, writePolicy } from './policy'
+import { applyPolicy, SPEND_AUTH_HEADER, parseAgent, parseChainId, previewPolicyMessage, publicPolicy, readPolicy, writePolicy } from './policy'
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
 import { reportFor } from './registry'
@@ -154,7 +154,7 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
   // The cache holds the threat check only. The owner's policy is read fresh, so a change applies at once.
-  const result = await applyPolicy(env, tx, cached.result, (await requestHash(tx)).slice(0, 16))
+  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), request.headers.get(SPEND_AUTH_HEADER))
   const encoded = result === cached.result ? cached.encoded : JSON.stringify(result)
   if (!cached.hit) logCheck('check', access.plan, tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)

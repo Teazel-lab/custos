@@ -2,7 +2,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { isAddress, MAX_UINT } from './abi'
 import { secretField } from './auth'
 import { cachePut } from './cache'
-import { decodeCalldata } from './calldata'
+import { decodeCalldata, isKnownCalldata } from './calldata'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
 import { WALLET_SENTENCE } from './messages'
@@ -15,8 +15,12 @@ export const MAX_LIST = 100
 /** A signed request is valid for at most this long after it is made. */
 export const MAX_EXPIRY_SECONDS = 3600
 export const DAY_SECONDS = 86_400
-/** Spend records kept per agent and chain. Older ones are dropped first. */
-const MAX_SPEND_RECORDS = 200
+/** Hour buckets kept per agent and chain: the current hour plus 24 before it, so a spend is never forgotten before it is 24 hours old. */
+const BUCKETS = 25
+/** The same request is counted once inside this window, then again. Matches the 60 second check cache. */
+export const DEDUPE_SECONDS = 60
+const MAX_RECENT_IDS = 100
+export const SPEND_AUTH_HEADER = 'X-Custos-Agent-Auth'
 const CHAIN_IDS = new Set([56, 97, 8453])
 const ZERO = '0x' + '0'.repeat(40)
 
@@ -32,6 +36,8 @@ export interface StoredPolicy {
   /** Null once the owner deleted it. The nonce stays so an old signature cannot be replayed. */
   policy: Policy | null
   hash: string | null
+  /** Once set, only this address can change or delete the policy. */
+  owner?: string | null
   nonce: number
   updatedAt: string
 }
@@ -43,6 +49,7 @@ export interface SignedPolicyRequest {
   agent: string
   chainId: ChainId
   policy: Policy | null
+  owner: string | null
   nonce: number
   expiry: number
   signature: string
@@ -136,6 +143,7 @@ export interface MessageFields {
   agent: string
   chainId: number
   hash: string
+  owner?: string | null
   nonce: number
   expiry: number
 }
@@ -147,6 +155,7 @@ export function policyMessage(f: MessageFields): string {
     `Domain: ${POLICY_DOMAIN}`,
     `Action: ${f.action}`,
     `Agent: ${f.agent}`,
+    `Owner: ${f.owner ?? 'none'}`,
     `Chain: ${f.chainId}`,
     `Policy hash: ${f.hash}`,
     `Nonce: ${f.nonce}`,
@@ -184,10 +193,11 @@ export function recoverSigner(message: string, signature: string): string | null
   }
 }
 
-function messageFor(req: Pick<SignedPolicyRequest, 'action' | 'agent' | 'chainId' | 'policy' | 'nonce' | 'expiry'>): string {
+function messageFor(req: Pick<SignedPolicyRequest, 'action' | 'agent' | 'chainId' | 'policy' | 'owner' | 'nonce' | 'expiry'>): string {
   return policyMessage({
     action: req.action,
     agent: req.agent,
+    owner: req.owner,
     chainId: req.chainId,
     hash: req.action === 'delete' || !req.policy ? DELETE_HASH : policyHash(req.policy),
     nonce: req.nonce,
@@ -211,6 +221,7 @@ export function parseUnsigned(body: unknown, now: number): Omit<SignedPolicyRequ
   return {
     action,
     agent: parseAgent(record.agent),
+    owner: record.owner === undefined || record.owner === null ? null : parseAgent(record.owner),
     chainId: parseChainId(record.chainId),
     policy: action === 'set' ? normalizePolicy(record.policy) : null,
     nonce,
@@ -230,10 +241,17 @@ export function previewPolicyMessage(body: unknown, now = Math.floor(Date.now() 
 export async function readPolicy(kv: KvStore, chainId: number, agent: string): Promise<StoredPolicy | null> {
   const raw = await kv.get(policyKey(chainId, agent))
   if (raw === null) return null
-  const parsed = JSON.parse(raw) as StoredPolicy
-  if (!parsed || typeof parsed.nonce !== 'number') throw new Error('corrupt policy')
+  let parsed: StoredPolicy
+  try {
+    parsed = JSON.parse(raw) as StoredPolicy
+  } catch {
+    throw new CorruptPolicy()
+  }
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.nonce !== 'number') throw new CorruptPolicy()
   return parsed
 }
+
+class CorruptPolicy extends Error {}
 
 /** Verifies the owner's signature and stores the policy. A KV failure is a 502, never a silent success. */
 export async function writePolicy(env: AppEnv, body: unknown, now = Math.floor(Date.now() / 1000)): Promise<StoredPolicy> {
@@ -242,17 +260,26 @@ export async function writePolicy(env: AppEnv, body: unknown, now = Math.floor(D
   if (typeof signature !== 'string') throw new HttpError(400, 'signature is required.')
   const signer = recoverSigner(messageFor(unsigned), signature)
   if (signer === null) throw new HttpError(400, 'signature is malformed.')
-  if (signer !== unsigned.agent) throw new HttpError(401, 'The signature is not from the agent wallet.')
   let current: StoredPolicy | null
   try {
     current = await readPolicy(env.CACHE, unsigned.chainId, unsigned.agent)
-  } catch {
-    throw new HttpError(502, 'Policy store is unavailable.')
+  } catch (err) {
+    // An unreadable record counts as nonce 0 so a signed write can replace it. A failed read is still a 502.
+    if (!(err instanceof CorruptPolicy)) throw new HttpError(502, 'Policy store is unavailable.')
+    current = null
+  }
+  // Once an owner is set only that address may change anything. Before that, the agent or the owner named in the request may write.
+  const owner = current?.owner ?? null
+  if (owner) {
+    if (signer !== owner) throw new HttpError(401, 'The signature is not from the policy owner.')
+  } else if (signer !== unsigned.agent && signer !== unsigned.owner) {
+    throw new HttpError(401, 'The signature is not from the agent wallet or the named owner.')
   }
   if (current && unsigned.nonce <= current.nonce) throw new HttpError(409, 'nonce must be greater than the last used nonce.')
   const stored: StoredPolicy = {
     policy: unsigned.policy,
     hash: unsigned.policy ? policyHash(unsigned.policy) : null,
+    owner: unsigned.owner ?? owner,
     nonce: unsigned.nonce,
     updatedAt: new Date(now * 1000).toISOString(),
   }
@@ -269,21 +296,58 @@ export function publicPolicy(chainId: number, agent: string, stored: StoredPolic
     chainId,
     policy: stored?.policy ?? null,
     hash: stored?.hash ?? null,
+    owner: stored?.owner ?? null,
     nonce: stored?.nonce ?? 0,
     updatedAt: stored?.updatedAt ?? null,
   }
 }
 
-type SpendRecord = [number, string, string]
+/** Running spend per hour bucket (wei, keyed by hour index) plus the recent request ids that dedupe a repeat check. Fixed size. */
+interface Spend {
+  buckets: Record<string, string>
+  recent: Array<[number, string]>
+}
 
-async function readSpend(kv: KvStore, chainId: number, agent: string, now: number): Promise<SpendRecord[]> {
+async function readSpend(kv: KvStore, chainId: number, agent: string, now: number): Promise<Spend> {
+  const empty: Spend = { buckets: {}, recent: [] }
   const raw = await kv.get(spendKey(chainId, agent))
-  if (raw === null) return []
-  const parsed = JSON.parse(raw) as unknown
-  if (!Array.isArray(parsed)) return []
-  return (parsed as SpendRecord[]).filter(
-    (row) => Array.isArray(row) && typeof row[0] === 'number' && typeof row[1] === 'string' && /^\d+$/.test(row[1]) && row[0] > now - DAY_SECONDS,
-  )
+  if (raw === null) return empty
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return empty
+  }
+  const record = parsed as Partial<Spend> | null
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return empty
+  const oldest = Math.floor(now / 3600) - (BUCKETS - 1)
+  const buckets: Record<string, string> = {}
+  for (const [hour, wei] of Object.entries(record.buckets && typeof record.buckets === 'object' ? record.buckets : {})) {
+    if (/^\d+$/.test(hour) && Number(hour) >= oldest && typeof wei === 'string' && /^\d{1,78}$/.test(wei)) buckets[hour] = wei
+  }
+  const recent = Array.isArray(record.recent)
+    ? record.recent.filter((row): row is [number, string] => Array.isArray(row) && typeof row[0] === 'number' && typeof row[1] === 'string' && row[0] > now - DEDUPE_SECONDS)
+    : []
+  return { buckets, recent }
+}
+
+function spentTotal(spend: Spend): bigint {
+  return Object.values(spend.buckets).reduce((sum, wei) => sum + BigInt(wei), 0n)
+}
+
+/** The message the agent signs to authorize a check. Bound to the full request hash and a short expiry. */
+export function spendAuthMessage(requestHashFull: string, expiry: number): string {
+  return ['Custos check authorization', `Domain: ${POLICY_DOMAIN}`, `Request: ${requestHashFull}`, `Expires: ${expiry}`].join('\n')
+}
+
+/** True when the header is `<expiry>.<signature>` signed by `from` over this exact request, expiring within 60 seconds. */
+export function spendAuthorized(header: string | null | undefined, from: string, requestHashFull: string, now: number): boolean {
+  if (!header) return false
+  const match = /^(\d{1,12})\.(0x[0-9a-fA-F]{130})$/.exec(header.trim())
+  if (!match) return false
+  const expiry = Number(match[1])
+  if (expiry <= now || expiry > now + DEDUPE_SECONDS) return false
+  return recoverSigner(spendAuthMessage(requestHashFull, expiry), match[2]!) === from.toLowerCase()
 }
 
 const policyReason = (code: string, severity: 'warn' | 'danger', message: string): Reason => ({ code, severity, message })
@@ -293,7 +357,8 @@ const policyReason = (code: string, severity: 'warn' | 'danger', message: string
  * A policy that cannot be read adds a warning and never fails the check.
  * Returns the same object when the agent has no policy.
  */
-export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, requestId: string): Promise<CheckResponse> {
+export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, requestHashFull: string, spendAuth?: string | null): Promise<CheckResponse> {
+  const requestId = requestHashFull.slice(0, 16)
   let stored: StoredPolicy | null
   try {
     stored = await readPolicy(env.CACHE, tx.chainId, tx.from)
@@ -316,6 +381,9 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
     const outside = touched.filter((address) => !policy.allowlist.includes(address))
     if (outside.length) reasons.push(policyReason('POLICY_NOT_ALLOWLISTED', 'danger', `Not on your allowlist: ${outside.join(', ')}.`))
   }
+  if (policy.allowlist.length && !isKnownCalldata(tx.data)) {
+    reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has an allowlist, but this call data cannot be decoded, so its recipients cannot be checked against it.'))
+  }
   if (policy.maxValuePerTx !== null && tx.value > BigInt(policy.maxValuePerTx)) {
     reasons.push(policyReason('POLICY_MAX_VALUE', 'danger', `Value ${tx.value} wei is above your per-transaction limit of ${policy.maxValuePerTx} wei.`))
   }
@@ -323,7 +391,7 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
     reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals.'))
   }
 
-  let spend: SpendRecord[] = []
+  let spend: Spend = { buckets: {}, recent: [] }
   let spendOk = true
   if (policy.dailyCap !== null) {
     try {
@@ -334,7 +402,9 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
     if (!spendOk) {
       reasons.push(policyReason('POLICY_UNAVAILABLE', 'warn', 'The daily spend total could not be read, so the daily cap was not enforced.'))
     } else {
-      const prior = spend.filter((row) => row[2] !== requestId).reduce((sum, row) => sum + BigInt(row[1]), 0n)
+      // A repeat of the same request inside the dedupe window is the same payment, so it is not added twice.
+      const repeat = spend.recent.some((row) => row[1] === requestId)
+      const prior = spentTotal(spend) - (repeat ? tx.value : 0n)
       if (prior + tx.value > BigInt(policy.dailyCap)) {
         reasons.push(policyReason('POLICY_DAILY_CAP', 'danger', `This would bring the last 24 hours to ${prior + tx.value} wei, above your daily cap of ${policy.dailyCap} wei.`))
       }
@@ -342,9 +412,15 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   }
 
   const final = upgrade(result, reasons, { applied: true, hash: stored.hash })
-  if (policy.dailyCap !== null && spendOk && final.verdict !== 'danger' && tx.value > 0n && !spend.some((row) => row[2] === requestId)) {
-    spend.push([now, tx.value.toString(), requestId])
-    await cachePut(env.CACHE, spendKey(tx.chainId, tx.from), JSON.stringify(spend.slice(-MAX_SPEND_RECORDS)), DAY_SECONDS + 60)
+  // Only a check signed by the agent itself adds to the cap, so a third party naming this wallet as `from` cannot use it up.
+  if (
+    policy.dailyCap !== null && spendOk && final.verdict !== 'danger' && tx.value > 0n &&
+    !spend.recent.some((row) => row[1] === requestId) && spendAuthorized(spendAuth, tx.from, requestHashFull, now)
+  ) {
+    const hour = String(Math.floor(now / 3600))
+    spend.buckets[hour] = (BigInt(spend.buckets[hour] ?? '0') + tx.value).toString()
+    spend.recent = [...spend.recent, [now, requestId] as [number, string]].slice(-MAX_RECENT_IDS)
+    await cachePut(env.CACHE, spendKey(tx.chainId, tx.from), JSON.stringify(spend), DAY_SECONDS + 3600)
   }
   return final
 }

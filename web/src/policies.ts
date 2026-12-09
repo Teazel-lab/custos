@@ -49,6 +49,7 @@ export function renderPolicies(root: HTMLElement): () => void {
   const connectSlot = el('div', { class: 'row' })
   const connectError = el('p', { class: 'error' })
   const agentBox = input({ placeholder: '0x… agent wallet' })
+  const ownerBox = input({ placeholder: '0x… optional owner wallet (recommended)' })
   const max = input({ placeholder: 'wei, e.g. 100000000000000000' })
   const cap = input({ placeholder: 'wei, rolling 24 hours' })
   const allow = el('textarea', { attrs: { rows: '3', placeholder: 'One address per line. Empty means no allowlist.', spellcheck: 'false' } })
@@ -93,13 +94,21 @@ export function renderPolicies(root: HTMLElement): () => void {
 
   const build = (action: 'set' | 'delete'): PolicyRequest => {
     const session = walletState()
-    if (!session.account) throw new Error('Connect your wallet first. The policy must be signed by the agent wallet itself.')
-    if (getAddress(agentBox.value.trim()) !== session.account) {
-      throw new Error('The agent address must be the connected wallet. Only that wallet can sign its policy.')
+    if (!session.account) throw new Error('Connect your wallet first. The connected wallet signs the policy.')
+    const agent = agentBox.value.trim()
+    const ownerText = ownerBox.value.trim()
+    if (!isAddress(agent)) throw new Error('Agent wallet must be a 20-byte hex address.')
+    if (ownerText && !isAddress(ownerText)) throw new Error('Owner must be a 20-byte hex address.')
+    // The server decides who may write. This only stops a signature that can never be accepted.
+    const signsAsAgent = getAddress(agent) === session.account
+    const signsAsOwner = ownerText !== '' && getAddress(ownerText) === session.account
+    if (!signsAsAgent && !signsAsOwner) {
+      throw new Error('Connect the agent wallet, or the owner wallet you named in the Owner field. Once an owner is set, only the owner can sign changes.')
     }
     const base = {
       action,
-      agent: session.account.toLowerCase(),
+      agent: agent.toLowerCase(),
+      ...(ownerText ? { owner: ownerText.toLowerCase() } : {}),
       chainId: chain,
       nonce: Date.now(),
       expiry: Math.floor(Date.now() / 1000) + EXPIRY_SECONDS,
@@ -162,7 +171,8 @@ export function renderPolicies(root: HTMLElement): () => void {
         el('h2', { text: 'Wallet' }),
         connectSlot,
         connectError,
-        field('Agent wallet', agentBox, 'Must be the connected wallet. Any address can be read.'),
+        field('Agent wallet', agentBox, 'Any address can be read. To write, connect this wallet, or the owner below.'),
+        field('Owner wallet (optional)', ownerBox, 'Set this to a separate wallet you control, then connect it to sign. Once set, only the owner can change or delete the policy, so an agent that holds its own key cannot loosen its limits. Smart-contract wallets (EIP-1271) cannot sign.'),
         chainButtons(chain, (next) => { chain = next; prepared = null; sign.disabled = true; void showCurrent() }),
       ],
     }),
@@ -171,8 +181,8 @@ export function renderPolicies(root: HTMLElement): () => void {
       children: [
         el('h2', { text: 'Policy' }),
         field('Max value per transaction (wei)', max, 'Native coin. Above this the check is danger.'),
-        field('Daily cap (wei)', cap, 'Rolling 24 hours of non-danger checks for this agent.'),
-        field('Allowlist', allow, 'If set, the target, spenders and tokens must all be listed.'),
+        field('Daily cap (wei)', cap, 'Rolling 24 hours of non-danger checks signed by the agent itself (X-Custos-Agent-Auth). Unsigned checks are compared to it but never added.'),
+        field('Allowlist', allow, 'If set, the target, spenders and tokens must all be listed, and calls with undecodable call data are danger.'),
         field('Blocklist', block),
         el('label', { class: 'field', children: [el('span', { text: 'Deny unlimited approvals' }), deny] }),
         el('div', { class: 'row', children: [preview, remove] }),
@@ -213,6 +223,7 @@ function renderView(view: PolicyView): HTMLElement {
     ['Allowlist', p.allowlist.length ? p.allowlist.join('\n') : 'none'],
     ['Blocklist', p.blocklist.length ? p.blocklist.join('\n') : 'none'],
     ['Deny unlimited approvals', p.denyUnlimitedApprovals ? 'yes' : 'no'],
+    ['Owner', view.owner ?? 'none (the agent wallet can change this policy)'],
     ['Policy hash', view.hash ?? ''],
   ]
   return el('dl', {

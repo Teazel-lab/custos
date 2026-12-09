@@ -4,7 +4,7 @@ import { requestHash } from '../src/check'
 import { handle } from '../src/index'
 import { hexToBytes, keccak256 } from '../src/keccak'
 import {
-  canonicalPolicy, DELETE_HASH, normalizePolicy, personalDigest, policyHash, policyMessage, recoverSigner,
+  canonicalPolicy, DELETE_HASH, normalizePolicy, personalDigest, policyHash, policyMessage, recoverSigner, spendAuthMessage,
 } from '../src/policy'
 import type { AppEnv, CheckResponse } from '../src/types'
 
@@ -64,6 +64,7 @@ function signedBody(over: Record<string, unknown> = {}, key = KEY) {
   const fields = {
     action: 'set',
     agent: AGENT,
+    owner: undefined as string | undefined,
     chainId: 56,
     policy: { maxValuePerTx: '1000', allowlist: [B, A] },
     nonce: 1,
@@ -74,6 +75,7 @@ function signedBody(over: Record<string, unknown> = {}, key = KEY) {
     message: policyMessage({
       action: fields.action as 'set' | 'delete',
       agent: String(fields.agent),
+      owner: (fields.owner as string | undefined) ?? null,
       chainId: Number(fields.chainId),
       hash: fields.action === 'delete' ? DELETE_HASH : policyHash(normalizePolicy(fields.policy)),
       nonce: Number(fields.nonce),
@@ -83,10 +85,10 @@ function signedBody(over: Record<string, unknown> = {}, key = KEY) {
   return { ...fields, signature: sign(key, preview.message) }
 }
 
-function call(method: string, path: string, body?: unknown): Promise<Response> {
+function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
   return handle(new Request(`https://custos.test${path}`, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   }), env())
 }
@@ -210,10 +212,17 @@ describe('POST /check enforcement', () => {
     explanation: 'ok', checkedAt: '2026-01-01T00:00:00.000Z',
   }
 
-  async function check(tx: Record<string, unknown>) {
+  async function authFor(tx: Record<string, unknown>, key = KEY, expiry = now() + 30) {
+    const parsed = { ...tx, value: BigInt(String(tx.value)) } as Parameters<typeof requestHash>[0]
+    return `${expiry}.${sign(key, spendAuthMessage(await requestHash(parsed), expiry))}`
+  }
+
+  /** `auth`: true signs as the agent (the default for spend tests), false sends no credential. */
+  async function check(tx: Record<string, unknown>, auth: boolean | string = true) {
     const parsed = { ...tx, value: BigInt(String(tx.value)) } as Parameters<typeof requestHash>[0]
     await kv.put(`check:${await requestHash(parsed)}`, JSON.stringify(safe))
-    const res = await call('POST', '/check', tx)
+    const header = auth === true ? await authFor(tx) : auth
+    const res = await call('POST', '/check', tx, header ? { 'x-custos-agent-auth': header } : {})
     return (await res.json()) as CheckResponse
   }
   const setPolicy = async (policy: Record<string, unknown>, nonce = 1) =>
@@ -281,10 +290,76 @@ describe('POST /check enforcement', () => {
 
   it('forgets spend older than 24 hours', async () => {
     await setPolicy({ dailyCap: '100' })
-    kv.store.set(`policy-spend:56:${AGENT}`, JSON.stringify([[now() - 86_500, '90', 'old']]))
+    const hour = Math.floor(now() / 3600)
+    kv.store.set(`policy-spend:56:${AGENT}`, JSON.stringify({ buckets: { [hour - 30]: '90' }, recent: [] }))
     expect((await check({ ...PERMIT_ZERO, value: '90' })).verdict).toBe('safe')
-    const rows = JSON.parse(kv.store.get(`policy-spend:56:${AGENT}`)!) as unknown[]
-    expect(rows).toHaveLength(1)
+    const stored = JSON.parse(kv.store.get(`policy-spend:56:${AGENT}`)!) as { buckets: Record<string, string> }
+    expect(Object.keys(stored.buckets)).toEqual([String(hour)])
+  })
+
+  it('a third party cannot consume the victim daily cap', async () => {
+    await setPolicy({ dailyCap: '100' })
+    const drain = { ...PERMIT_ZERO, value: '100' }
+    // No credential, a credential from another key, and an expired or over-long one all evaluate but never record.
+    expect((await check(drain, false)).verdict).toBe('safe')
+    expect((await check(drain, await authFor(drain, OTHER_KEY))).verdict).toBe('safe')
+    expect((await check(drain, await authFor(drain, KEY, now() - 1))).verdict).toBe('safe')
+    expect((await check(drain, await authFor(drain, KEY, now() + 3600))).verdict).toBe('safe')
+    expect((await check(drain, 'garbage')).verdict).toBe('safe')
+    expect(kv.store.has(`policy-spend:56:${AGENT}`)).toBe(false)
+    // The victim's own signed checks are unaffected.
+    expect((await check({ ...PERMIT_ZERO, value: '100', to: B })).verdict).toBe('safe')
+    // A signature for one request does not authorize another.
+    const other = { ...PERMIT_ZERO, value: '1' }
+    const stolen = await authFor(drain)
+    await check(other, stolen)
+    expect(Object.values((JSON.parse(kv.store.get(`policy-spend:56:${AGENT}`)!) as { buckets: Record<string, string> }).buckets)).toEqual(['100'])
+  })
+
+  it('still evaluates an unauthenticated check against recorded spend', async () => {
+    await setPolicy({ dailyCap: '100' })
+    await check({ ...PERMIT_ZERO, value: '90' })
+    const r = await check({ ...PERMIT_ZERO, value: '20' }, false)
+    expect(codes(r)).toContain('POLICY_DAILY_CAP')
+  })
+
+  it('keeps fixed-size hour buckets and never evicts in-window spend', async () => {
+    await setPolicy({ dailyCap: '1000' })
+    await check({ ...PERMIT_ZERO, value: '500' })
+    for (let i = 1; i <= 250; i++) await check({ ...PERMIT_ZERO, to: '0x' + i.toString(16).padStart(40, '0'), value: '1' })
+    const stored = JSON.parse(kv.store.get(`policy-spend:56:${AGENT}`)!) as { buckets: Record<string, string>; recent: unknown[] }
+    expect(Object.keys(stored.buckets).length).toBeLessThanOrEqual(25)
+    expect(stored.recent.length).toBeLessThanOrEqual(100)
+    expect(Object.values(stored.buckets).reduce((a, v) => a + BigInt(v), 0n)).toBe(750n)
+    // 750 are counted, so 251 more does not fit.
+    expect(codes(await check({ ...PERMIT_ZERO, value: '251' }))).toContain('POLICY_DAILY_CAP')
+  })
+
+  it('counts a repeated identical payment after the 60 second dedupe window', async () => {
+    await setPolicy({ dailyCap: '100' })
+    const tx = { ...PERMIT_ZERO, value: '40' }
+    await check(tx)
+    await check(tx)
+    const key = `policy-spend:56:${AGENT}`
+    const read = () => JSON.parse(kv.store.get(key)!) as { buckets: Record<string, string>; recent: Array<[number, string]> }
+    expect(Object.values(read().buckets)).toEqual(['40'])
+    const aged = read()
+    aged.recent = aged.recent.map(([t, id]) => [t - 120, id])
+    kv.store.set(key, JSON.stringify(aged))
+    await check(tx)
+    expect(Object.values(read().buckets)).toEqual(['80'])
+    // 80 is recorded, so another 40 to a different recipient is over the cap.
+    expect(codes(await check({ ...tx, to: B }))).toContain('POLICY_DAILY_CAP')
+  })
+
+  it('flags undecodable calldata when an allowlist is set', async () => {
+    await setPolicy({ allowlist: [A] })
+    const swap = { ...PERMIT_ZERO, data: '0x38ed1739' + '0'.repeat(64) }
+    const r = await check(swap)
+    expect(codes(r)).toContain('POLICY_UNVERIFIED_CALLDATA')
+    expect(r.verdict).toBe('danger')
+    await setPolicy({ maxValuePerTx: '5' }, 2)
+    expect(codes(await check(swap))).not.toContain('POLICY_UNVERIFIED_CALLDATA')
   })
 
   it('never lowers a verdict the threat check already set', async () => {
@@ -303,5 +378,54 @@ describe('POST /check enforcement', () => {
     expect(codes(r)).toContain('POLICY_UNAVAILABLE')
     expect(r.verdict).toBe('warn')
     expect(r.policy?.applied).toBe(false)
+  })
+})
+
+describe('policy owner', () => {
+  const OWNER_KEY = hexToBytes('0x' + '33'.repeat(32))
+  const OWNER = addressOf(OWNER_KEY)
+  const put = (over: Record<string, unknown>, key = KEY) => call('PUT', '/policy', signedBody(over, key))
+
+  it('lets the agent set the first policy with an owner, then only the owner changes it', async () => {
+    expect((await put({ owner: OWNER, nonce: 1 })).status).toBe(200)
+    const read = (await (await call('GET', `/policy/56/${AGENT}`)).json()) as { owner: string }
+    expect(read.owner).toBe(OWNER)
+    expect((await put({ nonce: 2, policy: {} })).status).toBe(401)
+    expect((await put({ nonce: 2, action: 'delete', policy: undefined })).status).toBe(401)
+    expect((await put({ nonce: 2, policy: { maxValuePerTx: '5' } }, OWNER_KEY)).status).toBe(200)
+    expect((await put({ nonce: 3, action: 'delete', policy: undefined }, OWNER_KEY)).status).toBe(200)
+    const after = (await (await call('GET', `/policy/56/${AGENT}`)).json()) as { owner: string; policy: null }
+    expect(after.policy).toBeNull()
+    expect(after.owner).toBe(OWNER)
+  })
+
+  it('lets the named owner make the first write, and the owner field is signed', async () => {
+    // Before anything is stored: an unnamed key, a wrong key, and a tampered owner field are all rejected.
+    expect((await put({ nonce: 5 }, OWNER_KEY)).status).toBe(401)
+    expect((await put({ owner: OWNER, nonce: 5 }, OTHER_KEY)).status).toBe(401)
+    const body = signedBody({ owner: OWNER, nonce: 9 }, OWNER_KEY)
+    expect((await call('PUT', '/policy', { ...body, owner: addressOf(OTHER_KEY) })).status).toBe(401)
+    expect((await put({ owner: OWNER, nonce: 1 }, OWNER_KEY)).status).toBe(200)
+  })
+
+  it('without an owner the agent can still change its policy', async () => {
+    expect((await put({ nonce: 1 })).status).toBe(200)
+    expect((await put({ nonce: 2, policy: {} })).status).toBe(200)
+  })
+
+  it('an owner can hand ownership to another address', async () => {
+    await put({ owner: OWNER, nonce: 1 })
+    expect((await put({ owner: addressOf(OTHER_KEY), nonce: 2 }, OWNER_KEY)).status).toBe(200)
+    expect((await put({ nonce: 3 }, OWNER_KEY)).status).toBe(401)
+    expect((await put({ nonce: 3 }, OTHER_KEY)).status).toBe(200)
+  })
+
+  it('lets a signed write replace a corrupt record, but not when the store is down', async () => {
+    kv.store.set(`policy:56:${AGENT}`, 'not json{')
+    expect((await call('GET', `/policy/56/${AGENT}`)).status).toBe(502)
+    expect((await put({ nonce: 1 })).status).toBe(200)
+    expect((await call('GET', `/policy/56/${AGENT}`)).status).toBe(200)
+    kv.failPrefix = 'policy:'
+    expect((await put({ nonce: 2 })).status).toBe(502)
   })
 })

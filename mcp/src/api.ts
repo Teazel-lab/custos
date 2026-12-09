@@ -94,6 +94,7 @@ export interface PolicyResult {
     denyUnlimitedApprovals: boolean;
   } | null;
   hash: string | null;
+  owner?: string | null;
   nonce: number;
   updatedAt: string | null;
 }

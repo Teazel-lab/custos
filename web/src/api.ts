@@ -217,6 +217,7 @@ export interface PolicyView {
   chainId: ChainId
   policy: SpendingPolicy | null
   hash: string | null
+  owner: string | null
   nonce: number
   updatedAt: string | null
 }
@@ -225,6 +226,7 @@ export interface PolicyRequest {
   action: 'set' | 'delete'
   agent: string
   chainId: ChainId
+  owner?: string
   policy?: Partial<SpendingPolicy>
   nonce: number
   expiry: number
