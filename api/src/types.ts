@@ -109,7 +109,7 @@ export interface CheckResponse {
   explanation: string
   checkedAt: string
   /** Present only when the agent has an owner-set spending policy, or it could not be read. */
-  policy?: { applied: boolean; hash?: string }
+  policy?: { applied: boolean; hash?: string; spendRecorded?: boolean }
 }
 
 export interface Tx {

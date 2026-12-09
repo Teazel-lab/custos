@@ -268,12 +268,13 @@ export async function writePolicy(env: AppEnv, body: unknown, now = Math.floor(D
     if (!(err instanceof CorruptPolicy)) throw new HttpError(502, 'Policy store is unavailable.')
     current = null
   }
-  // Once an owner is set only that address may change anything. Before that, the agent or the owner named in the request may write.
+  // Once an owner is stored only that address may change anything. While none is stored (no policy, an ownerless
+  // policy, or a corrupt record) only the agent itself may write, so nobody can name themselves owner of someone else's wallet.
   const owner = current?.owner ?? null
   if (owner) {
     if (signer !== owner) throw new HttpError(401, 'The signature is not from the policy owner.')
-  } else if (signer !== unsigned.agent && signer !== unsigned.owner) {
-    throw new HttpError(401, 'The signature is not from the agent wallet or the named owner.')
+  } else if (signer !== unsigned.agent) {
+    throw new HttpError(401, 'Until an owner is set, the policy must be signed by the agent wallet.')
   }
   if (current && unsigned.nonce <= current.nonce) throw new HttpError(409, 'nonce must be greater than the last used nonce.')
   const stored: StoredPolicy = {
@@ -412,6 +413,7 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   }
 
   const final = upgrade(result, reasons, { applied: true, hash: stored.hash })
+  let recorded = false
   // Only a check signed by the agent itself adds to the cap, so a third party naming this wallet as `from` cannot use it up.
   if (
     policy.dailyCap !== null && spendOk && final.verdict !== 'danger' && tx.value > 0n &&
@@ -420,9 +422,9 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
     const hour = String(Math.floor(now / 3600))
     spend.buckets[hour] = (BigInt(spend.buckets[hour] ?? '0') + tx.value).toString()
     spend.recent = [...spend.recent, [now, requestId] as [number, string]].slice(-MAX_RECENT_IDS)
-    await cachePut(env.CACHE, spendKey(tx.chainId, tx.from), JSON.stringify(spend), DAY_SECONDS + 3600)
+    recorded = await cachePut(env.CACHE, spendKey(tx.chainId, tx.from), JSON.stringify(spend), DAY_SECONDS + 3600)
   }
-  return final
+  return policy.dailyCap !== null ? { ...final, policy: { ...final.policy!, spendRecorded: recorded } } : final
 }
 
 function upgrade(result: CheckResponse, added: Reason[], info: { applied: boolean; hash?: string }): CheckResponse {

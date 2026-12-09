@@ -276,7 +276,9 @@ describe('POST /check enforcement', () => {
 
   it('accumulates the daily cap and ignores danger checks', async () => {
     await setPolicy({ dailyCap: '100' })
-    expect((await check({ ...PERMIT_ZERO, value: '60' })).verdict).toBe('safe')
+    const first = await check({ ...PERMIT_ZERO, value: '60' })
+    expect(first.verdict).toBe('safe')
+    expect(first.policy?.spendRecorded).toBe(true)
     // Repeating the same request does not count twice.
     expect((await check({ ...PERMIT_ZERO, value: '60' })).verdict).toBe('safe')
     expect(kv.puts).toBe(1)
@@ -301,7 +303,9 @@ describe('POST /check enforcement', () => {
     await setPolicy({ dailyCap: '100' })
     const drain = { ...PERMIT_ZERO, value: '100' }
     // No credential, a credential from another key, and an expired or over-long one all evaluate but never record.
-    expect((await check(drain, false)).verdict).toBe('safe')
+    const unsigned = await check(drain, false)
+    expect(unsigned.verdict).toBe('safe')
+    expect(unsigned.policy?.spendRecorded).toBe(false)
     expect((await check(drain, await authFor(drain, OTHER_KEY))).verdict).toBe('safe')
     expect((await check(drain, await authFor(drain, KEY, now() - 1))).verdict).toBe('safe')
     expect((await check(drain, await authFor(drain, KEY, now() + 3600))).verdict).toBe('safe')
@@ -399,13 +403,17 @@ describe('policy owner', () => {
     expect(after.owner).toBe(OWNER)
   })
 
-  it('lets the named owner make the first write, and the owner field is signed', async () => {
-    // Before anything is stored: an unnamed key, a wrong key, and a tampered owner field are all rejected.
+  it('rejects a first write signed by the named owner, and a hijack of an ownerless agent', async () => {
+    expect((await put({ owner: OWNER, nonce: 1 }, OWNER_KEY)).status).toBe(401)
     expect((await put({ nonce: 5 }, OWNER_KEY)).status).toBe(401)
-    expect((await put({ owner: OWNER, nonce: 5 }, OTHER_KEY)).status).toBe(401)
-    const body = signedBody({ owner: OWNER, nonce: 9 }, OWNER_KEY)
+    const body = signedBody({ owner: OWNER, nonce: 9 })
     expect((await call('PUT', '/policy', { ...body, owner: addressOf(OTHER_KEY) })).status).toBe(401)
-    expect((await put({ owner: OWNER, nonce: 1 }, OWNER_KEY)).status).toBe(200)
+    // An ownerless stored policy cannot be taken over by a third party naming itself owner.
+    expect((await put({ nonce: 1 })).status).toBe(200)
+    expect((await put({ owner: addressOf(OTHER_KEY), nonce: 2 }, OTHER_KEY)).status).toBe(401)
+    // Nor can a corrupt record.
+    kv.store.set(`policy:56:${AGENT}`, 'not json{')
+    expect((await put({ owner: addressOf(OTHER_KEY), nonce: 3 }, OTHER_KEY)).status).toBe(401)
   })
 
   it('without an owner the agent can still change its policy', async () => {

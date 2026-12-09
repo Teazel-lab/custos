@@ -103,7 +103,7 @@ export function renderPolicies(root: HTMLElement): () => void {
     const signsAsAgent = getAddress(agent) === session.account
     const signsAsOwner = ownerText !== '' && getAddress(ownerText) === session.account
     if (!signsAsAgent && !signsAsOwner) {
-      throw new Error('Connect the agent wallet, or the owner wallet you named in the Owner field. Once an owner is set, only the owner can sign changes.')
+      throw new Error('Connect the agent wallet. The first write, and setting an owner, must be signed from the agent wallet. Once an owner is set, only the owner can sign changes.')
     }
     const base = {
       action,
@@ -171,8 +171,8 @@ export function renderPolicies(root: HTMLElement): () => void {
         el('h2', { text: 'Wallet' }),
         connectSlot,
         connectError,
-        field('Agent wallet', agentBox, 'Any address can be read. To write, connect this wallet, or the owner below.'),
-        field('Owner wallet (optional)', ownerBox, 'Set this to a separate wallet you control, then connect it to sign. Once set, only the owner can change or delete the policy, so an agent that holds its own key cannot loosen its limits. Smart-contract wallets (EIP-1271) cannot sign.'),
+        field('Agent wallet', agentBox, 'Any address can be read. The first write, and setting an owner, must be signed from this agent wallet. After that only the owner can sign.'),
+        field('Owner wallet (optional)', ownerBox, 'Set this to a separate wallet you control. Sign the first write from the agent wallet; after that, connect the owner wallet to sign. Once set, only the owner can change or delete the policy, so an agent that holds its own key cannot loosen its limits. Smart-contract wallets (EIP-1271) cannot sign.'),
         chainButtons(chain, (next) => { chain = next; prepared = null; sign.disabled = true; void showCurrent() }),
       ],
     }),
