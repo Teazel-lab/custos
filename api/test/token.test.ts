@@ -476,6 +476,15 @@ describe('POST /check token scan', () => {
     expect(body.reasons.map((r: any) => r.code)).not.toContain('TOKEN_PAUSABLE')
   })
 
+  it('keeps danger and GoPlus-derived reasons for a 721-looking approve with an incomplete GoPlus record', async () => {
+    install({ code: codeWith('mint(address,uint256)'), nft: true, goplus: { is_honeypot: '', sell_tax: '0.6' } })
+    const body = await verdictOf(env())
+    const codes = body.reasons.map((r: any) => r.code)
+    expect(body.verdict).toBe('danger')
+    expect(codes).toContain('TOKEN_HIGH_SELL_TAX')
+    expect(codes).not.toContain('TOKEN_MINTABLE')
+  })
+
   it('still merges them for an approve of a non-721 contract with no GoPlus record', async () => {
     install({ code: codeWith('mint(address,uint256)', 'pause()'), nft: false })
     const body = await verdictOf(env())

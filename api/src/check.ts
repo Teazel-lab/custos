@@ -31,7 +31,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   // The scan needs only the transaction. It starts once the GoPlus token read is done (so it reuses that cached
   // record instead of a second call) and does not wait for simulation or the other reads.
   const tokenRepP = checkTokens(env, tx.chainId, tokens, deadline, tx.to).catch(() => failedTokens(tokens))
-  const scanning = tokenRepP.then(() => tokenScans(env, tx, deadline))
+  const scanning = tokenRepP.then(() => tokenScans(env, tx, deadline)).catch(() => ({ reasons: [] as Reason[], reports: [] as TokenReportSummary[] }))
   const [sim, registry, addressRep, tokenRep] = await Promise.all([
     settleSimulation(env, tx, decoded, deadline),
     registrySignal(env, tx.chainId, addresses, deadline).catch(() => failedRegistry()),
@@ -97,6 +97,9 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   return result
 }
 
+/** Bytecode-derived privilege codes. Meaningless for an ERC-721. GoPlus, registry and danger reasons are kept. */
+const BYTECODE_PRIVILEGE = new Set(['TOKEN_MINTABLE', 'TOKEN_PAUSABLE', 'TOKEN_BLACKLIST', 'TOKEN_FEE_SETTER', 'TOKEN_UPGRADEABLE'])
+
 const AMBIGUOUS = new Set(['095ea7b3', '23b872dd'])
 
 /**
@@ -129,9 +132,11 @@ async function tokenScans(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<{ r
       reasons: report.reasons.map((reason) => reason.code),
       sources: report.sources,
     })
-    if (report.verdict === 'safe' || nft.get(report.address) === true) continue
+    if (report.verdict === 'safe') continue
+    const isNft = nft.get(report.address) === true
     for (const reason of report.reasons) {
       if (reason.severity === 'info' || reason.code === 'TOKEN_DATA_PARTIAL') continue
+      if (isNft && BYTECODE_PRIVILEGE.has(reason.code)) continue
       reasons.push({ code: reason.code, severity: reason.severity, message: `Token ${report.address}: ${reason.message}` })
     }
   }

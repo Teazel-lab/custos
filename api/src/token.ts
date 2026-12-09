@@ -223,15 +223,16 @@ async function readOwner(url: string, address: string, signal: AbortSignal): Pro
 
 const ERC721_ID = '80ac58cd'
 
-/** supportsInterface(0x80ac58cd). Anything but a clear "no" (revert, false, empty) counts as a 721, so callers stay conservative. */
+/** supportsInterface(0x80ac58cd). True only on a clear yes from an RPC that matches the chain. Any failure is "not a 721". */
 export async function isErc721(env: AppEnv, chainId: ChainId, address: string, signal: AbortSignal): Promise<boolean> {
   try {
+    const url = plainRpc(env, chainId)
+    if (!(await rpcMatchesChain(env, chainId, url, signal))) return false
     const data = '0x01ffc9a7' + ERC721_ID + '0'.repeat(56)
-    const value = await rpc(plainRpc(env, chainId), 'eth_call', [{ to: address, data }, 'latest'], signal)
-    if (typeof value !== 'string') return true
-    return /^0x0*1$/.test(value)
-  } catch (err) {
-    return classifyRpcError(err) !== 'revert'
+    const value = await rpc(url, 'eth_call', [{ to: address, data }, 'latest'], signal)
+    return typeof value === 'string' && /^0x0*1$/.test(value)
+  } catch {
+    return false
   }
 }
 
