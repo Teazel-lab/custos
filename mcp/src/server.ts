@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
-import { checkTransaction, lookupReport, lookupStatus, type RequestOptions, type StatusResult } from "./api.js";
+import { checkTransaction, lookupPolicy, lookupReport, lookupStatus, type RequestOptions, type StatusResult } from "./api.js";
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
@@ -95,6 +95,26 @@ const reportOutput = z.object({
     other: z.string(),
   }),
   message: z.string().optional(),
+}).strict();
+
+const policyInput = z.object({
+  address: z.string().describe("The agent wallet address (0x…)."),
+  chainId: chainId.describe("56 (BNB Smart Chain), 97 (BSC testnet), or 8453 (Base)."),
+}).strict();
+
+const policyOutput = z.object({
+  agent: z.string(),
+  chainId: chainId,
+  policy: z.object({
+    maxValuePerTx: z.string().nullable(),
+    dailyCap: z.string().nullable(),
+    allowlist: z.array(z.string()),
+    blocklist: z.array(z.string()),
+    denyUnlimitedApprovals: z.boolean(),
+  }).nullable(),
+  hash: z.string().nullable(),
+  nonce: z.number(),
+  updatedAt: z.string().nullable(),
 }).strict();
 
 const statusOutput = z.object({
@@ -220,6 +240,27 @@ export function createServer(options: RequestOptions = {}): McpServer {
     async (args): Promise<CallToolResult> => {
       try {
         return jsonResult(await lookupStatus(args.address, options));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_get_policy",
+    {
+      title: "Read the spending policy",
+      description:
+        "Read the owner-set spending policy for an agent wallet on one chain: maxValuePerTx and dailyCap (wei), allowlist, blocklist, denyUnlimitedApprovals. " +
+        "policy is null when none is set. POST /check enforces it and only ever makes a verdict stricter (reason codes POLICY_*). " +
+        "Read-only. A policy can be set or changed only by the owner, who signs it in their own wallet at custosprotocol.com/policies.",
+      inputSchema: policyInput,
+      outputSchema: policyOutput,
+      annotations: READ_ONLY,
+    },
+    async (args): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await lookupPolicy(args.address, args.chainId, options));
       } catch (err) {
         return toolError(err);
       }

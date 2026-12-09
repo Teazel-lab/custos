@@ -584,7 +584,7 @@ p { margin: 0.35rem 0; }
 .field span { font-size: 0.92rem; }
 .field small, .muted, .meta { color: var(--muted); }
 
-input, select {
+input, select, textarea {
   width: 100%;
   font: inherit;
   color: var(--text);
@@ -820,4 +820,20 @@ footer {
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .nav-links a[aria-current="page"]::after { box-shadow: none; }
+}
+
+.policy-value {
+  margin: 0 0 0.75rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.field textarea {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: inherit;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
 }

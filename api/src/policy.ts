@@ -1,0 +1,382 @@
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { isAddress, MAX_UINT } from './abi'
+import { secretField } from './auth'
+import { cachePut } from './cache'
+import { decodeCalldata } from './calldata'
+import { HttpError } from './http'
+import { hexToBytes, keccak256 } from './keccak'
+import { WALLET_SENTENCE } from './messages'
+import type { AppEnv, ChainId, CheckResponse, KvStore, Reason, Tx } from './types'
+
+/** Owner-set spending policy for one agent wallet on one chain. Enforced by POST /check. */
+
+export const POLICY_DOMAIN = 'custosprotocol.com'
+export const MAX_LIST = 100
+/** A signed request is valid for at most this long after it is made. */
+export const MAX_EXPIRY_SECONDS = 3600
+export const DAY_SECONDS = 86_400
+/** Spend records kept per agent and chain. Older ones are dropped first. */
+const MAX_SPEND_RECORDS = 200
+const CHAIN_IDS = new Set([56, 97, 8453])
+const ZERO = '0x' + '0'.repeat(40)
+
+export interface Policy {
+  maxValuePerTx: string | null
+  dailyCap: string | null
+  allowlist: string[]
+  blocklist: string[]
+  denyUnlimitedApprovals: boolean
+}
+
+export interface StoredPolicy {
+  /** Null once the owner deleted it. The nonce stays so an old signature cannot be replayed. */
+  policy: Policy | null
+  hash: string | null
+  nonce: number
+  updatedAt: string
+}
+
+export type PolicyAction = 'set' | 'delete'
+
+export interface SignedPolicyRequest {
+  action: PolicyAction
+  agent: string
+  chainId: ChainId
+  policy: Policy | null
+  nonce: number
+  expiry: number
+  signature: string
+}
+
+const POLICY_KEYS = new Set(['maxValuePerTx', 'dailyCap', 'allowlist', 'blocklist', 'denyUnlimitedApprovals'])
+
+export function policyKey(chainId: number, agent: string): string {
+  return `policy:${chainId}:${agent}`
+}
+
+function spendKey(chainId: number, agent: string): string {
+  return `policy-spend:${chainId}:${agent}`
+}
+
+export function parseChainId(value: unknown): ChainId {
+  const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
+  if (typeof n !== 'number' || !CHAIN_IDS.has(n)) throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+  return n as ChainId
+}
+
+export function parseAgent(value: unknown): string {
+  if (typeof value !== 'string' || !isAddress(value)) throw new HttpError(400, 'agent must be a 20-byte hex address.')
+  const address = value.toLowerCase()
+  if (address === ZERO) throw new HttpError(400, 'agent is the zero address.')
+  return address
+}
+
+/** Validates and normalizes. Addresses are lowercased, deduplicated and sorted so the hash is stable. */
+export function normalizePolicy(input: unknown): Policy {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'policy must be a JSON object.')
+  const record = input as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (!POLICY_KEYS.has(key)) throw new HttpError(400, `Unknown policy field ${key}.`)
+  }
+  const deny = record.denyUnlimitedApprovals ?? false
+  if (typeof deny !== 'boolean') throw new HttpError(400, 'denyUnlimitedApprovals must be a boolean.')
+  return {
+    maxValuePerTx: weiField(record.maxValuePerTx, 'maxValuePerTx'),
+    dailyCap: weiField(record.dailyCap, 'dailyCap'),
+    allowlist: addressList(record.allowlist, 'allowlist'),
+    blocklist: addressList(record.blocklist, 'blocklist'),
+    denyUnlimitedApprovals: deny,
+  }
+}
+
+function weiField(value: unknown, name: string): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string' || !/^\d{1,78}$/.test(value)) throw new HttpError(400, `${name} must be a decimal wei string.`)
+  const parsed = BigInt(value)
+  if (parsed > MAX_UINT) throw new HttpError(400, `${name} is out of range.`)
+  return parsed.toString()
+}
+
+function addressList(value: unknown, name: string): string[] {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw new HttpError(400, `${name} must be an array of addresses.`)
+  if (value.length > MAX_LIST) throw new HttpError(400, `${name} holds at most ${MAX_LIST} addresses.`)
+  const out = new Set<string>()
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !isAddress(entry)) throw new HttpError(400, `${name} must hold 20-byte hex addresses.`)
+    out.add(entry.toLowerCase())
+  }
+  return [...out].sort()
+}
+
+/** Fixed key order, no whitespace. This string is what the policy hash covers. */
+export function canonicalPolicy(policy: Policy): string {
+  return JSON.stringify({
+    allowlist: policy.allowlist,
+    blocklist: policy.blocklist,
+    dailyCap: policy.dailyCap,
+    denyUnlimitedApprovals: policy.denyUnlimitedApprovals,
+    maxValuePerTx: policy.maxValuePerTx,
+  })
+}
+
+export function keccakText(text: string): string {
+  return keccak256(new TextEncoder().encode(text))
+}
+
+export function policyHash(policy: Policy): string {
+  return keccakText(canonicalPolicy(policy))
+}
+
+/** The hash a delete message carries: keccak256("delete"), so a delete cannot be mistaken for a set. */
+export const DELETE_HASH = keccakText('delete')
+
+export interface MessageFields {
+  action: PolicyAction
+  agent: string
+  chainId: number
+  hash: string
+  nonce: number
+  expiry: number
+}
+
+/** The exact text the owner signs with personal_sign. The server rebuilds it, never parses it. */
+export function policyMessage(f: MessageFields): string {
+  return [
+    'Custos spending policy',
+    `Domain: ${POLICY_DOMAIN}`,
+    `Action: ${f.action}`,
+    `Agent: ${f.agent}`,
+    `Chain: ${f.chainId}`,
+    `Policy hash: ${f.hash}`,
+    `Nonce: ${f.nonce}`,
+    `Expires: ${f.expiry}`,
+  ].join('\n')
+}
+
+/** EIP-191 personal_sign digest: keccak256("\x19Ethereum Signed Message:\n" + len + message). */
+export function personalDigest(message: string): Uint8Array {
+  const body = new TextEncoder().encode(message)
+  const prefix = new TextEncoder().encode(`\x19Ethereum Signed Message:\n${body.length}`)
+  const all = new Uint8Array(prefix.length + body.length)
+  all.set(prefix)
+  all.set(body, prefix.length)
+  return hexToBytes(keccak256(all))
+}
+
+/** Address that signed `message`, lowercase, or null when the signature is malformed. */
+export function recoverSigner(message: string, signature: string): string | null {
+  if (!/^0x[0-9a-fA-F]{130}$/.test(signature)) return null
+  const bytes = hexToBytes(signature)
+  let v = bytes[64]!
+  if (v >= 27) v -= 27
+  if (v !== 0 && v !== 1) return null
+  try {
+    // noble's recovered format is [recovery, r, s].
+    const sig = new Uint8Array(65)
+    sig[0] = v
+    sig.set(bytes.subarray(0, 64), 1)
+    const pub = secp256k1.recoverPublicKey(sig, personalDigest(message), { prehash: false })
+    const uncompressed = secp256k1.Point.fromBytes(pub).toBytes(false)
+    return '0x' + keccak256(uncompressed.subarray(1)).slice(26)
+  } catch {
+    return null
+  }
+}
+
+function messageFor(req: Pick<SignedPolicyRequest, 'action' | 'agent' | 'chainId' | 'policy' | 'nonce' | 'expiry'>): string {
+  return policyMessage({
+    action: req.action,
+    agent: req.agent,
+    chainId: req.chainId,
+    hash: req.action === 'delete' || !req.policy ? DELETE_HASH : policyHash(req.policy),
+    nonce: req.nonce,
+    expiry: req.expiry,
+  })
+}
+
+/** Shared by the message preview and the signed write. Nothing here needs a signature. */
+export function parseUnsigned(body: unknown, now: number): Omit<SignedPolicyRequest, 'signature'> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object.')
+  if (secretField(body)) throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
+  const record = body as Record<string, unknown>
+  const action = record.action ?? 'set'
+  if (action !== 'set' && action !== 'delete') throw new HttpError(400, 'action must be set or delete.')
+  const nonce = record.nonce
+  if (typeof nonce !== 'number' || !Number.isSafeInteger(nonce) || nonce < 1) throw new HttpError(400, 'nonce must be a positive integer.')
+  const expiry = record.expiry
+  if (typeof expiry !== 'number' || !Number.isSafeInteger(expiry)) throw new HttpError(400, 'expiry must be unix seconds.')
+  if (expiry <= now) throw new HttpError(400, 'The signed request has expired.')
+  if (expiry > now + MAX_EXPIRY_SECONDS) throw new HttpError(400, 'expiry is more than one hour ahead.')
+  return {
+    action,
+    agent: parseAgent(record.agent),
+    chainId: parseChainId(record.chainId),
+    policy: action === 'set' ? normalizePolicy(record.policy) : null,
+    nonce,
+    expiry,
+  }
+}
+
+export function previewPolicyMessage(body: unknown, now = Math.floor(Date.now() / 1000)) {
+  const req = parseUnsigned(body, now)
+  return {
+    message: messageFor(req),
+    hash: req.policy ? policyHash(req.policy) : DELETE_HASH,
+    policy: req.policy,
+  }
+}
+
+export async function readPolicy(kv: KvStore, chainId: number, agent: string): Promise<StoredPolicy | null> {
+  const raw = await kv.get(policyKey(chainId, agent))
+  if (raw === null) return null
+  const parsed = JSON.parse(raw) as StoredPolicy
+  if (!parsed || typeof parsed.nonce !== 'number') throw new Error('corrupt policy')
+  return parsed
+}
+
+/** Verifies the owner's signature and stores the policy. A KV failure is a 502, never a silent success. */
+export async function writePolicy(env: AppEnv, body: unknown, now = Math.floor(Date.now() / 1000)): Promise<StoredPolicy> {
+  const unsigned = parseUnsigned(body, now)
+  const signature = (body as Record<string, unknown>).signature
+  if (typeof signature !== 'string') throw new HttpError(400, 'signature is required.')
+  const signer = recoverSigner(messageFor(unsigned), signature)
+  if (signer === null) throw new HttpError(400, 'signature is malformed.')
+  if (signer !== unsigned.agent) throw new HttpError(401, 'The signature is not from the agent wallet.')
+  let current: StoredPolicy | null
+  try {
+    current = await readPolicy(env.CACHE, unsigned.chainId, unsigned.agent)
+  } catch {
+    throw new HttpError(502, 'Policy store is unavailable.')
+  }
+  if (current && unsigned.nonce <= current.nonce) throw new HttpError(409, 'nonce must be greater than the last used nonce.')
+  const stored: StoredPolicy = {
+    policy: unsigned.policy,
+    hash: unsigned.policy ? policyHash(unsigned.policy) : null,
+    nonce: unsigned.nonce,
+    updatedAt: new Date(now * 1000).toISOString(),
+  }
+  if (!(await cachePut(env.CACHE, policyKey(unsigned.chainId, unsigned.agent), JSON.stringify(stored)))) {
+    throw new HttpError(502, 'Policy store is unavailable.')
+  }
+  return stored
+}
+
+/** Public view of a stored policy. Never throws for a missing one. */
+export function publicPolicy(chainId: number, agent: string, stored: StoredPolicy | null) {
+  return {
+    agent,
+    chainId,
+    policy: stored?.policy ?? null,
+    hash: stored?.hash ?? null,
+    nonce: stored?.nonce ?? 0,
+    updatedAt: stored?.updatedAt ?? null,
+  }
+}
+
+type SpendRecord = [number, string, string]
+
+async function readSpend(kv: KvStore, chainId: number, agent: string, now: number): Promise<SpendRecord[]> {
+  const raw = await kv.get(spendKey(chainId, agent))
+  if (raw === null) return []
+  const parsed = JSON.parse(raw) as unknown
+  if (!Array.isArray(parsed)) return []
+  return (parsed as SpendRecord[]).filter(
+    (row) => Array.isArray(row) && typeof row[0] === 'number' && typeof row[1] === 'string' && /^\d+$/.test(row[1]) && row[0] > now - DAY_SECONDS,
+  )
+}
+
+const policyReason = (code: string, severity: 'warn' | 'danger', message: string): Reason => ({ code, severity, message })
+
+/**
+ * Adds the owner's policy violations to a finished check. The verdict only moves up.
+ * A policy that cannot be read adds a warning and never fails the check.
+ * Returns the same object when the agent has no policy.
+ */
+export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, requestId: string): Promise<CheckResponse> {
+  let stored: StoredPolicy | null
+  try {
+    stored = await readPolicy(env.CACHE, tx.chainId, tx.from)
+  } catch {
+    return upgrade(result, [policyReason('POLICY_UNAVAILABLE', 'warn', 'The spending policy could not be read, so it was not enforced.')], { applied: false })
+  }
+  const policy = stored?.policy
+  if (!stored || !policy || !stored.hash) return result
+
+  const now = Math.floor(Date.now() / 1000)
+  const reasons: Reason[] = []
+  const decoded = decodeCalldata(tx)
+  const targets = unique([tx.to, ...decoded.spenders, ...result.simulation.approvals.map((a) => a.spender)])
+  const tokens = unique([...decoded.tokens, ...result.simulation.approvals.map((a) => a.token)])
+  const touched = unique([...targets, ...tokens])
+
+  const blocked = touched.filter((address) => policy.blocklist.includes(address))
+  if (blocked.length) reasons.push(policyReason('POLICY_BLOCKLISTED', 'danger', `Blocked by your policy: ${blocked.join(', ')}.`))
+  if (policy.allowlist.length) {
+    const outside = touched.filter((address) => !policy.allowlist.includes(address))
+    if (outside.length) reasons.push(policyReason('POLICY_NOT_ALLOWLISTED', 'danger', `Not on your allowlist: ${outside.join(', ')}.`))
+  }
+  if (policy.maxValuePerTx !== null && tx.value > BigInt(policy.maxValuePerTx)) {
+    reasons.push(policyReason('POLICY_MAX_VALUE', 'danger', `Value ${tx.value} wei is above your per-transaction limit of ${policy.maxValuePerTx} wei.`))
+  }
+  if (policy.denyUnlimitedApprovals && [...decoded.approvals, ...result.simulation.approvals].some((a) => a.unlimited)) {
+    reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals.'))
+  }
+
+  let spend: SpendRecord[] = []
+  let spendOk = true
+  if (policy.dailyCap !== null) {
+    try {
+      spend = await readSpend(env.CACHE, tx.chainId, tx.from, now)
+    } catch {
+      spendOk = false
+    }
+    if (!spendOk) {
+      reasons.push(policyReason('POLICY_UNAVAILABLE', 'warn', 'The daily spend total could not be read, so the daily cap was not enforced.'))
+    } else {
+      const prior = spend.filter((row) => row[2] !== requestId).reduce((sum, row) => sum + BigInt(row[1]), 0n)
+      if (prior + tx.value > BigInt(policy.dailyCap)) {
+        reasons.push(policyReason('POLICY_DAILY_CAP', 'danger', `This would bring the last 24 hours to ${prior + tx.value} wei, above your daily cap of ${policy.dailyCap} wei.`))
+      }
+    }
+  }
+
+  const final = upgrade(result, reasons, { applied: true, hash: stored.hash })
+  if (policy.dailyCap !== null && spendOk && final.verdict !== 'danger' && tx.value > 0n && !spend.some((row) => row[2] === requestId)) {
+    spend.push([now, tx.value.toString(), requestId])
+    await cachePut(env.CACHE, spendKey(tx.chainId, tx.from), JSON.stringify(spend.slice(-MAX_SPEND_RECORDS)), DAY_SECONDS + 60)
+  }
+  return final
+}
+
+function upgrade(result: CheckResponse, added: Reason[], info: { applied: boolean; hash?: string }): CheckResponse {
+  let verdict = result.verdict
+  let score = result.score
+  for (const reason of added) {
+    if (reason.severity === 'danger') {
+      verdict = 'danger'
+      score = Math.min(30, Math.max(0, score - 40))
+    } else if (verdict === 'safe') {
+      verdict = 'warn'
+      score = Math.min(85, score)
+    }
+  }
+  const messages = added.map((reason) => reason.message).join(' ')
+  return {
+    ...result,
+    verdict,
+    score,
+    reasons: [...result.reasons, ...added],
+    explanation: messages ? `${result.explanation} ${messages}`.trim() : result.explanation,
+    policy: info,
+  }
+}
+
+function unique(values: string[]): string[] {
+  const out = new Set<string>()
+  for (const value of values) {
+    const address = value.toLowerCase()
+    if (isAddress(address) && address !== ZERO) out.add(address)
+  }
+  return [...out]
+}
