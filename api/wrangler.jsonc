@@ -27,8 +27,8 @@
   "kv_namespaces": [
     {
       "binding": "CACHE",
-      // Replace with `wrangler kv namespace create CUSTOS_CACHE`.
-      "id": "00000000000000000000000000000000"
+      // Existing production KV namespace CUSTOS_CACHE.
+      "id": "e571571f8c054693888c30ba0ec9a26c"
     }
   ],
   "ratelimits": [

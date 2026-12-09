@@ -1,6 +1,6 @@
 {
   "name": "custosprotocol-mcp",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "MCP server for Custos: pre-sign transaction checks on BNB Chain and Base, community report lookups, and wallet activation status and instructions on BNB Chain.",
   "license": "MIT",
   "keywords": [
