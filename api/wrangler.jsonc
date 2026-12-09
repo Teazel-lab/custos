@@ -57,6 +57,15 @@
         "limit": 60,
         "period": 60
       }
+    },
+    {
+      // GET /token. Each new address costs a GoPlus call plus RPC reads. Optional: without it, CHECK_LIMIT applies.
+      "name": "TOKEN_LIMIT",
+      "namespace_id": "1004",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
     }
   ]
 }

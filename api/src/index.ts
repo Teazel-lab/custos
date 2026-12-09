@@ -179,7 +179,7 @@ async function report(request: Request, env: AppEnv, url: URL): Promise<Response
   }
 }
 
-/** GET /token/:chainId/:address. Read-only, so it uses the read limit. The report is cached in KV for 10 minutes. */
+/** GET /token/:chainId/:address. Read-only, but a new address costs a GoPlus call, so it has its own smaller limit. The report is cached in KV for 10 minutes. */
 async function tokenScan(request: Request, env: AppEnv, url: URL): Promise<Response> {
   if (request.method !== 'GET') return json({ error: 'Not found.' }, 404)
   authorize(request)
@@ -188,7 +188,7 @@ async function tokenScan(request: Request, env: AppEnv, url: URL): Promise<Respo
   if (!match?.[2] || (chainId !== 56 && chainId !== 97 && chainId !== 8453)) {
     return json({ error: 'Use /token/{chainId}/{address} with chainId 56, 97, or 8453 and a 20-byte hex address.' }, 400)
   }
-  if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  if (!(await allowRequest(env.TOKEN_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
   const response = json(await scanToken(env, chainId, match[2].toLowerCase()))
   response.headers.set('cache-control', 'public, max-age=60')
   return response

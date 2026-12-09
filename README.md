@@ -202,7 +202,7 @@ Browser calls are allowed from `https://custosprotocol.com` and `https://www.cus
 
 ### Token scanner
 
-`GET /token/:chainId/:address` (chain 56, 97, or 8453) scans one token and returns `{ chainId, address, score, verdict, reasons, signals, sources, updatedAt }`. `score` is 0 to 100, higher is riskier. `verdict` is `safe`, `warn`, or `danger`. Each reason is `{ code, severity, message }`. It is read-only, shares `STATS_LIMIT` with `/status`, and a repeat scan is served from KV for 10 minutes (60 seconds when a source was down).
+`GET /token/:chainId/:address` (chain 56, 97, or 8453) scans one token and returns `{ chainId, address, score, verdict, reasons, signals, sources, updatedAt }`. `score` is 0 to 100, higher is riskier. `verdict` is `safe`, `warn`, or `danger`. Each reason is `{ code, severity, message }`. It is read-only, has its own smaller `TOKEN_LIMIT` (20 per minute per IP, because a new address costs a GoPlus call), skips GoPlus while its rate-limit breaker is open, and a repeat scan is served from KV for 10 minutes (60 seconds when a source was down).
 
 `sources` is `{ goplus: ok | unavailable | rate_limited, rpc: ok | partial, registry: ok | unavailable }`. A source that failed is named there and nothing is guessed from it. Base has no registry, so its `registry` is always `unavailable` and is not a gap.
 

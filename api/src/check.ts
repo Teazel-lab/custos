@@ -9,7 +9,7 @@ import { checkAddresses, checkTokens, type AddressReputation, type TokenReputati
 import { chainProfile } from './chains'
 import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
-import { scanTargets, scanToken } from './token'
+import { isErc721, scanTargets, scanToken } from './token'
 import type { AppEnv, ChainId, CheckResponse, ProviderState, Providers, Reason, TokenReportSummary, Tx, Verdict } from './types'
 
 const TOKEN_CAP = 5
@@ -28,11 +28,15 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const decodedTokens = unique(decoded.tokens)
   const tokens = decodedTokens.slice(0, TOKEN_CAP)
   const addresses = unique([tx.to, ...decoded.spenders]).slice(0, ADDRESS_CAP)
+  // The scan needs only the transaction. It starts once the GoPlus token read is done (so it reuses that cached
+  // record instead of a second call) and does not wait for simulation or the other reads.
+  const tokenRepP = checkTokens(env, tx.chainId, tokens, deadline, tx.to).catch(() => failedTokens(tokens))
+  const scanning = tokenRepP.then(() => tokenScans(env, tx, deadline))
   const [sim, registry, addressRep, tokenRep] = await Promise.all([
     settleSimulation(env, tx, decoded, deadline),
     registrySignal(env, tx.chainId, addresses, deadline).catch(() => failedRegistry()),
     checkAddresses(env, tx.chainId, addresses, deadline).catch(() => failedAddresses(addresses)),
-    checkTokens(env, tx.chainId, tokens, deadline, tx.to).catch(() => failedTokens(tokens)),
+    tokenRepP,
   ])
 
   const simulatedTokens = unique(sim.tokens).filter((token) => !decodedTokens.includes(token))
@@ -50,7 +54,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     moreAddresses.length && REGISTRIES[tx.chainId]
       ? registrySignal(env, tx.chainId, moreAddresses, deadline).catch(() => failedRegistry())
       : { reasons: [], state: 'skipped' as RegistryState },
-    tokenScans(env, tx, deadline),
+    scanning,
   ])
 
   const reasons = dedupe([
@@ -93,6 +97,8 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   return result
 }
 
+const AMBIGUOUS = new Set(['095ea7b3', '23b872dd'])
+
 /**
  * Token scan for the token a transaction approves, transfers, or buys (at most 2, cached). Only a warn or
  * danger scan adds reasons, and only its warn/danger reasons, so a clean token leaves the verdict alone. A
@@ -102,6 +108,16 @@ async function tokenScans(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<{ r
   if (!chainProfileHasTokens(tx.chainId)) return { reasons: [], reports: [] }
   const targets = scanTargets(tx)
   const settled = await Promise.all(targets.map((token) => scanToken(env, tx.chainId, token, signal).catch(() => null)))
+  // approve and transferFrom share their selectors with ERC-721. Their bytecode hits (mint, pause) are not a token risk there.
+  const ambiguous = AMBIGUOUS.has(selectorOf(tx.data))
+  const nft = new Map<string, boolean>()
+  await Promise.all(
+    settled.map(async (report) => {
+      if (report && ambiguous && report.sources.goplus !== 'ok' && report.verdict !== 'safe') {
+        nft.set(report.address, await isErc721(env, tx.chainId, report.address, signal))
+      }
+    }),
+  )
   const reasons: Reason[] = []
   const reports: TokenReportSummary[] = []
   for (const report of settled) {
@@ -113,7 +129,7 @@ async function tokenScans(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<{ r
       reasons: report.reasons.map((reason) => reason.code),
       sources: report.sources,
     })
-    if (report.verdict === 'safe') continue
+    if (report.verdict === 'safe' || nft.get(report.address) === true) continue
     for (const reason of report.reasons) {
       if (reason.severity === 'info' || reason.code === 'TOKEN_DATA_PARTIAL') continue
       reasons.push({ code: reason.code, severity: reason.severity, message: `Token ${report.address}: ${reason.message}` })

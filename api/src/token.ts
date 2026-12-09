@@ -1,11 +1,11 @@
 import { isAddress, selectorOf, strip0x, wordAt } from './abi'
 import { cacheGet, cachePut } from './cache'
 import { chainProfile, knownToken } from './chains'
-import { isCode, ProviderError } from './goplus'
+import { goplusCoolingDown, isCode, ProviderError } from './goplus'
 import { keccak256 } from './keccak'
 import { readRegistry, type RegistryView } from './registry'
 import { loadGoPlusTokenRecords } from './reputation'
-import { codeKind, getCode, plainRpc, rpc, rpcMatchesChain } from './rpc'
+import { classifyRpcError, codeKind, getCode, plainRpc, rpc, rpcMatchesChain } from './rpc'
 import type { AppEnv, ChainId, Reason, Severity, Tx, Verdict } from './types'
 
 /**
@@ -20,7 +20,8 @@ import type { AppEnv, ChainId, Reason, Severity, Tx, Verdict } from './types'
  * Owner-privilege points (mint, pause, blacklist, fee setter, upgradeable) are halved when owner() is
  * 0x0 or 0xdead, and skipped for the canonical stablecoins in chains.ts. Unknown signals add nothing.
  * Verdict: danger if any danger reason, else warn when score >= 30, else safe. When GoPlus is down on a chain it
- * normally covers, the verdict is at least warn (TOKEN_DATA_PARTIAL): a clean RPC read is not a clean token.
+ * normally covers, or any other source failed, a would-be safe verdict becomes warn (TOKEN_DATA_PARTIAL): a clean
+ * read of part of the data is not a clean token. A GoPlus record without both honeypot answers counts as no data.
  */
 export const WARN_SCORE = 30
 export const TOKEN_TTL = 600
@@ -121,10 +122,12 @@ export async function scanToken(env: AppEnv, chainId: ChainId, rawAddress: strin
 
   const [chain, goplus, registry] = await Promise.all([
     readChain(env, chainId, address, signal),
-    covered ? readGoPlus(env, chainId, address, signal) : Promise.resolve({ source: 'unavailable' as GoPlusSource, record: null }),
+    covered ? readGoPlus(env, chainId, address, signal) : Promise.resolve({ source: 'unavailable' as GoPlusSource, record: null, complete: false }),
     readReport(env, chainId, address, signal),
   ])
   const report = build(chainId, address, chain, goplus, registry)
+  // A scan cut short by a caller's deadline is that caller's timeout, not the token's state.
+  if (signal.aborted) return report
   await cachePut(env.CACHE, key, JSON.stringify(report), degraded(report) ? TOKEN_DEGRADED_TTL : TOKEN_TTL)
   return report
 }
@@ -214,8 +217,29 @@ async function readOwner(url: string, address: string, signal: AbortSignal): Pro
     if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(value)) return undefined
     return '0x' + value.slice(-40).toLowerCase()
   } catch (err) {
-    return err instanceof Error && err.name === 'RpcError' ? undefined : 'failed'
+    return classifyRpcError(err) === 'revert' ? undefined : 'failed'
   }
+}
+
+const ERC721_ID = '80ac58cd'
+
+/** supportsInterface(0x80ac58cd). Anything but a clear "no" (revert, false, empty) counts as a 721, so callers stay conservative. */
+export async function isErc721(env: AppEnv, chainId: ChainId, address: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const data = '0x01ffc9a7' + ERC721_ID + '0'.repeat(56)
+    const value = await rpc(plainRpc(env, chainId), 'eth_call', [{ to: address, data }, 'latest'], signal)
+    if (typeof value !== 'string') return true
+    return /^0x0*1$/.test(value)
+  } catch (err) {
+    return classifyRpcError(err) !== 'revert'
+  }
+}
+
+interface GoPlusRead {
+  source: GoPlusSource
+  record: Record<string, unknown> | null
+  /** The record answers both is_honeypot and cannot_sell_all. */
+  complete: boolean
 }
 
 async function readGoPlus(
@@ -223,15 +247,18 @@ async function readGoPlus(
   chainId: ChainId,
   address: string,
   signal: AbortSignal,
-): Promise<{ source: GoPlusSource; record: Record<string, unknown> | null }> {
+): Promise<GoPlusRead> {
   try {
+    // Optional readers do not feed a rate-limited provider that /check depends on.
+    if (await goplusCoolingDown(env)) return { source: 'rate_limited', record: null, complete: false }
     const loaded = await loadGoPlusTokenRecords(env, chainId, [address], signal)
     const record = loaded.records.get(address) ?? null
-    return { source: record ? 'ok' : 'unavailable', record }
+    const complete = record !== null && !loaded.absent.has(address)
+    return { source: complete ? 'ok' : 'unavailable', record, complete }
   } catch (err) {
     const limited =
       err instanceof ProviderError && (isCode(err.code, 4029) || err.status === 429 || /rate limited/i.test(err.detail))
-    return { source: limited ? 'rate_limited' : 'unavailable', record: null }
+    return { source: limited ? 'rate_limited' : 'unavailable', record: null, complete: false }
   }
 }
 
@@ -281,7 +308,7 @@ function build(
   chainId: ChainId,
   address: string,
   chain: ChainRead,
-  goplus: { source: GoPlusSource; record: Record<string, unknown> | null },
+  goplus: GoPlusRead,
   registry: { view: RegistryView | null; failed: boolean },
 ): TokenReport {
   const record = goplus.record
@@ -312,7 +339,7 @@ function build(
 
   const signals: TokenSignals = {
     isContract: code === 'unknown' ? null : code === 'contract',
-    honeypot: record ? record.is_honeypot === '1' : null,
+    honeypot: record && record.is_honeypot === '1' ? true : goplus.complete ? false : null,
     cannotSellAll: record && typeof record.cannot_sell_all === 'string' && record.cannot_sell_all !== '' ? record.cannot_sell_all === '1' : null,
     buyTaxPct: pct(record?.buy_tax, true),
     sellTaxPct: pct(record?.sell_tax, true),
@@ -395,7 +422,7 @@ function build(
     const parts = [gapGoPlus ? (sources.goplus === 'rate_limited' ? 'GoPlus is rate limited' : 'GoPlus has no data') : '', sources.rpc === 'partial' ? 'some RPC reads failed' : '', registryFailed ? 'the registry is unreachable' : ''].filter(Boolean)
     const alone = verdict === 'safe'
     reasons.push({ code: 'TOKEN_DATA_PARTIAL', severity: alone ? 'warn' : 'info', message: `Scan is incomplete: ${parts.join(', ')}.` })
-    if (alone && gapGoPlus) {
+    if (alone) {
       verdict = 'warn'
       score = Math.max(score, WARN_SCORE)
     }

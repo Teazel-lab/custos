@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { runCheck } from '../src/check'
-import { clearGoPlusRateLimitForTests } from '../src/goplus'
+import { clearGoPlusRateLimitForTests, GOPLUS_RATE_LIMIT_KEY } from '../src/goplus'
 import { handle } from '../src/index'
 import { keccak256 } from '../src/keccak'
 import { scanTargets, scanToken, TOKEN_DEGRADED_TTL, TOKEN_TTL, type TokenReport } from '../src/token'
@@ -43,7 +43,8 @@ interface Mock {
   code?: string
   codes?: Record<string, string>
   impl?: string
-  owner?: string | 'revert'
+  owner?: string | 'revert' | 'limit'
+  nft?: boolean
   registry?: [bigint, bigint[]]
   goplus?: Record<string, unknown> | 'down'
   rpcDown?: boolean
@@ -75,9 +76,11 @@ function install(mock: Mock): void {
       if (body.method === 'eth_call') {
         const data = String(body.params[0].data)
         if (data.startsWith('0x8da5cb5b')) {
+          if (mock.owner === 'limit') return Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32005, message: 'limit exceeded' } })
           if (mock.owner === 'revert') return Response.json({ jsonrpc: '2.0', id: 1, error: { code: 3, message: 'execution reverted' } })
           return ok('0x' + (mock.owner ?? '0x00000000000000000000000000000000000000bb').slice(2).padStart(64, '0'))
         }
+        if (data.startsWith('0x01ffc9a7')) return ok(mock.nft ? word(1n) : word(0n))
         if (data.startsWith('0x35ca0003')) return ok(word(mock.registry?.[0] ?? 0n))
         if (data.startsWith('0xb3df5a4a')) return ok('0x' + (mock.registry?.[1] ?? [0n, 0n, 0n, 0n, 0n]).map((n) => n.toString(16).padStart(64, '0')).join(''))
       }
@@ -274,6 +277,64 @@ describe('scanToken', () => {
     expect(e.CACHE.ttl.get(`token:8453:${TOKEN}`)).toBe(TOKEN_TTL)
   })
 
+  it('treats an incomplete GoPlus record as no data: honeypot unknown, goplus unavailable, warn', async () => {
+    install({ goplus: { ...clean, is_honeypot: '' } })
+    const e = env()
+    const report = await scanToken(e, 56, TOKEN)
+    expect(report.sources.goplus).toBe('unavailable')
+    expect(report.signals.honeypot).toBeNull()
+    expect(report.verdict).toBe('warn')
+    expect(codes(report)).toContain('TOKEN_DATA_PARTIAL')
+    expect(e.CACHE.ttl.get(`token:56:${TOKEN}`)).toBe(TOKEN_DEGRADED_TTL)
+  })
+
+  it('keeps a positive honeypot flag from an otherwise incomplete record', async () => {
+    install({ goplus: { ...clean, is_honeypot: '1', cannot_sell_all: '' } })
+    const report = await scanToken(env(), 56, TOKEN)
+    expect(report.signals.honeypot).toBe(true)
+    expect(report.verdict).toBe('danger')
+  })
+
+  it('does not cache a scan whose caller signal aborted', async () => {
+    install({ goplus: clean })
+    const e = env()
+    const controller = new AbortController()
+    controller.abort()
+    await scanToken(e, 56, TOKEN, controller.signal)
+    expect(e.CACHE.store.has(`token:56:${TOKEN}`)).toBe(false)
+  })
+
+  it('does not call GoPlus while its rate-limit breaker is open', async () => {
+    install({ goplus: clean })
+    const e = env()
+    await e.CACHE.put(GOPLUS_RATE_LIMIT_KEY, String(Date.now() + 30_000))
+    const report = await scanToken(e, 56, TOKEN)
+    expect(calls.some((url) => url.includes('gopluslabs'))).toBe(false)
+    expect(report.sources.goplus).toBe('rate_limited')
+  })
+
+  it('marks the scan partial when owner() fails for a reason other than a revert', async () => {
+    install({ goplus: clean, owner: 'limit' })
+    const report = await scanToken(env(), 56, TOKEN)
+    expect(report.sources.rpc).toBe('partial')
+    install({ goplus: clean, owner: 'revert' })
+    expect((await scanToken(env(), 56, TOKEN)).sources.rpc).toBe('ok')
+  })
+
+  it('raises a would-be safe verdict to warn when only the registry is down', async () => {
+    install({ goplus: clean })
+    const base = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      const body = typeof init?.body === 'string' ? init.body : ''
+      if (body.includes('0x35ca0003') || body.includes('0xb3df5a4a')) throw new TypeError('registry down')
+      return base(input, init)
+    }
+    const report = await scanToken(env(), 56, TOKEN)
+    expect(report.sources.registry).toBe('unavailable')
+    expect(report.verdict).toBe('warn')
+    expect(codes(report)).toContain('TOKEN_DATA_PARTIAL')
+  })
+
   it('skips GoPlus on testnet', async () => {
     install({ chainHex: '0x61', owner: 'revert' })
     const report = await scanToken(env(), 97, TOKEN)
@@ -302,6 +363,14 @@ describe('GET /token/:chainId/:address', () => {
     expect((await get(env(), `/token/56/${TOKEN}`, { method: 'POST' })).status).toBe(404)
     const limited = { ...env(), CHECK_LIMIT: { limit: async () => ({ success: false }) } }
     expect((await get(limited, `/token/56/${TOKEN}`)).status).toBe(429)
+  })
+
+  it('uses its own TOKEN_LIMIT, not STATS_LIMIT or CHECK_LIMIT, when bound', async () => {
+    install({ goplus: clean })
+    const no = { limit: async () => ({ success: false }) }
+    const yes = { limit: async () => ({ success: true }) }
+    expect((await get({ ...env(), TOKEN_LIMIT: no, STATS_LIMIT: yes }, `/token/56/${TOKEN}`)).status).toBe(429)
+    expect((await get({ ...env(), TOKEN_LIMIT: yes, STATS_LIMIT: no, CHECK_LIMIT: no }, `/token/56/${TOKEN}`)).status).toBe(200)
   })
 })
 
@@ -362,6 +431,61 @@ describe('POST /check token scan', () => {
     install({ rpcDown: true, goplus: 'down' })
     const res = await post(env())
     expect(res.status).toBe(200)
+  })
+
+  const seed = (e: ReturnType<typeof env>, verdict: 'safe' | 'warn', reasons: Array<{ code: string; severity: string; message: string }>, partial = false) =>
+    e.CACHE.put(`token:56:${TOKEN}`, JSON.stringify({
+      chainId: 56, address: TOKEN, score: verdict === 'warn' ? 35 : 0, verdict, reasons, signals: {},
+      sources: { goplus: partial ? 'unavailable' : 'ok', rpc: partial ? 'partial' : 'ok', registry: 'ok' }, updatedAt: 'x',
+    }))
+  const verdictOf = async (e: ReturnType<typeof env>) => (await (await post(e)).json()) as any
+
+  it('a degraded scan leaves verdict and completeness identical to a clean scan, and TOKEN_DATA_PARTIAL never reaches reasons', async () => {
+    install({ goplus: clean })
+    const a = env()
+    await seed(a, 'safe', [])
+    const b = env()
+    await seed(b, 'warn', [{ code: 'TOKEN_DATA_PARTIAL', severity: 'warn', message: 'Scan is incomplete.' }], true)
+    const [safe, partial] = [await verdictOf(a), await verdictOf(b)]
+    expect(partial.verdict).toBe(safe.verdict)
+    expect(partial.complete).toBe(safe.complete)
+    expect(partial.reasons.map((r: any) => r.code)).not.toContain('TOKEN_DATA_PARTIAL')
+  })
+
+  it('a warn scan raises an otherwise safe transaction to warn', async () => {
+    install({ goplus: clean })
+    const e = env()
+    await seed(e, 'warn', [{ code: 'TOKEN_MINTABLE', severity: 'warn', message: 'New supply can be minted.' }])
+    const transfer = '0xa9059cbb' + SPENDER.slice(2).padStart(64, '0') + '1'.padStart(64, '0')
+    const send = (e2: ReturnType<typeof env>) => handle(new Request('https://custos.test/check', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chainId: 56, from: USER, to: TOKEN, data: transfer, value: '0' }),
+    }), e2).then((r) => r.json() as Promise<any>)
+    const baseline = env()
+    await seed(baseline, 'safe', [])
+    const [base, raised] = [await send(baseline), await send(e)]
+    expect(raised.reasons.map((r: any) => r.code)).toContain('TOKEN_MINTABLE')
+    const rank = { safe: 0, warn: 1, danger: 2 } as Record<string, number>
+    expect(rank[raised.verdict]).toBeGreaterThanOrEqual(Math.max(rank[base.verdict] ?? 0, 1))
+  })
+
+  it('does not merge bytecode scan reasons for an ERC-721 approve with no GoPlus record', async () => {
+    install({ code: codeWith('mint(address,uint256)', 'pause()'), nft: true })
+    const body = await verdictOf(env())
+    expect(body.reasons.map((r: any) => r.code)).not.toContain('TOKEN_MINTABLE')
+    expect(body.reasons.map((r: any) => r.code)).not.toContain('TOKEN_PAUSABLE')
+  })
+
+  it('still merges them for an approve of a non-721 contract with no GoPlus record', async () => {
+    install({ code: codeWith('mint(address,uint256)', 'pause()'), nft: false })
+    const body = await verdictOf(env())
+    expect(body.reasons.map((r: any) => r.code)).toContain('TOKEN_MINTABLE')
+  })
+
+  it('merges scan reasons when GoPlus returned a complete record, without a 721 check', async () => {
+    install({ goplus: clean, code: codeWith('mint(address,uint256)', 'pause()'), nft: true })
+    const body = await verdictOf(env())
+    expect(body.reasons.map((r: any) => r.code)).toContain('TOKEN_MINTABLE')
   })
 
   it('exposes runCheck without tokenReports for a plain native transfer', async () => {

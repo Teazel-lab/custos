@@ -20,6 +20,8 @@ export interface AppEnv {
   MCP_LIMIT?: RateLimiter
   /** GET /stats, GET /status, and GET /v1/* limit, so reading them does not use up a caller's checks. Missing falls back to CHECK_LIMIT. */
   STATS_LIMIT?: RateLimiter
+  /** GET /token limit. Each new address costs a GoPlus call, about 7 RPC calls and 2 KV writes, so it is smaller than STATS_LIMIT. Missing falls back to CHECK_LIMIT. */
+  TOKEN_LIMIT?: RateLimiter
   LLM_BASE_URL: string
   LLM_MODEL: string
   /** Plain JSON-RPC for chain 56. Empty falls back to the public mainnet endpoint. */
