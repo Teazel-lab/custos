@@ -224,6 +224,33 @@ describe('hosted MCP', () => {
     }
   })
 
+  it('merges token-scan danger and policy danger in hosted custos_check', async () => {
+    const store = new Map<string, string>()
+    const args = CHECK_ARGS as { chainId: 97; from: string; to: string; data: string; value: string }
+    store.set(`policy:${args.chainId}:${args.from.toLowerCase()}`, JSON.stringify({
+      policy: { maxValuePerTx: '0', dailyCap: null, allowlist: [], blocklist: [args.to.toLowerCase()], denyUnlimitedApprovals: false },
+      hash: '0x' + 'ab'.repeat(32), nonce: 1, updatedAt: '2026-01-01T00:00:00.000Z',
+    }))
+    const { requestHash } = await import('../src/check')
+    const tokenDanger = {
+      verdict: 'danger', score: 10, complete: true,
+      providers: { goplus: 'answered', honeypot: 'skipped', scamSniffer: 'answered', registry: 'skipped' },
+      reasons: [{ code: 'TOKEN_HONEYPOT', severity: 'danger', message: 'Token: honeypot.' }],
+      simulation: { mode: 'call', success: true, revertReason: null, assetChanges: [], approvals: [] },
+      explanation: 'token danger', checkedAt: '2026-01-01T00:00:00.000Z',
+    }
+    store.set(`check:${await requestHash({ ...args, value: 0n })}`, JSON.stringify(tokenDanger))
+    const calls = installFetch()
+    try {
+      const res = await handle(post('tools/call', { name: 'custos_check', arguments: CHECK_ARGS }), env({ store }))
+      const body = await res.json() as { result: { structuredContent: { verdict: string; reasons: { code: string }[] } } }
+      expect(body.result.structuredContent.verdict).toBe('danger')
+      expect(body.result.structuredContent.reasons.map((r) => r.code)).toEqual(expect.arrayContaining(['TOKEN_HONEYPOT', 'POLICY_BLOCKLISTED']))
+    } finally {
+      calls.restore()
+    }
+  })
+
   it('does not pass internal RPC error text to the model', async () => {
     const calls = installFetch({ rpcDown: true })
     try {
