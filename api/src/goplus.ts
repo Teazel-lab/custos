@@ -358,6 +358,11 @@ async function requestGoPlus(
   }
 }
 
+/** True while the GoPlus breaker is open in this isolate or in KV. Callers that are optional should not feed GoPlus then. */
+export async function goplusCoolingDown(env: AppEnv): Promise<boolean> {
+  return rateLimitActive() || (await cooledDown(env))
+}
+
 function rateLimitActive(): boolean {
   return Date.now() < rateLimitedUntil
 }

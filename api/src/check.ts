@@ -6,9 +6,11 @@ import { HttpError } from './http'
 import { providerReason, UNSUPPORTED_TESTNET } from './messages'
 import { REGISTRIES, registrySignal, type RegistryState } from './registry'
 import { checkAddresses, checkTokens, type AddressReputation, type TokenReputation } from './reputation'
+import { chainProfile } from './chains'
 import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
-import type { AppEnv, CheckResponse, ProviderState, Providers, Reason, Tx, Verdict } from './types'
+import { isErc721, scanTargets, scanToken } from './token'
+import type { AppEnv, ChainId, CheckResponse, ProviderState, Providers, Reason, TokenReportSummary, Tx, Verdict } from './types'
 
 const TOKEN_CAP = 5
 const ADDRESS_CAP = 8
@@ -26,11 +28,15 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const decodedTokens = unique(decoded.tokens)
   const tokens = decodedTokens.slice(0, TOKEN_CAP)
   const addresses = unique([tx.to, ...decoded.spenders]).slice(0, ADDRESS_CAP)
+  // The scan needs only the transaction. It starts once the GoPlus token read is done (so it reuses that cached
+  // record instead of a second call) and does not wait for simulation or the other reads.
+  const tokenRepP = checkTokens(env, tx.chainId, tokens, deadline, tx.to).catch(() => failedTokens(tokens))
+  const scanning = tokenRepP.then(() => tokenScans(env, tx, deadline)).catch(() => ({ reasons: [] as Reason[], reports: [] as TokenReportSummary[] }))
   const [sim, registry, addressRep, tokenRep] = await Promise.all([
     settleSimulation(env, tx, decoded, deadline),
     registrySignal(env, tx.chainId, addresses, deadline).catch(() => failedRegistry()),
     checkAddresses(env, tx.chainId, addresses, deadline).catch(() => failedAddresses(addresses)),
-    checkTokens(env, tx.chainId, tokens, deadline, tx.to).catch(() => failedTokens(tokens)),
+    tokenRepP,
   ])
 
   const simulatedTokens = unique(sim.tokens).filter((token) => !decodedTokens.includes(token))
@@ -38,7 +44,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const moreAddresses = unique(sim.spenders)
     .filter((address) => !addresses.includes(address))
     .slice(0, Math.max(0, ADDRESS_CAP - addresses.length))
-  const [extraTokens, extraAddresses, extraRegistry] = await Promise.all([
+  const [extraTokens, extraAddresses, extraRegistry, scan] = await Promise.all([
     moreTokens.length
       ? checkTokens(env, tx.chainId, moreTokens, deadline, tx.to).catch(() => failedTokens(moreTokens))
       : emptyTokens(),
@@ -48,6 +54,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     moreAddresses.length && REGISTRIES[tx.chainId]
       ? registrySignal(env, tx.chainId, moreAddresses, deadline).catch(() => failedRegistry())
       : { reasons: [], state: 'skipped' as RegistryState },
+    scanning,
   ])
 
   const reasons = dedupe([
@@ -59,6 +66,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     ...extraTokens.reasons,
     ...extraAddresses.reasons,
     ...extraRegistry.reasons,
+    ...scan.reasons,
     ...(tx.chainId === 97 ? [unsupportedTestnet()] : []),
   ])
   const providers: Providers = {
@@ -75,7 +83,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const checkedAddresses = new Set([...addresses, ...moreAddresses])
   const addressGap = await goplusAddressGap(env, tx, decoded, sim, [addressRep, extraAddresses], checkedAddresses, deadline)
   const judged = applyReputationCap(judge(reasons), providers, tokenGap || addressGap)
-  return {
+  const result: CheckResponse = {
     verdict: judged.verdict,
     score: judged.score,
     complete: judged.complete,
@@ -85,6 +93,58 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     explanation: stateCompleteness(judged.complete, await explain(env, judged.verdict, reasons, deadline)),
     checkedAt: new Date().toISOString(),
   }
+  if (scan.reports.length > 0) result.tokenReports = scan.reports
+  return result
+}
+
+/** Bytecode-derived privilege codes. Meaningless for an ERC-721. GoPlus, registry and danger reasons are kept. */
+const BYTECODE_PRIVILEGE = new Set(['TOKEN_MINTABLE', 'TOKEN_PAUSABLE', 'TOKEN_BLACKLIST', 'TOKEN_FEE_SETTER', 'TOKEN_UPGRADEABLE'])
+
+const AMBIGUOUS = new Set(['095ea7b3', '23b872dd'])
+
+/**
+ * Token scan for the token a transaction approves, transfers, or buys (at most 2, cached). Only a warn or
+ * danger scan adds reasons, and only its warn/danger reasons, so a clean token leaves the verdict alone. A
+ * failed scan adds nothing: this can raise a verdict, never lower one. Chain 97 has no token reputation data.
+ */
+async function tokenScans(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<{ reasons: Reason[]; reports: TokenReportSummary[] }> {
+  if (!chainProfileHasTokens(tx.chainId)) return { reasons: [], reports: [] }
+  const targets = scanTargets(tx)
+  const settled = await Promise.all(targets.map((token) => scanToken(env, tx.chainId, token, signal).catch(() => null)))
+  // approve and transferFrom share their selectors with ERC-721. Their bytecode hits (mint, pause) are not a token risk there.
+  const ambiguous = AMBIGUOUS.has(selectorOf(tx.data))
+  const nft = new Map<string, boolean>()
+  await Promise.all(
+    settled.map(async (report) => {
+      if (report && ambiguous && report.sources.goplus !== 'ok' && report.verdict !== 'safe') {
+        nft.set(report.address, await isErc721(env, tx.chainId, report.address, signal))
+      }
+    }),
+  )
+  const reasons: Reason[] = []
+  const reports: TokenReportSummary[] = []
+  for (const report of settled) {
+    if (!report) continue
+    reports.push({
+      address: report.address,
+      score: report.score,
+      verdict: report.verdict,
+      reasons: report.reasons.map((reason) => reason.code),
+      sources: report.sources,
+    })
+    if (report.verdict === 'safe') continue
+    const isNft = nft.get(report.address) === true
+    for (const reason of report.reasons) {
+      if (reason.severity === 'info' || reason.code === 'TOKEN_DATA_PARTIAL') continue
+      if (isNft && BYTECODE_PRIVILEGE.has(reason.code)) continue
+      reasons.push({ code: reason.code, severity: reason.severity, message: `Token ${report.address}: ${reason.message}` })
+    }
+  }
+  return { reasons, reports }
+}
+
+function chainProfileHasTokens(chainId: ChainId): boolean {
+  return chainProfile(chainId).tokenReputation
 }
 
 /**

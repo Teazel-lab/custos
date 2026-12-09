@@ -424,12 +424,12 @@ async function goplusAddress(
   return record
 }
 
-interface TokenLoad {
+export interface TokenLoad {
   records: Map<string, Record<string, string>>
   absent: Set<string>
 }
 
-async function loadGoPlusTokenRecords(
+export async function loadGoPlusTokenRecords(
   env: AppEnv,
   chainId: ChainId,
   tokens: string[],

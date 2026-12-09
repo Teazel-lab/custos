@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
-import { checkTransaction, lookupPolicy, lookupReport, lookupStatus, type RequestOptions, type StatusResult } from "./api.js";
+import { checkTransaction, lookupPolicy, lookupReport, lookupStatus, scanToken, type RequestOptions, type StatusResult } from "./api.js";
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
@@ -24,6 +24,22 @@ const reportInput = z.object({
   address: address.describe("Address to look up in the Custos registry."),
   chainId: chainId.optional().describe("56, 97, or 8453. Defaults to 97, matching the API."),
 }).strict();
+
+const scanTokenInput = z.object({
+  address: address.describe("Token contract address."),
+  chainId: chainId.describe("56 BSC, 97 BSC testnet, or 8453 Base."),
+}).strict();
+
+const scanTokenOutput = z.object({
+  chainId,
+  address: z.string(),
+  score: z.number().describe("0-100, higher is riskier."),
+  verdict: z.enum(["safe", "warn", "danger"]),
+  reasons: z.array(z.object({ code: z.string(), severity: z.string(), message: z.string() })),
+  signals: z.record(z.unknown()),
+  sources: z.object({ goplus: z.string(), rpc: z.string(), registry: z.string() }),
+  updatedAt: z.string(),
+});
 
 const statusInput = z.object({
   address: address.describe("Wallet address. Not a private key."),
@@ -217,6 +233,28 @@ export function createServer(options: RequestOptions = {}): McpServer {
       try {
         const result = await lookupReport(args.address, args.chainId ?? 97, options);
         return jsonResult(result);
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_scan_token",
+    {
+      title: "Scan a token for rug signals",
+      description:
+        "Scan a token contract from GET /token/:chainId/:address: honeypot, buy and sell tax, owner privileges (mint, pause, blacklist, fee setters), " +
+        "upgradeable proxy, ownership, liquidity, holder concentration, and Custos registry reports. " +
+        "Returns score (0-100, higher is riskier), verdict, reasons, signals, and sources. A source that is down is named in sources and adds TOKEN_DATA_PARTIAL. " +
+        "This is read-only, does not send a transaction, and is not a substitute for custos_check, which also scans the token in a transaction it checks.",
+      inputSchema: scanTokenInput,
+      outputSchema: scanTokenOutput,
+      annotations: READ_ONLY,
+    },
+    async (args): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await scanToken(args.address, args.chainId, options));
       } catch (err) {
         return toolError(err);
       }

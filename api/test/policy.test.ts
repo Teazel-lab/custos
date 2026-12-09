@@ -376,6 +376,54 @@ describe('POST /check enforcement', () => {
     expect(r.score).toBe(10)
   })
 
+  describe('with the token scanner', () => {
+    const tokenDanger: CheckResponse = {
+      ...safe, verdict: 'danger', score: 10,
+      reasons: [{ code: 'TOKEN_HONEYPOT', severity: 'danger', message: `Token ${C}: honeypot.` }],
+      tokenReports: [{ address: C, score: 0, verdict: 'danger', reasons: ['TOKEN_HONEYPOT'], sources: { goplus: 'ok', rpc: 'ok', registry: 'ok' } }],
+    }
+    const seed = async (tx: Record<string, unknown>, result: CheckResponse) =>
+      kv.put(`check:${await requestHash({ ...tx, value: BigInt(String(tx.value)) } as never)}`, JSON.stringify(result))
+
+    it('merges policy danger and token danger, keeps tokenReports, never lowers the verdict', async () => {
+      await setPolicy({ maxValuePerTx: '1' })
+      const tx = { ...PERMIT_ZERO, value: '5' }
+      await seed(tx, tokenDanger)
+      const r = (await (await call('POST', '/check', tx)).json()) as CheckResponse
+      expect(r.verdict).toBe('danger')
+      expect(codes(r)).toEqual(expect.arrayContaining(['TOKEN_HONEYPOT', 'POLICY_MAX_VALUE']))
+      expect(r.tokenReports).toHaveLength(1)
+      expect(r.score).toBeLessThanOrEqual(10)
+      expect(r.policy?.applied).toBe(true)
+    })
+
+    it('does not count a token-danger check toward the daily cap, but still reports the cap', async () => {
+      await setPolicy({ dailyCap: '100' })
+      const tx = { ...PERMIT_ZERO, value: '60' }
+      await seed(tx, tokenDanger)
+      const r = (await (await call('POST', '/check', tx, { 'x-custos-agent-auth': await authFor(tx) })).json()) as CheckResponse
+      expect(r.verdict).toBe('danger')
+      expect(r.policy?.spendRecorded).toBe(false)
+      expect(codes(r)).not.toContain('POLICY_DAILY_CAP')
+    })
+
+    it('still enforces policy when the token scan added nothing (scan failed)', async () => {
+      await setPolicy({ blocklist: [A] })
+      const r = await check(PERMIT_ZERO)
+      expect(codes(r)).toContain('POLICY_BLOCKLISTED')
+      expect(r.verdict).toBe('danger')
+    })
+
+    it('keeps the token danger when the policy store fails', async () => {
+      kv.failPrefix = 'policy:'
+      const tx = { ...PERMIT_ZERO, value: '0' }
+      await seed(tx, tokenDanger)
+      const r = (await (await call('POST', '/check', tx)).json()) as CheckResponse
+      expect(r.verdict).toBe('danger')
+      expect(codes(r)).toEqual(expect.arrayContaining(['TOKEN_HONEYPOT', 'POLICY_UNAVAILABLE']))
+    })
+  })
+
   it('warns and still answers when the policy store fails', async () => {
     kv.failPrefix = 'policy:'
     const r = await check(PERMIT_ZERO)

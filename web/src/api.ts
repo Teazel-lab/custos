@@ -56,6 +56,17 @@ export interface ReportResponse {
   message?: string
 }
 
+export interface TokenScanResponse {
+  chainId: ChainId
+  address: string
+  score: number
+  verdict: 'safe' | 'warn' | 'danger'
+  reasons: Reason[]
+  signals: Record<string, unknown>
+  sources: { goplus: string; rpc: string; registry: string }
+  updatedAt: string
+}
+
 export interface ScannerFields {
   chainId: ChainId
   from: string
@@ -93,6 +104,40 @@ export function buildCheckRequest(input: ScannerFields): CheckRequest {
 
 export function reportUrl(address: string, chainId: ChainId): string {
   return `${API_BASE}/report/${addressField(address, 'Address')}?chainId=${chainId}`
+}
+
+export function tokenUrl(address: string, chainId: ChainId): string {
+  return `${API_BASE}/token/${chainId}/${addressField(address, 'Token address')}`
+}
+
+export async function fetchToken(address: string, chainId: ChainId): Promise<TokenScanResponse> {
+  const response = await fetch(tokenUrl(address, chainId))
+  return parseTokenResponse(await readJson<unknown>(response, 'Token scan failed.'))
+}
+
+export function parseTokenResponse(value: unknown): TokenScanResponse {
+  const bad = () => new Error('The token scan response was not in the expected shape.')
+  if (!value || typeof value !== 'object') throw bad()
+  const body = value as Partial<TokenScanResponse>
+  if (body.chainId !== 56 && body.chainId !== 97 && body.chainId !== 8453) throw bad()
+  if (typeof body.address !== 'string' || typeof body.score !== 'number') throw bad()
+  if (body.verdict !== 'safe' && body.verdict !== 'warn' && body.verdict !== 'danger') throw bad()
+  if (!Array.isArray(body.reasons) || !body.signals || typeof body.signals !== 'object' || !body.sources) throw bad()
+  const reasons: Reason[] = []
+  for (const item of body.reasons) {
+    if (!item || typeof item.code !== 'string' || typeof item.message !== 'string') continue
+    reasons.push({ code: item.code, severity: typeof item.severity === 'string' ? item.severity : 'info', message: item.message })
+  }
+  return {
+    chainId: body.chainId,
+    address: body.address,
+    score: body.score,
+    verdict: body.verdict,
+    reasons,
+    signals: body.signals,
+    sources: { goplus: String(body.sources.goplus), rpc: String(body.sources.rpc), registry: String(body.sources.registry) },
+    updatedAt: typeof body.updatedAt === 'string' ? body.updatedAt : '',
+  }
 }
 
 export async function postCheck(body: CheckRequest): Promise<CheckResponse> {

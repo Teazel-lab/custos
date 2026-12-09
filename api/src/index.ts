@@ -12,6 +12,7 @@ import { handleMcp } from './mcp'
 import { reportFor } from './registry'
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
+import { scanToken } from './token'
 import { trackCheck, type Background } from './telemetry'
 import type { AppEnv, ChainId } from './types'
 import { leaderboard, LEADERBOARD_MAX, trackVerdict, walletVerdicts } from './verdicts'
@@ -43,6 +44,7 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (request.method === 'GET' && url.pathname === '/health') return json({ ok: true })
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
   if (url.pathname.startsWith('/status/')) return status(request, env, url)
+  if (url.pathname.startsWith('/token/')) return tokenScan(request, env, url)
   if (request.method === 'GET' && url.pathname === '/stats') return stats(request, env, ctx)
   const wallet = /^\/v1\/wallets\/([^/]*)\/verdicts$/.exec(url.pathname)
   if (request.method === 'GET' && wallet) return verdicts(request, env, wallet[1] ?? '')
@@ -175,6 +177,21 @@ async function report(request: Request, env: AppEnv, url: URL): Promise<Response
   } catch {
     return json({ error: 'Registry read failed.' }, 502)
   }
+}
+
+/** GET /token/:chainId/:address. Read-only, but a new address costs a GoPlus call, so it has its own smaller limit. The report is cached in KV for 10 minutes. */
+async function tokenScan(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  if (request.method !== 'GET') return json({ error: 'Not found.' }, 404)
+  authorize(request)
+  const match = /^\/token\/(\d+)\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname)
+  const chainId = match?.[1] === undefined ? null : Number(match[1])
+  if (!match?.[2] || (chainId !== 56 && chainId !== 97 && chainId !== 8453)) {
+    return json({ error: 'Use /token/{chainId}/{address} with chainId 56, 97, or 8453 and a 20-byte hex address.' }, 400)
+  }
+  if (!(await allowRequest(env.TOKEN_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  const response = json(await scanToken(env, chainId, match[2].toLowerCase()))
+  response.headers.set('cache-control', 'public, max-age=60')
+  return response
 }
 
 /** Uses the read-only limit, so a status lookup does not use up a caller's checks. */

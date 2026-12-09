@@ -51,11 +51,11 @@ describe("stdio tools", () => {
     }
   });
 
-  it("lists the five tools", async () => {
+  it("lists the six tools", async () => {
     const session = await connect(vi.fn());
     try {
       const listed = await session.client.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_log_check", "custos_report", "custos_status"]);
+      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
       expect(check?.description).toContain("Danger blocks even when complete is false");
       expect(check?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/);
@@ -142,6 +142,27 @@ describe("stdio tools", () => {
         configured: false,
         reportCount: "0",
       });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("scans a token", async () => {
+    const report = {
+      chainId: 56, address: TO, score: 100, verdict: "danger",
+      reasons: [{ code: "TOKEN_HONEYPOT", severity: "danger", message: "x" }],
+      signals: { honeypot: true }, sources: { goplus: "ok", rpc: "ok", registry: "ok" }, updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe(`${PRODUCTION_API_URL}/token/56/${TO}`);
+      return Response.json(report);
+    });
+    const session = await connect(fetchMock as typeof fetch);
+    try {
+      const result = await session.client.callTool({ name: "custos_scan_token", arguments: { address: TO, chainId: 56 } }) as ToolResult;
+      expect(result.structuredContent).toMatchObject({ verdict: "danger", score: 100 });
+      const bad = await session.client.callTool({ name: "custos_scan_token", arguments: { address: "nope", chainId: 56 } }) as ToolResult;
+      expect(bad.isError).toBe(true);
     } finally {
       await session.close();
     }
