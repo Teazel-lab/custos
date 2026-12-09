@@ -1,6 +1,7 @@
 import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
-import { cachedCheck, logCheck, parseTx } from './check'
+import { cachedCheck, logCheck, parseTx, requestHash } from './check'
+import { applyPolicy } from './policy'
 import { trackClient } from './clients'
 import { HttpError, json, readLimitedBody } from './http'
 import { LOG_CHECK_DESCRIPTION, logCheckPayload, parseLogCheck } from './logcheck'
@@ -432,7 +433,10 @@ function onlyFields(args: object, allowed: string[]): Record<string, unknown> {
 
 async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const tx = parseTx(args)
-  const { result, hit } = await cachedCheck(env, tx)
+  const cached = await cachedCheck(env, tx)
+  // Same enforcement as POST /check. The hosted connector cannot sign, so it never adds to a daily cap.
+  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx))
+  const hit = cached.hit
   if (!hit) logCheck('mcp', 'free', tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)
   trackVerdict(ctx, env, tx, result.verdict)
@@ -458,6 +462,7 @@ function checkView(result: CheckResponse): object {
     reasons: result.reasons,
     providers: result.providers,
     explanation: result.explanation,
+    ...(result.policy ? { policy: result.policy } : {}),
   }
 }
 

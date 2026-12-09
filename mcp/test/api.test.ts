@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiBase, checkTransaction, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
+import { apiBase, checkTransaction, lookupPolicy, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
 import { USER_AGENT } from "../src/version.js";
 
 const FROM = "0x0000000000000000000000000000000000000001";
@@ -148,5 +148,34 @@ describe("custos_status", () => {
     expect(await lookupStatus(TO, { fetch: fetchMock, baseUrl: PRODUCTION_API_URL })).toEqual(status);
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${PRODUCTION_API_URL}/status/${TO}`);
     expect(sentHeaders(fetchMock.mock.calls[0]?.[1])).toEqual(HEADERS);
+  });
+});
+
+describe("custos_get_policy", () => {
+  const AGENT = "0x00000000000000000000000000000000000000aa";
+  const POLICY = {
+    agent: AGENT,
+    chainId: 56,
+    policy: { maxValuePerTx: "100", dailyCap: null, allowlist: [TO], blocklist: [], denyUnlimitedApprovals: true },
+    hash: "0x" + "ab".repeat(32),
+    nonce: 7,
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  };
+
+  it("reads GET /policy/:chainId/:address and sends no body", async () => {
+    const fetchMock = vi.fn(async () => Response.json(POLICY));
+    const result = await lookupPolicy(AGENT.toUpperCase().replace("0X", "0x"), 56, { fetch: fetchMock as never, baseUrl: "https://api.test" });
+    expect(result).toEqual(POLICY);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://api.test/policy/56/${AGENT}`);
+    expect(init.method).toBeUndefined();
+    expect(init.body).toBeUndefined();
+  });
+
+  it("accepts an empty policy and rejects a bad shape or chain", async () => {
+    const empty = { ...POLICY, policy: null, hash: null, nonce: 0, updatedAt: null };
+    expect((await lookupPolicy(AGENT, 56, { fetch: (async () => Response.json(empty)) as never, baseUrl: "https://api.test" })).policy).toBeNull();
+    await expect(lookupPolicy(AGENT, 56, { fetch: (async () => Response.json({ ...POLICY, policy: { allowlist: "x" } })) as never, baseUrl: "https://api.test" })).rejects.toThrow(/expected shape/);
+    await expect(lookupPolicy(AGENT, 1, { baseUrl: "https://api.test" })).rejects.toThrow(/chainId/);
   });
 });

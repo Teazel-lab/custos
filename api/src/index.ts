@@ -1,11 +1,12 @@
 import { trackAudit, walletChecks } from './audit'
 import { authorize, secretField } from './auth'
 import { trackClient } from './clients'
-import { cachedCheck, logCheck, parseTx } from './check'
+import { cachedCheck, logCheck, parseTx, requestHash } from './check'
 import { withCors } from './cors'
 import { HttpError, json, readLimitedBody } from './http'
 import { logCheckPayload, parseLogCheck } from './logcheck'
 import { WALLET_SENTENCE } from './messages'
+import { applyPolicy, SPEND_AUTH_HEADER, parseAgent, parseChainId, previewPolicyMessage, publicPolicy, readPolicy, writePolicy } from './policy'
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
 import { reportFor } from './registry'
@@ -50,6 +51,10 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (request.method === 'GET' && url.pathname === '/v1/leaderboard') return board(request, env, url)
   if (request.method === 'POST' && url.pathname === '/check') return check(request, env, ctx)
   if (request.method === 'POST' && url.pathname === '/log-check') return logCheckRoute(request, env)
+  if (url.pathname === '/policy' && ['PUT', 'POST', 'DELETE'].includes(request.method)) return policyWrite(request, env)
+  if (request.method === 'POST' && url.pathname === '/policy/message') return policyMessageRoute(request, env)
+  const policy = /^\/policy\/([^/]*)\/([^/]*)$/.exec(url.pathname)
+  if (request.method === 'GET' && policy) return policyRead(request, env, policy[1] ?? '', policy[2] ?? '')
   if (url.pathname === '/mcp') return handleMcp(request, env, ctx)
   return json({ error: 'Not found.' }, 404)
 }
@@ -88,6 +93,46 @@ async function readJsonBody(request: Request): Promise<unknown> {
   }
 }
 
+/** Writes use the check limit. The owner's signature, not the caller, is the credential. */
+async function policyWrite(request: Request, env: AppEnv): Promise<Response> {
+  authorize(request)
+  if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  let body = await readJsonBody(request)
+  if (request.method === 'DELETE' && body && typeof body === 'object' && !Array.isArray(body)) {
+    body = { ...(body as Record<string, unknown>), action: 'delete' }
+  }
+  const stored = await writePolicy(env, body)
+  const record = body as { agent: string; chainId: number }
+  const response = json(publicPolicy(record.chainId, record.agent.toLowerCase(), stored))
+  response.headers.set('cache-control', 'no-store')
+  return response
+}
+
+/** Builds the exact message to sign. No signature, no KV write. */
+async function policyMessageRoute(request: Request, env: AppEnv): Promise<Response> {
+  authorize(request)
+  if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  const response = json(previewPolicyMessage(await readJsonBody(request)))
+  response.headers.set('cache-control', 'no-store')
+  return response
+}
+
+async function policyRead(request: Request, env: AppEnv, rawChain: string, rawAgent: string): Promise<Response> {
+  authorize(request)
+  if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  const chainId = parseChainId(rawChain)
+  const agent = parseAgent(rawAgent)
+  let stored
+  try {
+    stored = await readPolicy(env.CACHE, chainId, agent)
+  } catch {
+    return json({ error: 'Policy read failed.' }, 502)
+  }
+  const response = json(publicPolicy(chainId, agent, stored))
+  response.headers.set('cache-control', 'no-store')
+  return response
+}
+
 async function check(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const access = authorize(request)
   if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
@@ -107,8 +152,11 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
     throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   }
   const tx = parseTx(body)
-  const { result, encoded, hit } = await cachedCheck(env, tx)
-  if (!hit) logCheck('check', access.plan, tx, result)
+  const cached = await cachedCheck(env, tx)
+  // The cache holds the threat check only. The owner's policy is read fresh, so a change applies at once.
+  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), request.headers.get(SPEND_AUTH_HEADER))
+  const encoded = result === cached.result ? cached.encoded : JSON.stringify(result)
+  if (!cached.hit) logCheck('check', access.plan, tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   trackVerdict(ctx, env, tx, result.verdict)

@@ -1,4 +1,4 @@
-import { getAddress, isAddress, numberToHex, type Address } from 'viem'
+import { getAddress, isAddress, numberToHex, stringToHex, type Address } from 'viem'
 import { addChainParams, type ChainId } from './config'
 
 export interface Eip1193Provider {
@@ -147,6 +147,18 @@ export async function sendTransaction(
   if (typeof hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error('The wallet did not return a transaction hash.')
   if (state.provider === provider) state = { ...state, chainId }
   return hash
+}
+
+/**
+ * Asks the wallet for an EIP-191 personal_sign of `message`. The user reads and approves it in the wallet.
+ * No key leaves the wallet, and nothing is sent on-chain.
+ */
+export async function signPersonalMessage(provider: Eip1193Provider, account: Address, message: string): Promise<string> {
+  const current = firstAccount(asAccounts(await provider.request({ method: 'eth_accounts' })))
+  if (!current || current !== account) throw new Error('The wallet account changed. Connect again. Nothing was signed.')
+  const signature = await provider.request({ method: 'personal_sign', params: [stringToHex(message), account] })
+  if (typeof signature !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(signature)) throw new Error('The wallet did not return a signature.')
+  return signature
 }
 
 /** True when the wallet does not know the chain yet, including MetaMask's nested 4902. */

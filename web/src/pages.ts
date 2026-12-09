@@ -593,7 +593,7 @@ function agentCallout(chainId: ChainId, agent: AgentRead): HTMLElement {
   return holder
 }
 
-function connectButton(
+export function connectButton(
   name: string,
   provider: Eip1193Provider,
   error: HTMLElement,
@@ -613,7 +613,7 @@ function connectButton(
   return button
 }
 
-function chainButtons(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
+export function chainButtons(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
   const group = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Network' } })
   const buttons = ([56, 97, 8453] as const).map((chainId) => {
     const button = el('button', {

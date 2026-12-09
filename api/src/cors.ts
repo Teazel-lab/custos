@@ -32,12 +32,12 @@ export function originAllowed(origin: string, allowDev = false, mcp = false): bo
 
 export function withCors(request: Request, response: Response, allowDev = false, mcp = false): Response {
   const headers = new Headers(response.headers)
-  headers.set('Access-Control-Allow-Methods', mcp ? 'GET, POST, DELETE, OPTIONS' : 'GET, POST, OPTIONS')
+  headers.set('Access-Control-Allow-Methods', mcp ? 'GET, POST, DELETE, OPTIONS' : 'GET, POST, PUT, DELETE, OPTIONS')
   headers.set(
     'Access-Control-Allow-Headers',
     mcp
       ? 'Content-Type, Authorization, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, X-Custos-Client'
-      : 'Content-Type, Authorization, X-Custos-Client',
+      : 'Content-Type, Authorization, X-Custos-Client, X-Custos-Agent-Auth',
   )
   headers.set('Access-Control-Max-Age', '86400')
   headers.set('Vary', 'Origin')

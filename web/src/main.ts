@@ -4,6 +4,7 @@ import '@fontsource/plus-jakarta-sans/latin-600.css'
 import '@fontsource/plus-jakarta-sans/latin-700.css'
 import { renderWalletAudit, walletFromPath } from './audit'
 import { renderDashboard } from './dashboard'
+import { renderPolicies } from './policies'
 import { el, shortAddress } from './dom'
 import { renderActivate, renderDocs, renderLanding, renderMissing, renderReport, renderScanner } from './pages'
 import { currentPath, onRoute, routeLink } from './router'
@@ -16,6 +17,7 @@ const titles: Record<string, string> = {
   '/scanner': 'Scanner — Custos',
   '/report': 'Report — Custos',
   '/dashboard': 'Dashboard — Custos',
+  '/policies': 'Policies — Custos',
   '/docs': 'Docs — Custos',
 }
 
@@ -25,6 +27,7 @@ const pages: Record<string, (root: HTMLElement) => () => void> = {
   '/scanner': renderScanner,
   '/report': renderReport,
   '/dashboard': (root) => renderDashboard(root),
+  '/policies': renderPolicies,
   '/docs': renderDocs,
 }
 
@@ -52,6 +55,7 @@ function boot(): void {
       routeLink('/scanner', 'Check'),
       routeLink('/activate', 'Agents'),
       routeLink('/dashboard', 'Dashboard'),
+      routeLink('/policies', 'Policies'),
       routeLink('/docs', 'Docs'),
     ],
   })

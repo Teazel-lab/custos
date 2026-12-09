@@ -83,6 +83,22 @@ export interface StatusResult {
   nextStep: string;
 }
 
+export interface PolicyResult {
+  agent: string;
+  chainId: ChainId;
+  policy: {
+    maxValuePerTx: string | null;
+    dailyCap: string | null;
+    allowlist: string[];
+    blocklist: string[];
+    denyUnlimitedApprovals: boolean;
+  } | null;
+  hash: string | null;
+  owner?: string | null;
+  nonce: number;
+  updatedAt: string | null;
+}
+
 export interface RequestOptions {
   fetch?: typeof fetch;
   baseUrl?: string;
@@ -132,6 +148,40 @@ export async function lookupStatus(address: unknown, options: RequestOptions = {
   });
   const payload = await readJson(response, "Status lookup failed.");
   return parseStatusResult(payload, target);
+}
+
+/** Read-only: the owner-set spending policy that POST /check enforces for this agent. Setting one needs the owner's own wallet signature. */
+export async function lookupPolicy(
+  address: unknown,
+  chainId: unknown,
+  options: RequestOptions = {},
+): Promise<PolicyResult> {
+  const target = addressField(address, "address");
+  const chain = chainField(chainId);
+  const base = options.baseUrl ?? apiBase(options.env);
+  const response = await (options.fetch ?? fetch)(`${base}/policy/${chain}/${target}`, {
+    headers: API_HEADERS,
+    signal: AbortSignal.timeout(20_000),
+  });
+  return parsePolicyResult(await readJson(response, "Policy lookup failed."), target, chain);
+}
+
+function parsePolicyResult(value: unknown, target: string, chain: ChainId): PolicyResult {
+  const body = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const { agent, chainId, policy, hash, nonce, updatedAt } = body;
+  const p = policy as Record<string, unknown> | null;
+  const list = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string" && /^0x[0-9a-f]{40}$/.test(x));
+  const wei = (v: unknown) => v === null || (typeof v === "string" && /^\d+$/.test(v));
+  if (
+    typeof agent !== "string" || agent.toLowerCase() !== target || chainId !== chain ||
+    typeof nonce !== "number" || !(hash === null || typeof hash === "string") ||
+    !(updatedAt === null || typeof updatedAt === "string") ||
+    !(p === null || (typeof p === "object" && wei(p.maxValuePerTx) && wei(p.dailyCap) && list(p.allowlist) &&
+      list(p.blocklist) && typeof p.denyUnlimitedApprovals === "boolean"))
+  ) {
+    throw new Error("The policy response was not in the expected shape.");
+  }
+  return { agent: target, chainId: chain, policy: p as PolicyResult["policy"], hash, nonce, updatedAt };
 }
 
 export function parseCheckInput(input: unknown): CheckInput {

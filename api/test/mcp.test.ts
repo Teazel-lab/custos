@@ -205,6 +205,25 @@ describe('hosted MCP', () => {
     }
   })
 
+  it('enforces an owner policy in hosted custos_check', async () => {
+    const store = new Map<string, string>()
+    const from = (CHECK_ARGS as { from: string }).from.toLowerCase()
+    store.set(`policy:${(CHECK_ARGS as { chainId: number }).chainId}:${from}`, JSON.stringify({
+      policy: { maxValuePerTx: '0', dailyCap: null, allowlist: [], blocklist: [TO.toLowerCase()], denyUnlimitedApprovals: false },
+      hash: '0x' + 'ab'.repeat(32), nonce: 1, updatedAt: '2026-01-01T00:00:00.000Z',
+    }))
+    const calls = installFetch()
+    try {
+      const res = await handle(post('tools/call', { name: 'custos_check', arguments: CHECK_ARGS }), env({ store }))
+      const body = await res.json() as { result: { structuredContent: { verdict: string; reasons: { code: string }[]; policy: { applied: boolean } } } }
+      expect(body.result.structuredContent.verdict).toBe('danger')
+      expect(body.result.structuredContent.reasons.map((r) => r.code)).toContain('POLICY_BLOCKLISTED')
+      expect(body.result.structuredContent.policy.applied).toBe(true)
+    } finally {
+      calls.restore()
+    }
+  })
+
   it('does not pass internal RPC error text to the model', async () => {
     const calls = installFetch({ rpcDown: true })
     try {

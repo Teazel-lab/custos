@@ -203,3 +203,56 @@ async function readJson<T>(response: Response, fallback: string): Promise<T> {
   }
   return payload as T
 }
+
+export interface SpendingPolicy {
+  maxValuePerTx: string | null
+  dailyCap: string | null
+  allowlist: string[]
+  blocklist: string[]
+  denyUnlimitedApprovals: boolean
+}
+
+export interface PolicyView {
+  agent: string
+  chainId: ChainId
+  policy: SpendingPolicy | null
+  hash: string | null
+  owner: string | null
+  nonce: number
+  updatedAt: string | null
+}
+
+export interface PolicyRequest {
+  action: 'set' | 'delete'
+  agent: string
+  chainId: ChainId
+  owner?: string
+  policy?: Partial<SpendingPolicy>
+  nonce: number
+  expiry: number
+}
+
+export async function fetchPolicy(address: string, chainId: ChainId): Promise<PolicyView> {
+  const response = await fetch(`${API_BASE}/policy/${chainId}/${addressField(address, 'Address')}`)
+  return readJson<PolicyView>(response, 'Policy lookup failed.')
+}
+
+/** Asks the API for the exact text to sign. Nothing is stored. */
+export async function previewPolicy(body: PolicyRequest): Promise<{ message: string; hash: string }> {
+  const response = await fetch(`${API_BASE}/policy/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  return readJson<{ message: string; hash: string }>(response, 'Could not build the message.')
+}
+
+/** Sends the owner's signature. The API stores the policy only if the signer is the agent wallet. */
+export async function submitPolicy(body: PolicyRequest, signature: string): Promise<PolicyView> {
+  const response = await fetch(`${API_BASE}/policy`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...body, signature }),
+  })
+  return readJson<PolicyView>(response, 'Policy was not saved.')
+}
