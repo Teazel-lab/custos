@@ -24,6 +24,8 @@ export interface AppEnv {
   TOKEN_LIMIT?: RateLimiter
   /** GET and POST /approvals limit. A new owner costs three GoPlus calls and a few batched RPC calls. Missing falls back to CHECK_LIMIT. */
   APPROVALS_LIMIT?: RateLimiter
+  /** GET /reputation and its badge. Each miss costs about 8 RPC calls, about 5-6 KV reads (plus 33 global KV reads at most once per 30 seconds per isolate), and 0 KV writes. Missing falls back to STATS_LIMIT, then CHECK_LIMIT. */
+  REPUTATION_LIMIT?: RateLimiter
   LLM_BASE_URL: string
   LLM_MODEL: string
   /** Plain JSON-RPC for chain 56. Empty falls back to the public mainnet endpoint. */

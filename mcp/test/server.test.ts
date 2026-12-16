@@ -55,7 +55,7 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const listed = await session.client.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_list_approvals", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
+      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_get_reputation", "custos_list_approvals", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
       expect(check?.description).toContain("Danger blocks even when complete is false");
       expect(check?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/);
@@ -179,6 +179,33 @@ describe("stdio tools", () => {
       expect(bad.isError).toBe(true);
       const unsupported = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 1 } }) as ToolResult;
       expect(unsupported.isError).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("reads agent reputation, read-only, and refuses a name instead of an address", async () => {
+    const rep = {
+      chainId: 8453, address: TO, score: null, tier: "unknown",
+      reasons: [{ code: "REP_INSUFFICIENT_DATA", impact: "neutral", points: 0, message: "x" }],
+      inputs: {}, sources: { registry: "not_applicable" }, formula: "agent-rep-v1", updatedAt: "2026-12-16T00:00:00.000Z", cached: true,
+    };
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe(`${PRODUCTION_API_URL}/reputation/8453/${TO}`);
+      return Response.json(rep);
+    });
+    const session = await connect(fetchMock as typeof fetch);
+    try {
+      const listed = await session.client.listTools();
+      const tool = listed.tools.find((item) => item.name === "custos_get_reputation");
+      expect(tool?.annotations?.readOnlyHint).toBe(true);
+      expect(tool?.outputSchema).toBeDefined();
+      const result = await session.client.callTool({ name: "custos_get_reputation", arguments: { address: TO, chainId: 8453 } }) as ToolResult;
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ tier: "unknown", score: null, formula: "agent-rep-v1" });
+      const bad = await session.client.callTool({ name: "custos_get_reputation", arguments: { address: "alice.ai", chainId: 56 } }) as ToolResult;
+      expect(bad.isError).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       await session.close();

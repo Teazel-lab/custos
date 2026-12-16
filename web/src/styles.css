@@ -882,3 +882,7 @@ footer {
 .revoke-status { font-size: 0.85rem; color: var(--muted); }
 .revoke-status.error { color: #ffd0c8; }
 .revoke-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+/* Agent reputation (/agent/:address) */
+.rep-chain { min-width: 12rem; }
+.rep-tier { font-size: 1.1rem; text-transform: capitalize; }
+.rep-badge { display: block; height: 20px; width: auto; }

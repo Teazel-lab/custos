@@ -75,6 +75,15 @@
         "limit": 20,
         "period": 60
       }
+    },
+    {
+      // GET /reputation, its badge.svg, and hosted custos_get_reputation (fresh computations only). Optional: without it, STATS_LIMIT and then CHECK_LIMIT apply.
+      "name": "REPUTATION_LIMIT",
+      "namespace_id": "1006",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
     }
   ]
 }

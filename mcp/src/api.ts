@@ -149,6 +149,19 @@ export interface PolicyResult {
   updatedAt: string | null;
 }
 
+export interface ReputationResult {
+  chainId: ChainId;
+  address: string;
+  score: number | null;
+  tier: "trusted" | "ok" | "risky" | "unknown";
+  reasons: { code: string; impact: "positive" | "negative" | "neutral"; points: number; message: string }[];
+  inputs: Record<string, unknown>;
+  sources: Record<string, "ok" | "unavailable" | "not_applicable">;
+  formula: string;
+  updatedAt: string;
+  cached: boolean;
+}
+
 export interface RequestOptions {
   fetch?: typeof fetch;
   baseUrl?: string;
@@ -349,6 +362,65 @@ export async function lookupPolicy(
     signal: AbortSignal.timeout(20_000),
   });
   return parsePolicyResult(await readJson(response, "Policy lookup failed."), target, chain);
+}
+
+/** Read-only: the deterministic agent reputation from GET /reputation/:chainId/:address. Address only, never an Agent ID name. */
+export async function lookupReputation(
+  address: unknown,
+  chainId: unknown,
+  options: RequestOptions = {},
+): Promise<ReputationResult> {
+  const target = addressField(address, "address");
+  const chain = chainField(chainId);
+  const base = options.baseUrl ?? apiBase(options.env);
+  const response = await (options.fetch ?? fetch)(`${base}/reputation/${chain}/${target}`, {
+    headers: API_HEADERS,
+    signal: AbortSignal.timeout(20_000),
+  });
+  return parseReputationResult(await readJson(response, "Reputation lookup failed."), target, chain);
+}
+
+const TIERS = new Set(["trusted", "ok", "risky", "unknown"]);
+const IMPACTS = new Set(["positive", "negative", "neutral"]);
+const SOURCE_STATES = new Set(["ok", "unavailable", "not_applicable"]);
+
+function parseReputationResult(value: unknown, target: string, chain: ChainId): ReputationResult {
+  const bad = () => new Error("The reputation response was not in the expected shape.");
+  const body = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const { address, chainId, score, tier, reasons, inputs, sources, formula, updatedAt, cached } = body;
+  if (
+    typeof address !== "string" || address.toLowerCase() !== target || chainId !== chain ||
+    !(score === null || (typeof score === "number" && Number.isInteger(score) && score >= 0 && score <= 100)) ||
+    typeof tier !== "string" || !TIERS.has(tier) || (tier === "unknown") !== (score === null) ||
+    !Array.isArray(reasons) || !inputs || typeof inputs !== "object" || Array.isArray(inputs) ||
+    !sources || typeof sources !== "object" || Array.isArray(sources) ||
+    !Object.values(sources).every((state) => typeof state === "string" && SOURCE_STATES.has(state)) ||
+    typeof formula !== "string" || typeof updatedAt !== "string" || typeof cached !== "boolean"
+  ) {
+    throw bad();
+  }
+  const list: ReputationResult["reasons"] = [];
+  for (const item of reasons) {
+    if (!item || typeof item !== "object") throw bad();
+    const reason = item as Record<string, unknown>;
+    if (typeof reason.code !== "string" || typeof reason.message !== "string" || typeof reason.points !== "number" ||
+      typeof reason.impact !== "string" || !IMPACTS.has(reason.impact)) {
+      throw bad();
+    }
+    list.push({ code: reason.code, impact: reason.impact as ReputationResult["reasons"][number]["impact"], points: reason.points, message: reason.message });
+  }
+  return {
+    chainId: chain,
+    address: target,
+    score,
+    tier: tier as ReputationResult["tier"],
+    reasons: list,
+    inputs: inputs as Record<string, unknown>,
+    sources: sources as ReputationResult["sources"],
+    formula,
+    updatedAt,
+    cached,
+  };
 }
 
 function parsePolicyResult(value: unknown, target: string, chain: ChainId): PolicyResult {
