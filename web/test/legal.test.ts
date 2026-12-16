@@ -5,7 +5,7 @@ const text = (sections: typeof TERMS) => sections.flatMap((s) => [s.title, ...s.
 
 describe('legal pages', () => {
   it('shows the last updated date and points contact to GitHub issues', () => {
-    expect(LEGAL_UPDATED).toBe('December 2026')
+    expect(LEGAL_UPDATED).toBe('16 December 2026')
     expect(ISSUES_URL).toBe('https://github.com/Teazel-lab/custos/issues')
   })
 
@@ -20,6 +20,12 @@ describe('legal pages', () => {
   it('states the key limits', () => {
     expect(text(TERMS)).toMatch(/not financial, legal or investment advice/)
     expect(text(TERMS)).toMatch(/never asks for your private key or seed phrase/)
+    expect(text(TERMS)).toMatch(/constitutes acceptance/)
+    expect(text(TERMS)).toMatch(/only builds unsigned transactions/)
+    expect(text(TERMS)).toMatch(/reputation scores Custos provides are automated estimates/)
+    expect(text(PRIVACY)).toMatch(/only thing it stores in your browser is a record that you accepted the terms/)
+    expect(text(PRIVACY)).toMatch(/no cookies and uses no sessionStorage/)
+    expect(text(PRIVACY)).not.toMatch(/no localStorage/)
     expect(text(PRIVACY)).toMatch(/never collects private keys, seed phrases/)
   })
 })

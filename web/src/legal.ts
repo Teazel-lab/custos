@@ -2,7 +2,7 @@ import { GITHUB_URL } from './config'
 import { el, externalLink } from './dom'
 import { routeLink } from './router'
 
-export const LEGAL_UPDATED = 'December 2026'
+export const LEGAL_UPDATED = '16 December 2026'
 export const ISSUES_URL = `${GITHUB_URL}/issues`
 
 /** A block is a paragraph (string) or a bulleted list (string[]). */
@@ -28,6 +28,7 @@ export const TERMS: LegalSection[] = [
       [
         'Verdicts and scores are not guarantees. A "safe" result does not mean a transaction or token is safe.',
         'They are not financial, legal or investment advice.',
+        'Any reputation scores Custos provides are automated estimates, not guarantees.',
         'They may be wrong, incomplete or unavailable. Outside providers can fail or time out; when a check could not finish, the result is marked as incomplete.',
       ],
       'Use Custos as one signal among others, and use your own judgement.',
@@ -40,6 +41,13 @@ export const TERMS: LegalSection[] = [
     ],
   },
   {
+    title: 'Acceptance of these terms',
+    blocks: [
+      'Using the website, the API, the hosted MCP server or the npm package constitutes acceptance of these terms and of the Privacy Policy.',
+      'Visitors must accept the terms on their first visit to the website, and wallet actions on the site (connecting a wallet, activating, reporting, signing a policy, revoking approvals) require that acceptance. If the terms change materially, the site may ask for your acceptance again.',
+    ],
+  },
+  {
     title: 'Spending policies',
     blocks: [
       'Owner-signed spending policies are a convenience, not a guarantee.',
@@ -47,6 +55,12 @@ export const TERMS: LegalSection[] = [
         'If the policy store is unavailable, policies are not enforced, and the check result says so.',
         'Daily caps only count checks that carry the agent\'s signed auth header. Transactions sent without a Custos check, or checked without that header, are not counted.',
       ],
+    ],
+  },
+  {
+    title: 'Revoking approvals',
+    blocks: [
+      'The /revoke page only builds unsigned transactions that you sign and confirm yourself in your own wallet.',
     ],
   },
   {
@@ -138,7 +152,7 @@ export const PRIVACY: LegalSection[] = [
   {
     title: 'The website',
     blocks: [
-      'The site\'s own code sets no cookies and uses no localStorage or sessionStorage. It uses Cloudflare Web Analytics, a privacy-friendly analytics service that measures page visits without using cookies.',
+      'The site\'s own code sets no cookies and uses no sessionStorage. The only thing it stores in your browser is a record that you accepted the terms (the accepted terms version and the time you accepted), kept in localStorage. It stays in your browser and is never sent to Custos. It also uses Cloudflare Web Analytics, a privacy-friendly analytics service that measures page visits without using cookies.',
       'When you connect a wallet, that happens in your browser with your own wallet extension. The site asks your wallet to sign and never sees your keys.',
       'The site in your browser talks directly to public RPC providers (for BNB Chain and Base) and to the Custos API, so they see your IP address, like any web request.',
     ],

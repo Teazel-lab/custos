@@ -2,6 +2,7 @@ import { getAddress, isAddress } from 'viem'
 import { fetchPolicy, previewPolicy, submitPolicy, type PolicyRequest, type PolicyView, type SpendingPolicy } from './api'
 import { CHAINS, type ChainId } from './config'
 import { el, field, input, shortAddress } from './dom'
+import { createGateScope, hasAcceptedTerms } from './terms'
 import { chainButtons, connectButton } from './pages'
 import {
   browserWallet, discoveredProviders, signPersonalMessage, subscribeDiscovery, subscribeWallet, walletError, walletState,
@@ -62,10 +63,16 @@ export function renderPolicies(root: HTMLElement): () => void {
   const sign = el('button', { class: 'button', text: 'Sign in wallet and save', attrs: { type: 'button' } })
   const remove = el('button', { class: 'button ghost', text: 'Delete policy (signed)', attrs: { type: 'button' } })
   sign.disabled = true
+  let signing = false
+  const pageGates = createGateScope()
+  const connectGates = createGateScope()
+  pageGates.gate(sign, () => { sign.disabled = signing || prepared === null || !hasAcceptedTerms() })
+  pageGates.gate(remove)
 
   const say = (text: string, error = false) => out.replaceChildren(el('p', { class: error ? 'error' : 'muted', text }))
 
   const drawConnect = () => {
+    connectGates.release()
     connectSlot.replaceChildren()
     const found = discoveredProviders()
     const injected = browserWallet()
@@ -77,8 +84,8 @@ export function renderPolicies(root: HTMLElement): () => void {
       connectSlot.append(el('p', { text: 'No injected wallet was found. Install MetaMask or Binance Wallet in this browser, then reload. Custos does not show a QR code and does not ask for a seed phrase.' }))
       return
     }
-    for (const item of found) connectSlot.append(connectButton(item.info.name, item.provider, connectError, paint))
-    if (found.length === 0 && injected) connectSlot.append(connectButton('Browser wallet', injected, connectError, paint))
+    for (const item of found) connectSlot.append(connectButton(item.info.name, item.provider, connectError, paint, connectGates))
+    if (found.length === 0 && injected) connectSlot.append(connectButton('Browser wallet', injected, connectError, paint, connectGates))
   }
 
   const showCurrent = async () => {
@@ -128,7 +135,7 @@ export function renderPolicies(root: HTMLElement): () => void {
       prepared = request
       message.textContent = built.message
       sign.textContent = action === 'delete' ? 'Sign in wallet and delete' : 'Sign in wallet and save'
-      sign.disabled = false
+      sign.disabled = signing || !hasAcceptedTerms()
       say('This is the exact text your wallet will ask you to sign. It is valid for ten minutes.')
     } catch (err) {
       say(err instanceof Error ? err.message : 'Could not build the message.', true)
@@ -136,11 +143,12 @@ export function renderPolicies(root: HTMLElement): () => void {
   }
 
   preview.addEventListener('click', () => void prepare('set'))
-  remove.addEventListener('click', () => void prepare('delete'))
+  remove.addEventListener('click', () => { if (hasAcceptedTerms()) void prepare('delete') })
   sign.addEventListener('click', () => {
     const session = walletState()
     const request = prepared
-    if (!request || !session.provider || !session.account) return
+    if (!hasAcceptedTerms() || !request || !session.provider || !session.account) return
+    signing = true
     sign.disabled = true
     say('Confirm the signature in your wallet. Nothing is sent on-chain.')
     void signPersonalMessage(session.provider, session.account, message.textContent ?? '')
@@ -152,7 +160,10 @@ export function renderPolicies(root: HTMLElement): () => void {
       })
       .catch((err: unknown) => {
         say(walletError(err), true)
-        sign.disabled = prepared === null
+      })
+      .finally(() => {
+        signing = false
+        sign.disabled = prepared === null || !hasAcceptedTerms()
       })
   })
   agentBox.addEventListener('change', () => void showCurrent())
@@ -209,7 +220,11 @@ export function renderPolicies(root: HTMLElement): () => void {
     const account = walletState().account
     if (account && !agentBox.value) agentBox.value = account.toLowerCase()
   })]
-  return () => { for (const stop of stops) stop() }
+  return () => {
+    for (const stop of stops) stop()
+    pageGates.dispose()
+    connectGates.dispose()
+  }
 }
 
 function renderView(view: PolicyView): HTMLElement {

@@ -2,6 +2,8 @@
 
 Static site for [custosprotocol.com](https://custosprotocol.com). It talks to the live check API in the browser and asks the connected wallet to confirm `activate` or `report`. It has no backend and no keys.
 
+Visitors must accept the [Terms of Use](https://custosprotocol.com/terms) and [Privacy Policy](https://custosprotocol.com/privacy) on first visit (a site-wide modal; the acceptance record is kept in localStorage under `custos_terms_v1`), and wallet buttons stay disabled until they do. Using the website, API, hosted MCP server or npm package is acceptance of those terms.
+
 Pages:
 
 - `/` — hero, how a check works, use cases, a curl example, contract links

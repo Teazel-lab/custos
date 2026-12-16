@@ -178,6 +178,8 @@ MockAgentID is test-only. It is not Agent ID, and it is not the chain 56 hub eve
 
 ## Check API
 
+By using this API you agree to the [Terms of Use](https://custosprotocol.com/terms) and [Privacy Policy](https://custosprotocol.com/privacy). Every API response carries a `Link: <https://custosprotocol.com/terms>; rel="terms-of-service"` header.
+
 `api/` is a Cloudflare Worker. `POST /check` inspects a transaction an agent is about to sign and returns a verdict. It never accepts a key or seed, never signs, and never broadcasts. The caller still confirms the transaction in their own wallet.
 
 Chain 56 and chain 97 both read a live Custos registry. Chain 56 uses CustosRegistry `0x062D0452187094C1B2dd546B6a793A50eBDBfd06`. Chain 97 uses CustosRegistry `0x14df99CEa96C8f0980cA0aF46CB5d30de782353A`, CustosHub `0x062D0452187094C1B2dd546B6a793A50eBDBfd06`, and MockAgentID `0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945`. The addresses overlap across chains because the deployer nonce matches; the roles do not. See Deployments. Base (chain 8453) has no Agent ID registry and no Custos contracts. A Base check adds an info note, `registry_unsupported`, and is not warned or capped because of that.

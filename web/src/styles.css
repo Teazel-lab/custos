@@ -882,6 +882,16 @@ footer {
 .revoke-status { font-size: 0.85rem; color: var(--muted); }
 .revoke-status.error { color: #ffd0c8; }
 .revoke-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+
+/* Terms gate */
+.terms-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 1rem; background: rgba(8, 4, 6, 0.82); }
+body.terms-open { overflow: hidden; }
+.terms-dialog { max-width: 30rem; width: 100%; max-height: 90vh; overflow: auto; }
+.terms-dialog:focus { outline: none; }
+.terms-check { display: flex; gap: 0.6rem; align-items: flex-start; }
+.terms-check input { margin-top: 0.25rem; flex: none; }
+.terms-check a { text-decoration: underline; }
+
 /* Agent reputation (/agent/:address) */
 .rep-chain { min-width: 12rem; }
 .rep-tier { font-size: 1.1rem; text-transform: capitalize; }

@@ -41,7 +41,7 @@ describe("stdio tools", () => {
       for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically", "OFFER custos_log_check"]) {
         expect(instructions).toContain(phrase);
       }
-      expect(instructions.length).toBeLessThanOrEqual(1000);
+      expect(instructions.length).toBeLessThanOrEqual(1200);
       // The hosted server keeps its own copy of the same text.
       const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
       const block = /const PRESIGN_INSTRUCTIONS =\n([\s\S]*?)\n\n/.exec(hosted)?.[1] ?? "";

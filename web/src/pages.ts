@@ -25,6 +25,7 @@ import {
 } from './config'
 import { el, externalLink, field, input, shortAddress } from './dom'
 import { routeLink } from './router'
+import { createGateScope, hasAcceptedTerms, setButtonBusy, type GateScope } from './terms'
 import {
   CHECK_CARD,
   CHECK_CURL,
@@ -470,8 +471,14 @@ function renderWalletPage(root: HTMLElement, mode: 'activate' | 'report'): () =>
     attrs: { type: 'button' },
   })
   action.disabled = true
+  const pageGates = createGateScope()
+  const connectGates = createGateScope()
+  const switchGates = createGateScope()
+  let unmounted = false
+  pageGates.gate(action, () => void paint())
 
   const drawConnect = () => {
+    connectGates.release()
     connectSlot.replaceChildren()
     const found = discoveredProviders()
     const injected = browserWallet()
@@ -480,31 +487,33 @@ function renderWalletPage(root: HTMLElement, mode: 'activate' | 'report'): () =>
       return
     }
     for (const item of found) {
-      connectSlot.append(connectButton(item.info.name, item.provider, connectError, () => void paint()))
+      connectSlot.append(connectButton(item.info.name, item.provider, connectError, () => void paint(), connectGates))
     }
     if (found.length === 0 && injected) {
-      connectSlot.append(connectButton('Browser wallet', injected, connectError, () => void paint()))
+      connectSlot.append(connectButton('Browser wallet', injected, connectError, () => void paint(), connectGates))
     }
   }
 
   let paintGen = 0
   const paint = async () => {
+    if (unmounted) return
     const gen = ++paintGen
+    switchGates.release()
     status.replaceChildren(el('p', { class: 'muted', text: 'Reading…' }))
     const view = await loadStatus(selected, (message) => {
       if (!pending) txBox.replaceChildren(el('p', { class: 'error', text: message }))
-    })
-    if (gen !== paintGen) return
+    }, switchGates)
+    if (gen !== paintGen || unmounted) return
     status.replaceChildren(...view.nodes)
     const session = walletState()
     const onNetwork = session.chainId === selected
     const mayActivate = view.holder && view.protectedWallet === false
-    action.disabled = pending || !contractsReady(selected) || !session.account || !onNetwork || (mode === 'report' ? !view.holder : !mayActivate)
+    action.disabled = !hasAcceptedTerms() || pending || !contractsReady(selected) || !session.account || !onNetwork || (mode === 'report' ? !view.holder : !mayActivate)
   }
 
   action.addEventListener('click', () => {
     const session = walletState()
-    if (pending || !session.provider || !session.account || action.disabled) return
+    if (!hasAcceptedTerms() || pending || !session.provider || !session.account || action.disabled) return
     const chainAtSend = selected
     pending = true
     action.disabled = true
@@ -571,8 +580,12 @@ function renderWalletPage(root: HTMLElement, mode: 'activate' | 'report'): () =>
   const stopDiscovery = subscribeDiscovery(drawConnect)
   const stopWallet = subscribeWallet(() => { void paint() })
   return () => {
+    unmounted = true
     stopDiscovery()
     stopWallet()
+    pageGates.dispose()
+    connectGates.dispose()
+    switchGates.dispose()
   }
 }
 
@@ -582,7 +595,7 @@ interface StatusView {
   protectedWallet: boolean | null
 }
 
-async function loadStatus(chainId: ChainId, onError: (message: string) => void): Promise<StatusView> {
+async function loadStatus(chainId: ChainId, onError: (message: string) => void, gates: GateScope): Promise<StatusView> {
   const chain = CHAINS[chainId]
   const session = walletState()
   const nodes: HTMLElement[] = []
@@ -611,13 +624,14 @@ async function loadStatus(chainId: ChainId, onError: (message: string) => void):
   }))
   if (!onSelected) {
     const button = el('button', { class: 'button ghost', text: `Switch to ${chain.short}`, attrs: { type: 'button' } })
+    gates.gate(button)
     button.addEventListener('click', () => {
       const provider = walletState().provider
-      if (!provider) return
-      button.disabled = true
+      if (!provider || !hasAcceptedTerms()) return
+      setButtonBusy(button, true)
       void switchNetwork(provider, chainId)
         .catch((err: unknown) => onError(walletError(err)))
-        .finally(() => { button.disabled = false })
+        .finally(() => setButtonBusy(button, false))
     })
     nodes.push(button)
   }
@@ -673,17 +687,20 @@ export function connectButton(
   provider: Eip1193Provider,
   error: HTMLElement,
   after: () => void,
+  gates: GateScope,
 ): HTMLButtonElement {
   const button = el('button', { class: 'button', text: `Connect ${name}`, attrs: { type: 'button' } })
+  gates.gate(button)
   button.addEventListener('click', () => {
-    button.disabled = true
+    if (!hasAcceptedTerms()) return
+    setButtonBusy(button, true)
     error.textContent = ''
     void connectWallet(provider, name)
       .then(after)
       .catch((err: unknown) => {
         error.textContent = walletError(err)
       })
-      .finally(() => { button.disabled = false })
+      .finally(() => setButtonBusy(button, false))
   })
   return button
 }

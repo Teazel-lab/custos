@@ -11,6 +11,7 @@ import { el, shortAddress } from './dom'
 import { renderPrivacy, renderTerms } from './legal'
 import { renderActivate, renderDocs, renderLanding, renderMissing, renderReport, renderScanner } from './pages'
 import { currentPath, onRoute, routeLink } from './router'
+import { createTermsModal, subscribeTerms } from './terms'
 import { startDiscovery, subscribeWallet, walletState } from './wallet'
 import './styles.css'
 
@@ -122,6 +123,7 @@ function boot(): void {
   subscribeWallet(paintChip)
   startDiscovery()
 
+  const termsModal = createTermsModal(() => [nav, outlet, footer], () => outlet)
   let active = ''
   const show = () => {
     const path = currentPath()
@@ -142,12 +144,14 @@ function boot(): void {
       active = path
       outlet.focus({ preventScroll: true })
     }
+    termsModal.evaluate(path)
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const target = location.hash ? document.getElementById(location.hash.slice(1)) : null
     if (target) target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
     else if (pathChanged) window.scrollTo({ top: 0, behavior: 'auto' })
   }
   onRoute(show)
+  subscribeTerms(() => termsModal.evaluate(currentPath()))
   show()
 }
 
