@@ -2,7 +2,9 @@
 
 Entry: [`server.json`](server.json), name `io.github.Teazel-lab/custos`, version `0.4.1`.
 
-The registry verifies an npm package by reading `mcpName` from the **published** package.json. `mcpName` was added to `mcp/package.json` while the version is still 0.4.0, and 0.4.0 on npm does not have it, so a 0.4.1 publish is required first.
+> **Status (16 Dec 2026):** Custos is already published to the Official MCP Registry as `io.github.Teazel-lab/custos` **0.4.0**, listing only the remote endpoint `https://api.custosprotocol.com/mcp` (no npm package). After `custosprotocol-mcp` 0.4.1 is on npm, the full `server.json` here (npm package + remote) gets published as **0.4.1**.
+
+The registry verifies an npm package by reading `mcpName` from the **published** package.json. 0.4.0 on npm does not have `mcpName`, so a 0.4.1 publish is required first. `mcp/package.json` is already at 0.4.1 with `mcpName` set, and `mcp/test/package.test.ts` asserts 0.4.1.
 
 ## Steps
 
@@ -10,8 +12,6 @@ The registry verifies an npm package by reading `mcpName` from the **published**
 
    ```bash
    cd mcp
-   npm version 0.4.1 --no-git-tag-version
-   # mcp/test/package.test.ts asserts version "0.4.0": change it to "0.4.1" in the same commit.
    npm ci
    npm publish          # prepublishOnly runs the build and the tests
    npm view custosprotocol-mcp@0.4.1 mcpName   # should print io.github.Teazel-lab/custos
