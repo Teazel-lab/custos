@@ -10,7 +10,7 @@ The server sends `instructions` on `initialize` telling the model to call `custo
 
 `custos_scan_token` reads `GET /token/<chainId>/<address>` and returns `score` (0 to 100, higher is riskier), `verdict`, `reasons`, `signals`, and `sources`. It is read-only. A source that was down is named in `sources`.
 
-`custos_list_approvals` reads `GET /approvals/<chainId>/<owner>` and returns the wallet's token and NFT approvals with `risk` (`high`, `medium`, `low`), `reasons` (`APPROVAL_*`), an unsigned `revokeTx` for each, and `killSwitch.txs` for every risky one. `partial: true` means a source was down. It is read-only: Custos never signs or sends, and the owner must review and sign each revoke transaction in their own wallet (or at custosprotocol.com/revoke).
+`custos_list_approvals` reads `GET /approvals/<chainId>/<owner>` and returns the wallet's token and NFT approvals with `risk` (`high`, `medium`, `low`), `reasons` (`APPROVAL_*`), an unsigned `revokeTx` for each, `killSwitch.txs` for every risky one, and `allTxs` for every listed approval. Owners can revoke any approval, not only risky ones. Names are unverified claims unless `spenderNameVerified` is true. `partial: true` means a source was down. It is read-only: Custos never signs or sends, and the owner must review and sign each revoke transaction in their own wallet (or at custosprotocol.com/revoke).
 
 `custos_get_policy` reads `GET /policy` for `address` and `chainId` and returns `maxValuePerTx`, `dailyCap` (wei), `allowlist`, `blocklist`, and `denyUnlimitedApprovals`, or `policy: null` when none is set. It is read-only. Only the wallet owner can set a policy, at custosprotocol.com/policies.
 

@@ -62,7 +62,7 @@ export const MAX_REVOKE_ITEMS = 50
 
 /** Parses the `items` array of POST /approvals/revoke. Throws HttpError(400). */
 export function parseRevokeItems(value: unknown): RevokeItem[] {
-  if (!Array.isArray(value) || value.length === 0) throw new HttpError(400, 'items must be a non-empty array, or "all-risky".')
+  if (!Array.isArray(value) || value.length === 0) throw new HttpError(400, 'items must be a non-empty array, "all-risky", or "all".')
   if (value.length > MAX_REVOKE_ITEMS) throw new HttpError(400, `items holds at most ${MAX_REVOKE_ITEMS} entries.`)
   return value.map((entry) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new HttpError(400, 'Each item must be an object.')
@@ -91,6 +91,18 @@ export function killSwitch(
   return {
     txs,
     count: txs.length,
-    note: 'Unsigned transactions. Custos never signs or sends. The owner must review and sign each one in their own wallet.',
+    note: UNSIGNED_NOTE,
+  }
+}
+
+const UNSIGNED_NOTE = 'Unsigned transactions. Custos never signs or sends. The owner must review and sign each one in their own wallet.'
+
+/** One unsigned revoke per listed approval, whatever its risk. Owners can revoke any approval, not only risky ones. */
+export function allRevokes(chainId: ChainId, approvals: RevokeItem[]): { txs: RevokeTx[]; count: number; note: string } {
+  const txs = approvals.map((item) => buildRevokeTx(chainId, item))
+  return {
+    txs,
+    count: txs.length,
+    note: UNSIGNED_NOTE,
   }
 }

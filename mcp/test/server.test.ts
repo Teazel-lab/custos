@@ -157,6 +157,7 @@ describe("stdio tools", () => {
         reasons: [{ code: "APPROVAL_UNLIMITED", severity: "warn", message: "x" }], revokeTx: tx,
       }],
       killSwitch: { txs: [tx], count: 1, note: "Unsigned transactions." },
+      allTxs: { txs: [tx], count: 1, note: "Unsigned transactions." },
     };
     const fetchMock = vi.fn(async (url: string) => {
       expect(url).toBe(`${PRODUCTION_API_URL}/approvals/56/${FROM}`);
@@ -170,7 +171,9 @@ describe("stdio tools", () => {
       expect(tool?.description).toContain("must review and sign each revoke transaction in their own wallet");
       const result = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 56 } }) as ToolResult;
       expect(result.isError).toBeUndefined();
-      expect(result.structuredContent).toMatchObject({ summary: { risky: 1 }, killSwitch: { count: 1, txs: [tx] } });
+      expect(result.structuredContent).toMatchObject({ summary: { risky: 1 }, killSwitch: { count: 1, txs: [tx] }, allTxs: { count: 1, txs: [tx] } });
+      expect(tool?.description).toContain("allTxs");
+      expect(tool?.description).toContain("any approval, not only risky ones");
       const bad = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: "nope", chainId: 56 } }) as ToolResult;
       expect(bad.isError).toBe(true);
       const unsupported = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 1 } }) as ToolResult;

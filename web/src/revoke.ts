@@ -44,6 +44,25 @@ export function riskyRows(view: ApprovalsView): ApprovalRow[] {
   return view.approvals.filter((item) => item.risk !== 'low')
 }
 
+/** Every listed approval, whatever its risk. Low-risk rows are never excluded. */
+export function allRows(view: ApprovalsView): ApprovalRow[] {
+  return [...view.approvals]
+}
+
+/** The confirm prompt before "Revoke all". Says how many transactions it is and that low-risk ones are included. */
+export function revokeAllMessage(count: number): string {
+  return `Revoke all ${count} approval${count === 1 ? '' : 's'}? This sends ${count} separate transaction${count === 1 ? '' : 's'}, one wallet confirmation each, and each costs a network fee. Low-risk approvals are included, not only risky ones. Closing a wallet prompt stops the run.`
+}
+
+/**
+ * How a name is shown. The address is always the primary label. A name from GoPlus or a token contract is the
+ * contract's own claim, so it is a muted "claims to be" line. Only a verified name (the Custos allowlist) is trusted.
+ */
+export function nameLine(name: string | undefined, verified: boolean): { text: string; trusted: boolean } | null {
+  if (!name) return null
+  return verified ? { text: name, trusted: true } : { text: `claims to be: ${name} (unverified)`, trusted: false }
+}
+
 export function allowanceLabel(item: ApprovalRow): string {
   if (item.kind !== 'erc20') return item.tokenId === undefined ? 'All items in the collection' : `One item (token id ${item.tokenId})`
   if (item.unlimited) return 'Unlimited'
@@ -117,6 +136,12 @@ function networkButtons(initial: ChainId, onPick: (chainId: ChainId) => void): H
   })
   group.append(...buttons)
   return group
+}
+
+function nameNodes(name: string | undefined, verified: boolean): Node[] {
+  const line = nameLine(name, verified)
+  if (!line) return []
+  return [el('br'), el(line.trusted ? 'strong' : 'span', { class: line.trusted ? undefined : 'muted', text: line.text })]
 }
 
 export function renderRevoke(root: HTMLElement): () => void {
@@ -252,6 +277,7 @@ export function renderRevoke(root: HTMLElement): () => void {
     if (!view) return
     const mine = connectedIsOwner()
     const risky = riskyRows(view)
+    const everything = allRows(view)
     const head: Array<Node | string> = [
       el('h2', { text: `Approvals on ${CHAINS[view.chainId].name}` }),
       el('p', { class: 'meta', text: `${view.summary.total} approval(s), ${view.summary.risky} risky. Owner ${shortAddress(view.owner)}. Updated ${view.updatedAt}.` }),
@@ -281,11 +307,23 @@ export function renderRevoke(root: HTMLElement): () => void {
     })
     killer.disabled = busy || risky.length === 0
     killer.addEventListener('click', () => void revoke(risky))
+    const killAll = el('button', {
+      class: 'button ghost',
+      text: `Revoke all (${everything.length})`,
+      attrs: { type: 'button' },
+    })
+    killAll.disabled = busy || everything.length === 0
+    killAll.addEventListener('click', () => {
+      if (busy || everything.length === 0) return
+      if (!window.confirm(revokeAllMessage(everything.length))) return
+      void revoke(everything)
+    })
     if (mine) {
       head.push(el('div', {
         class: 'revoke-actions',
         children: [
           killer,
+          killAll,
           el('span', { class: 'muted', text: 'Each revoke is a separate transaction you confirm in your own wallet. Revoking costs a small network fee. Closing the wallet prompt stops the run.' }),
         ],
       }))
@@ -298,17 +336,16 @@ export function renderRevoke(root: HTMLElement): () => void {
         children: [
           el('td', {
             children: [
-              el('strong', { text: item.tokenSymbol ?? item.tokenName ?? shortAddress(item.token) }),
-              el('br'),
               el('code', { text: shortAddress(item.token) }),
               el('br'),
+              ...nameNodes(item.tokenSymbol && item.tokenName ? `${item.tokenSymbol} (${item.tokenName})` : item.tokenSymbol ?? item.tokenName, false),
               el('span', { class: 'muted', text: item.kind.toUpperCase() }),
             ],
           }),
           el('td', {
             children: [
-              ...(item.spenderName ? [el('strong', { text: item.spenderName }), el('br')] : []),
               el('code', { text: shortAddress(item.spender) }),
+              ...nameNodes(item.spenderName, item.spenderNameVerified === true),
             ],
           }),
           el('td', { text: allowanceLabel(item) }),
@@ -331,7 +368,7 @@ export function renderRevoke(root: HTMLElement): () => void {
     const table = el('table', {
       class: 'dash-table revoke-table',
       children: [
-        el('caption', { text: 'Highest risk first. Spender names come from GoPlus and may be missing.' }),
+        el('caption', { text: 'Highest risk first. Names come from GoPlus or the contract itself and are unverified claims, so the address is the label to trust.' }),
         el('thead', {
           children: [el('tr', { children: ['Token', 'Spender', 'Allowance', 'Risk', 'Action'].map((text) => el('th', { text, attrs: { scope: 'col' } })) })],
         }),

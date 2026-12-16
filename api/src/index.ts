@@ -11,7 +11,7 @@ import { applyPolicy, SPEND_AUTH_HEADER, parseAgent, parseChainId, previewPolicy
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
 import { reportFor } from './registry'
-import { buildRevokeTx, killSwitch, parseRevokeItems } from './revoke'
+import { allRevokes, buildRevokeTx, killSwitch, parseRevokeItems } from './revoke'
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
@@ -278,7 +278,7 @@ async function approvals(request: Request, env: AppEnv, url: URL): Promise<Respo
   }
   if (!(await allowRequest(limiter, request))) return json({ error: 'Rate limit exceeded.' }, 429)
   const report = await listApprovals(env, chainId, match[2], { fresh: url.searchParams.get('fresh') === '1' })
-  const response = json({ ...report, killSwitch: killSwitch(chainId, report.approvals) })
+  const response = json({ ...report, killSwitch: killSwitch(chainId, report.approvals), allTxs: allRevokes(chainId, report.approvals) })
   response.headers.set('cache-control', 'no-store')
   return response
 }
@@ -293,13 +293,13 @@ async function revokeRoute(env: AppEnv, body: unknown): Promise<Response> {
   }
   let txs
   let list
-  if (items === 'all-risky') {
-    // Fresh, so a revoke sent a moment ago is not offered again.
+  if (items === 'all-risky' || items === 'all') {
+    // Fresh, so a revoke sent a moment ago is not offered again. "all" includes low-risk approvals.
     const report = await listApprovals(env, chainId, owner, { fresh: true })
-    list = report.approvals
-      .filter((item) => item.risk !== 'low')
+    const chosen = items === 'all' ? report.approvals : report.approvals.filter((item) => item.risk !== 'low')
+    list = chosen
       .map(({ kind, token, spender, tokenId }) => (tokenId === undefined ? { kind, token, spender } : { kind, token, spender, tokenId }))
-    txs = killSwitch(chainId, report.approvals).txs
+    txs = allRevokes(chainId, chosen).txs
   } else {
     list = parseRevokeItems(items)
     txs = list.map((item) => buildRevokeTx(chainId, item))

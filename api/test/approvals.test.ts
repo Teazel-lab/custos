@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { APPROVALS_DEGRADED_TTL, APPROVALS_TTL, listApprovals, MAX_APPROVALS, type ApprovalsReport } from '../src/approvals'
+import { APPROVALS_DEGRADED_TTL, APPROVALS_TTL, cleanText, listApprovals, MAX_APPROVALS, type ApprovalsReport } from '../src/approvals'
 import { clearGoPlusRateLimitForTests } from '../src/goplus'
 import { handle } from '../src/index'
 import { keccak256 } from '../src/keccak'
-import { buildRevokeTx, erc20RevokeData, erc721TokenRevokeData, killSwitch, nftRevokeData } from '../src/revoke'
+import { allRevokes, buildRevokeTx, erc20RevokeData, erc721TokenRevokeData, killSwitch, nftRevokeData } from '../src/revoke'
 import { scanKey } from '../src/token'
 import type { AppEnv } from '../src/types'
 
@@ -470,6 +470,30 @@ describe('GET /approvals', () => {
     expect(body.killSwitch.txs).toEqual([{ to: TOKEN, data: erc20RevokeData(SPENDER), value: '0x0', chainId: 56 }])
   })
 
+  it('adds allTxs: an unsigned revoke for every listed approval, low risk included', async () => {
+    install({
+      erc20: [erc20Row(SPENDER, goodInfo, TOKEN), erc20Row(SPENDER2, goodInfo, TOKEN2)],
+      allowance: { [`${TOKEN}:${SPENDER}`]: MAX, [`${TOKEN2}:${SPENDER2}`]: 5n },
+    })
+    const body = (await (await get(env(), `/approvals/56/${OWNER}`)).json()) as ApprovalsReport & { allTxs: { txs: unknown[]; count: number } }
+    expect(body.allTxs.count).toBe(2)
+    expect(body.allTxs.txs).toEqual([
+      { to: TOKEN, data: erc20RevokeData(SPENDER), value: '0x0', chainId: 56 },
+      { to: TOKEN2, data: erc20RevokeData(SPENDER2), value: '0x0', chainId: 56 },
+    ])
+    expect(allRevokes(56, []).count).toBe(0)
+  })
+
+  it('marks only allowlisted spender names as verified', async () => {
+    install({ erc20: [erc20Row(PANCAKE, goodInfo, TOKEN), erc20Row(SPENDER2, goodInfo, TOKEN2)], allowance: { [`${TOKEN}:${PANCAKE}`]: 5n, [`${TOKEN2}:${SPENDER2}`]: 5n } })
+    const body = (await (await get(env(), `/approvals/56/${OWNER}`)).json()) as ApprovalsReport
+    const known = body.approvals.find((a) => a.spender === PANCAKE)
+    const claimed = body.approvals.find((a) => a.spender === SPENDER2)
+    expect(known?.spenderNameVerified).toBe(true)
+    expect(claimed?.spenderName).toBe('Some Router')
+    expect(claimed?.spenderNameVerified).toBeUndefined()
+  })
+
   it('validates chain, owner, and method', async () => {
     install({})
     expect((await get(env(), `/approvals/1/${OWNER}`)).status).toBe(400)
@@ -519,6 +543,38 @@ describe('POST /approvals/revoke', () => {
     expect(body.items).toEqual([{ kind: 'erc20', token: TOKEN, spender: SPENDER }])
   })
 
+  it('builds every approval, low risk included, for "all", reading fresh', async () => {
+    const e = env()
+    install({ erc20: [erc20Row(SPENDER, goodInfo, TOKEN), erc20Row(SPENDER2, goodInfo, TOKEN2)], allowance: { [`${TOKEN}:${SPENDER}`]: 5n, [`${TOKEN2}:${SPENDER2}`]: 5n } })
+    expect((await listApprovals(e, 56, OWNER)).approvals).toHaveLength(2)
+    // The chain changed since the cached read: "all" must see it.
+    install({ erc20: [erc20Row(SPENDER, goodInfo, TOKEN)], allowance: { [`${TOKEN}:${SPENDER}`]: 5n } })
+    const body = (await (await post(e, { chainId: 56, owner: OWNER, items: 'all' })).json()) as { txs: unknown[]; items: unknown[] }
+    expect(body.items).toEqual([{ kind: 'erc20', token: TOKEN, spender: SPENDER }])
+    expect(body.txs).toEqual([{ to: TOKEN, data: erc20RevokeData(SPENDER), value: '0x0', chainId: 56 }])
+    install({ erc20: [erc20Row(SPENDER, goodInfo, TOKEN), erc20Row(SPENDER2, goodInfo, TOKEN2)], allowance: { [`${TOKEN}:${SPENDER}`]: MAX, [`${TOKEN2}:${SPENDER2}`]: 5n } })
+    const risky = (await (await post(env(), { chainId: 56, owner: OWNER, items: 'all-risky' })).json()) as { txs: unknown[] }
+    const all = (await (await post(env(), { chainId: 56, owner: OWNER, items: 'all' })).json()) as { txs: unknown[] }
+    expect(risky.txs).toHaveLength(1)
+    expect(all.txs).toHaveLength(2)
+  })
+
+  it('accepts explicitly selected low-risk items', async () => {
+    install({})
+    const response = await post(env(), { chainId: 56, owner: OWNER, items: [{ kind: 'erc20', token: TOKEN2, spender: SPENDER2 }] })
+    expect(response.status).toBe(200)
+    expect(((await response.json()) as { txs: unknown[] }).txs).toEqual([{ to: TOKEN2, data: erc20RevokeData(SPENDER2), value: '0x0', chainId: 56 }])
+  })
+
+  it('validates "all" like "all-risky"', async () => {
+    install({})
+    expect((await post(env(), { chainId: 56, owner: OWNER, items: 'all', privateKey: '0x1' })).status).toBe(400)
+    expect((await post(env(), { chainId: 56, owner: '0x12', items: 'all' })).status).toBe(400)
+    expect((await post(env(), { chainId: 1, owner: OWNER, items: 'all' })).status).toBe(400)
+    const no = { limit: async () => ({ success: false }) }
+    expect((await post({ ...env(), APPROVALS_LIMIT: no }, { chainId: 56, owner: OWNER, items: 'all' })).status).toBe(429)
+  })
+
   it('builds a per-token revoke for an erc721 item with tokenId and rejects a bad tokenId', async () => {
     install({})
     const ok = await post(env(), { chainId: 56, owner: OWNER, items: [{ kind: 'erc721', token: NFT, spender: SPENDER, tokenId: '255' }] })
@@ -550,5 +606,22 @@ describe('POST /approvals/revoke', () => {
     expect((await post(env(), { chainId: 56, owner: OWNER, items: 'all-risky', privateKey: '0x1' })).status).toBe(400)
     const no = { limit: async () => ({ success: false }) }
     expect((await post({ ...env(), APPROVALS_LIMIT: no }, { chainId: 56, owner: OWNER, items: 'all-risky' })).status).toBe(429)
+  })
+})
+
+describe('cleanText', () => {
+  it('strips bidi controls, zero-width and invisible characters, and control characters', () => {
+    expect(cleanText('Pan\u202ecake\u200bSwap\u2066\u2069\ufeff\u00ad\u061c\u180e\u2060\ufff9\u0000\u007f')).toBe('PancakeSwap')
+    expect(cleanText('\u200b\u202e\u200f')).toBeUndefined()
+    expect(cleanText('  Good Name ')).toBe('Good Name')
+    expect(cleanText('a'.repeat(100))).toHaveLength(64)
+    expect(cleanText(5)).toBeUndefined()
+  })
+
+  it('applies to names read from GoPlus', async () => {
+    install({ erc20: [{ ...erc20Row(SPENDER, { ...goodInfo, contract_name: 'Uni\u202eswap\u200b' }, TOKEN), token_symbol: 'U\u2066SD\u200bT' }], allowance: { [`${TOKEN}:${SPENDER}`]: 5n } })
+    const report = await listApprovals(env(), 56, OWNER)
+    expect(report.approvals[0]?.spenderName).toBe('Uniswap')
+    expect(report.approvals[0]?.tokenSymbol).toBe('USDT')
   })
 })

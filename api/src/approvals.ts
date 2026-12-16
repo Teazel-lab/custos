@@ -63,6 +63,8 @@ export interface ApprovalItem {
   tokenName?: string
   spender: string
   spenderName?: string
+  /** True only when spenderName comes from the Custos allowlist. GoPlus names are unverified claims. */
+  spenderNameVerified?: boolean
   /** ERC-721 single-token approval: the token id (decimal). approvedForAll is false for these. */
   tokenId?: string
   /** ERC-20 allowance as a decimal string of raw units. Null for NFTs, or when it could not be read. */
@@ -264,10 +266,13 @@ function nonEmpty(value: unknown): boolean {
   return typeof value === 'string' && value.trim() !== '' && value !== '0'
 }
 
-/** Names come from a third party and reach the UI and an LLM. Strip controls and cap them. */
+/** Controls, bidi overrides/isolates and zero-width or invisible characters, which could spoof a name. */
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g
+
+/** Names come from a third party and reach the UI and an LLM. Strip controls and invisible characters, and cap them. */
 export function cleanText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
-  const text = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 64)
+  const text = value.replace(INVISIBLE, '').trim().slice(0, 64)
   return text === '' ? undefined : text
 }
 
@@ -620,6 +625,8 @@ function assess(chainId: ChainId, c: Candidate, chain: ChainFacts, cachedRisky: 
   if (c.tokenName) item.tokenName = c.tokenName
   const spenderName = known ?? c.spenderName
   if (spenderName) item.spenderName = spenderName
+  // Only the local allowlist is a verified name. GoPlus names are the contract's own claim.
+  if (known) item.spenderNameVerified = true
   return item
 }
 

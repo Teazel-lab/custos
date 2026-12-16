@@ -58,6 +58,7 @@ const approvalsOutput = z.object({
     tokenName: z.string().optional(),
     spender: z.string(),
     spenderName: z.string().optional(),
+    spenderNameVerified: z.boolean().optional(),
     tokenId: z.string().optional(),
     allowance: z.string().nullable(),
     unlimited: z.boolean(),
@@ -72,6 +73,7 @@ const approvalsOutput = z.object({
   notes: z.array(z.string()),
   updatedAt: z.string(),
   killSwitch: z.object({ txs: z.array(revokeTxSchema), count: z.number(), note: z.string() }),
+  allTxs: z.object({ txs: z.array(revokeTxSchema), count: z.number(), note: z.string() }),
 });
 
 const statusInput = z.object({
@@ -300,7 +302,8 @@ export function createServer(options: RequestOptions = {}): McpServer {
       title: "List approvals and revoke transactions",
       description:
         "List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), or Base (8453), " +
-        "with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, and killSwitch.txs for every risky one. " +
+        "with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, killSwitch.txs for every risky one, and allTxs for every listed approval. " +
+        "Owners can revoke any approval, not only risky ones. Token and spender names are unverified claims unless spenderNameVerified is true. " +
         "Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. " +
         "Read-only. Custos never signs or sends: the wallet owner must review and sign each revoke transaction in their own wallet " +
         "(or use custosprotocol.com/revoke). Never ask for or send a private key or seed phrase.",

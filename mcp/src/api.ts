@@ -96,6 +96,8 @@ export interface ApprovalEntry {
   tokenName?: string;
   spender: string;
   spenderName?: string;
+  /** True only when spenderName is from the Custos allowlist. Other names are unverified claims. */
+  spenderNameVerified?: boolean;
   tokenId?: string;
   allowance: string | null;
   unlimited: boolean;
@@ -115,6 +117,8 @@ export interface ApprovalsResult {
   notes: string[];
   updatedAt: string;
   killSwitch: { txs: RevokeTx[]; count: number; note: string };
+  /** An unsigned revoke for every listed approval, whatever its risk. */
+  allTxs: { txs: RevokeTx[]; count: number; note: string };
 }
 
 export interface StatusResult {
@@ -294,6 +298,9 @@ function parseApprovals(value: unknown): ApprovalsResult {
     }
     return entry;
   });
+  const all = body.allTxs as Record<string, unknown> | undefined;
+  // An older API has no allTxs: every approval already carries its own revokeTx.
+  const allList = all && Array.isArray(all.txs) ? all.txs.map(tx) : approvals.map((entry) => entry.revokeTx);
   return {
     chainId: chain,
     owner: body.owner,
@@ -307,6 +314,11 @@ function parseApprovals(value: unknown): ApprovalsResult {
       txs: kill.txs.map(tx),
       count: typeof kill.count === "number" ? kill.count : kill.txs.length,
       note: typeof kill.note === "string" ? kill.note : "",
+    },
+    allTxs: {
+      txs: allList,
+      count: all && typeof all.count === "number" ? all.count : allList.length,
+      note: all && typeof all.note === "string" ? all.note : "",
     },
   };
 }

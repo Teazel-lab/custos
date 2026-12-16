@@ -316,6 +316,8 @@ export interface ApprovalRow {
   tokenName?: string
   spender: string
   spenderName?: string
+  /** True only when the API got the name from the Custos allowlist. Anything else is an unverified claim. */
+  spenderNameVerified?: boolean
   /** ERC-721 single-token approval. */
   tokenId?: string
   allowance: string | null
@@ -336,6 +338,7 @@ export interface ApprovalsView {
   notes?: string[]
   updatedAt: string
   killSwitch: { txs: RevokeTxView[]; count: number }
+  allTxs?: { txs: RevokeTxView[]; count: number }
 }
 
 /** GET /approvals/:chainId/:owner. Read-only. `fresh` skips the 3 minute server cache, for the refresh after a revoke. */

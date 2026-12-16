@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ApprovalRow, ApprovalsView } from '../src/api'
-import { allowanceLabel, revokeCalldata, riskyRows, riskTone, runRevokes, type RevokeState } from '../src/revoke'
+import { allowanceLabel, allRows, nameLine, revokeAllMessage, revokeCalldata, riskyRows, riskTone, runRevokes, type RevokeState } from '../src/revoke'
 
 const SPENDER = '0x00000000000000000000000000000000000000b1'
 const row = (patch: Partial<ApprovalRow> = {}): ApprovalRow => ({
@@ -31,6 +31,44 @@ describe('labels', () => {
   it('selects only risky rows for the kill switch', () => {
     const view = { approvals: [row({ risk: 'high' }), row({ risk: 'low' }), row({ risk: 'medium' })] } as ApprovalsView
     expect(riskyRows(view).map((item) => item.risk)).toEqual(['high', 'medium'])
+  })
+})
+
+describe('revoke all', () => {
+  it('lists every approval whatever its risk, low included', () => {
+    const view = { approvals: [row({ risk: 'high' }), row({ risk: 'low' }), row({ risk: 'medium' }), row({ risk: 'low', kind: 'erc721', tokenId: '3' })] } as ApprovalsView
+    expect(allRows(view).map((item) => item.risk)).toEqual(['high', 'low', 'medium', 'low'])
+    expect(allRows(view)).not.toBe(view.approvals)
+    expect(allRows({ approvals: [] } as unknown as ApprovalsView)).toEqual([])
+  })
+
+  it('states the transaction count and that low-risk approvals are included', () => {
+    expect(revokeAllMessage(5)).toMatch(/5 approvals/)
+    expect(revokeAllMessage(5)).toMatch(/5 separate transactions/)
+    expect(revokeAllMessage(5)).toMatch(/Low-risk approvals are included/)
+    expect(revokeAllMessage(1)).toMatch(/1 separate transaction,/)
+  })
+
+  it('has per-row revoke available to risky and low rows alike (source is not risk-gated)', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync(new URL('../src/revoke.ts', import.meta.url), 'utf8')
+    const rowButton = source.slice(source.indexOf("const rows = view.approvals.map"), source.indexOf("return el('tr'"))
+    expect(rowButton).toContain('revoke([item])')
+    expect(rowButton).not.toMatch(/item\.risk/)
+  })
+})
+
+describe('nameLine', () => {
+  it('shows unverified names as muted claims, never trusted', () => {
+    expect(nameLine('Uniswap', false)).toEqual({ text: 'claims to be: Uniswap (unverified)', trusted: false })
+    expect(nameLine('Evil', undefined as unknown as boolean)?.trusted).toBe(false)
+  })
+  it('trusts a name only when the API marks it verified', () => {
+    expect(nameLine('PancakeSwap V2 Router', true)).toEqual({ text: 'PancakeSwap V2 Router', trusted: true })
+  })
+  it('shows nothing without a name', () => {
+    expect(nameLine(undefined, false)).toBeNull()
+    expect(nameLine('', true)).toBeNull()
   })
 })
 

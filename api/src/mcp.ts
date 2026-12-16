@@ -1,5 +1,5 @@
 import { listApprovals } from './approvals'
-import { killSwitch } from './revoke'
+import { allRevokes, killSwitch } from './revoke'
 import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
@@ -62,7 +62,8 @@ const STATUS_DESCRIPTION =
 
 const APPROVALS_DESCRIPTION =
   'List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), or Base (8453), ' +
-  'with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, and killSwitch.txs for every risky one. ' +
+  'with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, killSwitch.txs for every risky one, and allTxs for every listed approval. ' +
+  'Owners can revoke any approval, not only risky ones. Token and spender names are unverified claims unless spenderNameVerified is true. ' +
   'Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. ' +
   'Read-only. Custos never signs or sends: the wallet owner must review and sign each revoke transaction in their own wallet ' +
   '(or use custosprotocol.com/revoke). Never ask for or send a private key or seed phrase.'
@@ -218,6 +219,7 @@ const APPROVALS_OUTPUT = {
           tokenName: STRING,
           spender: STRING,
           spenderName: STRING,
+          spenderNameVerified: { type: 'boolean' },
           tokenId: STRING,
           allowance: { type: ['string', 'null'] },
           unlimited: { type: 'boolean' },
@@ -247,8 +249,13 @@ const APPROVALS_OUTPUT = {
       properties: { txs: { type: 'array', items: REVOKE_TX_OUTPUT }, count: { type: 'number' }, note: STRING },
       required: ['txs', 'count', 'note'],
     },
+    allTxs: {
+      type: 'object',
+      properties: { txs: { type: 'array', items: REVOKE_TX_OUTPUT }, count: { type: 'number' }, note: STRING },
+      required: ['txs', 'count', 'note'],
+    },
   },
-  required: ['chainId', 'owner', 'approvals', 'summary', 'sources', 'partial', 'updatedAt', 'killSwitch'],
+  required: ['chainId', 'owner', 'approvals', 'summary', 'sources', 'partial', 'updatedAt', 'killSwitch', 'allTxs'],
   additionalProperties: false,
 }
 
@@ -553,7 +560,7 @@ async function approvalsTool(env: AppEnv, args: object, request: Request): Promi
     throw new HttpError(429, 'Rate limit exceeded. Wait a minute and retry custos_list_approvals once, then stop and tell the user.')
   }
   const report = await listApprovals(env, chainId, record.owner)
-  return { ...report, killSwitch: killSwitch(chainId, report.approvals) }
+  return { ...report, killSwitch: killSwitch(chainId, report.approvals), allTxs: allRevokes(chainId, report.approvals) }
 }
 
 function checkView(result: CheckResponse): object {

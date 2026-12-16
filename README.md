@@ -248,7 +248,8 @@ Mint, pause, blacklist, fee setter, and upgradeable points are halved when owner
   "summary": { "total": 1, "risky": 1 },
   "sources": { "goplus": "ok", "rpc": "ok", "registry": "ok" },
   "partial": false, "notes": [], "updatedAt": "…",
-  "killSwitch": { "txs": [ /* revokeTx of every risky item */ ], "count": 1, "note": "Unsigned transactions. …" }
+  "killSwitch": { "txs": [ /* revokeTx of every risky item */ ], "count": 1, "note": "Unsigned transactions. …" },
+  "allTxs": { "txs": [ /* revokeTx of every listed item, low risk included */ ], "count": 2, "note": "Unsigned transactions. …" }
 }
 ```
 
@@ -266,9 +267,9 @@ Mint, pause, blacklist, fee setter, and upgradeable points are halved when owner
 
 **Limits and caveats.** At most 50 approvals are checked per request; more adds a note and `partial`. A GoPlus miss means only recent approvals (about the last 5,000 blocks) are found. Permit2 allowances, per-token ERC-721 `approve(to, tokenId)` approvals, and approvals GoPlus has not indexed are not listed. Risk is a guide, not a guarantee, and an unlimited approval to a well-known router is still `medium` by design. A result is cached in KV for 3 minutes (60 seconds when `partial`). It has its own limiter `APPROVALS_LIMIT` (20 per minute per IP; `CHECK_LIMIT` when unbound), because a new owner costs three GoPlus calls and a few batched RPC calls. Names come from GoPlus and are stripped of control characters; treat them as display text.
 
-`POST /approvals/revoke` with `{ "chainId": 56, "owner": "0x…", "items": [{ "kind": "erc20", "token": "0x…", "spender": "0x…" }] }` (or `"items": "all-risky"`) returns `{ chainId, owner, items, txs, note }` with the same unsigned transactions. An explicit `items` list makes no network call.
+`POST /approvals/revoke` with `{ "chainId": 56, "owner": "0x…", "items": [{ "kind": "erc20", "token": "0x…", "spender": "0x…" }] }` (or `"items": "all-risky"`, or `"items": "all"` for every approval including low-risk ones; both read fresh, bypassing the cache) returns `{ chainId, owner, items, txs, note }` with the same unsigned transactions. Owners can revoke any approval, not only risky ones: an explicit `items` list may include low-risk approvals. An explicit `items` list makes no network call.
 
-**Website.** `/revoke` connects a browser wallet (no QR code, no pairing code, no seed phrase), reads the list, and shows token, spender, allowance (Unlimited label), risk, and reasons. A `Revoke` button per row and a `Revoke all risky` kill switch (connected wallet only) send each revoke as a separate `eth_sendTransaction` that the user confirms in their own wallet, one at a time. The page rebuilds the calldata itself instead of trusting the API, stops the run if the user closes a wallet prompt, shows each hash, and refreshes the list. Any address can be looked up read-only.
+**Website.** `/revoke` connects a browser wallet (no QR code, no pairing code, no seed phrase), reads the list, and shows token, spender, allowance (Unlimited label), risk, and reasons. A `Revoke` button on every row (high, medium and low risk), a `Revoke all risky` kill switch, and a `Revoke all (N)` button that revokes every listed approval after a confirm prompt stating the transaction count and that low-risk approvals are included (connected wallet only) send each revoke as a separate `eth_sendTransaction` that the user confirms in their own wallet, one at a time. Token and spender names come from GoPlus or the contract and are unverified claims: the address is the label, and a name shows as a muted `claims to be: X (unverified)` line. Only names from the Custos allowlist (`spenderNameVerified: true`) are styled as trusted; bidi and invisible characters are stripped from every name. The page rebuilds the calldata itself instead of trusting the API, stops the run if the user closes a wallet prompt, shows each hash, and refreshes the list. Any address can be looked up read-only.
 
 **MCP.** `custos_list_approvals({ owner, chainId })` is read-only (hosted `/mcp` and the `custosprotocol-mcp` package). It returns the same body, with the instruction that the owner must sign each transaction in their own wallet.
 
