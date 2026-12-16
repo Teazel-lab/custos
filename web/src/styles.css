@@ -292,6 +292,16 @@ a:hover { color: #ffe4dc; }
   }
 }
 
+.hero-trust {
+  margin: 0 0 0.7rem;
+  color: #ffe2da;
+  font-size: clamp(1.12rem, 1.6vw, 1.3rem);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  max-width: 38rem;
+}
+
 .lede { margin: 0; color: #fff0ec; max-width: 38rem; }
 
 .hero-actions {
@@ -837,6 +847,29 @@ footer {
   border-radius: 8px;
   padding: 0.6rem 0.75rem;
 }
+
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.25rem;
+  margin-top: 0.6rem;
+}
+
+.footer-links a {
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.footer-links a:hover,
+.footer-links a:focus-visible { color: var(--text); }
+
+.legal-body { max-width: 46rem; line-height: 1.6; }
+.legal-body section + section { margin-top: 1.4rem; }
+.legal-body h2 { font-size: 1.2rem; }
+.legal-body ul { margin: 0.4rem 0; padding-left: 1.2rem; }
+.legal-body li + li { margin-top: 0.3rem; }
+.legal-body .legal-related { margin-top: 1.6rem; }
 
 /* /revoke */
 .pill.high { color: var(--danger); border-color: var(--danger); }
