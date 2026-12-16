@@ -96,6 +96,7 @@ export interface ApprovalEntry {
   tokenName?: string;
   spender: string;
   spenderName?: string;
+  tokenId?: string;
   allowance: string | null;
   unlimited: boolean;
   approvedForAll: boolean;
@@ -288,7 +289,7 @@ function parseApprovals(value: unknown): ApprovalsResult {
       kind: item.kind, token: item.token, spender: item.spender, allowance: item.allowance, unlimited: item.unlimited,
       approvedForAll: item.approvedForAll, risk: item.risk, reasons, revokeTx: tx(item.revokeTx),
     };
-    for (const key of ["tokenSymbol", "tokenName", "spenderName"] as const) {
+    for (const key of ["tokenSymbol", "tokenName", "spenderName", "tokenId"] as const) {
       if (typeof item[key] === "string") entry[key] = item[key];
     }
     return entry;

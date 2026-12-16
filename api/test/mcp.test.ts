@@ -175,6 +175,14 @@ describe('hosted MCP', () => {
     }
   })
 
+  it('applies APPROVALS_LIMIT to custos_list_approvals', async () => {
+    const no = { limit: async () => ({ success: false }) }
+    const response = await handle(post('tools/call', { name: 'custos_list_approvals', arguments: { owner: FROM, chainId: 56 } }), { ...env(), APPROVALS_LIMIT: no })
+    const result = (await response.json() as { result: { isError: boolean; content: { text: string }[] } }).result
+    expect(result.isError).toBe(true)
+    expect(result.content[0]?.text).toContain('Rate limit exceeded')
+  })
+
   it('falls back when the client asks for an older protocol it still speaks', async () => {
     const response = await handle(post('initialize', { protocolVersion: '2024-11-05', capabilities: {} }), env())
     const body = await response.json() as { result: { protocolVersion: string } }

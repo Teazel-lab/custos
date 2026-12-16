@@ -41,9 +41,13 @@ const RPC_BATCH = 40
 const TIMEOUT_MS = 15_000
 /** An allowance at or above this is treated as unlimited (2^255). */
 export const UNLIMITED_THRESHOLD = 1n << 255n
+/** Tokens that store allowances in fewer bits (UNI, COMP style) read back approve(max) as one of these. */
+const UNLIMITED_EXACT = new Set([(1n << 96n) - 1n, (1n << 128n) - 1n, (1n << 160n) - 1n, (1n << 256n) - 1n])
+export const isUnlimitedAllowance = (n: bigint): boolean => n >= UNLIMITED_THRESHOLD || UNLIMITED_EXACT.has(n)
 
 const ALLOWANCE = '0xdd62ed3e'
 const IS_APPROVED_FOR_ALL = '0xe985e9c5'
+const GET_APPROVED = '0x081812fc'
 const SUPPORTS_INTERFACE_1155 = '0x01ffc9a7d9b67a26' + '0'.repeat(56)
 const sig = (text: string) => '0x' + keccak256(new TextEncoder().encode(text)).slice(2)
 const APPROVAL_TOPIC = sig('Approval(address,address,uint256)')
@@ -59,6 +63,8 @@ export interface ApprovalItem {
   tokenName?: string
   spender: string
   spenderName?: string
+  /** ERC-721 single-token approval: the token id (decimal). approvedForAll is false for these. */
+  tokenId?: string
   /** ERC-20 allowance as a decimal string of raw units. Null for NFTs, or when it could not be read. */
   allowance: string | null
   unlimited: boolean
@@ -87,6 +93,8 @@ interface Candidate {
   tokenName?: string
   tokenSymbol?: string
   spenderName?: string
+  /** ERC-721 single-token approval (decimal token id). */
+  tokenId?: string
   /** GoPlus's amount text, kept only as a fallback when the allowance call fails. */
   goplusAmount?: string
   /** GoPlus said the approval is not active. */
@@ -128,6 +136,7 @@ export async function listApprovals(
   const notes: string[] = []
 
   const goplus = await loadGoPlus(env, chainId, owner, signal)
+  if (goplus.skipped > 0) notes.push('Some single-item NFT approvals could not be read and are not shown.')
   const candidates = new Map<string, Candidate>()
   for (const candidate of goplus.candidates) candidates.set(candidateKey(candidate), candidate)
 
@@ -156,8 +165,10 @@ export async function listApprovals(
 
   let list = [...candidates.values()]
   if (list.length > MAX_APPROVALS) {
-    list = list.slice(0, MAX_APPROVALS)
-    notes.push(`More than ${MAX_APPROVALS} approvals were found. Only the first ${MAX_APPROVALS} were checked.`)
+    // Flagged approvals first, then GoPlus rows, then log rows, so the cap never drops the riskiest ones.
+    const priority = (c: Candidate) => (c.maliciousSpender || c.tokenFlagged ? 0 : c.needsConfirm ? 2 : 1)
+    list = list.sort((a, b) => priority(a) - priority(b)).slice(0, MAX_APPROVALS)
+    notes.push(`More than ${MAX_APPROVALS} approvals were found. Only the first ${MAX_APPROVALS} (flagged ones first) were checked.`)
   }
 
   const chain = url === null ? emptyChain() : await readChain(chainId, url, owner, list, signal)
@@ -165,9 +176,11 @@ export async function listApprovals(
   const registryConfigured = REGISTRIES[chainId] !== null
   const registryOk = registryConfigured && url !== null && chain.registryComplete
 
+  const tokens = [...new Set(list.map((c) => c.token))]
+  const risky = new Map(await Promise.all(tokens.map(async (token) => [token, await cachedTokenRisky(env, chainId, token)] as const)))
   const approvals: ApprovalItem[] = []
   for (const candidate of list) {
-    const item = await assess(env, chainId, candidate, chain)
+    const item = assess(chainId, candidate, chain, risky.get(candidate.token) === true)
     if (item) approvals.push(item)
   }
   const order: Record<RiskLevel, number> = { high: 0, medium: 1, low: 2 }
@@ -193,8 +206,8 @@ export async function listApprovals(
   return report
 }
 
-function candidateKey(c: { kind: ApprovalKind; token: string; spender: string }): string {
-  return `${c.kind === 'erc20' ? 'erc20' : 'nft'}:${c.token}:${c.spender}`
+function candidateKey(c: { kind: ApprovalKind; token: string; spender: string; tokenId?: string }): string {
+  return `${c.kind === 'erc20' ? 'erc20' : 'nft'}:${c.token}:${c.spender}${c.tokenId === undefined ? '' : `:${c.tokenId}`}`
 }
 
 // ---------------------------------------------------------------- GoPlus
@@ -210,13 +223,13 @@ async function loadGoPlus(
   chainId: ChainId,
   owner: string,
   signal: AbortSignal,
-): Promise<{ state: GoPlusState; candidates: Candidate[] }> {
-  if (!chainProfile(chainId).tokenReputation) return { state: 'unavailable', candidates: [] }
+): Promise<{ state: GoPlusState; candidates: Candidate[]; skipped: number }> {
+  if (!chainProfile(chainId).tokenReputation) return { state: 'unavailable', candidates: [], skipped: 0 }
   try {
     // An optional reader does not feed a provider that /check depends on while it is cooling down.
-    if (await goplusCoolingDown(env)) return { state: 'rate_limited', candidates: [] }
+    if (await goplusCoolingDown(env)) return { state: 'rate_limited', candidates: [], skipped: 0 }
   } catch {
-    return { state: 'unavailable', candidates: [] }
+    return { state: 'unavailable', candidates: [], skipped: 0 }
   }
   const settled = await Promise.allSettled(
     GOPLUS_FEEDS.map((feed) =>
@@ -224,6 +237,7 @@ async function loadGoPlus(
     ),
   )
   const candidates: Candidate[] = []
+  const skipped = { count: 0 }
   let state: GoPlusState = 'ok'
   settled.forEach((outcome, index) => {
     const feed = GOPLUS_FEEDS[index] as (typeof GOPLUS_FEEDS)[number]
@@ -235,9 +249,9 @@ async function loadGoPlus(
       else if (state === 'ok') state = 'unavailable'
       return
     }
-    candidates.push(...parseGoPlus(feed.kind, outcome.value.result))
+    candidates.push(...parseGoPlus(feed.kind, outcome.value.result, skipped))
   })
-  return { state, candidates }
+  return { state, candidates, skipped: skipped.count }
 }
 
 /** Defensive: GoPlus returns strings, numbers and booleans interchangeably for flags. */
@@ -257,7 +271,7 @@ export function cleanText(value: unknown): string | undefined {
   return text === '' ? undefined : text
 }
 
-function parseGoPlus(kind: ApprovalKind, result: unknown): Candidate[] {
+function parseGoPlus(kind: ApprovalKind, result: unknown, skipped: { count: number }): Candidate[] {
   if (!Array.isArray(result)) return []
   const out: Candidate[] = []
   for (const row of result) {
@@ -272,10 +286,21 @@ function parseGoPlus(kind: ApprovalKind, result: unknown): Candidate[] {
       if (!isAddress(spender)) continue
       const info = (approval.address_info && typeof approval.address_info === 'object' ? approval.address_info : {}) as Record<string, unknown>
       const status = approval.approved_status
+      // GoPlus lists approve(spender, tokenId) next to setApprovalForAll. approved_for_all 0 marks the single-token kind.
+      let tokenId: string | undefined
+      if (kind === 'erc721' && approval.approved_for_all !== undefined && !flag(approval.approved_for_all)) {
+        const id = String(approval.approved_token_id ?? '')
+        if (!/^\d{1,78}$/.test(id) || BigInt(id) >= 1n << 256n) {
+          skipped.count += 1
+          continue
+        }
+        tokenId = BigInt(id).toString()
+      }
       out.push({
         kind,
         token: address,
         spender,
+        ...(tokenId === undefined ? {} : { tokenId }),
         tokenName: cleanText(token.token_name ?? token.nft_name),
         tokenSymbol: cleanText(token.token_symbol ?? token.nft_symbol),
         spenderName: cleanText(info.contract_name) ?? cleanText(info.tag),
@@ -382,6 +407,8 @@ async function jsonRpc(url: string, method: string, params: unknown[], signal: A
 interface ChainFacts {
   allowance: Map<string, bigint>
   approvedForAll: Map<string, boolean>
+  /** getApproved(tokenId) == spender, per single-token candidate. */
+  tokenApproved: Map<string, boolean>
   is1155: Map<string, boolean>
   code: Map<string, ReturnType<typeof codeKind>>
   reports: Map<string, bigint>
@@ -393,7 +420,7 @@ interface ChainFacts {
 
 function emptyChain(): ChainFacts {
   return {
-    allowance: new Map(), approvedForAll: new Map(), is1155: new Map(), code: new Map(), reports: new Map(),
+    allowance: new Map(), approvedForAll: new Map(), tokenApproved: new Map(), is1155: new Map(), code: new Map(), reports: new Map(),
     registryComplete: false, failed: true, unreachable: false,
   }
 }
@@ -424,6 +451,12 @@ async function readChain(chainId: ChainId, url: string, owner: string, list: Can
         const n = word(v)
         if (n === null) facts.failed = true
         else facts.allowance.set(k, n)
+      })
+    } else if (c.tokenId !== undefined) {
+      add({ method: 'eth_call', params: [{ to: c.token, data: GET_APPROVED + BigInt(c.tokenId).toString(16).padStart(64, '0') }, 'latest'] }, (v) => {
+        const n = word(v)
+        if (n === null) facts.failed = true
+        else facts.tokenApproved.set(k, n === BigInt(c.spender))
       })
     } else {
       add({ method: 'eth_call', params: [{ to: c.token, data: IS_APPROVED_FOR_ALL + ownerWord + padAddress(c.spender) }, 'latest'] }, (v) => {
@@ -468,9 +501,10 @@ async function readChain(chainId: ChainId, url: string, owner: string, list: Can
 
 // ---------------------------------------------------------------- risk
 
-async function assess(env: AppEnv, chainId: ChainId, c: Candidate, chain: ChainFacts): Promise<ApprovalItem | null> {
+function assess(chainId: ChainId, c: Candidate, chain: ChainFacts, cachedRisky: boolean): ApprovalItem | null {
   const k = candidateKey(c)
   const nft = c.kind !== 'erc20'
+  const single = c.tokenId !== undefined
   let kind = c.kind
   if (c.kindGuess && chain.is1155.get(c.token)) kind = 'erc1155'
 
@@ -488,6 +522,15 @@ async function assess(env: AppEnv, chainId: ChainId, c: Candidate, chain: ChainF
       else if (text && /^\d{1,78}$/.test(text)) allowance = BigInt(text)
     }
     if (allowance === 0n) return null
+  } else if (single) {
+    const live = chain.tokenApproved.get(k)
+    let active = live === true
+    if (live === undefined) {
+      if (c.needsConfirm || c.goplusInactive) return null
+      incomplete = true
+      active = true
+    }
+    if (!active) return null
   } else {
     const live = chain.approvedForAll.get(k)
     if (live !== undefined) approvedForAll = live
@@ -498,7 +541,7 @@ async function assess(env: AppEnv, chainId: ChainId, c: Candidate, chain: ChainF
     }
     if (!approvedForAll) return null
   }
-  const unlimited = !nft && allowance !== null && allowance >= UNLIMITED_THRESHOLD
+  const unlimited = !nft && allowance !== null && isUnlimitedAllowance(allowance)
 
   const reasons: Reason[] = []
   const code = chain.code.get(c.spender)
@@ -532,14 +575,20 @@ async function assess(env: AppEnv, chainId: ChainId, c: Candidate, chain: ChainF
   }
   const known = knownSpender(chainId, c.spender)
   const trusted = known !== null || c.trustedSpender
-  if (nft) {
+  if (single) {
+    reasons.push({
+      code: 'APPROVAL_NFT_TOKEN',
+      severity: trusted ? 'info' : 'warn',
+      message: `Approval of one item (token id ${c.tokenId}): the spender can move that item.`,
+    })
+  } else if (nft) {
     reasons.push({
       code: 'APPROVAL_NFT_ALL',
       severity: trusted ? 'info' : 'warn',
       message: 'Operator approval for the whole collection: the spender can move every item you hold in it.',
     })
   }
-  const tokenRisky = c.tokenFlagged || (await cachedTokenRisky(env, chainId, c.token))
+  const tokenRisky = c.tokenFlagged || cachedRisky
   if (tokenRisky) {
     reasons.push({ code: 'APPROVAL_TOKEN_RISKY', severity: 'warn', message: 'The approved token is flagged as risky.' })
   }
@@ -564,8 +613,9 @@ async function assess(env: AppEnv, chainId: ChainId, c: Candidate, chain: ChainF
     approvedForAll,
     risk,
     reasons,
-    revokeTx: buildRevokeTx(chainId, { kind, token: c.token, spender: c.spender }),
+    revokeTx: buildRevokeTx(chainId, { kind, token: c.token, spender: c.spender, ...(single ? { tokenId: c.tokenId } : {}) }),
   }
+  if (single) item.tokenId = c.tokenId
   if (c.tokenSymbol) item.tokenSymbol = c.tokenSymbol
   if (c.tokenName) item.tokenName = c.tokenName
   const spenderName = known ?? c.spenderName

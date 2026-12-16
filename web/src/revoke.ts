@@ -11,6 +11,7 @@ import {
 /** Chains the revoke page covers. BSC testnet has no GoPlus data, so it is left out of the page (the API still serves it). */
 const REVOKE_CHAINS = [56, 8453] as const
 const abi = parseAbi(['function approve(address spender, uint256 amount)', 'function setApprovalForAll(address operator, bool approved)'])
+const ZERO_ADDRESS: Address = '0x0000000000000000000000000000000000000000'
 const RECEIPT_POLL_MS = 2_500
 const RECEIPT_POLL_TRIES = 24
 
@@ -25,10 +26,15 @@ export type RevokeState =
 
 /**
  * The calldata for one revoke, built here from the row's token and spender, never taken on trust from the API:
- * approve(spender, 0) for ERC-20, setApprovalForAll(operator, false) for ERC-721 and ERC-1155.
+ * approve(spender, 0) for ERC-20, approve(0x0, tokenId) for a single ERC-721 token, and
+ * setApprovalForAll(operator, false) for collection-wide ERC-721 and ERC-1155 approvals.
  */
-export function revokeCalldata(item: Pick<ApprovalRow, 'kind' | 'spender'>): string {
+export function revokeCalldata(item: Pick<ApprovalRow, 'kind' | 'spender'> & { tokenId?: string }): string {
   const spender = getAddress(item.spender)
+  if (item.kind === 'erc721' && item.tokenId !== undefined) {
+    if (!/^\d{1,78}$/.test(item.tokenId)) throw new Error('Invalid token id.')
+    return encodeFunctionData({ abi, functionName: 'approve', args: [ZERO_ADDRESS, BigInt(item.tokenId)] })
+  }
   return item.kind === 'erc20'
     ? encodeFunctionData({ abi, functionName: 'approve', args: [spender, 0n] })
     : encodeFunctionData({ abi, functionName: 'setApprovalForAll', args: [spender, false] })
@@ -39,7 +45,7 @@ export function riskyRows(view: ApprovalsView): ApprovalRow[] {
 }
 
 export function allowanceLabel(item: ApprovalRow): string {
-  if (item.kind !== 'erc20') return 'All items in the collection'
+  if (item.kind !== 'erc20') return item.tokenId === undefined ? 'All items in the collection' : `One item (token id ${item.tokenId})`
   if (item.unlimited) return 'Unlimited'
   return item.allowance === null ? 'Unknown' : `Limited (${item.allowance} raw units)`
 }
@@ -117,6 +123,7 @@ export function renderRevoke(root: HTMLElement): () => void {
   let chain: ChainId = 56
   let view: ApprovalsView | null = null
   let busy = false
+  let requestId = 0
   const connectSlot = el('div', { class: 'row' })
   const connectError = el('p', { class: 'error' })
   const ownerBox = input({ placeholder: '0x… wallet to inspect (defaults to the connected wallet)' })
@@ -129,7 +136,7 @@ export function renderRevoke(root: HTMLElement): () => void {
     message.className = error ? 'error' : 'muted'
     message.textContent = text
   }
-  const rowKey = (item: ApprovalRow) => `${item.kind}:${item.token}:${item.spender}`
+  const rowKey = (item: ApprovalRow) => `${item.kind}:${item.token}:${item.spender}:${item.tokenId ?? ''}`
   const connectedIsOwner = () => {
     const account = walletState().account
     return !!account && !!view && account.toLowerCase() === view.owner
@@ -161,21 +168,26 @@ export function renderRevoke(root: HTMLElement): () => void {
     ownerBox.value = owner.toLowerCase()
     load.disabled = true
     say('Reading approvals…')
+    const mine = ++requestId
+    const asked = chain
     try {
-      view = await fetchApprovals(owner, chain, fresh)
+      const next = await fetchApprovals(owner, asked, fresh)
+      if (mine !== requestId || asked !== chain) return
+      view = next
       states.clear()
       say('')
     } catch (err) {
+      if (mine !== requestId || asked !== chain) return
       view = null
       say(err instanceof Error ? err.message : 'Approvals lookup failed.', true)
     } finally {
-      load.disabled = false
+      if (mine === requestId) load.disabled = false
     }
     draw()
   }
 
-  const ensureChain = async (provider: Eip1193Provider) => {
-    if (walletState().chainId !== chain) await switchNetwork(provider, chain)
+  const ensureChain = async (provider: Eip1193Provider, target: ChainId) => {
+    if (walletState().chainId !== target) await switchNetwork(provider, target)
   }
 
   const revoke = async (items: ApprovalRow[]) => {
@@ -186,8 +198,8 @@ export function renderRevoke(root: HTMLElement): () => void {
     for (const item of items) states.delete(rowKey(item))
     draw()
     try {
-      await ensureChain(provider)
       const activeChain = view.chainId
+      await ensureChain(provider, activeChain)
       await runRevokes(
         items,
         (item) => sendTransaction(provider, account, getAddress(item.token) as Address, revokeCalldata(item), activeChain),
@@ -349,6 +361,9 @@ export function renderRevoke(root: HTMLElement): () => void {
         field('Wallet to inspect', ownerBox, 'Any address can be read. Revoke buttons appear only for the wallet you connected.'),
         networkButtons(chain, (next) => {
           chain = next
+          requestId += 1
+          load.disabled = false
+          say('')
           view = null
           states.clear()
           results.replaceChildren()

@@ -58,6 +58,7 @@ const approvalsOutput = z.object({
     tokenName: z.string().optional(),
     spender: z.string(),
     spenderName: z.string().optional(),
+    tokenId: z.string().optional(),
     allowance: z.string().nullable(),
     unlimited: z.boolean(),
     approvedForAll: z.boolean(),

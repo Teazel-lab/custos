@@ -218,6 +218,7 @@ const APPROVALS_OUTPUT = {
           tokenName: STRING,
           spender: STRING,
           spenderName: STRING,
+          tokenId: STRING,
           allowance: { type: ['string', 'null'] },
           unlimited: { type: 'boolean' },
           approvedForAll: { type: 'boolean' },
@@ -484,7 +485,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
   // Only tools/call counts. initialize, tools/list, ping, and notifications are free.
   if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(errors.limited)
   try {
-    const value = await runTool(name as string, env, args, ctx)
+    const value = await runTool(name as string, env, args, request, ctx)
     trackClient(ctx, env.CACHE, request, 'mcp', 'use')
     return {
       content: [{ type: 'text', text: JSON.stringify(value) }],
@@ -499,10 +500,10 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
   }
 }
 
-async function runTool(name: string, env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
+async function runTool(name: string, env: AppEnv, args: object, request: Request, ctx?: Background): Promise<unknown> {
   if (name === 'custos_check') return checkTool(env, args, ctx)
   if (name === 'custos_report') return reportTool(env, args)
-  if (name === 'custos_list_approvals') return approvalsTool(env, args)
+  if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
   if (name === 'custos_log_check') return logCheckPayload(env, parseLogCheck(args))
   const { address } = onlyFields(args, ['address'])
   if (name === 'custos_status') return statusFor(env, statusAddress(address))
@@ -540,13 +541,17 @@ async function reportTool(env: AppEnv, args: object): Promise<unknown> {
   return reportFor(env, chainOf(record.chainId), record.address.toLowerCase())
 }
 
-async function approvalsTool(env: AppEnv, args: object): Promise<unknown> {
+async function approvalsTool(env: AppEnv, args: object, request: Request): Promise<unknown> {
   const record = onlyFields(args, ['owner', 'chainId'])
   if (typeof record.owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.owner) || /^0x0{40}$/.test(record.owner)) {
     throw new HttpError(400, 'owner must be a 20-byte hex address.')
   }
   if (record.chainId === undefined) throw new HttpError(400, 'chainId is required.')
   const chainId = chainOf(record.chainId)
+  // The GoPlus and RPC path is expensive, so it also answers to its own limiter.
+  if (!(await allowRequest(env.APPROVALS_LIMIT ?? env.CHECK_LIMIT, request))) {
+    throw new HttpError(429, 'Rate limit exceeded. Wait a minute and retry custos_list_approvals once, then stop and tell the user.')
+  }
   const report = await listApprovals(env, chainId, record.owner)
   return { ...report, killSwitch: killSwitch(chainId, report.approvals) }
 }

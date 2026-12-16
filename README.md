@@ -252,7 +252,7 @@ Mint, pause, blacklist, fee setter, and upgradeable points are halved when owner
 }
 ```
 
-`kind` is `erc20`, `erc721`, or `erc1155`. `allowance` is a decimal string of raw token units (ERC-20 only; `null` for an NFT, or when it could not be read). `unlimited` is true at 2^255 or more. `approvedForAll` is true for an NFT operator approval. The revoke calldata is `approve(spender, 0)` (`0x095ea7b3`) for ERC-20 and `setApprovalForAll(operator, false)` (`0xa22cb465`) for ERC-721 and ERC-1155. `?fresh=1` skips the server cache (the website uses it after a revoke).
+`kind` is `erc20`, `erc721`, or `erc1155`. `allowance` is a decimal string of raw token units (ERC-20 only; `null` for an NFT, or when it could not be read). `unlimited` is true at 2^255 or more, or at exactly 2^96-1, 2^128-1, or 2^160-1 (tokens that store allowances in fewer bits). A single ERC-721 token approval has `tokenId` and `approvedForAll: false`; its revoke is `approve(0x0, tokenId)` (`0x095ea7b3`), confirmed by `getApproved`. Past 50 candidates, flagged ones are kept first. `approvedForAll` is true for an NFT operator approval. The revoke calldata is `approve(spender, 0)` (`0x095ea7b3`) for ERC-20 and `setApprovalForAll(operator, false)` (`0xa22cb465`) for ERC-721 and ERC-1155. `?fresh=1` skips the server cache (the website uses it after a revoke).
 
 **Risk rules** (deterministic; "risky" is `high` or `medium`):
 

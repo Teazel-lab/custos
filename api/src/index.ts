@@ -294,8 +294,11 @@ async function revokeRoute(env: AppEnv, body: unknown): Promise<Response> {
   let txs
   let list
   if (items === 'all-risky') {
-    const report = await listApprovals(env, chainId, owner)
-    list = report.approvals.filter((item) => item.risk !== 'low').map(({ kind, token, spender }) => ({ kind, token, spender }))
+    // Fresh, so a revoke sent a moment ago is not offered again.
+    const report = await listApprovals(env, chainId, owner, { fresh: true })
+    list = report.approvals
+      .filter((item) => item.risk !== 'low')
+      .map(({ kind, token, spender, tokenId }) => (tokenId === undefined ? { kind, token, spender } : { kind, token, spender, tokenId }))
     txs = killSwitch(chainId, report.approvals).txs
   } else {
     list = parseRevokeItems(items)

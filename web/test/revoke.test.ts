@@ -13,6 +13,8 @@ describe('revokeCalldata', () => {
     expect(revokeCalldata(row())).toBe('0x095ea7b3' + SPENDER.slice(2).padStart(64, '0') + '0'.repeat(64))
     expect(revokeCalldata(row({ kind: 'erc721' }))).toBe('0xa22cb465' + SPENDER.slice(2).padStart(64, '0') + '0'.repeat(64))
     expect(revokeCalldata(row({ kind: 'erc1155' })).startsWith('0xa22cb465')).toBe(true)
+    expect(revokeCalldata(row({ kind: 'erc721', tokenId: '7' }))).toBe('0x095ea7b3' + '0'.repeat(64) + '7'.padStart(64, '0'))
+    expect(() => revokeCalldata(row({ kind: 'erc721', tokenId: '0x7' }))).toThrow()
   })
 })
 
@@ -22,6 +24,7 @@ describe('labels', () => {
     expect(allowanceLabel(row())).toBe('Limited (5 raw units)')
     expect(allowanceLabel(row({ allowance: null }))).toBe('Unknown')
     expect(allowanceLabel(row({ kind: 'erc721', allowance: null, approvedForAll: true }))).toMatch(/All items/)
+    expect(allowanceLabel(row({ kind: 'erc721', allowance: null, tokenId: '7' }))).toBe('One item (token id 7)')
     expect(riskTone('high')).toBe('high')
   })
 

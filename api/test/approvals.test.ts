@@ -3,7 +3,7 @@ import { APPROVALS_DEGRADED_TTL, APPROVALS_TTL, listApprovals, MAX_APPROVALS, ty
 import { clearGoPlusRateLimitForTests } from '../src/goplus'
 import { handle } from '../src/index'
 import { keccak256 } from '../src/keccak'
-import { buildRevokeTx, erc20RevokeData, killSwitch, nftRevokeData } from '../src/revoke'
+import { buildRevokeTx, erc20RevokeData, erc721TokenRevokeData, killSwitch, nftRevokeData } from '../src/revoke'
 import { scanKey } from '../src/token'
 import type { AppEnv } from '../src/types'
 
@@ -54,6 +54,8 @@ interface Mock {
   allowance?: Record<string, bigint>
   /** key: `${token}:${spender}` */
   forAll?: Record<string, boolean>
+  /** key: `${token}:${tokenId}` -> approved address for getApproved */
+  approved?: Record<string, string>
   /** spender -> eth_getCode result. Default is a contract. */
   code?: Record<string, string>
   /** spender -> registry report count */
@@ -85,6 +87,11 @@ function rpcAnswer(mock: Mock, method: string, params: any[]): { result?: unknow
       const spender = '0x' + data.slice(-40)
       const value = mock.forAll?.[`${to}:${spender}`]
       return value === undefined ? { result: '0x' } : { result: word(value ? 1n : 0n) }
+    }
+    if (data.startsWith('0x081812fc')) {
+      const id = BigInt('0x' + data.slice(10)).toString()
+      const who = mock.approved?.[`${to}:${id}`]
+      return who === undefined ? { result: '0x' } : { result: '0x' + pad(who) }
     }
     if (data.startsWith('0x01ffc9a7')) return { result: word(0n) }
     if (data.startsWith('0x35ca0003')) return { result: word(mock.reports?.['0x' + data.slice(-40)] ?? 0n) }
@@ -385,6 +392,53 @@ describe('listApprovals', () => {
     expect(calls.length).toBeLessThanOrEqual(8)
   })
 
+  it('keeps a GoPlus-flagged spender even when it is the 51st candidate', async () => {
+    const rows: GoPlusRow[] = []
+    const allowance: Record<string, bigint> = {}
+    for (let i = 0; i < 60; i++) {
+      const token = '0x' + (0x4000 + i).toString(16).padStart(40, '0')
+      const bad = i === 55
+      rows.push(erc20Row(bad ? SPENDER2 : SPENDER, bad ? { ...goodInfo, malicious_behavior: ['x'] } : goodInfo, token))
+      allowance[`${token}:${bad ? SPENDER2 : SPENDER}`] = 5n
+    }
+    install({ erc20: rows, allowance })
+    const report = await listApprovals(env(), 56, OWNER)
+    expect(report.approvals).toHaveLength(MAX_APPROVALS)
+    expect(report.approvals[0]).toMatchObject({ spender: SPENDER2, risk: 'high' })
+    expect(report.notes.join(' ')).toContain('flagged ones first')
+  })
+
+  it('treats the uint96, uint128 and uint160 maximums as unlimited', async () => {
+    install({
+      erc20: [erc20Row(SPENDER, goodInfo, TOKEN), erc20Row(SPENDER, goodInfo, TOKEN2)],
+      allowance: { [`${TOKEN}:${SPENDER}`]: (1n << 96n) - 1n, [`${TOKEN2}:${SPENDER}`]: (1n << 96n) - 2n },
+    })
+    const report = await listApprovals(env(), 56, OWNER)
+    expect(report.approvals.find((a) => a.token === TOKEN)?.unlimited).toBe(true)
+    expect(report.approvals.find((a) => a.token === TOKEN2)?.unlimited).toBe(false)
+  })
+
+  it('lists a single ERC-721 token approval with an approve(0x0, tokenId) revoke, confirmed by getApproved', async () => {
+    const single = (id: unknown, spender = SPENDER): GoPlusRow => ({
+      nft_address: NFT,
+      approved_list: [{ approved_contract: spender, approved_for_all: 0, approved_token_id: id, approved_status: 1, address_info: goodInfo }],
+    })
+    install({
+      nft721: [single('7'), single('8'), single('not-a-number')],
+      forAll: { [`${NFT}:${SPENDER}`]: false },
+      approved: { [`${NFT}:7`]: SPENDER, [`${NFT}:8`]: '0x' + '0'.repeat(40) },
+    })
+    const report = await listApprovals(env(), 56, OWNER)
+    expect(report.approvals).toHaveLength(1)
+    const item = report.approvals[0]!
+    expect(item).toMatchObject({ kind: 'erc721', tokenId: '7', approvedForAll: false, risk: 'medium' })
+    expect(item.reasons.map((r) => r.code)).toEqual(['APPROVAL_NFT_TOKEN'])
+    expect(item.revokeTx.data).toBe('0x095ea7b3' + '0'.repeat(64) + '7'.padStart(64, '0'))
+    expect(item.revokeTx.data).toBe(erc721TokenRevokeData('7'))
+    expect(report.partial).toBe(true)
+    expect(report.notes.join(' ')).toContain('single-item')
+  })
+
   it('sorts high before medium before low and strips control characters from names', async () => {
     install({
       erc20: [
@@ -463,6 +517,25 @@ describe('POST /approvals/revoke', () => {
     const body = (await response.json()) as { txs: unknown[]; items: unknown[] }
     expect(body.txs).toHaveLength(1)
     expect(body.items).toEqual([{ kind: 'erc20', token: TOKEN, spender: SPENDER }])
+  })
+
+  it('builds a per-token revoke for an erc721 item with tokenId and rejects a bad tokenId', async () => {
+    install({})
+    const ok = await post(env(), { chainId: 56, owner: OWNER, items: [{ kind: 'erc721', token: NFT, spender: SPENDER, tokenId: '255' }] })
+    const body = (await ok.json()) as { txs: Array<{ data: string }>; items: unknown[] }
+    expect(body.txs[0]?.data).toBe('0x095ea7b3' + '0'.repeat(64) + 'ff'.padStart(64, '0'))
+    expect(body.items).toEqual([{ kind: 'erc721', token: NFT, spender: SPENDER, tokenId: '255' }])
+    expect((await post(env(), { chainId: 56, owner: OWNER, items: [{ kind: 'erc20', token: TOKEN, spender: SPENDER, tokenId: '1' }] })).status).toBe(400)
+    expect((await post(env(), { chainId: 56, owner: OWNER, items: [{ kind: 'erc721', token: NFT, spender: SPENDER, tokenId: '-1' }] })).status).toBe(400)
+  })
+
+  it('"all-risky" bypasses the 3 minute cache', async () => {
+    const e = env()
+    install({ erc20: [erc20Row()], allowance: { [`${TOKEN}:${SPENDER}`]: MAX } })
+    expect((await listApprovals(e, 56, OWNER)).approvals).toHaveLength(1)
+    install({ erc20: [erc20Row()], allowance: { [`${TOKEN}:${SPENDER}`]: 0n } })
+    const response = await post(e, { chainId: 56, owner: OWNER, items: 'all-risky' })
+    expect(((await response.json()) as { txs: unknown[] }).txs).toHaveLength(0)
   })
 
   it('rejects bad bodies with 400, keys with 400, and honours the limit', async () => {

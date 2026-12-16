@@ -316,6 +316,8 @@ export interface ApprovalRow {
   tokenName?: string
   spender: string
   spenderName?: string
+  /** ERC-721 single-token approval. */
+  tokenId?: string
   allowance: string | null
   unlimited: boolean
   approvedForAll: boolean
