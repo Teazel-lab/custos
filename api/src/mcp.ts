@@ -1,3 +1,5 @@
+import { listApprovals } from './approvals'
+import { allRevokes, killSwitch } from './revoke'
 import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
@@ -57,6 +59,14 @@ const STATUS_DESCRIPTION =
   'null means the value could not be read. It does not mean no. Retry once, then stop and tell the user. ' +
   `${HANDLE_NOTICE} ` +
   'This does not send a transaction and is not a substitute for custos_check.'
+
+const APPROVALS_DESCRIPTION =
+  'List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), or Base (8453), ' +
+  'with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, killSwitch.txs for every risky one, and allTxs for every listed approval. ' +
+  'Owners can revoke any approval, not only risky ones. Token and spender names are unverified claims unless spenderNameVerified is true. ' +
+  'Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. ' +
+  'Read-only. Custos never signs or sends: the wallet owner must review and sign each revoke transaction in their own wallet ' +
+  '(or use custosprotocol.com/revoke). Never ask for or send a private key or seed phrase.'
 
 const READ_ONLY = {
   readOnlyHint: true,
@@ -187,6 +197,68 @@ const LOG_CHECK_OUTPUT = {
   additionalProperties: false,
 }
 
+const REVOKE_TX_OUTPUT = {
+  type: 'object',
+  properties: { to: STRING, data: STRING, value: { type: 'string', enum: ['0x0'] }, chainId: CHAIN },
+  required: ['to', 'data', 'value', 'chainId'],
+}
+
+const APPROVALS_OUTPUT = {
+  type: 'object',
+  properties: {
+    chainId: CHAIN,
+    owner: STRING,
+    approvals: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['erc20', 'erc721', 'erc1155'] },
+          token: STRING,
+          tokenSymbol: STRING,
+          tokenName: STRING,
+          spender: STRING,
+          spenderName: STRING,
+          spenderNameVerified: { type: 'boolean' },
+          tokenId: STRING,
+          allowance: { type: ['string', 'null'] },
+          unlimited: { type: 'boolean' },
+          approvedForAll: { type: 'boolean' },
+          risk: { type: 'string', enum: ['high', 'medium', 'low'] },
+          reasons: CHECK_OUTPUT.properties.reasons,
+          revokeTx: REVOKE_TX_OUTPUT,
+        },
+        required: ['kind', 'token', 'spender', 'allowance', 'unlimited', 'approvedForAll', 'risk', 'reasons', 'revokeTx'],
+      },
+    },
+    summary: {
+      type: 'object',
+      properties: { total: { type: 'number' }, risky: { type: 'number' } },
+      required: ['total', 'risky'],
+    },
+    sources: {
+      type: 'object',
+      properties: { goplus: STRING, rpc: STRING, registry: STRING },
+      required: ['goplus', 'rpc', 'registry'],
+    },
+    partial: { type: 'boolean' },
+    notes: { type: 'array', items: STRING },
+    updatedAt: STRING,
+    killSwitch: {
+      type: 'object',
+      properties: { txs: { type: 'array', items: REVOKE_TX_OUTPUT }, count: { type: 'number' }, note: STRING },
+      required: ['txs', 'count', 'note'],
+    },
+    allTxs: {
+      type: 'object',
+      properties: { txs: { type: 'array', items: REVOKE_TX_OUTPUT }, count: { type: 'number' }, note: STRING },
+      required: ['txs', 'count', 'note'],
+    },
+  },
+  required: ['chainId', 'owner', 'approvals', 'summary', 'sources', 'partial', 'updatedAt', 'killSwitch', 'allTxs'],
+  additionalProperties: false,
+}
+
 const TOOLS = [
   {
     name: 'custos_check',
@@ -281,6 +353,22 @@ const TOOLS = [
     outputSchema: LOG_CHECK_OUTPUT,
     annotations: READ_ONLY,
   },
+  {
+    name: 'custos_list_approvals',
+    title: 'List approvals and revoke transactions',
+    description: APPROVALS_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string', pattern: ADDRESS, description: 'Wallet address whose approvals to list. Not a private key.' },
+        chainId: { type: 'number', enum: [56, 97, 8453], description: '56 BSC, 97 BSC testnet, or 8453 Base.' },
+      },
+      required: ['owner', 'chainId'],
+      additionalProperties: false,
+    },
+    outputSchema: APPROVALS_OUTPUT,
+    annotations: READ_ONLY,
+  },
 ]
 
 /** Every tool, with what the model sees when it is limited, or fails for a reason not written for callers. */
@@ -292,6 +380,10 @@ const TOOL_ERRORS = new Map([
   ['custos_report', {
     failed: 'Registry read failed.',
     limited: 'Rate limit exceeded. Wait a minute and retry custos_report once, then stop and tell the user.',
+  }],
+  ['custos_list_approvals', {
+    failed: 'Approvals lookup failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_list_approvals once, then stop and tell the user.',
   }],
   ['custos_status', {
     failed: 'Status read failed.',
@@ -400,7 +492,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
   // Only tools/call counts. initialize, tools/list, ping, and notifications are free.
   if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(errors.limited)
   try {
-    const value = await runTool(name as string, env, args, ctx)
+    const value = await runTool(name as string, env, args, request, ctx)
     trackClient(ctx, env.CACHE, request, 'mcp', 'use')
     return {
       content: [{ type: 'text', text: JSON.stringify(value) }],
@@ -415,9 +507,10 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
   }
 }
 
-async function runTool(name: string, env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
+async function runTool(name: string, env: AppEnv, args: object, request: Request, ctx?: Background): Promise<unknown> {
   if (name === 'custos_check') return checkTool(env, args, ctx)
   if (name === 'custos_report') return reportTool(env, args)
+  if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
   if (name === 'custos_log_check') return logCheckPayload(env, parseLogCheck(args))
   const { address } = onlyFields(args, ['address'])
   if (name === 'custos_status') return statusFor(env, statusAddress(address))
@@ -453,6 +546,21 @@ async function reportTool(env: AppEnv, args: object): Promise<unknown> {
     throw new HttpError(400, 'Address must be a 20-byte hex string.')
   }
   return reportFor(env, chainOf(record.chainId), record.address.toLowerCase())
+}
+
+async function approvalsTool(env: AppEnv, args: object, request: Request): Promise<unknown> {
+  const record = onlyFields(args, ['owner', 'chainId'])
+  if (typeof record.owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.owner) || /^0x0{40}$/.test(record.owner)) {
+    throw new HttpError(400, 'owner must be a 20-byte hex address.')
+  }
+  if (record.chainId === undefined) throw new HttpError(400, 'chainId is required.')
+  const chainId = chainOf(record.chainId)
+  // The GoPlus and RPC path is expensive, so it also answers to its own limiter.
+  if (!(await allowRequest(env.APPROVALS_LIMIT ?? env.CHECK_LIMIT, request))) {
+    throw new HttpError(429, 'Rate limit exceeded. Wait a minute and retry custos_list_approvals once, then stop and tell the user.')
+  }
+  const report = await listApprovals(env, chainId, record.owner)
+  return { ...report, killSwitch: killSwitch(chainId, report.approvals), allTxs: allRevokes(chainId, report.approvals) }
 }
 
 function checkView(result: CheckResponse): object {

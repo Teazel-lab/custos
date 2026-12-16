@@ -166,6 +166,11 @@ export function shouldAddChain(err: unknown): boolean {
   return errorCode(err) === 4902 || nestedOriginalCode(err) === 4902
 }
 
+/** EIP-1193 4001: the user closed or rejected the wallet prompt. */
+export function isUserRejection(err: unknown): boolean {
+  return errorCode(err) === 4001 || nestedOriginalCode(err) === 4001
+}
+
 export function walletError(err: unknown): string {
   if (errorCode(err) === 4001 || nestedOriginalCode(err) === 4001) return 'The wallet request was closed. Nothing was sent.'
   if (err && typeof err === 'object' && 'shortMessage' in err && typeof (err as { shortMessage: unknown }).shortMessage === 'string') {

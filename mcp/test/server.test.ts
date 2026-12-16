@@ -51,11 +51,11 @@ describe("stdio tools", () => {
     }
   });
 
-  it("lists the six tools", async () => {
+  it("lists the eight tools", async () => {
     const session = await connect(vi.fn());
     try {
       const listed = await session.client.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
+      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_list_approvals", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
       expect(check?.description).toContain("Danger blocks even when complete is false");
       expect(check?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/);
@@ -142,6 +142,44 @@ describe("stdio tools", () => {
         configured: false,
         reportCount: "0",
       });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("lists approvals with unsigned revoke transactions", async () => {
+    const tx = { to: TO, data: "0x095ea7b3" + FROM.slice(2).padStart(64, "0") + "0".repeat(64), value: "0x0", chainId: 56 };
+    const report = {
+      chainId: 56, owner: FROM, summary: { total: 1, risky: 1 }, sources: { goplus: "ok", rpc: "ok", registry: "ok" }, partial: false, notes: [],
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      approvals: [{
+        kind: "erc20", token: TO, tokenSymbol: "TKN", spenderName: "PancakeSwap Router", spenderNameVerified: true, spender: FROM, allowance: "1", unlimited: true, approvedForAll: false, risk: "medium",
+        reasons: [{ code: "APPROVAL_UNLIMITED", severity: "warn", message: "x" }], revokeTx: tx,
+      }],
+      killSwitch: { txs: [tx], count: 1, note: "Unsigned transactions." },
+      allTxs: { txs: [tx], count: 1, note: "Unsigned transactions." },
+    };
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe(`${PRODUCTION_API_URL}/approvals/56/${FROM}`);
+      return Response.json(report);
+    });
+    const session = await connect(fetchMock as typeof fetch);
+    try {
+      const listed = await session.client.listTools();
+      const tool = listed.tools.find((item) => item.name === "custos_list_approvals");
+      expect(tool?.annotations?.readOnlyHint).toBe(true);
+      expect(tool?.description).toContain("must review and sign each revoke transaction in their own wallet");
+      const result = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 56 } }) as ToolResult;
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toMatchObject({ summary: { risky: 1 }, killSwitch: { count: 1, txs: [tx] }, allTxs: { count: 1, txs: [tx] } });
+      expect(tool?.description).toContain("allTxs");
+      expect((result.structuredContent as { approvals: Array<{ spenderNameVerified?: boolean }> }).approvals[0]?.spenderNameVerified).toBe(true);
+      expect(tool?.description).toContain("any approval, not only risky ones");
+      const bad = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: "nope", chainId: 56 } }) as ToolResult;
+      expect(bad.isError).toBe(true);
+      const unsupported = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 1 } }) as ToolResult;
+      expect(unsupported.isError).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       await session.close();
     }

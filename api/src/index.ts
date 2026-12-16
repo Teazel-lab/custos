@@ -1,3 +1,4 @@
+import { listApprovals } from './approvals'
 import { trackAudit, walletChecks } from './audit'
 import { authorize, secretField } from './auth'
 import { trackClient } from './clients'
@@ -10,6 +11,7 @@ import { applyPolicy, SPEND_AUTH_HEADER, parseAgent, parseChainId, previewPolicy
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
 import { reportFor } from './registry'
+import { allRevokes, buildRevokeTx, killSwitch, parseRevokeItems } from './revoke'
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
@@ -45,6 +47,7 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
   if (url.pathname.startsWith('/status/')) return status(request, env, url)
   if (url.pathname.startsWith('/token/')) return tokenScan(request, env, url)
+  if (url.pathname.startsWith('/approvals/')) return approvals(request, env, url)
   if (request.method === 'GET' && url.pathname === '/stats') return stats(request, env, ctx)
   const wallet = /^\/v1\/wallets\/([^/]*)\/verdicts$/.exec(url.pathname)
   if (request.method === 'GET' && wallet) return verdicts(request, env, wallet[1] ?? '')
@@ -250,4 +253,64 @@ function chainParam(url: URL): ChainId {
   if (raw === '56') return 56
   if (raw === '8453') return 8453
   throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+}
+
+const APPROVALS_USAGE = 'Use /approvals/{chainId}/{owner} with chainId 56, 97, or 8453 and a 20-byte hex owner address.'
+
+/**
+ * GET /approvals/:chainId/:owner lists approvals with an unsigned revoke tx each, plus the kill switch.
+ * POST /approvals/revoke builds unsigned revoke txs. Neither signs or sends anything. Own limit
+ * (APPROVALS_LIMIT): a new owner costs three GoPlus calls and a few batched RPC calls. Cached in KV for 3 minutes.
+ */
+async function approvals(request: Request, env: AppEnv, url: URL): Promise<Response> {
+  authorize(request)
+  const revoke = url.pathname === '/approvals/revoke'
+  if (request.method !== (revoke ? 'POST' : 'GET')) return json({ error: 'Not found.' }, 404)
+  const limiter = env.APPROVALS_LIMIT ?? env.CHECK_LIMIT
+  if (revoke) {
+    if (!(await allowRequest(limiter, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+    return revokeRoute(env, await readJsonBody(request))
+  }
+  const match = /^\/approvals\/(\d+)\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname)
+  const chainId = match?.[1] === undefined ? null : Number(match[1])
+  if (!match?.[2] || (chainId !== 56 && chainId !== 97 && chainId !== 8453) || /^0x0{40}$/.test(match[2])) {
+    return json({ error: APPROVALS_USAGE }, 400)
+  }
+  if (!(await allowRequest(limiter, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  const report = await listApprovals(env, chainId, match[2], { fresh: url.searchParams.get('fresh') === '1' })
+  const response = json({ ...report, killSwitch: killSwitch(chainId, report.approvals), allTxs: allRevokes(chainId, report.approvals) })
+  response.headers.set('cache-control', 'no-store')
+  return response
+}
+
+async function revokeRoute(env: AppEnv, body: unknown): Promise<Response> {
+  if (secretField(body)) throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object.')
+  const { chainId, owner, items } = body as Record<string, unknown>
+  if (chainId !== 56 && chainId !== 97 && chainId !== 8453) throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+  if (typeof owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(owner) || /^0x0{40}$/.test(owner)) {
+    throw new HttpError(400, 'owner must be a 20-byte hex address.')
+  }
+  let txs
+  let list
+  if (items === 'all-risky' || items === 'all') {
+    // Fresh, so a revoke sent a moment ago is not offered again. "all" includes low-risk approvals.
+    const report = await listApprovals(env, chainId, owner, { fresh: true })
+    const chosen = items === 'all' ? report.approvals : report.approvals.filter((item) => item.risk !== 'low')
+    list = chosen
+      .map(({ kind, token, spender, tokenId }) => (tokenId === undefined ? { kind, token, spender } : { kind, token, spender, tokenId }))
+    txs = allRevokes(chainId, chosen).txs
+  } else {
+    list = parseRevokeItems(items)
+    txs = list.map((item) => buildRevokeTx(chainId, item))
+  }
+  const response = json({
+    chainId,
+    owner: owner.toLowerCase(),
+    items: list,
+    txs,
+    note: 'Unsigned transactions. Custos never signs or sends. The owner must review and sign each one in their own wallet.',
+  })
+  response.headers.set('cache-control', 'no-store')
+  return response
 }

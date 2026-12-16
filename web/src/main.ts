@@ -5,6 +5,7 @@ import '@fontsource/plus-jakarta-sans/latin-700.css'
 import { renderWalletAudit, walletFromPath } from './audit'
 import { renderDashboard } from './dashboard'
 import { renderPolicies } from './policies'
+import { renderRevoke } from './revoke'
 import { el, shortAddress } from './dom'
 import { renderPrivacy, renderTerms } from './legal'
 import { renderActivate, renderDocs, renderLanding, renderMissing, renderReport, renderScanner } from './pages'
@@ -19,6 +20,7 @@ const titles: Record<string, string> = {
   '/report': 'Report — Custos',
   '/dashboard': 'Dashboard — Custos',
   '/policies': 'Policies — Custos',
+  '/revoke': 'Revoke approvals — Custos',
   '/docs': 'Docs — Custos',
   '/terms': 'Terms of Use — Custos',
   '/privacy': 'Privacy Policy — Custos',
@@ -31,6 +33,7 @@ const pages: Record<string, (root: HTMLElement) => () => void> = {
   '/report': renderReport,
   '/dashboard': (root) => renderDashboard(root),
   '/policies': renderPolicies,
+  '/revoke': renderRevoke,
   '/docs': renderDocs,
   '/terms': renderTerms,
   '/privacy': renderPrivacy,
@@ -61,6 +64,7 @@ function boot(): void {
       routeLink('/activate', 'Agents'),
       routeLink('/dashboard', 'Dashboard'),
       routeLink('/policies', 'Policies'),
+      routeLink('/revoke', 'Revoke'),
       routeLink('/docs', 'Docs'),
     ],
   })

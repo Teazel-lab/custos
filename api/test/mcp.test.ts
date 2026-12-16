@@ -118,7 +118,7 @@ describe('hosted MCP', () => {
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
-    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check'])
+    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check', 'custos_list_approvals'])
     expect(tools[0]?.description).toContain('Danger blocks even when complete is false')
     expect(tools[0]?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/)
     expect(tools[0]?.description).toContain('On BLOCK (verdict danger) stop')
@@ -127,6 +127,60 @@ describe('hosted MCP', () => {
     for (const phrase of TRIGGERS) expect(tools[3]?.description).toContain(phrase)
     expect(tools[3]?.description).toContain('call this tool immediately')
     for (const tool of tools.slice(2, 4)) expect(tool.description).toContain(HANDLE_NOTICE)
+  })
+
+  it('lists approvals read-only, with unsigned revoke txs and the kill switch', async () => {
+    const listed = await handle(post('tools/list', {}), env())
+    const tool = (await listed.json() as { result: { tools: { name: string; description: string; annotations: { readOnlyHint: boolean }; inputSchema: { required: string[] } }[] } }).result.tools.find((t) => t.name === 'custos_list_approvals')
+    expect(tool?.annotations.readOnlyHint).toBe(true)
+    expect(tool?.inputSchema.required).toEqual(['owner', 'chainId'])
+    expect(tool?.description).toContain('must review and sign each revoke transaction in their own wallet')
+    const original = globalThis.fetch
+    const spender = '0x00000000000000000000000000000000000000b1'
+    const token = '0x1d2f0da169ceb9fc7b3144628db156f3f6c60dbe'
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.startsWith('https://api.gopluslabs.io/')) {
+        const rows = url.includes('/token_approval_security/')
+          ? [{ token_address: token, token_symbol: 'TKN', approved_list: [{ approved_contract: spender, approved_amount: '1', address_info: { is_contract: 1, is_open_source: 1 } }] }]
+          : []
+        return Response.json({ code: 1, result: rows })
+      }
+      const body = JSON.parse(String(init?.body))
+      const answer = (item: { id: number; method: string; params: any[] }) => {
+        if (item.method === 'eth_chainId') return rpcOk('0x38')
+        if (item.method === 'eth_getCode') return rpcOk('0x6001')
+        const data = String(item.params[0]?.data)
+        if (data.startsWith('0xdd62ed3e')) return rpcOk(word((1n << 256n) - 1n))
+        return rpcOk(word(0n))
+      }
+      return Response.json(Array.isArray(body) ? body.map((item) => ({ ...answer(item), id: item.id })) : answer(body))
+    }
+    try {
+      const response = await handle(post('tools/call', { name: 'custos_list_approvals', arguments: { owner: FROM, chainId: 56 } }), env())
+      const result = (await response.json() as { result: { isError?: boolean; structuredContent: { approvals: { risk: string; unlimited: boolean; revokeTx: { data: string } }[]; killSwitch: { count: number; txs: { to: string; data: string }[] } }; content: { text: string }[] } }).result
+      expect(result.isError).toBeUndefined()
+      const content = result.structuredContent
+      expect(content.approvals[0]).toMatchObject({ risk: 'medium', unlimited: true })
+      expect(content.approvals[0]?.revokeTx.data).toBe('0x095ea7b3' + spender.slice(2).padStart(64, '0') + '0'.repeat(64))
+      expect(content.killSwitch.count).toBe(1)
+      expect(content.killSwitch.txs[0]?.to).toBe(token)
+      expect(JSON.parse(result.content[0]?.text ?? '{}').approvals).toHaveLength(1)
+      const bad = await handle(post('tools/call', { name: 'custos_list_approvals', arguments: { owner: '0x12', chainId: 56 } }), env())
+      expect((await bad.json() as { result: { isError: boolean } }).result.isError).toBe(true)
+      const missing = await handle(post('tools/call', { name: 'custos_list_approvals', arguments: { owner: FROM } }), env())
+      expect((await missing.json() as { result: { isError: boolean } }).result.isError).toBe(true)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
+  it('applies APPROVALS_LIMIT to custos_list_approvals', async () => {
+    const no = { limit: async () => ({ success: false }) }
+    const response = await handle(post('tools/call', { name: 'custos_list_approvals', arguments: { owner: FROM, chainId: 56 } }), { ...env(), APPROVALS_LIMIT: no })
+    const result = (await response.json() as { result: { isError: boolean; content: { text: string }[] } }).result
+    expect(result.isError).toBe(true)
+    expect(result.content[0]?.text).toContain('Rate limit exceeded')
   })
 
   it('falls back when the client asks for an older protocol it still speaks', async () => {

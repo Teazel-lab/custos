@@ -66,6 +66,15 @@
         "limit": 20,
         "period": 60
       }
+    },
+    {
+      // GET and POST /approvals. A new owner costs three GoPlus calls plus batched RPC reads. Optional: without it, CHECK_LIMIT applies.
+      "name": "APPROVALS_LIMIT",
+      "namespace_id": "1005",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
     }
   ]
 }

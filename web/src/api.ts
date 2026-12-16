@@ -301,3 +301,48 @@ export async function submitPolicy(body: PolicyRequest, signature: string): Prom
   })
   return readJson<PolicyView>(response, 'Policy was not saved.')
 }
+
+export interface RevokeTxView {
+  to: string
+  data: string
+  value: '0x0'
+  chainId: number
+}
+
+export interface ApprovalRow {
+  kind: 'erc20' | 'erc721' | 'erc1155'
+  token: string
+  tokenSymbol?: string
+  tokenName?: string
+  spender: string
+  spenderName?: string
+  /** True only when the API got the name from the Custos allowlist. Anything else is an unverified claim. */
+  spenderNameVerified?: boolean
+  /** ERC-721 single-token approval. */
+  tokenId?: string
+  allowance: string | null
+  unlimited: boolean
+  approvedForAll: boolean
+  risk: 'high' | 'medium' | 'low'
+  reasons: Reason[]
+  revokeTx: RevokeTxView
+}
+
+export interface ApprovalsView {
+  chainId: ChainId
+  owner: string
+  approvals: ApprovalRow[]
+  summary: { total: number; risky: number }
+  sources: { goplus: string; rpc: string; registry: string }
+  partial: boolean
+  notes?: string[]
+  updatedAt: string
+  killSwitch: { txs: RevokeTxView[]; count: number }
+  allTxs?: { txs: RevokeTxView[]; count: number }
+}
+
+/** GET /approvals/:chainId/:owner. Read-only. `fresh` skips the 3 minute server cache, for the refresh after a revoke. */
+export async function fetchApprovals(owner: string, chainId: ChainId, fresh = false): Promise<ApprovalsView> {
+  const response = await fetch(`${API_BASE}/approvals/${chainId}/${addressField(owner, 'Address')}${fresh ? '?fresh=1' : ''}`)
+  return readJson<ApprovalsView>(response, 'Approvals lookup failed.')
+}
