@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
-import { checkTransaction, lookupPolicy, lookupReport, lookupStatus, scanToken, type RequestOptions, type StatusResult } from "./api.js";
+import { checkTransaction, listApprovals, lookupPolicy, lookupReport, lookupStatus, scanToken, type RequestOptions, type StatusResult } from "./api.js";
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
@@ -39,6 +39,38 @@ const scanTokenOutput = z.object({
   signals: z.record(z.unknown()),
   sources: z.object({ goplus: z.string(), rpc: z.string(), registry: z.string() }),
   updatedAt: z.string(),
+});
+
+const approvalsInput = z.object({
+  owner: address.describe("Wallet address whose approvals to list. Not a private key."),
+  chainId: chainId.describe("56 BSC, 97 BSC testnet, or 8453 Base."),
+}).strict();
+
+const revokeTxSchema = z.object({ to: z.string(), data: z.string(), value: z.literal("0x0"), chainId });
+
+const approvalsOutput = z.object({
+  chainId,
+  owner: z.string(),
+  approvals: z.array(z.object({
+    kind: z.enum(["erc20", "erc721", "erc1155"]),
+    token: z.string(),
+    tokenSymbol: z.string().optional(),
+    tokenName: z.string().optional(),
+    spender: z.string(),
+    spenderName: z.string().optional(),
+    allowance: z.string().nullable(),
+    unlimited: z.boolean(),
+    approvedForAll: z.boolean(),
+    risk: z.enum(["high", "medium", "low"]),
+    reasons: z.array(z.object({ code: z.string(), severity: z.string(), message: z.string() })),
+    revokeTx: revokeTxSchema,
+  })),
+  summary: z.object({ total: z.number(), risky: z.number() }),
+  sources: z.object({ goplus: z.string(), rpc: z.string(), registry: z.string() }),
+  partial: z.boolean(),
+  notes: z.array(z.string()),
+  updatedAt: z.string(),
+  killSwitch: z.object({ txs: z.array(revokeTxSchema), count: z.number(), note: z.string() }),
 });
 
 const statusInput = z.object({
@@ -255,6 +287,29 @@ export function createServer(options: RequestOptions = {}): McpServer {
     async (args): Promise<CallToolResult> => {
       try {
         return jsonResult(await scanToken(args.address, args.chainId, options));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_list_approvals",
+    {
+      title: "List approvals and revoke transactions",
+      description:
+        "List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), or Base (8453), " +
+        "with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, and killSwitch.txs for every risky one. " +
+        "Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. " +
+        "Read-only. Custos never signs or sends: the wallet owner must review and sign each revoke transaction in their own wallet " +
+        "(or use custosprotocol.com/revoke). Never ask for or send a private key or seed phrase.",
+      inputSchema: approvalsInput,
+      outputSchema: approvalsOutput,
+      annotations: READ_ONLY,
+    },
+    async (args): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await listApprovals(args.owner, args.chainId, options));
       } catch (err) {
         return toolError(err);
       }

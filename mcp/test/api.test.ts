@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiBase, checkTransaction, lookupPolicy, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
+import { apiBase, checkTransaction, listApprovals, lookupPolicy, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
 import { USER_AGENT } from "../src/version.js";
 
 const FROM = "0x0000000000000000000000000000000000000001";
@@ -177,5 +177,20 @@ describe("custos_get_policy", () => {
     expect((await lookupPolicy(AGENT, 56, { fetch: (async () => Response.json(empty)) as never, baseUrl: "https://api.test" })).policy).toBeNull();
     await expect(lookupPolicy(AGENT, 56, { fetch: (async () => Response.json({ ...POLICY, policy: { allowlist: "x" } })) as never, baseUrl: "https://api.test" })).rejects.toThrow(/expected shape/);
     await expect(lookupPolicy(AGENT, 1, { baseUrl: "https://api.test" })).rejects.toThrow(/chainId/);
+  });
+});
+
+describe("listApprovals", () => {
+  it("rejects bad input before any request and surfaces an API error", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ error: "Rate limit exceeded." }, { status: 429 }));
+    await expect(listApprovals("0x12", 56, { fetch: fetchMock as typeof fetch })).rejects.toThrow("owner must be a 20-byte hex address");
+    await expect(listApprovals(FROM, 1, { fetch: fetchMock as typeof fetch })).rejects.toThrow("chainId must be 56, 97, or 8453");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(listApprovals(FROM, 56, { fetch: fetchMock as typeof fetch })).rejects.toThrow("Rate limit exceeded.");
+  });
+
+  it("rejects a response that is not the expected shape", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ approvals: "nope" }));
+    await expect(listApprovals(FROM, 56, { fetch: fetchMock as typeof fetch })).rejects.toThrow("not in the expected shape");
   });
 });

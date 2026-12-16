@@ -229,6 +229,49 @@ Mint, pause, blacklist, fee setter, and upgradeable points are halved when owner
 
 **Limitations.** The scanner reads only free sources, so it cannot see everything. A token GoPlus has not indexed has no tax, liquidity, or holder data, and a fresh token can show as `TOKEN_DATA_PARTIAL`. The selector scan looks for known function names in bytecode, so it misses renamed functions and flags look-alikes. Honeypot detection is GoPlus plus the registry. It does not simulate a sell here (that is Honeypot.is in `/check`, outside this scan). Swap decoding covers Uniswap V2 style paths only. V3 and Universal Router paths are not decoded, so those tokens are not scanned from calldata. A `safe` score is the absence of known signals, not a guarantee.
 
+### Approval kill switch
+
+`GET /approvals/:chainId/:owner` (chain 56, 97, or 8453) lists the token and NFT approvals a wallet has granted, scores each one, and returns an **unsigned** revoke transaction for it. Custos never signs or sends anything: the owner reviews and signs each revoke in their own wallet. The website page is `/revoke`.
+
+```json
+{
+  "chainId": 56, "owner": "0x…",
+  "approvals": [{
+    "kind": "erc20", "token": "0x…", "tokenSymbol": "TKN", "tokenName": "Token",
+    "spender": "0x…", "spenderName": "Some Router",
+    "allowance": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+    "unlimited": true, "approvedForAll": false,
+    "risk": "medium",
+    "reasons": [{ "code": "APPROVAL_UNLIMITED", "severity": "warn", "message": "…" }],
+    "revokeTx": { "to": "0x<token>", "data": "0x095ea7b3…", "value": "0x0", "chainId": 56 }
+  }],
+  "summary": { "total": 1, "risky": 1 },
+  "sources": { "goplus": "ok", "rpc": "ok", "registry": "ok" },
+  "partial": false, "notes": [], "updatedAt": "…",
+  "killSwitch": { "txs": [ /* revokeTx of every risky item */ ], "count": 1, "note": "Unsigned transactions. …" }
+}
+```
+
+`kind` is `erc20`, `erc721`, or `erc1155`. `allowance` is a decimal string of raw token units (ERC-20 only; `null` for an NFT, or when it could not be read). `unlimited` is true at 2^255 or more. `approvedForAll` is true for an NFT operator approval. The revoke calldata is `approve(spender, 0)` (`0x095ea7b3`) for ERC-20 and `setApprovalForAll(operator, false)` (`0xa22cb465`) for ERC-721 and ERC-1155. `?fresh=1` skips the server cache (the website uses it after a revoke).
+
+**Risk rules** (deterministic; "risky" is `high` or `medium`):
+
+- `high`: the spender is reported in the Custos registry, is flagged malicious by GoPlus (`malicious_behavior` or `doubt_list`), or is an EOA (no contract code).
+- `medium`: an unlimited ERC-20 allowance, an unverified spender contract, a risky token (GoPlus token flag, or an existing cached `/token` scan that is `warn` or `danger`), or an NFT approve-for-all to a spender that is neither a known router nor trusted by GoPlus.
+- `low`: everything else.
+
+**Reason codes:** `APPROVAL_UNLIMITED`, `APPROVAL_SPENDER_REPORTED`, `APPROVAL_SPENDER_MALICIOUS`, `APPROVAL_SPENDER_EOA`, `APPROVAL_SPENDER_UNVERIFIED`, `APPROVAL_TOKEN_RISKY`, `APPROVAL_NFT_ALL`, and `APPROVAL_DATA_PARTIAL` (a check for this approval could not finish, so its risk may be understated). Approvals are sorted high first.
+
+**Data sources** (free only). GoPlus v2 `token_approval_security`, `nft721_approval_security`, and `nft1155_approval_security` (chains 56 and 8453) list candidates. Public RPC, sent as JSON-RPC batches, confirms each one: `allowance(owner, spender)` and `isApprovedForAll(owner, operator)` are the authority, so an approval already revoked (allowance 0) is dropped; `eth_getCode` finds EOA spenders; `reportCount(spender)` on the registry (chains 56 and 97; Base has none, which does not make a result partial). When GoPlus is down, rate limited, or does not cover the chain (97), a bounded `eth_getLogs` scan of the last 5,000 blocks (`Approval` and `ApprovalForAll` with the owner as topic 1) supplies candidates, each confirmed on-chain. `sources` is `{ goplus: ok | unavailable | rate_limited, rpc: ok | partial | unavailable, registry: ok | unavailable }` and `partial: true` plus `notes` say what is missing.
+
+**Limits and caveats.** At most 50 approvals are checked per request; more adds a note and `partial`. A GoPlus miss means only recent approvals (about the last 5,000 blocks) are found. Permit2 allowances, per-token ERC-721 `approve(to, tokenId)` approvals, and approvals GoPlus has not indexed are not listed. Risk is a guide, not a guarantee, and an unlimited approval to a well-known router is still `medium` by design. A result is cached in KV for 3 minutes (60 seconds when `partial`). It has its own limiter `APPROVALS_LIMIT` (20 per minute per IP; `CHECK_LIMIT` when unbound), because a new owner costs three GoPlus calls and a few batched RPC calls. Names come from GoPlus and are stripped of control characters; treat them as display text.
+
+`POST /approvals/revoke` with `{ "chainId": 56, "owner": "0x…", "items": [{ "kind": "erc20", "token": "0x…", "spender": "0x…" }] }` (or `"items": "all-risky"`) returns `{ chainId, owner, items, txs, note }` with the same unsigned transactions. An explicit `items` list makes no network call.
+
+**Website.** `/revoke` connects a browser wallet (no QR code, no pairing code, no seed phrase), reads the list, and shows token, spender, allowance (Unlimited label), risk, and reasons. A `Revoke` button per row and a `Revoke all risky` kill switch (connected wallet only) send each revoke as a separate `eth_sendTransaction` that the user confirms in their own wallet, one at a time. The page rebuilds the calldata itself instead of trusting the API, stops the run if the user closes a wallet prompt, shows each hash, and refreshes the list. Any address can be looked up read-only.
+
+**MCP.** `custos_list_approvals({ owner, chainId })` is read-only (hosted `/mcp` and the `custosprotocol-mcp` package). It returns the same body, with the instruction that the owner must sign each transaction in their own wallet.
+
 ### Verdict tracking
 
 Custos records which contracts an activated wallet's checks flagged, so a third party can read them. Both endpoints are keyless and `GET` only. They share `STATS_LIMIT` with `/stats` and `/status` (60 a minute per IP), write nothing to KV, and send `Cache-Control: no-store`. Browser calls follow the origin rule above, so other sites must call them from a server. The internal verdict `warn` is `WARN` here and `danger` is `BLOCK`.
@@ -486,7 +529,7 @@ The `CACHE` binding in `api/wrangler.jsonc` already points at the existing produ
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test
@@ -612,7 +655,7 @@ Tests: `cd hooks && npm test`.
 
 ## MCP
 
-`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. `custos_scan_token` and `custos_get_policy` are stdio only for now. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
+`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com`. `custos_scan_token` and `custos_get_policy` are stdio only for now. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
 
 `custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 

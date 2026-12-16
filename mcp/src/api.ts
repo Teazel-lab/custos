@@ -82,6 +82,40 @@ export interface TokenScanResult {
   updatedAt: string;
 }
 
+export interface RevokeTx {
+  to: string;
+  data: string;
+  value: "0x0";
+  chainId: ChainId;
+}
+
+export interface ApprovalEntry {
+  kind: "erc20" | "erc721" | "erc1155";
+  token: string;
+  tokenSymbol?: string;
+  tokenName?: string;
+  spender: string;
+  spenderName?: string;
+  allowance: string | null;
+  unlimited: boolean;
+  approvedForAll: boolean;
+  risk: "high" | "medium" | "low";
+  reasons: Reason[];
+  revokeTx: RevokeTx;
+}
+
+export interface ApprovalsResult {
+  chainId: ChainId;
+  owner: string;
+  approvals: ApprovalEntry[];
+  summary: { total: number; risky: number };
+  sources: { goplus: string; rpc: string; registry: string };
+  partial: boolean;
+  notes: string[];
+  updatedAt: string;
+  killSwitch: { txs: RevokeTx[]; count: number; note: string };
+}
+
 export interface StatusResult {
   address: string;
   chainId: 56;
@@ -194,6 +228,85 @@ function parseTokenScan(value: unknown): TokenScanResult {
     signals: body.signals as Record<string, unknown>,
     sources: { goplus: sources.goplus, rpc: sources.rpc, registry: sources.registry },
     updatedAt: body.updatedAt,
+  };
+}
+
+/** GET /approvals/:chainId/:owner. Read-only. The revoke transactions it returns are unsigned. */
+export async function listApprovals(
+  owner: unknown,
+  chainId: unknown,
+  options: RequestOptions = {},
+): Promise<ApprovalsResult> {
+  const target = addressField(owner, "owner");
+  const chain = chainField(chainId);
+  const base = options.baseUrl ?? apiBase(options.env);
+  const response = await (options.fetch ?? fetch)(`${base}/approvals/${chain}/${target}`, {
+    headers: API_HEADERS,
+    signal: AbortSignal.timeout(30_000),
+  });
+  return parseApprovals(await readJson(response, "Approvals lookup failed."));
+}
+
+function parseApprovals(value: unknown): ApprovalsResult {
+  const bad = () => new Error("The approvals response was not in the expected shape.");
+  if (!value || typeof value !== "object") throw bad();
+  const body = value as Record<string, unknown>;
+  const sources = body.sources as Record<string, unknown> | undefined;
+  const kill = body.killSwitch as Record<string, unknown> | undefined;
+  const summary = body.summary as Record<string, unknown> | undefined;
+  if (
+    typeof body.owner !== "string" || typeof body.updatedAt !== "string" || typeof body.partial !== "boolean" ||
+    !Array.isArray(body.approvals) || !sources || typeof sources.goplus !== "string" || typeof sources.rpc !== "string" ||
+    typeof sources.registry !== "string" || !summary || typeof summary.total !== "number" || typeof summary.risky !== "number" ||
+    !kill || !Array.isArray(kill.txs)
+  ) {
+    throw bad();
+  }
+  const chain = chainField(body.chainId);
+  const tx = (item: unknown): RevokeTx => {
+    const record = item as Record<string, unknown> | null;
+    if (!record || typeof record.to !== "string" || typeof record.data !== "string" || record.value !== "0x0") throw bad();
+    return { to: record.to, data: record.data, value: "0x0", chainId: chainField(record.chainId) };
+  };
+  const approvals: ApprovalEntry[] = body.approvals.map((raw) => {
+    const item = raw as Record<string, unknown> | null;
+    if (
+      !item || (item.kind !== "erc20" && item.kind !== "erc721" && item.kind !== "erc1155") ||
+      typeof item.token !== "string" || typeof item.spender !== "string" || typeof item.unlimited !== "boolean" ||
+      typeof item.approvedForAll !== "boolean" || (item.risk !== "high" && item.risk !== "medium" && item.risk !== "low") ||
+      (item.allowance !== null && typeof item.allowance !== "string") || !Array.isArray(item.reasons)
+    ) {
+      throw bad();
+    }
+    const reasons: Reason[] = [];
+    for (const entry of item.reasons) {
+      const reason = entry as Record<string, unknown> | null;
+      if (!reason || typeof reason.code !== "string" || typeof reason.message !== "string") continue;
+      reasons.push({ code: reason.code, severity: typeof reason.severity === "string" ? reason.severity : "info", message: reason.message });
+    }
+    const entry: ApprovalEntry = {
+      kind: item.kind, token: item.token, spender: item.spender, allowance: item.allowance, unlimited: item.unlimited,
+      approvedForAll: item.approvedForAll, risk: item.risk, reasons, revokeTx: tx(item.revokeTx),
+    };
+    for (const key of ["tokenSymbol", "tokenName", "spenderName"] as const) {
+      if (typeof item[key] === "string") entry[key] = item[key];
+    }
+    return entry;
+  });
+  return {
+    chainId: chain,
+    owner: body.owner,
+    approvals,
+    summary: { total: summary.total, risky: summary.risky },
+    sources: { goplus: sources.goplus, rpc: sources.rpc, registry: sources.registry },
+    partial: body.partial,
+    notes: Array.isArray(body.notes) ? body.notes.filter((note): note is string => typeof note === "string") : [],
+    updatedAt: body.updatedAt,
+    killSwitch: {
+      txs: kill.txs.map(tx),
+      count: typeof kill.count === "number" ? kill.count : kill.txs.length,
+      note: typeof kill.note === "string" ? kill.note : "",
+    },
   };
 }
 

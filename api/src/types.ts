@@ -22,6 +22,8 @@ export interface AppEnv {
   STATS_LIMIT?: RateLimiter
   /** GET /token limit. Each new address costs a GoPlus call, about 7 RPC calls and 2 KV writes, so it is smaller than STATS_LIMIT. Missing falls back to CHECK_LIMIT. */
   TOKEN_LIMIT?: RateLimiter
+  /** GET and POST /approvals limit. A new owner costs three GoPlus calls and a few batched RPC calls. Missing falls back to CHECK_LIMIT. */
+  APPROVALS_LIMIT?: RateLimiter
   LLM_BASE_URL: string
   LLM_MODEL: string
   /** Plain JSON-RPC for chain 56. Empty falls back to the public mainnet endpoint. */

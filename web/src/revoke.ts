@@ -1,0 +1,369 @@
+import { encodeFunctionData, getAddress, isAddress, parseAbi, type Address } from 'viem'
+import { fetchApprovals, type ApprovalRow, type ApprovalsView } from './api'
+import { CHAINS, type ChainId } from './config'
+import { el, field, input, shortAddress } from './dom'
+import { connectButton } from './pages'
+import {
+  browserWallet, discoveredProviders, isUserRejection, sendTransaction, subscribeDiscovery, subscribeWallet, switchNetwork,
+  walletError, walletState, type Eip1193Provider,
+} from './wallet'
+
+/** Chains the revoke page covers. BSC testnet has no GoPlus data, so it is left out of the page (the API still serves it). */
+const REVOKE_CHAINS = [56, 8453] as const
+const abi = parseAbi(['function approve(address spender, uint256 amount)', 'function setApprovalForAll(address operator, bool approved)'])
+const RECEIPT_POLL_MS = 2_500
+const RECEIPT_POLL_TRIES = 24
+
+export type RevokeState =
+  | { status: 'waiting' }
+  | { status: 'sent'; hash: string }
+  | { status: 'confirmed'; hash: string }
+  | { status: 'reverted'; hash: string }
+  | { status: 'rejected' }
+  | { status: 'failed'; message: string }
+  | { status: 'skipped' }
+
+/**
+ * The calldata for one revoke, built here from the row's token and spender, never taken on trust from the API:
+ * approve(spender, 0) for ERC-20, setApprovalForAll(operator, false) for ERC-721 and ERC-1155.
+ */
+export function revokeCalldata(item: Pick<ApprovalRow, 'kind' | 'spender'>): string {
+  const spender = getAddress(item.spender)
+  return item.kind === 'erc20'
+    ? encodeFunctionData({ abi, functionName: 'approve', args: [spender, 0n] })
+    : encodeFunctionData({ abi, functionName: 'setApprovalForAll', args: [spender, false] })
+}
+
+export function riskyRows(view: ApprovalsView): ApprovalRow[] {
+  return view.approvals.filter((item) => item.risk !== 'low')
+}
+
+export function allowanceLabel(item: ApprovalRow): string {
+  if (item.kind !== 'erc20') return 'All items in the collection'
+  if (item.unlimited) return 'Unlimited'
+  return item.allowance === null ? 'Unknown' : `Limited (${item.allowance} raw units)`
+}
+
+export function riskTone(risk: ApprovalRow['risk']): string {
+  return risk === 'high' ? 'high' : risk === 'medium' ? 'medium' : 'low'
+}
+
+/**
+ * Sends the revokes one at a time. `send` asks the wallet, so the user confirms each in their own wallet.
+ * A rejection in the wallet stops the run and skips the rest. Any other failure is shown and the run goes on.
+ */
+export async function runRevokes<T>(
+  items: T[],
+  send: (item: T) => Promise<string>,
+  wait: (hash: string) => Promise<'confirmed' | 'reverted' | 'unknown'>,
+  onState: (index: number, state: RevokeState) => void,
+): Promise<{ stopped: boolean }> {
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index] as T
+    onState(index, { status: 'waiting' })
+    let hash: string
+    try {
+      hash = await send(item)
+    } catch (err) {
+      if (isUserRejection(err)) {
+        onState(index, { status: 'rejected' })
+        for (let rest = index + 1; rest < items.length; rest++) onState(rest, { status: 'skipped' })
+        return { stopped: true }
+      }
+      onState(index, { status: 'failed', message: walletError(err) })
+      continue
+    }
+    onState(index, { status: 'sent', hash })
+    const outcome = await wait(hash).catch(() => 'unknown' as const)
+    if (outcome === 'confirmed') onState(index, { status: 'confirmed', hash })
+    else if (outcome === 'reverted') onState(index, { status: 'reverted', hash })
+  }
+  return { stopped: false }
+}
+
+/** Polls for the receipt for about a minute. 'unknown' means it is still pending or the wallet node would not say. */
+export async function waitForReceipt(provider: Eip1193Provider, hash: string): Promise<'confirmed' | 'reverted' | 'unknown'> {
+  for (let attempt = 0; attempt < RECEIPT_POLL_TRIES; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, RECEIPT_POLL_MS))
+    const receipt = await provider.request({ method: 'eth_getTransactionReceipt', params: [hash] })
+    if (receipt && typeof receipt === 'object' && 'status' in receipt) {
+      return (receipt as { status: unknown }).status === '0x1' ? 'confirmed' : 'reverted'
+    }
+  }
+  return 'unknown'
+}
+
+/** Two buttons, BSC and Base. The shared chainButtons also offers the testnet, which GoPlus does not cover. */
+function networkButtons(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
+  const group = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Network' } })
+  const buttons = REVOKE_CHAINS.map((chainId) => {
+    const button = el('button', {
+      class: chainId === initial ? 'button chain-choice' : 'button ghost chain-choice',
+      text: CHAINS[chainId].short,
+      attrs: { type: 'button' },
+    })
+    button.addEventListener('click', () => {
+      for (const other of buttons) other.className = 'button ghost chain-choice'
+      button.className = 'button chain-choice'
+      onPick(chainId)
+    })
+    return button
+  })
+  group.append(...buttons)
+  return group
+}
+
+export function renderRevoke(root: HTMLElement): () => void {
+  let chain: ChainId = 56
+  let view: ApprovalsView | null = null
+  let busy = false
+  const connectSlot = el('div', { class: 'row' })
+  const connectError = el('p', { class: 'error' })
+  const ownerBox = input({ placeholder: '0x… wallet to inspect (defaults to the connected wallet)' })
+  const load = el('button', { class: 'button', text: 'List approvals', attrs: { type: 'button' } })
+  const message = el('p', { class: 'muted', attrs: { 'aria-live': 'polite' } })
+  const results = el('div', { class: 'stack' })
+  const states = new Map<string, RevokeState>()
+
+  const say = (text: string, error = false) => {
+    message.className = error ? 'error' : 'muted'
+    message.textContent = text
+  }
+  const rowKey = (item: ApprovalRow) => `${item.kind}:${item.token}:${item.spender}`
+  const connectedIsOwner = () => {
+    const account = walletState().account
+    return !!account && !!view && account.toLowerCase() === view.owner
+  }
+
+  const drawConnect = () => {
+    connectSlot.replaceChildren()
+    const found = discoveredProviders()
+    const injected = browserWallet()
+    const paint = () => {
+      const account = walletState().account
+      if (account && !ownerBox.value) ownerBox.value = account.toLowerCase()
+      draw()
+    }
+    if (found.length === 0 && !injected) {
+      connectSlot.append(el('p', { text: 'No injected wallet was found. Install MetaMask or Binance Wallet in this browser, then reload. You can still look up any address below. Custos does not show a QR code and does not ask for a seed phrase.' }))
+      return
+    }
+    for (const item of found) connectSlot.append(connectButton(item.info.name, item.provider, connectError, paint))
+    if (found.length === 0 && injected) connectSlot.append(connectButton('Browser wallet', injected, connectError, paint))
+  }
+
+  const refresh = async (fresh: boolean) => {
+    const owner = ownerBox.value.trim() || walletState().account || ''
+    if (!isAddress(owner)) {
+      say('Connect a wallet, or enter a 20-byte hex address.', true)
+      return
+    }
+    ownerBox.value = owner.toLowerCase()
+    load.disabled = true
+    say('Reading approvals…')
+    try {
+      view = await fetchApprovals(owner, chain, fresh)
+      states.clear()
+      say('')
+    } catch (err) {
+      view = null
+      say(err instanceof Error ? err.message : 'Approvals lookup failed.', true)
+    } finally {
+      load.disabled = false
+    }
+    draw()
+  }
+
+  const ensureChain = async (provider: Eip1193Provider) => {
+    if (walletState().chainId !== chain) await switchNetwork(provider, chain)
+  }
+
+  const revoke = async (items: ApprovalRow[]) => {
+    const session = walletState()
+    if (busy || !view || !session.provider || !session.account || !connectedIsOwner()) return
+    const { provider, account } = session
+    busy = true
+    for (const item of items) states.delete(rowKey(item))
+    draw()
+    try {
+      await ensureChain(provider)
+      const activeChain = view.chainId
+      await runRevokes(
+        items,
+        (item) => sendTransaction(provider, account, getAddress(item.token) as Address, revokeCalldata(item), activeChain),
+        (hash) => waitForReceipt(provider, hash),
+        (index, state) => {
+          const item = items[index]
+          if (item) states.set(rowKey(item), state)
+          draw()
+        },
+      )
+    } catch (err) {
+      say(walletError(err), true)
+    } finally {
+      busy = false
+      draw()
+    }
+    // The server cache is bypassed so the list shows the chain as it is now.
+    await refreshKeepingStates()
+  }
+
+  const refreshKeepingStates = async () => {
+    const kept = new Map(states)
+    await refresh(true)
+    // Rows that are gone were revoked. Keep the status of rows that remain so a failure stays visible.
+    for (const [key, state] of kept) if (view?.approvals.some((item) => rowKey(item) === key)) states.set(key, state)
+    draw()
+  }
+
+  const statusCell = (item: ApprovalRow): HTMLElement => {
+    const state = states.get(rowKey(item))
+    if (!state) return el('span', { class: 'revoke-status' })
+    const explorer = CHAINS[view?.chainId ?? chain].explorer
+    const link = (hash: string, text: string) => el('span', {
+      class: 'revoke-status',
+      children: [`${text} `, el('a', { text: shortAddress(hash), attrs: { href: `${explorer}/tx/${hash}`, target: '_blank', rel: 'noreferrer' } })],
+    })
+    switch (state.status) {
+      case 'waiting': return el('span', { class: 'revoke-status', text: 'Confirm in your wallet…' })
+      case 'sent': return link(state.hash, 'Sent, waiting for confirmation')
+      case 'confirmed': return link(state.hash, 'Revoked')
+      case 'reverted': return link(state.hash, 'Reverted on-chain')
+      case 'rejected': return el('span', { class: 'revoke-status error', text: 'Rejected in wallet. Nothing was sent.' })
+      case 'skipped': return el('span', { class: 'revoke-status', text: 'Skipped' })
+      case 'failed': return el('span', { class: 'revoke-status error', text: state.message })
+    }
+  }
+
+  const draw = () => {
+    results.replaceChildren()
+    if (!view) return
+    const mine = connectedIsOwner()
+    const risky = riskyRows(view)
+    const head: Array<Node | string> = [
+      el('h2', { text: `Approvals on ${CHAINS[view.chainId].name}` }),
+      el('p', { class: 'meta', text: `${view.summary.total} approval(s), ${view.summary.risky} risky. Owner ${shortAddress(view.owner)}. Updated ${view.updatedAt}.` }),
+    ]
+    if (view.partial) {
+      head.push(el('div', {
+        class: 'callout warn',
+        attrs: { role: 'status' },
+        children: [
+          el('strong', { text: 'Partial data. ' }),
+          el('span', { text: `This list may be incomplete or understate risk (GoPlus: ${view.sources.goplus}, RPC: ${view.sources.rpc}, registry: ${view.sources.registry}). ${(view.notes ?? []).join(' ')}` }),
+        ],
+      }))
+    }
+    if (!mine) {
+      head.push(el('p', { class: 'muted', text: 'Read-only. Revoke buttons appear only when this is the wallet you connected.' }))
+    }
+    if (view.approvals.length === 0) {
+      head.push(el('p', { text: 'No active approvals found.' }))
+      results.append(el('section', { class: 'panel stack', children: head }))
+      return
+    }
+    const killer = el('button', {
+      class: 'button',
+      text: `Revoke all risky (${risky.length})`,
+      attrs: { type: 'button' },
+    })
+    killer.disabled = busy || risky.length === 0
+    killer.addEventListener('click', () => void revoke(risky))
+    if (mine) {
+      head.push(el('div', {
+        class: 'revoke-actions',
+        children: [
+          killer,
+          el('span', { class: 'muted', text: 'Each revoke is a separate transaction you confirm in your own wallet. Revoking costs a small network fee. Closing the wallet prompt stops the run.' }),
+        ],
+      }))
+    }
+    const rows = view.approvals.map((item) => {
+      const button = el('button', { class: 'button ghost', text: 'Revoke', attrs: { type: 'button' } })
+      button.disabled = busy
+      button.addEventListener('click', () => void revoke([item]))
+      return el('tr', {
+        children: [
+          el('td', {
+            children: [
+              el('strong', { text: item.tokenSymbol ?? item.tokenName ?? shortAddress(item.token) }),
+              el('br'),
+              el('code', { text: shortAddress(item.token) }),
+              el('br'),
+              el('span', { class: 'muted', text: item.kind.toUpperCase() }),
+            ],
+          }),
+          el('td', {
+            children: [
+              ...(item.spenderName ? [el('strong', { text: item.spenderName }), el('br')] : []),
+              el('code', { text: shortAddress(item.spender) }),
+            ],
+          }),
+          el('td', { text: allowanceLabel(item) }),
+          el('td', {
+            class: 'reasons-cell',
+            children: [
+              el('span', { class: `pill ${riskTone(item.risk)}`, text: item.risk }),
+              el('ul', {
+                class: 'reasons',
+                children: item.reasons.map((reason) => el('li', {
+                  children: [el('code', { text: reason.code }), el('span', { text: reason.message })],
+                })),
+              }),
+            ],
+          }),
+          el('td', { children: [...(mine ? [button] : []), statusCell(item)] }),
+        ],
+      })
+    })
+    const table = el('table', {
+      class: 'dash-table revoke-table',
+      children: [
+        el('caption', { text: 'Highest risk first. Spender names come from GoPlus and may be missing.' }),
+        el('thead', {
+          children: [el('tr', { children: ['Token', 'Spender', 'Allowance', 'Risk', 'Action'].map((text) => el('th', { text, attrs: { scope: 'col' } })) })],
+        }),
+        el('tbody', { children: rows }),
+      ],
+    })
+    results.append(el('section', { class: 'panel stack', children: [...head, el('div', { class: 'table-scroll', children: [table] })] }))
+  }
+
+  load.addEventListener('click', () => void refresh(false))
+  ownerBox.addEventListener('keydown', (event) => { if (event.key === 'Enter') void refresh(false) })
+
+  root.append(
+    el('section', {
+      class: 'page-head',
+      children: [
+        el('h1', { text: 'Revoke approvals' }),
+        el('p', { text: 'See which tokens and collections a wallet has approved, which approvals look risky, and revoke them. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data, on-chain reads, and the Custos registry, and is a guide, not a guarantee.' }),
+      ],
+    }),
+    el('section', {
+      class: 'panel stack',
+      children: [
+        el('h2', { text: 'Wallet' }),
+        connectSlot,
+        connectError,
+        field('Wallet to inspect', ownerBox, 'Any address can be read. Revoke buttons appear only for the wallet you connected.'),
+        networkButtons(chain, (next) => {
+          chain = next
+          view = null
+          states.clear()
+          results.replaceChildren()
+        }),
+        el('div', { class: 'row', children: [load] }),
+        message,
+      ],
+    }),
+    results,
+  )
+  drawConnect()
+  const stops = [subscribeDiscovery(drawConnect), subscribeWallet(() => {
+    const account = walletState().account
+    if (account && !ownerBox.value) ownerBox.value = account.toLowerCase()
+    draw()
+  })]
+  return () => { for (const stop of stops) stop() }
+}

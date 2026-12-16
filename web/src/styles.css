@@ -837,3 +837,15 @@ footer {
   border-radius: 8px;
   padding: 0.6rem 0.75rem;
 }
+
+/* /revoke */
+.pill.high { color: var(--danger); border-color: var(--danger); }
+.pill.medium { color: var(--warn); border-color: var(--warn); }
+.pill.low { color: var(--safe); border-color: var(--safe); }
+.revoke-table td { white-space: normal; vertical-align: top; }
+.revoke-table td.reasons-cell { min-width: 16rem; }
+.revoke-table .reasons { margin: 0.35rem 0 0; }
+.revoke-table code { overflow-wrap: anywhere; font-size: 0.82rem; }
+.revoke-status { font-size: 0.85rem; color: var(--muted); }
+.revoke-status.error { color: #ffd0c8; }
+.revoke-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }

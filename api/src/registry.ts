@@ -17,7 +17,7 @@ export const REGISTRIES: Record<ChainId, string | null> = {
 
 export type RegistryState = ProviderState | 'unconfigured'
 
-const REPORT_COUNT = '0x35ca0003'
+export const REPORT_COUNT = '0x35ca0003'
 const REASONS_OF = '0xb3df5a4a'
 const REASON_NAMES = ['drainer', 'honeypot', 'phishing', 'mintOrRug', 'other'] as const
 
