@@ -2,6 +2,8 @@
 
 MCP server for the [Custos](https://custosprotocol.com) pre-sign check. It speaks stdio and calls the live API at `https://api.custosprotocol.com`.
 
+By using this package you agree to the [Terms of Use](https://custosprotocol.com/terms) and [Privacy Policy](https://custosprotocol.com/privacy).
+
 `custos_check` posts `{ chainId, from, to, data, value }` to `POST /check` and returns `verdict`, `complete`, `reasons`, `providers`, and `explanation`. `chainId` is `56` (BNB Smart Chain), `97` (BSC testnet), or `8453` (Base).
 
 The server sends `instructions` on `initialize` telling the model to call `custos_check` before it prepares, signs, or broadcasts a BSC or Base transaction, approval, or swap. Models usually comply, but that is not guaranteed. `custosprotocol-mcp` sends them starting with 0.2.1 (0.2.0 does not). For enforcement in Claude Code, see Automatic Pre-Sign Protection in the repository README.

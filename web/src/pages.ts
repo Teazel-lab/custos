@@ -25,6 +25,7 @@ import {
 } from './config'
 import { el, externalLink, field, input, shortAddress } from './dom'
 import { routeLink } from './router'
+import { gateButton, hasAcceptedTerms } from './terms'
 import {
   CHECK_CARD,
   CHECK_CURL,
@@ -470,6 +471,7 @@ function renderWalletPage(root: HTMLElement, mode: 'activate' | 'report'): () =>
     attrs: { type: 'button' },
   })
   action.disabled = true
+  gateButton(action, () => void paint())
 
   const drawConnect = () => {
     connectSlot.replaceChildren()
@@ -499,12 +501,12 @@ function renderWalletPage(root: HTMLElement, mode: 'activate' | 'report'): () =>
     const session = walletState()
     const onNetwork = session.chainId === selected
     const mayActivate = view.holder && view.protectedWallet === false
-    action.disabled = pending || !contractsReady(selected) || !session.account || !onNetwork || (mode === 'report' ? !view.holder : !mayActivate)
+    action.disabled = !hasAcceptedTerms() || pending || !contractsReady(selected) || !session.account || !onNetwork || (mode === 'report' ? !view.holder : !mayActivate)
   }
 
   action.addEventListener('click', () => {
     const session = walletState()
-    if (pending || !session.provider || !session.account || action.disabled) return
+    if (!hasAcceptedTerms() || pending || !session.provider || !session.account || action.disabled) return
     const chainAtSend = selected
     pending = true
     action.disabled = true
@@ -611,13 +613,14 @@ async function loadStatus(chainId: ChainId, onError: (message: string) => void):
   }))
   if (!onSelected) {
     const button = el('button', { class: 'button ghost', text: `Switch to ${chain.short}`, attrs: { type: 'button' } })
+    gateButton(button)
     button.addEventListener('click', () => {
       const provider = walletState().provider
-      if (!provider) return
+      if (!provider || !hasAcceptedTerms()) return
       button.disabled = true
       void switchNetwork(provider, chainId)
         .catch((err: unknown) => onError(walletError(err)))
-        .finally(() => { button.disabled = false })
+        .finally(() => { button.disabled = !hasAcceptedTerms() })
     })
     nodes.push(button)
   }
@@ -675,7 +678,9 @@ export function connectButton(
   after: () => void,
 ): HTMLButtonElement {
   const button = el('button', { class: 'button', text: `Connect ${name}`, attrs: { type: 'button' } })
+  gateButton(button)
   button.addEventListener('click', () => {
+    if (!hasAcceptedTerms()) return
     button.disabled = true
     error.textContent = ''
     void connectWallet(provider, name)
@@ -683,7 +688,7 @@ export function connectButton(
       .catch((err: unknown) => {
         error.textContent = walletError(err)
       })
-      .finally(() => { button.disabled = false })
+      .finally(() => { button.disabled = !hasAcceptedTerms() })
   })
   return button
 }

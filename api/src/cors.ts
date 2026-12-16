@@ -41,6 +41,7 @@ export function withCors(request: Request, response: Response, allowDev = false,
   )
   headers.set('Access-Control-Max-Age', '86400')
   headers.set('Vary', 'Origin')
+  headers.set('Link', '<https://custosprotocol.com/terms>; rel="terms-of-service"')
   const origin = request.headers.get('Origin')
   if (origin && originAllowed(origin, allowDev, mcp)) headers.set('Access-Control-Allow-Origin', origin)
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })

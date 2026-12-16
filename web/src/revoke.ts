@@ -2,6 +2,7 @@ import { encodeFunctionData, getAddress, isAddress, parseAbi, type Address } fro
 import { fetchApprovals, type ApprovalRow, type ApprovalsView } from './api'
 import { CHAINS, type ChainId } from './config'
 import { el, field, input, shortAddress } from './dom'
+import { hasAcceptedTerms, subscribeTerms } from './terms'
 import { connectButton } from './pages'
 import {
   browserWallet, discoveredProviders, isUserRejection, sendTransaction, subscribeDiscovery, subscribeWallet, switchNetwork,
@@ -244,7 +245,7 @@ export function renderRevoke(root: HTMLElement): () => void {
 
   const revoke = async (items: ApprovalRow[]) => {
     const session = walletState()
-    if (busy || !view || !session.provider || !session.account || !connectedIsOwner()) return
+    if (!hasAcceptedTerms() || busy || !view || !session.provider || !session.account || !connectedIsOwner()) return
     const { provider, account } = session
     busy = true
     for (const item of items) states.delete(rowKey(item))
@@ -332,15 +333,15 @@ export function renderRevoke(root: HTMLElement): () => void {
       text: `Revoke all risky (${risky.length})`,
       attrs: { type: 'button' },
     })
-    killer.disabled = busy || risky.length === 0
-    killer.addEventListener('click', () => void revokeFresh(riskyRows, false))
+    killer.disabled = busy || risky.length === 0 || !hasAcceptedTerms()
+    killer.addEventListener('click', () => { if (hasAcceptedTerms()) void revokeFresh(riskyRows, false) })
     const killAll = el('button', {
       class: 'button ghost',
       text: `Revoke all (${everything.length})`,
       attrs: { type: 'button' },
     })
-    killAll.disabled = busy || everything.length === 0
-    killAll.addEventListener('click', () => void revokeFresh(allRows, true))
+    killAll.disabled = busy || everything.length === 0 || !hasAcceptedTerms()
+    killAll.addEventListener('click', () => { if (hasAcceptedTerms()) void revokeFresh(allRows, true) })
     if (mine) {
       head.push(el('div', {
         class: 'revoke-actions',
@@ -353,8 +354,8 @@ export function renderRevoke(root: HTMLElement): () => void {
     }
     const rows = view.approvals.map((item) => {
       const button = el('button', { class: 'button ghost', text: 'Revoke', attrs: { type: 'button' } })
-      button.disabled = busy
-      button.addEventListener('click', () => void revoke([item]))
+      button.disabled = busy || !hasAcceptedTerms()
+      button.addEventListener('click', () => { if (hasAcceptedTerms()) void revoke([item]) })
       return el('tr', {
         children: [
           el('td', {
@@ -435,7 +436,7 @@ export function renderRevoke(root: HTMLElement): () => void {
     results,
   )
   drawConnect()
-  const stops = [subscribeDiscovery(drawConnect), subscribeWallet(() => {
+  const stops = [subscribeTerms(draw), subscribeDiscovery(drawConnect), subscribeWallet(() => {
     const account = walletState().account
     if (account && !ownerBox.value) ownerBox.value = account.toLowerCase()
     draw()

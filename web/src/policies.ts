@@ -2,6 +2,7 @@ import { getAddress, isAddress } from 'viem'
 import { fetchPolicy, previewPolicy, submitPolicy, type PolicyRequest, type PolicyView, type SpendingPolicy } from './api'
 import { CHAINS, type ChainId } from './config'
 import { el, field, input, shortAddress } from './dom'
+import { gateButton, hasAcceptedTerms } from './terms'
 import { chainButtons, connectButton } from './pages'
 import {
   browserWallet, discoveredProviders, signPersonalMessage, subscribeDiscovery, subscribeWallet, walletError, walletState,
@@ -62,6 +63,8 @@ export function renderPolicies(root: HTMLElement): () => void {
   const sign = el('button', { class: 'button', text: 'Sign in wallet and save', attrs: { type: 'button' } })
   const remove = el('button', { class: 'button ghost', text: 'Delete policy (signed)', attrs: { type: 'button' } })
   sign.disabled = true
+  gateButton(sign, () => { sign.disabled = prepared === null || !hasAcceptedTerms() })
+  gateButton(remove)
 
   const say = (text: string, error = false) => out.replaceChildren(el('p', { class: error ? 'error' : 'muted', text }))
 
@@ -128,7 +131,7 @@ export function renderPolicies(root: HTMLElement): () => void {
       prepared = request
       message.textContent = built.message
       sign.textContent = action === 'delete' ? 'Sign in wallet and delete' : 'Sign in wallet and save'
-      sign.disabled = false
+      sign.disabled = !hasAcceptedTerms()
       say('This is the exact text your wallet will ask you to sign. It is valid for ten minutes.')
     } catch (err) {
       say(err instanceof Error ? err.message : 'Could not build the message.', true)
@@ -136,11 +139,11 @@ export function renderPolicies(root: HTMLElement): () => void {
   }
 
   preview.addEventListener('click', () => void prepare('set'))
-  remove.addEventListener('click', () => void prepare('delete'))
+  remove.addEventListener('click', () => { if (hasAcceptedTerms()) void prepare('delete') })
   sign.addEventListener('click', () => {
     const session = walletState()
     const request = prepared
-    if (!request || !session.provider || !session.account) return
+    if (!hasAcceptedTerms() || !request || !session.provider || !session.account) return
     sign.disabled = true
     say('Confirm the signature in your wallet. Nothing is sent on-chain.')
     void signPersonalMessage(session.provider, session.account, message.textContent ?? '')
@@ -152,7 +155,7 @@ export function renderPolicies(root: HTMLElement): () => void {
       })
       .catch((err: unknown) => {
         say(walletError(err), true)
-        sign.disabled = prepared === null
+        sign.disabled = prepared === null || !hasAcceptedTerms()
       })
   })
   agentBox.addEventListener('change', () => void showCurrent())

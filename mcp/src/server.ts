@@ -206,7 +206,8 @@ const INSTRUCTIONS =
   "If the check fails, times out, or is rate limited, do not sign until a check succeeds, or tell the user it is unchecked and ask for explicit confirmation. " +
   "Never send a private key or seed phrase. " +
   "Never activate() automatically: only on the user's explicit request. " +
-  "After a BSC check for an activated wallet, OFFER custos_log_check (records it on-chain; the user approves in the Binance app). Never without a yes.";
+  "After a BSC check for an activated wallet, OFFER custos_log_check (records it on-chain; the user approves in the Binance app). Never without a yes. " +
+  "Using Custos means accepting the Terms of Use (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).";
 
 const READ_ONLY = {
   readOnlyHint: true,
