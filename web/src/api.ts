@@ -16,6 +16,8 @@ export interface Reason {
   code: string
   severity: 'info' | 'warn' | 'danger' | string
   message: string
+  /** One plain-English sentence from the API's templates. Absent on older responses. */
+  explanation?: string
 }
 
 export interface CheckResponse {
@@ -38,6 +40,8 @@ export interface CheckResponse {
     approvals: { token: string; spender: string; amount: string | null; unlimited: boolean }[]
   }
   explanation: string
+  /** One plain-English line for the whole result. Absent on older responses. */
+  summary?: string
   checkedAt: string
 }
 
@@ -65,6 +69,8 @@ export interface TokenScanResponse {
   signals: Record<string, unknown>
   sources: { goplus: string; rpc: string; registry: string }
   updatedAt: string
+  /** One plain-English line for the whole scan. Absent on older responses. */
+  summary?: string
 }
 
 export interface ScannerFields {
@@ -126,7 +132,7 @@ export function parseTokenResponse(value: unknown): TokenScanResponse {
   const reasons: Reason[] = []
   for (const item of body.reasons) {
     if (!item || typeof item.code !== 'string' || typeof item.message !== 'string') continue
-    reasons.push({ code: item.code, severity: typeof item.severity === 'string' ? item.severity : 'info', message: item.message })
+    reasons.push({ code: item.code, severity: typeof item.severity === 'string' ? item.severity : 'info', message: item.message, ...plainField(item.explanation) })
   }
   return {
     chainId: body.chainId,
@@ -137,7 +143,13 @@ export function parseTokenResponse(value: unknown): TokenScanResponse {
     signals: body.signals,
     sources: { goplus: String(body.sources.goplus), rpc: String(body.sources.rpc), registry: String(body.sources.registry) },
     updatedAt: typeof body.updatedAt === 'string' ? body.updatedAt : '',
+    ...plainField(body.summary, 'summary'),
   }
+}
+
+/** Optional plain-English text: kept only when it is a non-empty string. Older responses have none. */
+function plainField<K extends string = 'explanation'>(value: unknown, key: K = 'explanation' as K): Partial<Record<K, string>> {
+  return typeof value === 'string' && value.trim() !== '' ? ({ [key]: value } as Partial<Record<K, string>>) : {}
 }
 
 export async function postCheck(body: CheckRequest): Promise<CheckResponse> {
@@ -178,6 +190,7 @@ export function parseCheckResponse(value: unknown): CheckResponse {
       code: item.code,
       severity: typeof item.severity === 'string' ? item.severity : 'info',
       message: item.message,
+      ...plainField(item.explanation),
     })
   }
   return {
@@ -194,6 +207,7 @@ export function parseCheckResponse(value: unknown): CheckResponse {
       approvals: Array.isArray(simulation.approvals) ? simulation.approvals : [],
     },
     explanation: body.explanation,
+    ...plainField(body.summary, 'summary'),
     checkedAt: typeof body.checkedAt === 'string' ? body.checkedAt : '',
   }
 }

@@ -416,10 +416,59 @@ describe('summary', () => {
     expect(base.reasons[0]).not.toHaveProperty('explanation')
   })
 
+  it('ignores simulated approvals made by other contracts (router to pool)', () => {
+    const router = '0x2222222222222222222222222222222222222222'
+    const internal: Approval = { token: BSC_USDT, owner: router, spender: SPENDER, amount: MAX.toString(), operator: false, unlimited: true }
+    const r = result({}, [internal], [{ asset: BSC_USDT, from: USER, to: router, amount: ONE.toString() }])
+    expect(withPlainEnglish(tx({ to: router, data: '0xdeadbeef' }), r).summary).toBe('This sends 1 USDT to 0x2222…2222. No risk signals were found.')
+  })
+
+  it('still reports a flag on a recipient the summary does not name', () => {
+    const r = result({
+      verdict: 'danger',
+      reasons: [{ code: 'scam_blacklist', severity: 'danger', message: `Address ${DRAINER} is on the ScamSniffer blacklist.` }],
+    }, [], [
+      { asset: BSC_USDT, from: USER, to: SPENDER, amount: ONE.toString() },
+      { asset: BSC_USDT, from: USER, to: DRAINER, amount: ONE.toString() },
+    ])
+    expect(withPlainEnglish(tx({ to: '0x2222222222222222222222222222222222222222', data: '0xdeadbeef' }), r).summary).toBe(
+      'This sends 1 USDT to 0x1234…78ab and moves assets to 1 other address. Custos blocks this. 0xdddd…0bad is on the ScamSniffer blacklist of known scam and drainer addresses.',
+    )
+  })
+
   it('survives a malformed result', () => {
     const broken = { ...result(), simulation: undefined } as unknown as CheckResponse
     const out = withPlainEnglish(tx({ to: SPENDER }), broken)
     expect(typeof out.summary).toBe('string')
     expect(summarizeCheck('safe', true, [], checkContext(tx(), { reasons: [], simulation: undefined as never }))).toBe('This sends an empty transaction to 0x55d3…7955. No risk signals were found.')
+  })
+})
+
+describe('coverage', () => {
+  // Every reason code POST /check and GET /token can emit. None may fall through to the raw message.
+  const CODES = [
+    'unlimited_approval', 'unlimited_approval_known', 'approval', 'permit', 'permit2', 'approval_for_all', 'transfer_from',
+    'value_to_eoa', 'value_to_unverified', 'eoa_delegated', 'approval_to_eoa', 'trace_unavailable', 'value_unsimulated',
+    'unknown_calldata', 'reverted', 'nested_revert', 'provider_failed', 'unsupported_on_testnet', 'registry_unsupported',
+    'registry_unconfigured', 'registry_reports', 'honeypot', 'cannot_sell', 'high_tax', 'unknown_token', 'address_malicious',
+    'scam_blacklist', 'NOT_A_CONTRACT', 'TOKEN_HONEYPOT', 'TOKEN_REGISTRY_REPORTED', 'TOKEN_HIGH_SELL_TAX', 'TOKEN_HIGH_BUY_TAX',
+    'TOKEN_OWNER_CHANGE_BALANCE', 'TOKEN_TAKE_BACK_OWNERSHIP', 'TOKEN_HIDDEN_OWNER', 'TOKEN_MINTABLE', 'TOKEN_PAUSABLE',
+    'TOKEN_BLACKLIST', 'TOKEN_FEE_SETTER', 'TOKEN_UPGRADEABLE', 'TOKEN_OWNER_NOT_RENOUNCED', 'TOKEN_LOW_LIQUIDITY',
+    'TOKEN_LP_UNLOCKED', 'TOKEN_HOLDER_CONCENTRATION', 'TOKEN_DATA_PARTIAL', 'POLICY_UNAVAILABLE', 'POLICY_BLOCKLISTED',
+    'POLICY_NOT_ALLOWLISTED', 'POLICY_UNVERIFIED_CALLDATA', 'POLICY_MAX_VALUE', 'POLICY_UNLIMITED_APPROVAL', 'POLICY_DAILY_CAP',
+  ]
+
+  it.each(CODES)('has a template for %s, even with no data', (code) => {
+    const text = explain({ code, severity: 'warn', message: 'zzz' })
+    expect(text).not.toBe('zzz')
+    expect(text).toMatch(/^[A-Z0-9].*\.$/)
+    expect(text).not.toMatch(/undefined|null|NaN/)
+  })
+
+  it('keeps a per-reason explanation on the fallback path', () => {
+    const badTx = { ...tx(), from: undefined } as unknown as Tx
+    const out = withPlainEnglish(badTx, result({ verdict: 'warn', reasons: [{ code: 'x', severity: 'warn', message: 'Raw\nmessage.' }] }))
+    expect(out.summary).toBe('Verdict: warn.')
+    expect(out.reasons[0]!.explanation).toBe('Raw message.')
   })
 })

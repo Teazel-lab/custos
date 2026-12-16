@@ -103,6 +103,77 @@ describe("stdio tools", () => {
     }
   });
 
+  it("passes the plain-English summary and per-reason explanation through custos_check", async () => {
+    const fetchMock = vi.fn(async () => Response.json({
+      verdict: "danger",
+      score: 30,
+      complete: true,
+      providers: { goplus: "answered", honeypot: "answered", scamSniffer: "answered", registry: "skipped" },
+      reasons: [
+        { code: "unlimited_approval", severity: "danger", message: "Unlimited approval.", explanation: "This gives 0x0000…0002 unlimited access to all your USDT, now and in the future." },
+        { code: "provider_failed", severity: "info", message: "GoPlus did not answer." },
+      ],
+      simulation: { mode: "simulate", success: true, revertReason: null, assetChanges: [], approvals: [] },
+      explanation: "Verdict: danger.",
+      summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos blocks this.",
+      futureField: "dropped",
+      checkedAt: "2026-12-17T00:00:00.000Z",
+    }));
+    const session = await connect(fetchMock);
+    try {
+      const listed = await session.client.listTools();
+      const schema = listed.tools.find((tool) => tool.name === "custos_check")?.outputSchema;
+      const properties = (schema?.properties ?? {}) as Record<string, { items?: { properties: Record<string, unknown>; required?: string[] } }>;
+      expect(Object.keys(properties)).toEqual(expect.arrayContaining(["verdict", "complete", "reasons", "providers", "explanation", "summary", "activationHint"]));
+      expect(schema?.required).not.toContain("summary");
+      expect(Object.keys(properties.reasons?.items?.properties ?? {})).toEqual(["code", "severity", "message", "explanation"]);
+      expect(properties.reasons?.items?.required).not.toContain("explanation");
+
+      const result = await session.client.callTool({
+        name: "custos_check",
+        arguments: { chainId: 56, from: FROM, to: TO, data: "0x", value: "0" },
+      }) as ToolResult;
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toEqual({
+        verdict: "danger",
+        complete: true,
+        reasons: [
+          { code: "unlimited_approval", severity: "danger", message: "Unlimited approval.", explanation: "This gives 0x0000…0002 unlimited access to all your USDT, now and in the future." },
+          { code: "provider_failed", severity: "info", message: "GoPlus did not answer." },
+        ],
+        providers: { goplus: "answered", honeypot: "answered", scamSniffer: "answered", registry: "skipped" },
+        explanation: "Verdict: danger.",
+        summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos blocks this.",
+      });
+      expect(JSON.parse(result.content[0]?.text ?? "{}").summary).toBe(result.structuredContent?.summary);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("ignores empty or non-string plain-English fields from the API", async () => {
+    const fetchMock = vi.fn(async () => Response.json({
+      verdict: "safe",
+      complete: true,
+      providers: { goplus: "answered", honeypot: "answered", scamSniffer: "answered", registry: "answered" },
+      reasons: [{ code: "x", severity: "info", message: "m", explanation: 7 }],
+      explanation: "Verdict: safe.",
+      summary: "",
+    }));
+    const session = await connect(fetchMock);
+    try {
+      const result = await session.client.callTool({
+        name: "custos_check",
+        arguments: { chainId: 56, from: FROM, to: TO, data: "0x", value: "0" },
+      }) as ToolResult;
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).not.toHaveProperty("summary");
+      expect(result.structuredContent?.reasons).toEqual([{ code: "x", severity: "info", message: "m" }]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("does not forward a private key", async () => {
     const fetchMock = vi.fn();
     const session = await connect(fetchMock);
@@ -226,8 +297,32 @@ describe("stdio tools", () => {
     try {
       const result = await session.client.callTool({ name: "custos_scan_token", arguments: { address: TO, chainId: 56 } }) as ToolResult;
       expect(result.structuredContent).toMatchObject({ verdict: "danger", score: 100 });
+      // An older API response has no plain-English fields, and none are invented.
+      expect(result.structuredContent).not.toHaveProperty("summary");
+      expect((result.structuredContent?.reasons as object[])[0]).not.toHaveProperty("explanation");
       const bad = await session.client.callTool({ name: "custos_scan_token", arguments: { address: "nope", chainId: 56 } }) as ToolResult;
       expect(bad.isError).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("passes plain-English text through custos_scan_token", async () => {
+    const report = {
+      chainId: 56, address: TO, score: 100, verdict: "danger",
+      reasons: [{ code: "TOKEN_HONEYPOT", severity: "danger", message: "x", explanation: "The token 0x0000…0002 looks like a honeypot: you may not be able to sell it." }],
+      signals: { honeypot: true }, sources: { goplus: "ok", rpc: "ok", registry: "ok" }, updatedAt: "2026-01-01T00:00:00.000Z",
+      summary: "Avoid the token 0x0000…0002. The token 0x0000…0002 looks like a honeypot: you may not be able to sell it.",
+    };
+    const session = await connect(vi.fn(async () => Response.json(report)) as unknown as typeof fetch);
+    try {
+      const listed = await session.client.listTools();
+      const schema = listed.tools.find((tool) => tool.name === "custos_scan_token")?.outputSchema;
+      expect(Object.keys(schema?.properties ?? {})).toContain("summary");
+      expect(schema?.required).not.toContain("summary");
+      const result = await session.client.callTool({ name: "custos_scan_token", arguments: { address: TO, chainId: 56 } }) as ToolResult;
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ verdict: "danger", summary: report.summary, reasons: [report.reasons[0]] });
     } finally {
       await session.close();
     }

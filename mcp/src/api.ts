@@ -39,6 +39,8 @@ export interface Reason {
   code: string;
   severity: string;
   message: string;
+  /** One plain-English sentence from the API's templates. Absent on older API responses. */
+  explanation?: string;
 }
 
 export interface Providers {
@@ -54,6 +56,8 @@ export interface CheckResult {
   reasons: Reason[];
   providers: Providers;
   explanation: string;
+  /** One plain-English line for the whole result. Absent on older API responses. */
+  summary?: string;
 }
 
 export interface ReportResult {
@@ -80,6 +84,8 @@ export interface TokenScanResult {
   signals: Record<string, unknown>;
   sources: { goplus: string; rpc: string; registry: string };
   updatedAt: string;
+  /** One plain-English line for the whole scan. Absent on older API responses. */
+  summary?: string;
 }
 
 export interface RevokeTx {
@@ -235,7 +241,12 @@ function parseTokenScan(value: unknown): TokenScanResult {
     if (!item || typeof item !== "object") continue;
     const reason = item as Record<string, unknown>;
     if (typeof reason.code !== "string" || typeof reason.message !== "string") continue;
-    reasons.push({ code: reason.code, severity: typeof reason.severity === "string" ? reason.severity : "info", message: reason.message });
+    reasons.push({
+      code: reason.code,
+      severity: typeof reason.severity === "string" ? reason.severity : "info",
+      message: reason.message,
+      ...plainText("explanation", reason.explanation),
+    });
   }
   return {
     chainId: chainField(body.chainId),
@@ -246,7 +257,13 @@ function parseTokenScan(value: unknown): TokenScanResult {
     signals: body.signals as Record<string, unknown>,
     sources: { goplus: sources.goplus, rpc: sources.rpc, registry: sources.registry },
     updatedAt: body.updatedAt,
+    ...plainText("summary", body.summary),
   };
+}
+
+/** Optional plain-English text from the API: kept only when it is a non-empty string. */
+function plainText<K extends "summary" | "explanation">(key: K, value: unknown): { [P in K]?: string } {
+  return (typeof value === "string" && value.trim() !== "" ? { [key]: value } : {}) as { [P in K]?: string };
 }
 
 /** GET /approvals/:chainId/:owner. Read-only. The revoke transactions it returns are unsigned. */
@@ -480,6 +497,7 @@ function parseCheckResult(value: unknown): CheckResult {
       code: reason.code,
       severity: typeof reason.severity === "string" ? reason.severity : "info",
       message: reason.message,
+      ...plainText("explanation", reason.explanation),
     });
   }
   return {
@@ -493,6 +511,7 @@ function parseCheckResult(value: unknown): CheckResult {
       registry: providers.registry as string,
     },
     explanation: body.explanation,
+    ...plainText("summary", body.summary),
   };
 }
 

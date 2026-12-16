@@ -920,3 +920,7 @@ html.lenis, html.lenis body { height: auto; }
 @media print {
   .reveal { opacity: 1 !important; transform: none !important; visibility: visible !important; }
 }
+/* Plain-English explanations from the API (text only). */
+.plain-summary { font-weight: 600; margin: 0.6rem 0 0; }
+.reason-text { display: grid; gap: 0.15rem; }
+.reason-text .muted { font-size: 0.82rem; }

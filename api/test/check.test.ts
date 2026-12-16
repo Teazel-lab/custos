@@ -241,7 +241,7 @@ describe('POST /check', () => {
     })
     try {
       const response = await post(testEnv(), tx(encode('095ea7b3', [BigInt(SPENDER), MAX])))
-      const body = await response.json() as CheckBody & { summary: string; reasons: { code: string; explanation?: string }[] }
+      const body = await response.json() as CheckBody & { summary: string }
       expect(body.verdict).toBe('danger')
       expect(body.score).toBe(30)
       const short = `${SPENDER.toLowerCase().slice(0, 6)}…${SPENDER.toLowerCase().slice(-4)}`
@@ -2836,7 +2836,7 @@ interface CheckBody {
   score: number
   complete: boolean
   providers?: { goplus: string; honeypot: string; scamSniffer: string; registry: string }
-  reasons: { code: string; severity: string; message: string }[]
+  reasons: { code: string; severity: string; message: string; explanation?: string }[]
   simulation: {
     mode: string
     success: boolean

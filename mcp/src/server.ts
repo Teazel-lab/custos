@@ -35,10 +35,11 @@ const scanTokenOutput = z.object({
   address: z.string(),
   score: z.number().describe("0-100, higher is riskier."),
   verdict: z.enum(["safe", "warn", "danger"]),
-  reasons: z.array(z.object({ code: z.string(), severity: z.string(), message: z.string() })),
+  reasons: z.array(z.object({ code: z.string(), severity: z.string(), message: z.string(), explanation: z.string().optional() })),
   signals: z.record(z.unknown()),
   sources: z.object({ goplus: z.string(), rpc: z.string(), registry: z.string() }),
   updatedAt: z.string(),
+  summary: z.string().optional().describe("One plain-English line for the scan. Display only."),
 });
 
 const approvalsInput = z.object({
@@ -122,6 +123,7 @@ const checkOutput = z.object({
     code: z.string(),
     severity: z.string(),
     message: z.string(),
+    explanation: z.string().optional().describe("One plain-English sentence for this reason. Display only."),
   })),
   providers: z.object({
     goplus: z.string(),
@@ -130,6 +132,7 @@ const checkOutput = z.object({
     registry: z.string(),
   }),
   explanation: z.string(),
+  summary: z.string().optional().describe("One plain-English line for the whole result. Display only; never changes the verdict."),
   activationHint: z.string().optional(),
 }).strict();
 

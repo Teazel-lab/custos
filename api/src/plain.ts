@@ -150,8 +150,10 @@ export function checkContext(tx: Tx, result: Pick<CheckResponse, 'reasons' | 'si
     // Display only. A decode problem leaves the generic wording.
   }
   const approvals: Approval[] = []
-  for (const approval of [...decodedApprovals, ...(result.simulation?.approvals ?? [])]) {
-    if (!approval || typeof approval.spender !== 'string' || approval.spender.toLowerCase() === ZERO) continue
+  // Simulated approvals by other contracts (a router approving a pool) are not the user's and are skipped.
+  const simulated = (result.simulation?.approvals ?? []).filter((approval) => approval && typeof approval.owner === 'string' && approval.owner.toLowerCase() === from)
+  for (const approval of [...decodedApprovals, ...simulated]) {
+    if (!approval || typeof approval.spender !== 'string' || typeof approval.token !== 'string' || approval.spender.toLowerCase() === ZERO) continue
     const exists = approvals.some((item) =>
       item.token === approval.token.toLowerCase() && item.spender === approval.spender.toLowerCase() && item.operator === approval.operator && item.unlimited === approval.unlimited)
     if (!exists) approvals.push({ ...approval, token: approval.token.toLowerCase(), spender: approval.spender.toLowerCase() })
@@ -527,7 +529,8 @@ function action(ctx: PlainContext): Action {
     const what = sends(ctx, first) ?? 'funds'
     const others = recipients.length - 1
     const more = others > 0 ? ` and moves assets to ${others} other address${others === 1 ? '' : 'es'}` : ''
-    return { kind: 'send', parties: recipients, text: `This sends ${what} to ${party(ctx, first)}${more}` }
+    // Only the first recipient is named (and flagged) in the text, so only it counts as covered.
+    return { kind: 'send', parties: [first], text: `This sends ${what} to ${party(ctx, first)}${more}` }
   }
   const selector = selectorOf(ctx.data)
   if (selector === 'a9059cbb') {
@@ -571,8 +574,18 @@ export function summarizeCheck(verdict: Verdict | string, complete: boolean, rea
   return oneLine(parts.join(' '), 600)
 }
 
+/** A result with `summary` added and every reason carrying an `explanation`. */
+export type WithPlain<T extends { reasons: Reason[] }> = Omit<T, 'reasons'> & {
+  reasons: (T['reasons'][number] & { explanation: string })[]
+  summary: string
+}
+
+function fallbackReasons<R extends Reason>(reasons: R[]): (R & { explanation: string })[] {
+  return reasons.map((reason) => ({ ...reason, explanation: oneLine(typeof reason.message === 'string' && reason.message ? reason.message : 'Custos found a signal.', 240) }))
+}
+
 /** Adds `summary` and a per-reason `explanation`. Nothing else in the result changes. */
-export function withPlainEnglish<T extends CheckResponse>(tx: Tx, result: T): T & { summary: string } {
+export function withPlainEnglish<T extends CheckResponse>(tx: Tx, result: T): WithPlain<T> {
   try {
     const ctx = checkContext(tx, result)
     const counters = new Map<string, number>()
@@ -580,12 +593,12 @@ export function withPlainEnglish<T extends CheckResponse>(tx: Tx, result: T): T 
     return { ...result, reasons, summary: summarizeCheck(result.verdict, result.complete, reasons, ctx) }
   } catch {
     // Display text must never fail a check.
-    return { ...result, summary: `Verdict: ${result.verdict}.` }
+    return { ...result, reasons: fallbackReasons(result.reasons), summary: `Verdict: ${result.verdict}.` }
   }
 }
 
 /** The same for a GET /token report. */
-export function withTokenPlainEnglish<T extends Pick<TokenReport, 'chainId' | 'address' | 'verdict' | 'reasons'>>(report: T): T & { summary: string } {
+export function withTokenPlainEnglish<T extends Pick<TokenReport, 'chainId' | 'address' | 'verdict' | 'reasons'>>(report: T): WithPlain<T> {
   try {
     const ctx: PlainContext = {
       chainId: report.chainId, from: ZERO, to: report.address.toLowerCase(), value: 0n, data: '0x',
@@ -607,6 +620,6 @@ export function withTokenPlainEnglish<T extends Pick<TokenReport, 'chainId' | 'a
     }
     return { ...report, reasons, summary: oneLine(cap(summary), 600) }
   } catch {
-    return { ...report, summary: `Token verdict: ${report.verdict}.` }
+    return { ...report, reasons: fallbackReasons(report.reasons), summary: `Token verdict: ${report.verdict}.` }
   }
 }
