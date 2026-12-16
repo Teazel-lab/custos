@@ -6,6 +6,7 @@ import {
   postCheck,
   severityClass,
   type CheckResponse,
+  type Reason,
   type ReportResponse,
   type ScannerFields,
   type TokenScanResponse,
@@ -25,6 +26,7 @@ import {
 } from './config'
 import { el, externalLink, field, input, shortAddress } from './dom'
 import { FAQ, faqJsonLd } from './faq'
+import { reasonLines, summaryLine } from './plain'
 import { routeLink } from './router'
 import { createGateScope, hasAcceptedTerms, setButtonBusy, type GateScope } from './terms'
 import {
@@ -467,15 +469,11 @@ export function renderTokenScan(report: TokenScanResponse): HTMLElement {
       el('h2', { text: report.verdict }),
       el('p', { class: 'meta', text: `Risk score ${report.score}/100 (higher is riskier) · goplus ${report.sources.goplus} · rpc ${report.sources.rpc} · registry ${report.sources.registry}` }),
       el('p', { class: 'muted', text: report.address }),
+      ...plainSummary(report),
       report.reasons.length
         ? el('ul', {
             class: 'reasons',
-            children: report.reasons.map((reason) => el('li', {
-              children: [
-                el('span', { class: `pill ${severityClass(reason.severity)}`, text: severityClass(reason.severity) }),
-                el('span', { text: `${reason.code}: ${reason.message}` }),
-              ],
-            })),
+            children: report.reasons.map((reason) => reasonItem(reason, true)),
           })
         : el('p', { text: 'No risk signals were found in the data that was available.' }),
       el('details', {
@@ -790,19 +788,34 @@ function renderCheck(result: CheckResponse, chainId: ChainId): HTMLElement {
       chainName(chainId),
       el('h2', { text: result.verdict }),
       el('p', { class: 'meta', text: checkMeta(result) }),
+      ...plainSummary(result),
       el('p', { text: result.explanation }),
       result.reasons.length
         ? el('ul', {
             class: 'reasons',
-            children: result.reasons.map((reason) => el('li', {
-              children: [
-                el('span', { class: `pill ${severityClass(reason.severity)}`, text: severityClass(reason.severity) }),
-                el('span', { text: reason.message }),
-              ],
-            })),
+            children: result.reasons.map((reason) => reasonItem(reason, false)),
           })
         : el('p', { text: 'No reasons were returned.' }),
       ...(result.simulation.revertReason ? [el('p', { class: 'muted', text: `Revert text from the chain: ${result.simulation.revertReason}` })] : []),
+    ],
+  })
+}
+
+/** The API's one-line plain-English summary, as text. Nothing when an older API sent none. */
+function plainSummary(value: { summary?: string }): HTMLElement[] {
+  const line = summaryLine(value)
+  return line ? [el('p', { class: 'plain-summary', text: line })] : []
+}
+
+/** Severity pill, the plain-English sentence, and the rule's own message under it. All text, no HTML. */
+function reasonItem(reason: Reason, withCode: boolean): HTMLElement {
+  const lines = reasonLines(reason, withCode)
+  return el('li', {
+    children: [
+      el('span', { class: `pill ${severityClass(reason.severity)}`, text: severityClass(reason.severity) }),
+      lines.detail
+        ? el('span', { class: 'reason-text', children: [el('span', { class: 'plain', text: lines.primary }), el('small', { class: 'muted', text: lines.detail })] })
+        : el('span', { text: lines.primary }),
     ],
   })
 }

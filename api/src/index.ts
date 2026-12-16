@@ -9,6 +9,7 @@ import { HttpError, json, readLimitedBody } from './http'
 import { logCheckPayload, parseLogCheck } from './logcheck'
 import { WALLET_SENTENCE } from './messages'
 import { applyPolicy, SPEND_AUTH_HEADER, parseAgent, parseChainId, previewPolicyMessage, publicPolicy, readPolicy, writePolicy } from './policy'
+import { withPlainEnglish, withTokenPlainEnglish } from './plain'
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
 import { reportFor } from './registry'
@@ -162,7 +163,8 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   const cached = await cachedCheck(env, tx)
   // The cache holds the threat check only. The owner's policy is read fresh, so a change applies at once.
   const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), request.headers.get(SPEND_AUTH_HEADER))
-  const encoded = result === cached.result ? cached.encoded : JSON.stringify(result)
+  // Plain-English text is added after the policy, so policy reasons get it too. It never changes the verdict.
+  const encoded = JSON.stringify(withPlainEnglish(tx, result))
   if (!cached.hit) logCheck('check', access.plan, tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
@@ -194,7 +196,7 @@ async function tokenScan(request: Request, env: AppEnv, url: URL): Promise<Respo
     return json({ error: 'Use /token/{chainId}/{address} with chainId 56, 97, or 8453 and a 20-byte hex address.' }, 400)
   }
   if (!(await allowRequest(env.TOKEN_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-  const response = json(await scanToken(env, chainId, match[2].toLowerCase()))
+  const response = json(withTokenPlainEnglish(await scanToken(env, chainId, match[2].toLowerCase())))
   response.headers.set('cache-control', 'public, max-age=60')
   return response
 }

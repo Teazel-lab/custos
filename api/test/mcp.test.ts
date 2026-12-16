@@ -273,10 +273,15 @@ describe('hosted MCP', () => {
     const calls = installFetch()
     try {
       const res = await handle(post('tools/call', { name: 'custos_check', arguments: CHECK_ARGS }), env({ store }))
-      const body = await res.json() as { result: { structuredContent: { verdict: string; reasons: { code: string }[]; policy: { applied: boolean } } } }
+      const body = await res.json() as { result: { structuredContent: { verdict: string; summary: string; reasons: { code: string; explanation?: string }[]; policy: { applied: boolean } }; content: { text: string }[] } }
       expect(body.result.structuredContent.verdict).toBe('danger')
       expect(body.result.structuredContent.reasons.map((r) => r.code)).toContain('POLICY_BLOCKLISTED')
       expect(body.result.structuredContent.policy.applied).toBe(true)
+      // Plain-English text reaches policy reasons too, and the text content mirrors structuredContent.
+      const blocked = body.result.structuredContent.reasons.find((r) => r.code === 'POLICY_BLOCKLISTED')
+      expect(blocked?.explanation).toMatch(/^Your policy blocks 0x[0-9a-f]{4}…[0-9a-f]{4}, which this transaction touches\.$/)
+      expect(body.result.structuredContent.summary).toContain('Custos blocks this.')
+      expect(JSON.parse(body.result.content[0]!.text).summary).toBe(body.result.structuredContent.summary)
     } finally {
       calls.restore()
     }
