@@ -46,8 +46,9 @@ No account, key, or configuration is needed for Custos.
 | Base `eip155:8453` | Yes |
 | Solana, Ethereum mainnet, Hyperliquid (`eip155:999`), opBNB, Arbitrum, Optimism, Polygon, Base Sepolia, every other EVM or non-EVM chain | **No.** The agent tells the user the action is unchecked by Custos. It does not block silently and never calls it safe. |
 
-Results: `danger` → BLOCK (the PayBox tool is not called), `warn` or `complete: false` → WARN (explicit yes first),
-`safe` with `complete: true` → ALLOW (normal PayBox flow), failed check → unchecked.
+Results: `danger` → BLOCK (the PayBox tool is not called), `warn`, `complete: false`, or partial coverage → WARN
+(explicit yes in the chat first), `safe` with `complete: true` and full coverage → ALLOW (normal PayBox flow), failed
+check → unchecked.
 
 ## Tests
 

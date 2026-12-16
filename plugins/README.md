@@ -29,7 +29,9 @@ Every integration follows the same rules:
 6. **Unchecked is not safe.** A failed check (error, timeout, rate limit, malformed answer) or a chain Custos does not
    cover is reported to the user as unchecked. The agent never calls it safe and never blocks it silently.
 7. **Be honest about coverage.** Where a wallet builds the calldata itself (swaps, x402 authorizations), Custos checks
-   only the tokens and addresses involved, and the agent says so.
+   only the tokens and addresses involved, and the agent says so. A partial check is at best WARN, never ALLOW.
+8. **Validate before the shell.** Every value that goes into a command is checked first (address, hex, digits, a
+   known chain). Third-party JSON is never pasted into a command line.
 
 The API values are `safe`, `warn`, and `danger`. The skills show them to users as ALLOW, WARN, and BLOCK, and use the
 real values in their logic.
@@ -46,5 +48,8 @@ node --test bnbchain-mcp/scripts/*.test.mjs
 node --test paybox/custos-paybox-guard/scripts/*.test.mjs
 ```
 
-Exit codes: `0` allow, `2` warn, `3` block, `1` unchecked (check failed or input rejected), `4` unchecked (chain not
-covered).
+Exit codes: `0` allow (full coverage only), `2` warn (including partial coverage, such as swaps and x402), `3` block
+(any `danger`), `1` unchecked (check failed or input rejected), `4` unchecked (chain not covered).
+
+The x402 command reads the third-party `accepts[]` entry from a file or stdin (`--accept-file <path>|-`), never from
+a command-line argument, so merchant-controlled text never reaches a shell.

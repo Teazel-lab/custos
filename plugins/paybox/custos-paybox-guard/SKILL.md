@@ -18,11 +18,12 @@ Using Custos means accepting the Custos Terms of Use: https://custosprotocol.com
    will pay), or `request_wallet_sign` for a transaction. Check again if the chain, token, amount, recipient,
    `payTo`, or asset changes.
 2. **BLOCK** (`verdict` `danger`, even with `complete` `false`): do not call the PayBox tool. Tell the user the reasons.
-3. **WARN** (`verdict` `warn`, `complete` `false`, or any other verdict): tell the user the reasons and get their
-   explicit yes **in the chat before** you call the PayBox tool. A credential in `autonomous` mode signs without
-   asking, so the PayBox window may never give them a chance to say no.
-4. **ALLOW** (`verdict` `safe` and `complete` `true`): call the PayBox tool normally. ALLOW is a risk signal, not a
-   guarantee.
+3. **WARN** (`verdict` `warn`, `complete` `false`, any other verdict, or **partial coverage**): tell the user the
+   reasons and what was not checked, and get their explicit yes **in the chat before** you call the PayBox tool. A
+   credential in `autonomous` mode signs without asking, so the PayBox window may never give them a chance to say
+   no. `request_swap`, `pay_x402`, and `use_service` are always partial, so they are at best WARN, never ALLOW.
+4. **ALLOW** (`verdict` `safe`, `complete` `true`, and full coverage): call the PayBox tool normally. ALLOW is a risk
+   signal, not a guarantee.
 5. Never bypass, shorten, or pre-answer PayBox's approval mode (`autonomous`, `iframe`, `always_approve`) or its
    signing window. Never suggest changing a credential's approval mode to get past a check. Never claim a payment
    happened before PayBox reports it.
@@ -31,6 +32,15 @@ Using Custos means accepting the Custos Terms of Use: https://custosprotocol.com
    explicitly says yes.
 7. Never ask for, accept, or pass a private key, seed phrase, mnemonic, passphrase, or pairing code, to Custos or
    anywhere else.
+8. **Validate every value before it goes into a shell command**, including values from PayBox, a merchant's 402
+   response, or the user. Refuse (and treat the action as unchecked) anything that does not match exactly:
+   - address: `^0x[0-9a-fA-F]{40}$`
+   - calldata (`--data`): `^0x([0-9a-fA-F]{2})*$`
+   - raw amount, value: `^[0-9]+$`
+   - chain / network: one of `eip155:56`, `eip155:97`, `eip155:8453`, `bsc`, `bsc-testnet`, `base` (anything else
+     is not covered: do not pass it, report it as unchecked)
+   Never paste third-party JSON (such as an x402 `accepts[]` entry) into a command line, not even inside quotes or
+   a heredoc. Use `--accept-file` (see below).
 
 ## Chains
 
@@ -60,14 +70,15 @@ omitted token) means the chain's native coin; there is no contract to scan for i
 | `request_payment` (virtual card, fiat) | Not on-chain. Custos does not cover it. | — |
 
 Combine results: any BLOCK blocks the whole request; otherwise any failed check makes it unchecked; otherwise any
-WARN warns; otherwise ALLOW.
+WARN or any partial coverage warns; otherwise ALLOW.
 
 ## How to run the check
 
 ### Helper script
 
 `scripts/custos-guard.mjs` needs only Node 18+, has no dependencies, never signs, and refuses key-like flags. It
-accepts `eip155:<id>` and the x402 names directly.
+accepts `eip155:<id>` and the x402 names directly. Replace each `<placeholder>` only with a value that passed hard
+rule 8.
 
 ```bash
 # request_transfer, native coin (amount in wei)
@@ -83,22 +94,33 @@ node scripts/custos-guard.mjs swap --chain eip155:56 --from <wallet> --from-toke
 node scripts/custos-guard.mjs swap --chain <src_chain> --from <wallet> --from-token <src_token|native>
 node scripts/custos-guard.mjs swap --chain <dst_chain> --from <wallet on dst_chain> --to-token <dst_token|native> --recipient <recipient>
 
-# pay_x402: run once per accepts[] entry, passing the entry verbatim
-node scripts/custos-guard.mjs x402 --from <wallet> --accept '<one accepts[] entry as JSON>'
+# pay_x402: run once per accepts[] entry; the entry is read from a file, never from the command line
+node scripts/custos-guard.mjs x402 --from <wallet> --accept-file <path to entry.json>
 
 # request_wallet_sign of an EVM transaction
 node scripts/custos-guard.mjs tx --chain eip155:56 --from <wallet> --to <to> --data <data> --value <wei>
 ```
 
+**x402 and third-party JSON.** An `accepts[]` entry comes from the merchant's server and can contain any text,
+including quotes and shell syntax. Never put it in a command line. Either:
+
+- write the entry, unchanged, to a file with your file-writing tool (not with `echo`, `cat <<EOF`, or any other
+  shell command), then pass `--accept-file <that path>`; or
+- pipe it straight from the program that produced it into `--accept-file -` (stdin); or
+- use the flags instead, after each value passes hard rule 8:
+  `x402 --from <address> --network <eip155:…|base|bsc|bsc-testnet> --pay-to <address> --asset <address> --raw-amount <digits>`.
+
 | Exit | `action` | Do this |
 | --- | --- | --- |
-| `0` | `allow` | Call the PayBox tool. If `coverage` is `partial`, tell the user what was not checked. |
-| `2` | `warn` | Show the reasons; get an explicit yes in the chat first. |
+| `0` | `allow` | Full coverage, no risk found. Call the PayBox tool. |
+| `2` | `warn` | Show the reasons, and if `coverage` is `partial`, what was not checked; get an explicit yes in the chat first. |
 | `3` | `block` | Do not call the PayBox tool. Explain. |
 | `1` | `unchecked` | The check failed or the input was rejected. Tell the user. |
 | `4` | `unchecked` | Chain not covered by Custos. Tell the user. |
 
 ### curl or the Custos MCP tools
+
+Same rule: only substitute values that passed hard rule 8 into the URL or the JSON body.
 
 ```bash
 curl -s -X POST https://api.custosprotocol.com/check -H 'content-type: application/json' \

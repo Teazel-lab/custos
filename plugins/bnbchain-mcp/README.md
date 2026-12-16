@@ -84,7 +84,10 @@ the action as unchecked.
 selectors, and how to convert amounts with the token's decimals.
 
 If the agent can run Node, `scripts/custos-guard.mjs` builds the same calldata and runs the check for it (no
-dependencies, never signs, refuses key-like flags):
+dependencies, never signs, refuses key-like flags). Before putting a value into one of these commands, check it:
+addresses must match `^0x[0-9a-fA-F]{40}$`, calldata `^0x([0-9a-fA-F]{2})*$`, raw amounts and token ids `^[0-9]+$`,
+and `--chain` must be one of `bsc`, `bsc-testnet`, `base`, `56`, `97`, `8453`. Refuse anything else; never paste
+other text into a shell command.
 
 ```bash
 node scripts/custos-guard.mjs send    --chain bsc --from <wallet> --recipient <toAddress> --token <tokenAddress> --amount 10 --decimals 18
@@ -94,8 +97,8 @@ node scripts/custos-guard.mjs erc1155 --chain bsc --from <wallet> --token <token
 node scripts/custos-guard.mjs tx      --chain bsc --from <wallet> --to <contractAddress> --data <calldata> --value 0
 ```
 
-Exit codes: `0` allow, `2` warn, `3` block, `1` unchecked (check failed or input rejected), `4` unchecked (network not
-covered). This file is an identical copy of the helper in `plugins/binance-agentic-wallet/`.
+Exit codes: `0` allow (full coverage only), `2` warn (including partial coverage), `3` block (any `danger`), `1`
+unchecked (check failed or input rejected), `4` unchecked (network not covered). This file is an identical copy of the helper in `plugins/binance-agentic-wallet/`.
 
 ## Tests
 

@@ -1,7 +1,7 @@
 # DRAFT — not submitted
 
 > Draft issue text for `bnb-chain/bnbchain-mcp`. It has **not** been submitted, and no fork, branch, issue, or
-> pull request has been opened. Harold decides whether and when to post it.
+> pull request has been opened. The maintainers decide whether and when to post it.
 >
 > Proposed title: **Docs: optional pre-sign check with Custos before transfer, approve, and write tools**
 

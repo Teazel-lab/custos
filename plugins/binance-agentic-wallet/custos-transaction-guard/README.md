@@ -20,8 +20,10 @@ Using Custos means accepting the Custos Terms of Use: https://custosprotocol.com
   `CUSTOS_API_URL` overrides the base URL.
 - Never runs `baw`, never signs, never sends a transaction, and refuses any flag that looks like a private key, seed
   phrase, mnemonic, keystore, or pairing code.
-- Exit codes: `0` allow, `2` warn, `3` block, `1` unchecked (check failed or input rejected), `4` unchecked (chain
-  not covered by Custos).
+- Exit codes: `0` allow (full coverage only), `2` warn (including partial coverage), `3` block (any `danger`), `1`
+  unchecked (check failed or input rejected), `4` unchecked (chain not covered by Custos).
+- x402 entries are read with `--accept-file <path>` or `--accept-file -` (stdin), never from the command line.
+  Never echoes an unknown argument back.
 
 ```bash
 node scripts/custos-guard.mjs send --chain 56 --from <wallet> --recipient <recipient> --token native --amount 0.02

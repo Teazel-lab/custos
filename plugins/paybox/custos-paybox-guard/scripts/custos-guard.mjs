@@ -10,22 +10,27 @@
  *   node custos-guard.mjs approve --chain 56 --from 0x.. --token 0x.. --spender 0x.. (--amount 100 --decimals 18 | --raw-amount N | --unlimited)
  *   node custos-guard.mjs swap    --chain 56 --from 0x.. [--from-token native|0x..] [--to-token native|0x..] [--recipient 0x..]
  *                                 (at least one token; for a cross-chain swap run one check per covered chain)
- *   node custos-guard.mjs x402    --from 0x.. (--accept '<one x402 accepts[] entry as JSON>' | --network base --pay-to 0x.. --asset 0x.. --raw-amount N)
+ *   node custos-guard.mjs x402    --from 0x.. (--accept-file <path>|- | --network base --pay-to 0x.. --asset 0x.. --raw-amount N)
  *   node custos-guard.mjs nft     --chain 56 --from 0x.. --token 0x.. --recipient 0x.. --token-id 1
  *   node custos-guard.mjs erc1155 --chain 56 --from 0x.. --token 0x.. --recipient 0x.. --token-id 1 --raw-amount 1
  *
- * --chain accepts 56, 97, 8453, bsc, bnb, binance, bsc-testnet, base, or CAIP-2 eip155:<id>.
+ * --chain accepts 56, 97, 8453 (decimal or 0x hex), bsc, bnb, binance, bsc-testnet, base, or CAIP-2 eip155:<id>.
+ *
+ * x402: the accepts[] entry is third-party JSON. Never put it in a command line, not even quoted. Write it to a file
+ * (with a file tool, not the shell) and pass --accept-file <path>, or pipe it from another program with --accept-file -.
  *
  * Output: one JSON object { action, chainId, coverage, checks, notes }.
- * Exit codes:  0 allow (verdict safe and complete)   2 warn (verdict warn, complete false, or unknown verdict)
- *              3 block (verdict danger)              1 unchecked: the check failed or the input was rejected
+ * Exit codes:  0 allow (verdict safe and complete, full coverage only)
+ *              2 warn (verdict warn, complete false, unknown verdict, or partial coverage such as swaps and x402)
+ *              3 block (verdict danger, whatever the rest of the response looks like)
+ *              1 unchecked: the check failed or the input was rejected
  *              4 unchecked: Custos does not cover this chain (56, 97, and 8453 only)
  * Exit 1 and 4 both mean the action is UNCHECKED. That is never the same as safe.
  *
  * CUSTOS_API_URL overrides the default https://api.custosprotocol.com
  * Using Custos means accepting the Terms of Use: https://custosprotocol.com/terms
  */
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const TERMS = "https://custosprotocol.com/terms";
@@ -55,11 +60,15 @@ const COMMANDS = {
   send: ["chain", "from", "recipient", "token", "amount", "decimals", "raw-amount"],
   approve: ["chain", "from", "token", "spender", "amount", "decimals", "raw-amount", "unlimited"],
   swap: ["chain", "from", "from-token", "to-token", "recipient"],
-  x402: ["from", "accept", "network", "chain", "pay-to", "asset", "raw-amount"],
+  x402: ["from", "accept-file", "network", "chain", "pay-to", "asset", "raw-amount"],
   nft: ["chain", "from", "token", "recipient", "token-id"],
   erc1155: ["chain", "from", "token", "recipient", "token-id", "raw-amount"],
 };
 const BOOLEAN_FLAGS = new Set(["unlimited"]);
+const KNOWN_FLAGS = new Set(Object.values(COMMANDS).flat());
+const MAX_ACCEPT_BYTES = 64 * 1024;
+const MAX_JSON_DEPTH = 32;
+const SECRET_MESSAGE = "Custos never accepts a private key, seed phrase, mnemonic, or pairing code, and it never signs.";
 
 export class GuardError extends Error {}
 
@@ -67,42 +76,73 @@ function reject(message) {
   throw new GuardError(message);
 }
 
+/** Name a flag in an error message only if it is one of ours. Unknown input is never echoed: it could be a secret. */
+const flagLabel = (key) => (KNOWN_FLAGS.has(key) ? `--${key}` : "an unknown flag");
+
 // ---------------------------------------------------------------- parsing
 
 export function parseArgs(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (!arg.startsWith("--")) reject(`Unknown argument ${arg}.`);
+    if (!arg.startsWith("--")) reject(`Unexpected bare value at argument position ${i + 1}. Every value must follow a --flag.`);
     const key = arg.slice(2);
-    if (SECRET_FLAG.test(key)) {
-      reject("Custos never accepts a private key, seed phrase, mnemonic, or pairing code, and it never signs.");
+    if (SECRET_FLAG.test(key)) reject(SECRET_MESSAGE);
+    if (key === "accept") {
+      reject("--accept is not supported: never put x402 JSON in a command line. Write it to a file and pass --accept-file <path>, or pipe it with --accept-file -.");
     }
     if (BOOLEAN_FLAGS.has(key)) {
       out[key] = true;
       continue;
     }
     const value = argv[i + 1];
-    if (value === undefined || value.startsWith("--")) reject(`Missing value for --${key}.`);
+    if (value === undefined || value.startsWith("--")) reject(`Missing value for ${flagLabel(key)}.`);
     out[key] = value;
     i += 1;
   }
   return out;
 }
 
+/** A label we are willing to repeat back in output. Anything else is replaced. */
+const printable = (text) => (/^[A-Za-z0-9:_.\-]{1,64}$/.test(text) ? text : "this chain");
+
 /**
  * Map a chain label to a Custos chainId. Returns { chainId } for 56, 97, 8453,
  * or { unsupported: label } for anything else (Solana CT_501, solana:*, eip155:1, opbnb, 204, ...).
+ * Decimal and 0x hex ids are both accepted (0x38 is 56). A label that is not a chain label at all is rejected.
  */
 export function resolveChain(raw) {
   if (raw === undefined || raw === null || String(raw).trim() === "") reject("--chain (or --network) is required.");
-  const label = String(raw).trim().toLowerCase();
+  const original = String(raw).trim();
+  const label = original.toLowerCase();
+  if (!/^[a-z0-9:_.\-]{1,128}$/.test(label)) reject("--chain (or --network) is not a valid chain label.");
   let id = null;
   if (/^\d+$/.test(label)) id = Number(label);
+  else if (/^0x[0-9a-f]+$/.test(label)) id = Number.parseInt(label.slice(2), 16);
   else if (/^eip155:\d+$/.test(label)) id = Number(label.slice("eip155:".length));
+  else if (/^eip155:0x[0-9a-f]+$/.test(label)) id = Number.parseInt(label.slice("eip155:0x".length), 16);
   else if (CHAIN_ALIASES.has(label)) id = CHAIN_ALIASES.get(label);
   if (id !== null && SUPPORTED.has(id)) return { chainId: id };
-  return { unsupported: String(raw).trim() };
+  return { unsupported: printable(original) };
+}
+
+/** True if any key, at any depth, looks like a credential. */
+export function hasSecretKey(value, depth = 0) {
+  if (depth > MAX_JSON_DEPTH) reject("The x402 entry is nested too deeply.");
+  if (Array.isArray(value)) return value.some((v) => hasSecretKey(v, depth + 1));
+  if (value && typeof value === "object") {
+    return Object.entries(value).some(([k, v]) => SECRET_FLAG.test(k) || hasSecretKey(v, depth + 1));
+  }
+  return false;
+}
+
+/** Read --accept-file: a path, or "-" for stdin. */
+function defaultReadAccept(path) {
+  try {
+    return readFileSync(path === "-" ? 0 : path);
+  } catch {
+    return reject("--accept-file could not be read.");
+  }
 }
 
 export function isNative(token) {
@@ -168,10 +208,13 @@ export const encodeErc1155Transfer = (from, to, id, amount) =>
 
 // ---------------------------------------------------------------- verdicts
 
-/** Same mapping as the Custos skill helper: danger blocks even when complete is false. */
+/**
+ * Same mapping as the Custos skill helper. Danger blocks even when complete is false, and even when the rest of
+ * the response is not in the expected shape: the danger test comes before any shape check.
+ */
 export function actionFor(body) {
+  if (body && typeof body === "object" && body.verdict === "danger") return "block";
   if (!body || typeof body.verdict !== "string" || typeof body.complete !== "boolean") return "error";
-  if (body.verdict === "danger") return "block";
   if (body.verdict === "warn" || body.complete === false) return "warn";
   if (body.verdict === "safe" && body.complete === true) return "allow";
   return "warn";
@@ -179,8 +222,8 @@ export function actionFor(body) {
 
 /** GET /token reports have no `complete`; the API already turns a partial safe scan into warn. */
 export function tokenActionFor(body) {
+  if (body && typeof body === "object" && body.verdict === "danger") return "block";
   if (!body || typeof body.verdict !== "string") return "error";
-  if (body.verdict === "danger") return "block";
   if (body.verdict === "safe") return "allow";
   return "warn";
 }
@@ -201,15 +244,16 @@ const EXIT = { allow: 0, warn: 2, block: 3, error: 1, unsupported: 4 };
 /**
  * Build the list of Custos requests for a command, without any network access.
  * Returns { chainId, coverage, requests: [{ kind, method, path, body? }], notes } or { unsupported, notes }.
+ * `io.readAccept(path)` reads --accept-file (default: the file, or stdin for "-").
  */
-export function plan(command, args) {
-  const allowed = COMMANDS[command];
-  if (!allowed) reject(`Unknown command ${command ?? ""}. Use one of: ${Object.keys(COMMANDS).join(", ")}.`);
+export function plan(command, args, io = {}) {
+  const allowed = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : null;
+  if (!allowed) reject(`Unknown command. Use one of: ${Object.keys(COMMANDS).join(", ")}.`);
   for (const key of Object.keys(args)) {
-    if (!allowed.includes(key)) reject(`Unknown argument --${key} for ${command}.`);
+    if (!allowed.includes(key)) reject(`Unknown argument ${flagLabel(key)} for ${command}. Allowed: ${allowed.map((k) => `--${k}`).join(", ")}.`);
   }
 
-  if (command === "x402") return planX402(args);
+  if (command === "x402") return planX402(args, io.readAccept ?? defaultReadAccept);
 
   const chain = resolveChain(args.chain);
   if (chain.unsupported) return unsupported(chain.unsupported);
@@ -292,20 +336,24 @@ export function plan(command, args) {
  * equivalent ERC-20 transfer(payTo, amount) on the asset, which checks the token and the payTo address,
  * and also scans the asset with GET /token. It does not see the signed authorization itself.
  */
-function planX402(args) {
+function planX402(args, readAccept) {
   let accept = {};
-  if (args.accept !== undefined) {
+  if (args["accept-file"] !== undefined) {
     if (args.network !== undefined || args.chain !== undefined || args["pay-to"] !== undefined || args.asset !== undefined || args["raw-amount"] !== undefined) {
-      reject("Pass --accept, or --network/--pay-to/--asset/--raw-amount, not both.");
+      reject("Pass --accept-file, or --network/--pay-to/--asset/--raw-amount, not both.");
     }
+    const raw = readAccept(args["accept-file"]);
+    const text = typeof raw === "string" ? raw : Buffer.from(raw ?? "").toString("utf8");
+    if (Buffer.byteLength(text, "utf8") > MAX_ACCEPT_BYTES) reject("The x402 entry is too large.");
     try {
-      accept = JSON.parse(args.accept);
+      accept = JSON.parse(text);
     } catch {
-      reject("--accept must be one x402 accepts[] entry as JSON.");
+      reject("--accept-file must contain one x402 accepts[] entry as JSON.");
     }
-    if (!accept || typeof accept !== "object" || Array.isArray(accept)) reject("--accept must be one x402 accepts[] entry (a JSON object).");
-    for (const key of Object.keys(accept)) {
-      if (SECRET_FLAG.test(key)) reject("Custos never accepts a private key, seed phrase, mnemonic, or pairing code, and it never signs.");
+    if (!accept || typeof accept !== "object" || Array.isArray(accept)) reject("--accept-file must contain one x402 accepts[] entry (a JSON object).");
+    if (hasSecretKey(accept)) reject(SECRET_MESSAGE);
+    for (const field of ["network", "payTo", "asset", "amount", "maxAmountRequired"]) {
+      if (accept[field] !== undefined && typeof accept[field] !== "string") reject(`The x402 field ${field} must be a string.`);
     }
   }
   const network = accept.network ?? args.network ?? args.chain;
@@ -380,9 +428,9 @@ async function call(api, request, fetchImpl) {
 }
 
 /** Run a plan against the API. Returns the printable result and its exit code. */
-export async function run(command, args, { api, fetchImpl = fetch } = {}) {
+export async function run(command, args, { api, fetchImpl = fetch, readAccept } = {}) {
   const base = (api || process.env.CUSTOS_API_URL || "https://api.custosprotocol.com").replace(/\/$/, "");
-  const p = plan(command, args);
+  const p = plan(command, args, { readAccept });
   if (p.unsupported) {
     return { code: EXIT.unsupported, result: { action: "unchecked", reason: "unsupported_chain", chain: p.unsupported, checks: [], notes: p.notes, terms: TERMS } };
   }
@@ -407,9 +455,14 @@ export async function run(command, args, { api, fetchImpl = fetch } = {}) {
     }
     checks.push(entry);
   }
-  const combined = p.requests.length === 0 ? "warn" : combine(checks.map((c) => c.action));
+  let combined = p.requests.length === 0 ? "warn" : combine(checks.map((c) => c.action));
   const notes = [...p.notes];
   if (p.requests.length === 0) notes.push("Nothing could be checked, so this is reported as warn.");
+  else if (combined === "allow" && p.coverage !== "full") {
+    // Partial coverage is never a plain allow: part of what will be signed was not seen.
+    combined = "warn";
+    notes.push("The checks that ran found no risk, but coverage is partial, so this is reported as warn. Tell the user what was not checked and get an explicit yes.");
+  }
   const action = combined === "error" ? "unchecked" : combined;
   if (action === "unchecked") notes.push("At least one Custos check failed. The action is UNCHECKED, not safe. Do not sign until a check succeeds, unless the user explicitly accepts an unchecked action.");
   return {

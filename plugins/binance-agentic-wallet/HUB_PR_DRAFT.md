@@ -1,7 +1,7 @@
 # DRAFT — not submitted
 
 > This is a draft pull request for `binance/binance-skills-hub`. It has **not** been submitted, and no fork or
-> branch has been created. Harold decides whether and when to open it.
+> branch has been created. The maintainers decide whether and when to open it.
 >
 > Proposed location in the hub: `skills/custos/custos-transaction-guard/` (copy of
 > `plugins/binance-agentic-wallet/custos-transaction-guard/`). The maintainers may prefer another folder.
@@ -48,9 +48,14 @@ GET https://api.custosprotocol.com/token/{chainId}/{address} | Read-only token r
      calldata on the Binance side and does not expose it before signing, so the route is not checked, and the
      agent says so.
    - `x402-payment sign`: `POST /check` on `transfer(payTo, amount)` on the `asset`, plus `GET /token` on the asset,
-     from the option's `originalAccept`. Partial: the signed authorization itself is not inspected.
-5. `danger` → BLOCK (stop, explain). `warn` or `complete: false` → WARN (show reasons, ask). `safe` with
-   `complete: true` → ALLOW. Error, timeout, or rate limit → unchecked.
+     from the option's `originalAccept`. Partial: the signed authorization itself is not inspected, nor the Permit2
+     approve sent when `needApproveFirst` is true. The helper reads the entry from a file or stdin
+     (`--accept-file`), never from the command line, and every value is validated before it reaches a shell.
+   - `defi`, `prediction`, `wallet speed-up/cancel`, and the token launch flow are not covered: the agent reports
+     them as unchecked and asks for an explicit yes.
+5. `danger` → BLOCK (stop, explain). `warn`, `complete: false`, or partial coverage → WARN (show reasons and what
+   was not checked, ask). `safe` with `complete: true` and full coverage → ALLOW. Error, timeout, or rate limit →
+   unchecked.
 6. On ALLOW or WARN-with-yes, the agent continues with the normal `baw` flow. It never skips the
    `binance-agentic-wallet` confirmation, the `contract-call` preview → yes → execute flow, or confirmations in the
    Binance App.
@@ -59,8 +64,13 @@ Data sent to Custos: chain id, the wallet's public address, the target address, 
 address). Never keys or seeds. The helper refuses any key-like flag before it makes a request.
 
 The helper `scripts/custos-guard.mjs` is optional. It has no dependencies, needs no root access, and is covered by
-`node --test scripts/*.test.mjs` (the tests use a local fake API, not the live one). Exit codes: `0` allow, `2` warn,
-`3` block, `1` unchecked (failed check), `4` unchecked (chain not covered).
+`node --test scripts/*.test.mjs` (the tests use a local fake API, not the live one). Exit codes: `0` allow (full
+coverage only), `2` warn (including partial coverage), `3` block, `1` unchecked (failed check), `4` unchecked (chain
+not covered).
+
+**Frontmatter note for reviewers.** To satisfy all three documented formats, `SKILL.md` carries both `name` and
+`title`, and the version both at the top level and as `metadata.version`. If the hub's validator is strict and
+rejects unknown or duplicate keys, the maintainers may need us to drop the extra keys; we are happy to adjust.
 
 # Use Cases
 

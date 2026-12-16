@@ -10,8 +10,8 @@ Custos Terms of Use: https://custosprotocol.com/terms. Using the skill or the he
 | Result | API values | The agent |
 | --- | --- | --- |
 | **BLOCK** | `verdict: "danger"` (even with `complete: false`) | Does not run the `baw` command. Tells the user why. |
-| **WARN** | `verdict: "warn"`, or `complete: false`, or any other verdict | Shows the reasons and asks for an explicit yes. |
-| **ALLOW** | `verdict: "safe"` and `complete: true` | Continues with the normal `baw` flow. |
+| **WARN** | `verdict: "warn"`, or `complete: false`, or any other verdict, or partial coverage (swaps, x402) | Shows the reasons and what was not checked, and asks for an explicit yes. |
+| **ALLOW** | `verdict: "safe"` and `complete: true`, with full coverage | Continues with the normal `baw` flow. |
 | **Unchecked** | Error, timeout, rate limit, bad answer, or a chain Custos does not cover | Says it is unchecked. Never calls it safe. |
 
 On ALLOW and WARN, every normal confirmation stays in place: the `binance-agentic-wallet` skill's confirmation step,
@@ -25,8 +25,10 @@ runs `baw`, and never asks for keys, seed phrases, or pairing codes.
 | `wallet send` | `POST /check` on the exact transfer (native or `transfer()` calldata) | Full |
 | `market-order swap`, `limit-order buy/sell` | `GET /token` on `--toToken` and `--fromToken` | Partial: `baw` does not expose the swap calldata or router before signing, so only the tokens are checked |
 | `contract-call` (including approvals) | `POST /check` on `--to`, `--inputData`, `--value` | Full |
-| `x402-payment sign` | `POST /check` on `transfer(payTo, amount)` on the `asset`, plus `GET /token` on the `asset` | Partial: the signed authorization itself is not inspected |
+| `x402-payment sign` | `POST /check` on `transfer(payTo, amount)` on the `asset`, plus `GET /token` on the `asset` | Partial: the signed authorization itself is not inspected, nor the Permit2 approve sent when `needApproveFirst` is true |
+| `wallet send --max` | `POST /check` with the exact balance read first | Full if the exact amount is known; otherwise unchecked |
 | `sign-message` | — | Not covered |
+| `defi deposit/redeem/lp-add/lp-remove/claim`, `prediction trade place-order/redeem`, `wallet speed-up/cancel`, the agent-id token launch flow | — | Not covered: reported as unchecked, explicit yes first |
 
 Chains: BNB Smart Chain (56), BSC testnet (97), and Base (8453). Solana (`CT_501`), Ethereum, Arbitrum, Polygon, and
 every other chain are not covered: the skill tells the user the action is unchecked and does not block it silently.
