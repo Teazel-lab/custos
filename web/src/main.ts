@@ -6,6 +6,7 @@ import { renderWalletAudit, walletFromPath } from './audit'
 import { renderDashboard } from './dashboard'
 import { renderPolicies } from './policies'
 import { el, shortAddress } from './dom'
+import { renderPrivacy, renderTerms } from './legal'
 import { renderActivate, renderDocs, renderLanding, renderMissing, renderReport, renderScanner } from './pages'
 import { currentPath, onRoute, routeLink } from './router'
 import { startDiscovery, subscribeWallet, walletState } from './wallet'
@@ -19,6 +20,8 @@ const titles: Record<string, string> = {
   '/dashboard': 'Dashboard — Custos',
   '/policies': 'Policies — Custos',
   '/docs': 'Docs — Custos',
+  '/terms': 'Terms of Use — Custos',
+  '/privacy': 'Privacy Policy — Custos',
 }
 
 const pages: Record<string, (root: HTMLElement) => () => void> = {
@@ -29,6 +32,8 @@ const pages: Record<string, (root: HTMLElement) => () => void> = {
   '/dashboard': (root) => renderDashboard(root),
   '/policies': renderPolicies,
   '/docs': renderDocs,
+  '/terms': renderTerms,
+  '/privacy': renderPrivacy,
 }
 
 let cleanup = () => {}
@@ -96,6 +101,11 @@ function boot(): void {
   const footer = el('footer', {
     children: [
       el('p', { text: 'Custos never asks for a private key or a seed phrase, and it never sends a transaction unless you press the button and confirm it in your wallet.' }),
+      el('nav', {
+        class: 'footer-links',
+        attrs: { 'aria-label': 'Legal' },
+        children: [routeLink('/terms', 'Terms of Use'), routeLink('/privacy', 'Privacy Policy')],
+      }),
     ],
   })
   app.append(nav, outlet, footer)
