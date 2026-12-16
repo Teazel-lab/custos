@@ -80,6 +80,7 @@ export function renderLanding(root: HTMLElement): () => void {
               children: [
                 el('p', { class: 'eyebrow-line', children: [el('span', { text: 'Pre-sign security for AI agents' })] }),
                 headline,
+                el('p', { class: 'hero-trust', text: "When money is involved, trust isn't optional." }),
                 el('p', {
                   class: 'lede',
                   text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain or Base and flags drainers, unlimited approvals and scam addresses before any funds move.',
