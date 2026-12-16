@@ -204,4 +204,12 @@ describe('parseReputation', () => {
       expect(() => parseReputation(bad)).toThrow(/expected shape/)
     }
   })
+
+  it('rejects an answer for another address or chain than the one requested', () => {
+    const body = rep()
+    const chainId = body.chainId as 56 | 97 | 8453
+    expect(parseReputation(body, { address: CHECKSUM, chainId }).address).toBe(ADDRESS)
+    expect(() => parseReputation(body, { address: '0x' + '12'.repeat(20), chainId })).toThrow(/expected shape/)
+    expect(() => parseReputation(body, { address: ADDRESS, chainId: chainId === 56 ? 8453 : 56 })).toThrow(/expected shape/)
+  })
 })

@@ -190,7 +190,7 @@ const reputationOutput = z.object({
   formula: z.string(),
   updatedAt: z.string(),
   cached: z.boolean(),
-});
+}).strict();
 
 const statusOutput = z.object({
   address: z.string(),

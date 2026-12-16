@@ -1,6 +1,6 @@
 import { walletChecks, type WalletChecks } from './audit'
 import { authorize } from './auth'
-import { cacheGet, cachePut, readOnly } from './cache'
+import { readOnly } from './cache'
 import { chainProfile } from './chains'
 import { HttpError, json } from './http'
 import { readPolicy } from './policy'
@@ -31,30 +31,34 @@ import type { AppEnv, ChainId } from './types'
  *   - REP_HIGH_WARN_SHARE   5     5+ checks and WARN share 50%+
  *   - REP_POLICY_VIOLATIONS 5/15  1+ / 5+ recorded checks on this chain with a POLICY_* danger reason
  *   - REP_REGISTRY_REPORTED 30/50 1+ / 3+ CustosRegistry reports against this address on this chain
+ *   + REP_UNAUTHENTICATED_FLOOR  without a registry report, the check-based penalties (verdict mix, policy
+ *     violations) never take the score below OK_MIN (50): they come from the unauthenticated `from` field.
  * Caps (REP_TIER_CAP, with the points it removes): 1+ registry report caps the score at 79 (at most ok), 3+ at 49
  * (risky). A source that should have answered and did not caps the score at 79: a partial read is never trusted.
  * REP_CLAMPED lifts a negative total to 0. When scored, BASE + the sum of all reason points is the score.
  * Tiers: trusted 80-100, ok 50-79, risky 0-49.
  *
- * Unknown. A score needs MIN_EVIDENCE (2) of: 5+ answered checks, activated on CustosHub, 1+ on-chain logCheck,
- * nonce 10+. A registry report against the wallet is evidence enough on its own. Below that, tier is unknown and
+ * Unknown. A score needs MIN_EVIDENCE (2) of: activated on CustosHub, 1+ on-chain logCheck, nonce 10+. API checks
+ * are never evidence. A registry report against the wallet is evidence enough on its own. Below that, tier is unknown and
  * score is null (REP_INSUFFICIENT_DATA): a new agent is not a bad agent. The reasons still list what was found,
  * but their points are not applied. An unavailable input is never counted as zero: it adds no points, is not
  * evidence, and is named by a REP_SOURCE_UNAVAILABLE reason.
  *
  * What it cannot prove. `from` in a check is not authenticated, so anyone can add checks that name any wallet, in
- * either direction. That is why check counts and the verdict mix carry few points and do not alone make a score.
+ * either direction. That is why check counts are never evidence, carry few points, and their penalties stop at OK_MIN
+ * unless a registry report (an on-chain, staked act) agrees.
  * Custos never learns whether a wallet signed after a BLOCK, so this uses the share of BLOCK and WARN verdicts, not
  * "signed after a block". Agent ID, activation, and logCheck are read on chain 56 for every chainId: they describe
  * the wallet. Reports the wallet filed are not read (that needs a log scan per request): `not_applicable`.
  *
- * KV. One write per cache miss (REPUTATION_TTL, or REPUTATION_DEGRADED_TTL when a source failed), never a counter.
- * Every helper that would cache to KV on its own (rpcMatchesChain, readRegistry) gets readOnly(). An isolate keeps
- * answers for MEMORY_MS, and concurrent misses for one key share one computation.
+ * KV. This feature writes no KV at all, so address enumeration cannot spend the account's daily write budget. Answers
+ * are kept in isolate memory (MEMORY_MS) and in the colo's Workers Cache (caches.default, REPUTATION_TTL, or
+ * REPUTATION_DEGRADED_TTL when a source failed), which has no write quota. Every helper that would cache to KV on its
+ * own (rpcMatchesChain, readRegistry) gets readOnly(). Concurrent misses for one key share one computation.
  */
 export const REPUTATION_FORMULA = 'agent-rep-v1'
 export const REPUTATION_TTL = 300
-/** KV rejects an expiration under 60 seconds. */
+/** Cache lifetime (Workers Cache and the badge's max-age) for an answer where a source could not be read. */
 export const REPUTATION_DEGRADED_TTL = 60
 export const MEMORY_MS = 30_000
 const MEMORY_MAX = 500
@@ -64,7 +68,8 @@ export const BASE = 50
 export const TRUSTED_MIN = 80
 export const OK_MIN = 50
 export const MIN_EVIDENCE = 2
-export const EVIDENCE_CHECKS = 5
+/** The verdict mix needs this many answered checks. Checks are never evidence for scoring. */
+export const MIX_MIN_CHECKS = 5
 export const EVIDENCE_NONCE = 10
 export const LONG_ACTIVATION_DAYS = 30
 const DAY = 86_400
@@ -166,17 +171,20 @@ export function scoreReputation(
       add('REP_ACTIVATED_LONG', 5, `Activated ${Math.floor((now - facts.activatedAt) / DAY)} days ago (${LONG_ACTIVATION_DAYS}+).`)
     }
   }
+  // Penalties from checks: `from` is not authenticated, so anyone can produce these. Summed for the floor below.
+  let checkPenalty = 0
+  const penalize = (code: string, points: number, message: string) => { checkPenalty += points; add(code, points, message) }
   const checks = facts.checks
   if (checks) {
     const total = checks.total
     if (total >= 50) add('REP_CHECKS_MANY', 4, `${total} answered checks named this wallet (50+). "from" is not authenticated, so this counts little.`)
     else if (total >= 10) add('REP_CHECKS_MANY', 2, `${total} answered checks named this wallet (10+). "from" is not authenticated, so this counts little.`)
-    if (total >= EVIDENCE_CHECKS) {
+    if (total >= MIX_MIN_CHECKS) {
       const block = checks.danger / total
       const warn = checks.warn / total
-      if (block >= 0.5) add('REP_HIGH_BLOCK_SHARE', -20, `${pct(block)} of its checks were BLOCK (50%+).`)
-      else if (block >= 0.2) add('REP_HIGH_BLOCK_SHARE', -10, `${pct(block)} of its checks were BLOCK (20%+).`)
-      if (warn >= 0.5) add('REP_HIGH_WARN_SHARE', -5, `${pct(warn)} of its checks were WARN (50%+).`)
+      if (block >= 0.5) penalize('REP_HIGH_BLOCK_SHARE', -20, `${pct(block)} of its checks were BLOCK (50%+).`)
+      else if (block >= 0.2) penalize('REP_HIGH_BLOCK_SHARE', -10, `${pct(block)} of its checks were BLOCK (20%+).`)
+      if (warn >= 0.5) penalize('REP_HIGH_WARN_SHARE', -5, `${pct(warn)} of its checks were WARN (50%+).`)
       if (total >= 10 && block < 0.05 && warn < 0.25) {
         add('REP_LOW_BLOCK_SHARE', 5, `${pct(block)} BLOCK and ${pct(warn)} WARN over ${total} checks.`)
       }
@@ -187,8 +195,8 @@ export function scoreReputation(
   else if (logs !== null && logs >= 1) add('REP_ONCHAIN_LOGS', 3, `${logs} check${logs === 1 ? '' : 's'} recorded on-chain with logCheck. Self-reported, but each costs gas.`)
   if (facts.policySet === true) add('REP_POLICY_SET', 5, 'The owner signed a spending policy for this chain.')
   const violations = facts.policyViolations
-  if (violations !== null && violations >= 5) add('REP_POLICY_VIOLATIONS', -15, `${violations} recorded checks broke its spending policy (5+).`)
-  else if (violations !== null && violations >= 1) add('REP_POLICY_VIOLATIONS', -5, `${violations} recorded check${violations === 1 ? '' : 's'} broke its spending policy.`)
+  if (violations !== null && violations >= 5) penalize('REP_POLICY_VIOLATIONS', -15, `${violations} recorded checks broke its spending policy (5+).`)
+  else if (violations !== null && violations >= 1) penalize('REP_POLICY_VIOLATIONS', -5, `${violations} recorded check${violations === 1 ? '' : 's'} broke its spending policy.`)
   const reports = facts.registryReports
   if (reports !== null && reports >= 3) add('REP_REGISTRY_REPORTED', -50, `${reports} CustosRegistry reports against this address (3+). The tier is at most risky.`)
   else if (reports !== null && reports >= 1) add('REP_REGISTRY_REPORTED', -30, `${reports} CustosRegistry report${reports === 1 ? '' : 's'} against this address. The tier is at most ok.`)
@@ -199,19 +207,27 @@ export function scoreReputation(
   const missing = (Object.keys(sources) as (keyof ReputationSources)[]).filter((name) => sources[name] === 'unavailable')
   for (const name of missing) add('REP_SOURCE_UNAVAILABLE', 0, `${SOURCE_NAMES[name]} could not be read. Its input adds nothing and is not counted as zero.`)
 
+  // API checks are never evidence: anyone can send checks that name any wallet.
   const evidence = [
-    checks !== null && checks.total >= EVIDENCE_CHECKS,
     facts.activated === true,
     logs !== null && logs >= 1,
     nonce !== null && nonce >= EVIDENCE_NONCE,
   ].filter(Boolean).length
   const reported = reports !== null && reports >= 1
   if (!reported && evidence < MIN_EVIDENCE) {
-    add('REP_INSUFFICIENT_DATA', 0, `Not enough evidence to score (${evidence} of ${MIN_EVIDENCE} needed: ${EVIDENCE_CHECKS}+ checks, activation, an on-chain logCheck, nonce ${EVIDENCE_NONCE}+). Points above are not applied.`)
+    add('REP_INSUFFICIENT_DATA', 0, `Not enough evidence to score (${evidence} of ${MIN_EVIDENCE} needed: activation, an on-chain logCheck, nonce ${EVIDENCE_NONCE}+; API checks do not count). Points above are not applied.`)
     return { score: null, tier: 'unknown', reasons }
   }
 
   let score = BASE + reasons.reduce((sum, reason) => sum + reason.points, 0)
+  // Unauthenticated check penalties alone never make a wallet risky: only a registry report can.
+  if (!reported && checkPenalty < 0 && score < OK_MIN) {
+    const floor = Math.min(OK_MIN, score - checkPenalty)
+    if (floor > score) {
+      add('REP_UNAUTHENTICATED_FLOOR', floor - score, `Check-based penalties come from unauthenticated "from" fields, so without a registry report they cannot take the score below ${OK_MIN}.`)
+      score = floor
+    }
+  }
   let cap = 100
   const why: string[] = []
   if (reports !== null && reports >= 3) { cap = OK_MIN - 1; why.push('3+ registry reports') }
@@ -250,7 +266,50 @@ export function resetReputationCaches(): void {
   flights = new Map()
 }
 
-/** Isolate memory, then KV, then a fresh read. Only a fresh read writes KV, once. Never throws for a source failure. */
+/** A private URL used only as a Cache API key. It is never fetched. */
+export function reputationCacheUrl(chainId: ChainId, address: string): string {
+  return `https://reputation-cache.custos.invalid/${REPUTATION_FORMULA}/${chainId}/${address.toLowerCase()}`
+}
+
+/** The colo's Workers Cache (caches.default), or null where there is none (tests, node). Costs no KV writes. */
+function edgeCache(): Cache | null {
+  try {
+    const store = (globalThis as { caches?: { default?: Cache } }).caches
+    return store?.default ?? null
+  } catch {
+    return null
+  }
+}
+
+function degradedAnswer(body: Omit<Reputation, 'cached'>): boolean {
+  return Object.values(body.sources).includes('unavailable')
+}
+
+/** Isolate memory, then the Workers Cache. Never computes, never writes. Null is a miss. */
+export async function peekReputation(chainId: ChainId, rawAddress: string, now = Date.now()): Promise<Reputation | null> {
+  const address = rawAddress.toLowerCase()
+  const key = reputationKey(chainId, address)
+  const held = memory.get(key)
+  if (held && now < held.until) return { ...held.body, cached: true }
+  const cache = edgeCache()
+  if (!cache) return null
+  try {
+    const hit = await cache.match(reputationCacheUrl(chainId, address))
+    if (!hit) return null
+    const body = (await hit.json()) as Omit<Reputation, 'cached'>
+    if (!body || body.formula !== REPUTATION_FORMULA || body.address !== address || body.chainId !== chainId) return null
+    remember(key, body, now)
+    return { ...body, cached: true }
+  } catch {
+    // A failing or corrupt cache is a miss.
+    return null
+  }
+}
+
+/**
+ * Isolate memory, then the Workers Cache, then a fresh read. Writes no KV at all: answers go to isolate memory
+ * and caches.default (REPUTATION_TTL, or REPUTATION_DEGRADED_TTL when a source failed). Never throws for a source failure.
+ */
 export async function agentReputation(env: AppEnv, chainId: ChainId, rawAddress: string, now = Date.now()): Promise<Reputation> {
   const address = rawAddress.toLowerCase()
   const key = reputationKey(chainId, address)
@@ -259,22 +318,17 @@ export async function agentReputation(env: AppEnv, chainId: ChainId, rawAddress:
   const running = flights.get(key)
   if (running) return running
   const work = (async (): Promise<Reputation> => {
-    const hit = await cacheGet(env.CACHE, key)
-    if (hit !== null) {
-      try {
-        const body = JSON.parse(hit) as Omit<Reputation, 'cached'>
-        if (body && body.formula === REPUTATION_FORMULA && body.address === address && body.chainId === chainId) {
-          remember(key, body, now)
-          return { ...body, cached: true }
-        }
-      } catch {
-        // A corrupt entry is a miss.
-      }
-    }
+    const hit = await peekReputation(chainId, address, now)
+    if (hit) return hit
     const body = await computeReputation(env, chainId, address, now)
-    const degraded = Object.values(body.sources).includes('unavailable')
-    await cachePut(env.CACHE, key, JSON.stringify(body), degraded ? REPUTATION_DEGRADED_TTL : REPUTATION_TTL)
+    const ttl = degradedAnswer(body) ? REPUTATION_DEGRADED_TTL : REPUTATION_TTL
     remember(key, body, now)
+    const cache = edgeCache()
+    if (cache) {
+      await cache.put(reputationCacheUrl(chainId, address), new Response(JSON.stringify(body), {
+        headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${ttl}` },
+      })).catch(() => undefined)
+    }
     return { ...body, cached: false }
   })()
   flights.set(key, work)
@@ -288,6 +342,19 @@ export async function agentReputation(env: AppEnv, chainId: ChainId, rawAddress:
 function remember(key: string, body: Omit<Reputation, 'cached'>, now: number): void {
   if (memory.size >= MEMORY_MAX) memory.delete(memory.keys().next().value as string)
   memory.set(key, { until: now + MEMORY_MS, body })
+}
+
+export type ReputationLookup = { ok: true; reputation: Reputation } | { ok: false; limited: true }
+
+/**
+ * The one entry point for HTTP and hosted MCP. A cached answer is served without spending the rate limit; only a
+ * fresh computation is limited, by REPUTATION_LIMIT, then STATS_LIMIT, then CHECK_LIMIT.
+ */
+export async function lookupReputation(request: Request, env: AppEnv, chainId: ChainId, address: string): Promise<ReputationLookup> {
+  const cached = await peekReputation(chainId, address)
+  if (cached) return { ok: true, reputation: cached }
+  if (!(await allowRequest(env.REPUTATION_LIMIT ?? env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return { ok: false, limited: true }
+  return { ok: true, reputation: await agentReputation(env, chainId, address) }
 }
 
 /** Reads every input once. KV is written by nobody here: helpers that cache get readOnly(). */
@@ -307,6 +374,8 @@ export async function computeReputation(env: AppEnv, chainId: ChainId, address: 
   const user = users?.find((row) => row.address.toLowerCase() === address) ?? null
   const activated = user ? true : hub.isProtected
   const recorded = trail !== null && (user !== null || activated === true || trail.checks.length > 0)
+  // When activation could not be read, nobody knows whether the trail should hold this wallet: unavailable, not "not applicable".
+  const trailState: SourceState = trail === null ? 'unavailable' : recorded ? 'ok' : activated === null ? 'unavailable' : 'not_applicable'
 
   let checks: ApiChecks | null = user?.apiChecks ?? null
   let checksSource = 'GET /stats body (KV stats:body, apiChecks), all chains'
@@ -326,7 +395,7 @@ export async function computeReputation(env: AppEnv, chainId: ChainId, address: 
     hub: hub.isProtected === null || hub.checkCount === null ? 'unavailable' : 'ok',
     activations: users === null ? 'unavailable' : 'ok',
     apiChecks: checks === null ? 'unavailable' : 'ok',
-    auditTrail: trail === null ? 'unavailable' : recorded ? 'ok' : 'not_applicable',
+    auditTrail: trailState,
     registry: !registryApplies ? 'not_applicable' : registry === null ? 'unavailable' : 'ok',
     policy: policy === null ? 'unavailable' : 'ok',
     nonce: nonce === null ? 'unavailable' : 'ok',
@@ -359,7 +428,7 @@ export async function computeReputation(env: AppEnv, chainId: ChainId, address: 
         available: user?.timestamp != null,
         source: 'Activated event time in the stored GET /stats body (KV stats:body)',
       },
-      apiChecks: input(checks, `${checksSource}. "from" is not authenticated`),
+      apiChecks: input(checks, `${checksSource}. "from" is not authenticated. A floor, not an exact count: a wallet beyond a full telemetry shard (WALLET_SHARD_MAX) is not counted and reads as 0`),
       blockShare: input(checks ? share(checks.danger) : null, 'BLOCK (danger) verdicts / answered checks, same source as apiChecks'),
       warnShare: input(checks ? share(checks.warn) : null, 'WARN verdicts / answered checks, same source as apiChecks'),
       onchainLogChecks: input(hub.checkCount, 'eth_call checkCount on CustosHub (chain 56), self-reported with logCheck'),
@@ -368,7 +437,9 @@ export async function computeReputation(env: AppEnv, chainId: ChainId, address: 
       policySet: input(policy, `KV policy:${chainId}:${address}`),
       policyViolations: input(violations, recorded
         ? `audit trail (KV audit:v1:*), checks on chain ${chainId} with a POLICY_* danger reason`
-        : 'not applicable: the audit trail records only wallets activated on CustosHub'),
+        : trailState === 'unavailable'
+          ? 'unavailable: the audit trail or the activation status could not be read'
+          : 'not applicable: the audit trail records only wallets activated on CustosHub'),
       txCount: input(nonce, `eth_getTransactionCount (latest) on chain ${chainId}`),
     },
     sources,
@@ -436,35 +507,72 @@ export function reputationBadge(rep: Pick<Reputation, 'tier' | 'score'>): string
   ].join('')
 }
 
+/** Shown instead of a broken image when the badge cannot be drawn (bad path, rate limit, failure). Static, no input. */
+export const UNAVAILABLE_BADGE = [
+  '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="20" viewBox="0 0 128 20" role="img" aria-label="Custos agent reputation: unavailable">',
+  '<title>Custos agent reputation: unavailable</title>',
+  '<rect width="128" height="20" rx="3" fill="#6b7280"/>',
+  '<rect width="54" height="20" rx="3" fill="#1a060c"/>',
+  '<rect x="51" width="3" height="20" fill="#1a060c"/>',
+  '<g fill="#ffffff" font-family="Verdana,DejaVu Sans,sans-serif" font-size="11" text-anchor="middle">',
+  '<text x="27" y="14">Custos</text>',
+  '<text x="91" y="14">unavailable</text>',
+  '</g>',
+  '</svg>',
+].join('')
+
 const PATH = /^\/reputation\/(\d+)\/(0x[0-9a-fA-F]{40})(\/badge\.svg)?$/
 
-/** GET /reputation/:chainId/:address and GET /reputation/:chainId/:address/badge.svg. */
+function svg(body: string, status: number, maxAge: number): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      'content-type': 'image/svg+xml; charset=utf-8',
+      'cache-control': `public, max-age=${maxAge}`,
+      'content-security-policy': "default-src 'none'",
+      'x-content-type-options': 'nosniff',
+    },
+  })
+}
+
+/**
+ * GET /reputation/:chainId/:address and GET /reputation/:chainId/:address/badge.svg. Every response, errors
+ * included, is readable from any origin. handle() then runs withCors, which echoes a site origin and sets Vary.
+ * Badge errors are an "unavailable" SVG so an embedded <img> never breaks.
+ */
 export async function reputationRoute(request: Request, env: AppEnv, url: URL): Promise<Response> {
-  if (request.method !== 'GET') return json({ error: 'Not found.' }, 404)
+  const badge = url.pathname.endsWith('/badge.svg')
+  let response: Response
+  try {
+    response = await reputationResponse(request, env, url, badge)
+  } catch (err) {
+    const status = err instanceof HttpError ? err.status : 500
+    if (!(err instanceof HttpError)) console.error(JSON.stringify({ error: 'reputation' }))
+    response = badge
+      ? svg(UNAVAILABLE_BADGE, status, REPUTATION_DEGRADED_TTL)
+      : json({ error: err instanceof HttpError ? err.message : 'Reputation lookup failed.' }, status)
+  }
+  // Public, read-only, and credential-free: any site may embed the badge or read the JSON, errors included.
+  response.headers.set('access-control-allow-origin', '*')
+  response.headers.set('cross-origin-resource-policy', 'cross-origin')
+  return response
+}
+
+async function reputationResponse(request: Request, env: AppEnv, url: URL, badge: boolean): Promise<Response> {
+  if (request.method !== 'GET') throw new HttpError(404, 'Not found.')
   authorize(request)
   const match = PATH.exec(url.pathname)
   const chainId = match?.[1] === undefined ? null : Number(match[1])
   if (!match?.[2] || (chainId !== 56 && chainId !== 97 && chainId !== 8453)) {
-    return json({ error: 'Use /reputation/{chainId}/{address} with chainId 56, 97, or 8453 and a 20-byte hex address.' }, 400)
+    throw new HttpError(400, 'Use /reputation/{chainId}/{address} with chainId 56, 97, or 8453 and a 20-byte hex address.')
   }
   if (/^0x0{40}$/.test(match[2])) throw new HttpError(400, 'Address is the zero address.')
-  if (!(await allowRequest(env.REPUTATION_LIMIT ?? env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) {
-    return json({ error: 'Rate limit exceeded.' }, 429)
-  }
-  const rep = await agentReputation(env, chainId, match[2])
-  const response = match[3]
-    ? new Response(reputationBadge(rep), {
-        headers: {
-          'content-type': 'image/svg+xml; charset=utf-8',
-          'cache-control': 'public, max-age=300',
-          'content-security-policy': "default-src 'none'",
-          'x-content-type-options': 'nosniff',
-        },
-      })
-    : json(rep)
-  if (!match[3]) response.headers.set('cache-control', 'public, max-age=60')
-  // Public, read-only, and credential-free: any site may embed the badge or read the JSON.
-  response.headers.set('access-control-allow-origin', '*')
-  response.headers.set('cross-origin-resource-policy', 'cross-origin')
+  const found = await lookupReputation(request, env, chainId, match[2])
+  if (!found.ok) throw new HttpError(429, 'Rate limit exceeded.')
+  const rep = found.reputation
+  const degraded = degradedAnswer(rep)
+  if (badge) return svg(reputationBadge(rep), 200, degraded ? REPUTATION_DEGRADED_TTL : REPUTATION_TTL)
+  const response = json(rep)
+  response.headers.set('cache-control', 'public, max-age=60')
   return response
 }

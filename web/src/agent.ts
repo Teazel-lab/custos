@@ -179,7 +179,7 @@ export function reputationView(rep: AgentReputation): HTMLElement[] {
           children: [
             el('h2', { text: 'Badge' }),
             el('p', { children: [el('img', { class: 'rep-badge', attrs: { src: badgeUrl(rep.address, rep.chainId), alt: `Custos agent reputation: ${rep.score === null ? 'unknown' : `${rep.tier} ${rep.score}`}`, height: '20' } })] }),
-            el('p', { class: 'muted', text: `Computed ${dateTime(rep.updatedAt)}${rep.cached ? ', from the 5-minute cache' : ''}.` }),
+            el('p', { class: 'muted', text: `Computed ${dateTime(rep.updatedAt)}${rep.cached ? ' (cached)' : ''}.` }),
           ],
         }),
       ],
@@ -251,7 +251,7 @@ export function reputationView(rep: AgentReputation): HTMLElement[] {
     el('p', {
       class: 'meta',
       text: 'The score is off-chain and deterministic: the same inputs always give the same score, and no model is involved. ' +
-        '“from” in a check is not authenticated, so anyone can add checks that name any wallet. Check counts and the verdict mix therefore count little and never score an agent on their own. ' +
+        '“from” in a check is not authenticated, so anyone can add checks that name any wallet. Check counts are therefore never evidence and count little, and without a registry report the verdict mix and policy violations cannot take a score below 50. ' +
         'Custos does not know whether a wallet signed after a BLOCK, so the score uses the share of BLOCK and WARN verdicts instead. ' +
         'A registry report against the wallet caps the tier. Agent ID, activation, and logCheck are read on BNB Smart Chain for every chain.',
     }),
@@ -285,15 +285,18 @@ export async function fetchReputation(address: string, chainId: ChainId): Promis
   const response = await fetch(reputationUrl(address, chainId), { signal: AbortSignal.timeout(20_000) })
   if (response.status === 429) throw new Error('Rate limit exceeded. Wait a minute and try again.')
   if (!response.ok) throw new Error('The reputation did not load.')
-  return parseReputation(await response.json())
+  return parseReputation(await response.json(), { address, chainId })
 }
 
 const TIERS: readonly string[] = ['trusted', 'ok', 'risky', 'unknown']
 const IMPACTS: readonly string[] = ['positive', 'negative', 'neutral']
 const STATES: readonly string[] = ['ok', 'unavailable', 'not_applicable']
 
-/** Malformed reasons, inputs, and sources are dropped: they would become class names. A bad core shape throws. */
-export function parseReputation(value: unknown): AgentReputation {
+/**
+ * Malformed reasons, inputs, and sources are dropped: they would become class names. A bad core shape throws, and so
+ * does an answer for another address or chain than the one asked for.
+ */
+export function parseReputation(value: unknown, expected?: { address: string; chainId: ChainId }): AgentReputation {
   const bad = () => new Error('The reputation was not in the expected shape.')
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad()
   const body = value as Record<string, unknown>
@@ -303,6 +306,7 @@ export function parseReputation(value: unknown): AgentReputation {
   if (!address || !(REPUTATION_CHAINS as readonly number[]).includes(chainId) || typeof body.tier !== 'string' || !TIERS.includes(body.tier)) throw bad()
   if (!(score === null || (typeof score === 'number' && Number.isInteger(score) && score >= 0 && score <= 100))) throw bad()
   if ((body.tier === 'unknown') !== (score === null)) throw bad()
+  if (expected && (address.toLowerCase() !== expected.address.toLowerCase() || chainId !== expected.chainId)) throw bad()
   const inputs: Record<string, RepInput> = {}
   for (const [name, raw] of Object.entries(isRecord(body.inputs) ? body.inputs : {})) {
     if (!isRecord(raw) || typeof raw.source !== 'string') continue

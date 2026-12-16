@@ -77,7 +77,7 @@
       }
     },
     {
-      // GET /reputation and its badge.svg. Optional: without it, STATS_LIMIT and then CHECK_LIMIT apply.
+      // GET /reputation, its badge.svg, and hosted custos_get_reputation (fresh computations only). Optional: without it, STATS_LIMIT and then CHECK_LIMIT apply.
       "name": "REPUTATION_LIMIT",
       "namespace_id": "1006",
       "simple": {

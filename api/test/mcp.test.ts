@@ -10,7 +10,7 @@ const TO = '0x0000000000000000000000000000000000000002'
 
 interface Counter { calls: number; allow: boolean }
 
-function env(options: { check?: Counter; mcp?: Counter; store?: Map<string, string> } = {}): AppEnv {
+function env(options: { check?: Counter; mcp?: Counter; reputation?: Counter; stats?: Counter; store?: Map<string, string> } = {}): AppEnv {
   const store = options.store
   const limiter = (counter?: Counter) => ({
     async limit() {
@@ -26,6 +26,8 @@ function env(options: { check?: Counter; mcp?: Counter; store?: Map<string, stri
     },
     CHECK_LIMIT: limiter(options.check),
     MCP_LIMIT: limiter(options.mcp),
+    ...(options.reputation ? { REPUTATION_LIMIT: limiter(options.reputation) } : {}),
+    ...(options.stats ? { STATS_LIMIT: limiter(options.stats) } : {}),
     LLM_BASE_URL: 'https://api.openai.com/v1',
     LLM_MODEL: 'gpt-4o-mini',
     RPC_URL_56: 'https://rpc56.test',
@@ -415,7 +417,8 @@ describe('hosted MCP', () => {
       expect(body.result.isError).toBeUndefined()
       expect(Object.keys(body.result.structuredContent).sort()).toEqual([...(tool?.outputSchema.required ?? [])].sort())
       expect(body.result.structuredContent).toMatchObject({ chainId: 56, address: TO, formula: 'agent-rep-v1' })
-      expect([...store.keys()].filter((key) => key.startsWith('reputation:'))).toEqual([`reputation:v1:56:${TO}`])
+      // The reputation tool writes no KV.
+      expect([...store.keys()].filter((key) => key.startsWith('reputation:'))).toEqual([])
       for (const args of [{ address: 'nope', chainId: 56 }, { address: TO, chainId: 1 }, { address: TO }, { address: TO, chainId: 56, extra: 1 }]) {
         const bad = await handle(post('tools/call', { name: 'custos_get_reputation', arguments: args }), env())
         expect((await bad.json() as { result: { isError: boolean } }).result.isError).toBe(true)
@@ -437,6 +440,37 @@ describe('hosted MCP', () => {
       expect(mcp.calls).toBe(1)
       expect(check.calls).toBe(0)
       expect(calls.count()).toBe(0)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('also counts custos_get_reputation against REPUTATION_LIMIT, falling back like the route, unless cached', async () => {
+    const calls = installFetch()
+    try {
+      const call = (options: Parameters<typeof env>[0]) => {
+        resetReputationCaches()
+        return handle(post('tools/call', { name: 'custos_get_reputation', arguments: { address: TO, chainId: 56 } }), env(options))
+      }
+      const refused = async (options: Parameters<typeof env>[0]) => {
+        const body = await (await call(options)).json() as { result: { isError?: boolean; content: { text: string }[] } }
+        return body.result.isError === true && (body.result.content[0]?.text ?? '').includes('retry custos_get_reputation once')
+      }
+      const reputation = { calls: 0, allow: false }
+      expect(await refused({ reputation, stats: { calls: 0, allow: true } })).toBe(true)
+      expect(reputation.calls).toBe(1)
+      expect(calls.count()).toBe(0)
+      // No REPUTATION_LIMIT: STATS_LIMIT, then CHECK_LIMIT, as GET /reputation does.
+      expect(await refused({ stats: { calls: 0, allow: false } })).toBe(true)
+      expect(await refused({ check: { calls: 0, allow: false } })).toBe(true)
+      expect(await refused({ reputation: { calls: 0, allow: true } })).toBe(false)
+      // A cached answer is served without spending the reputation limit.
+      const again = { calls: 0, allow: false }
+      const cached = await handle(post('tools/call', { name: 'custos_get_reputation', arguments: { address: TO, chainId: 56 } }), env({ reputation: again }))
+      const body = await cached.json() as { result: { isError?: boolean; structuredContent: { cached: boolean } } }
+      expect(body.result.isError).toBeUndefined()
+      expect(body.result.structuredContent.cached).toBe(true)
+      expect(again.calls).toBe(0)
     } finally {
       calls.restore()
     }

@@ -1,6 +1,6 @@
 import { listApprovals } from './approvals'
 import { allRevokes, killSwitch } from './revoke'
-import { agentReputation } from './agentrep'
+import { lookupReputation } from './agentrep'
 import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
@@ -549,6 +549,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
     }
   } catch (err) {
     if (err instanceof RpcFailure) throw err
+    if (err instanceof ReputationLimited) return toolError(errors.limited)
     // Only HttpError text is written for callers. RPC, fetch, and upstream messages stay in the Worker.
     if (err instanceof HttpError) return toolError(err.message)
     console.error(JSON.stringify({ error: 'mcp_tool', tool: name }))
@@ -561,7 +562,7 @@ async function runTool(name: string, env: AppEnv, args: object, request: Request
   if (name === 'custos_report') return reportTool(env, args)
   if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
   if (name === 'custos_log_check') return logCheckPayload(env, parseLogCheck(args))
-  if (name === 'custos_get_reputation') return reputationTool(env, args)
+  if (name === 'custos_get_reputation') return reputationTool(env, args, request)
   const { address } = onlyFields(args, ['address'])
   if (name === 'custos_status') return statusFor(env, statusAddress(address))
   return activation(address === undefined ? undefined : await statusFor(env, statusAddress(address)))
@@ -598,28 +599,21 @@ async function reportTool(env: AppEnv, args: object): Promise<unknown> {
   return reportFor(env, chainOf(record.chainId), record.address.toLowerCase())
 }
 
-async function approvalsTool(env: AppEnv, args: object, request: Request): Promise<unknown> {
-  const record = onlyFields(args, ['owner', 'chainId'])
-  if (typeof record.owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.owner) || /^0x0{40}$/.test(record.owner)) {
-    throw new HttpError(400, 'owner must be a 20-byte hex address.')
-  }
-  if (record.chainId === undefined) throw new HttpError(400, 'chainId is required.')
-  const chainId = chainOf(record.chainId)
-  // The GoPlus and RPC path is expensive, so it also answers to its own limiter.
-  if (!(await allowRequest(env.APPROVALS_LIMIT ?? env.CHECK_LIMIT, request))) {
-    throw new HttpError(429, 'Rate limit exceeded. Wait a minute and retry custos_list_approvals once, then stop and tell the user.')
-  }
-  const report = await listApprovals(env, chainId, record.owner)
-  return { ...report, killSwitch: killSwitch(chainId, report.approvals), allTxs: allRevokes(chainId, report.approvals) }
-async function reputationTool(env: AppEnv, args: object): Promise<unknown> {
+async function reputationTool(env: AppEnv, args: object, request: Request): Promise<unknown> {
   const record = onlyFields(args, ['address', 'chainId'])
   if (typeof record.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.address)) {
     throw new HttpError(400, 'Address must be a 20-byte hex string.')
   }
   if (/^0x0{40}$/.test(record.address)) throw new HttpError(400, 'Address is the zero address.')
   if (record.chainId !== 56 && record.chainId !== 97 && record.chainId !== 8453) throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
-  return agentReputation(env, record.chainId, record.address.toLowerCase())
+  // Same limit as GET /reputation (REPUTATION_LIMIT, then STATS_LIMIT, then CHECK_LIMIT), on top of MCP_LIMIT.
+  const found = await lookupReputation(request, env, record.chainId, record.address.toLowerCase())
+  if (!found.ok) throw new ReputationLimited()
+  return found.reputation
 }
+
+/** The reputation limiter refused a fresh computation. Answered with the tool's own "limited" text. */
+class ReputationLimited extends Error {}
 
 function checkView(result: CheckResponse): object {
   return {

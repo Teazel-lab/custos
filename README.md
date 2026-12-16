@@ -476,8 +476,8 @@ MCP: `custos_get_policy(address, chainId)` is read-only and calls `GET /policy`.
 | Agent ID | `balanceOf` on Binance Agent ID `0x60B9…022F`, chain 56 (same reads as `GET /status`, without the handle lookup) |
 | Activated, logCheck count | `isProtected` and `checkCount` on CustosHub `0xBC7e…8945`, chain 56 |
 | Activation time | The `Activated` event time in the stored `GET /stats` body (KV `stats:body`). No log scan |
-| Answered checks and verdict mix | `apiChecks` in the stored `/stats` body for an activated wallet, otherwise the per-wallet telemetry counters (`stats:checks:*`), otherwise the audit trail. All chains |
-| Policy violations | The audit trail (`audit:v1:*`): recorded checks on this chain with a `POLICY_*` danger reason. `POLICY_UNAVAILABLE` is Custos failing to read a policy and does not count. `not_applicable` for a wallet that is not activated, because only activated wallets are recorded |
+| Answered checks and verdict mix | `apiChecks` in the stored `/stats` body for an activated wallet, otherwise the per-wallet telemetry counters (`stats:checks:*`), otherwise the audit trail. All chains. A floor, not an exact count: a wallet first seen after its telemetry shard is full (`WALLET_SHARD_MAX`) reads as 0 |
+| Policy violations | The audit trail (`audit:v1:*`): recorded checks on this chain with a `POLICY_*` danger reason. `POLICY_UNAVAILABLE` is Custos failing to read a policy and does not count. `not_applicable` for a wallet that is not activated, because only activated wallets are recorded. `unavailable` when activation could not be read |
 | Registry reports against it | `reportCount` on CustosRegistry for this chain. Base has no registry: `not_applicable` |
 | Reports it filed | Not read: that needs a log scan per request. Always `not_applicable` |
 | Spending policy | KV `policy:<chainId>:<address>`, set and not deleted |
@@ -501,6 +501,7 @@ Agent ID, activation, and logCheck are read on chain 56 for every `chainId`, bec
 | `REP_HIGH_WARN_SHARE` | −5 | 5+ checks and 50%+ WARN |
 | `REP_POLICY_VIOLATIONS` | −5 / −15 | 1+ / 5+ recorded checks on this chain broke its policy |
 | `REP_REGISTRY_REPORTED` | −30 / −50 | 1+ / 3+ registry reports against the address |
+| `REP_UNAUTHENTICATED_FLOOR` | up to 50 | No registry report, and the check-based penalties (`REP_HIGH_BLOCK_SHARE`, `REP_HIGH_WARN_SHARE`, `REP_POLICY_VIOLATIONS`) took the score below 50: it is lifted back to 50, or to the score without those penalties if that is lower |
 | `REP_TIER_CAP` | to the cap | 1+ report caps the score at 79 (at most `ok`), 3+ at 49 (`risky`). Any `unavailable` source caps it at 79 |
 | `REP_CLAMPED` | to 0 | The total was below 0 |
 | `REP_SOURCE_UNAVAILABLE` | 0 | One per source that failed |
@@ -508,23 +509,23 @@ Agent ID, activation, and logCheck are read on chain 56 for every `chainId`, bec
 
 The positive points add up to exactly 50, so a perfect record is 100. Tiers: `trusted` 80–100, `ok` 50–79, `risky` 0–49, and `unknown` with `score: null`.
 
-**Unknown.** A score needs at least 2 of: 5+ answered checks, activated on CustosHub, 1+ `logCheck`, and a nonce of 10+. A registry report against the wallet is enough evidence on its own, so a reported wallet is always scored. Otherwise the tier is `unknown` and `score` is `null`: a new agent is not a bad agent. The reasons still list what was found, but their points are not applied.
+**Unknown.** A score needs at least 2 of: activated on CustosHub, 1+ `logCheck`, and a nonce of 10+. API checks are never evidence. A registry report against the wallet is enough evidence on its own, so a reported wallet is always scored. Otherwise the tier is `unknown` and `score` is `null`: a new agent is not a bad agent. The reasons still list what was found, but their points are not applied.
 
 **Unavailable sources.** A failed read is never counted as zero. Its input is `available: false`, adds no points, and is not evidence, so it can turn a borderline agent `unknown`. When the agent is still scored, the tier is at most `ok`, because a partial read is never `trusted`. `not_applicable` (the Base registry, reports filed, the audit trail of a wallet that is not activated) is not a gap.
 
 **What it does not prove.**
-- `from` in `POST /check` is not authenticated. Anyone can send checks that name any wallet, to inflate its check count or to make its verdict mix look bad. That is why check counts carry at most 4 points, the verdict mix at most 5 up or 25 down, and neither alone can produce a score. Policy violations come from the same check records and have the same limit. `logCheck` is also self-reported, but each call is an on-chain transaction from the wallet itself and costs gas.
+- `from` in `POST /check` is not authenticated. Anyone can send checks that name any wallet, to inflate its check count or to make its verdict mix look bad. That is why check counts carry at most 4 points and are never evidence for scoring, and the verdict mix moves at most 5 up or 25 down. Policy violations come from the same check records. Without a registry report against the wallet, the verdict mix and policy violations together can never take a score below 50 (`REP_UNAUTHENTICATED_FLOOR`), so forged checks alone can never make a wallet `risky`: 5 forged BLOCK checks against an ordinary wallet with a nonce of 10+ leave it `unknown`, and against an activated one at most at 50 (`ok`). `logCheck` is also self-reported, but each call is an on-chain transaction from the wallet itself and costs gas.
 - Custos only sees the check. It never learns whether a wallet signed after a BLOCK, so the formula does not claim that: it uses the share of BLOCK and WARN verdicts among its checks.
 - A registry report is a statement by an Agent ID holder, not proof.
 - The score is off-chain and not stored on-chain. A good score is the absence of known bad signals plus some history, not a guarantee.
 
-**KV.** The answer is cached in the existing `CACHE` namespace under `reputation:v1:<chainId>:<address>` for 5 minutes (60 seconds when a source was unavailable). Only a cache miss writes, once. Concurrent misses in an isolate share one computation and one write, and an isolate keeps answers in memory for 30 seconds. No counters are written. Every helper that would otherwise write to KV (`rpcMatchesChain`, the registry read cache) gets `readOnly()`. A miss costs about 8 RPC calls and up to 35 KV reads (1 when the wallet is in the `/stats` body, plus up to 32 counter reads when it is not). `cached` is `true` when the answer came from KV or memory. The JSON has `Cache-Control: public, max-age=60`.
+**KV and caching.** This feature writes **0 KV writes a day**, whatever the traffic: address enumeration, busy badges, and source outages cannot spend the account's daily KV write allowance. Answers are cached in isolate memory for 30 seconds and in the Workers Cache of the location (`caches.default`, under a private `reputation-cache.custos.invalid` key) for 5 minutes, or 60 seconds when a source was unavailable. The Workers Cache has no write quota, but it is per location and best effort, so a miss can happen in each location. (It only works on a custom domain such as `api.custosprotocol.com`, not on `workers.dev`, where only isolate memory caches.) Concurrent misses in an isolate share one computation. No counters are written. Every helper that would otherwise write to KV (`rpcMatchesChain`, the registry read cache) gets `readOnly()`. A miss costs about 8 RPC calls and up to 35 KV reads (1 when the wallet is in the `/stats` body, plus up to 32 counter reads when it is not). `cached` is `true` when the answer came from memory or the Workers Cache. The JSON has `Cache-Control: public, max-age=60`.
 
-**Rate limit.** `REPUTATION_LIMIT` (namespace `1006`, 30 per 60 seconds per IP) covers the JSON and the badge. It is optional: without it, `STATS_LIMIT` applies, then `CHECK_LIMIT`. Over the limit is a 429.
+**Rate limit.** `REPUTATION_LIMIT` (namespace `1006`, 30 per 60 seconds per IP) covers the JSON, the badge, and the hosted MCP tool. It is optional: without it, `STATS_LIMIT` applies, then `CHECK_LIMIT`. Only a fresh computation counts: an answer already in memory or the Workers Cache is served without spending it, so a cached badge is never refused. Over the limit is a 429 (for the badge, the "unavailable" SVG).
 
-**CORS.** The JSON and the badge send `Access-Control-Allow-Origin: *` (the site's origin when the request comes from it) and `Cross-Origin-Resource-Policy: cross-origin`, so custosprotocol.com and any embedder can read them. They are public, read-only, and need no credentials.
+**CORS.** Every response of these routes, errors (400, 404, 429, 500) included, sends `Access-Control-Allow-Origin: *` (the site's origin, with `Vary: Origin`, when the request comes from it) and `Cross-Origin-Resource-Policy: cross-origin`, so custosprotocol.com and any embedder can read them. They are public, read-only, and need no credentials.
 
-**Badge.** `GET /reputation/:chainId/:address/badge.svg` is a small static SVG that shows `Custos` and the tier and score, or `unknown`. It has no scripts, links, or external references, every text is escaped, and it is served as `image/svg+xml` with `Cache-Control: public, max-age=300`, `X-Content-Type-Options: nosniff`, and a `default-src 'none'` CSP. Same validation and rate limit as the JSON.
+**Badge.** `GET /reputation/:chainId/:address/badge.svg` is a small static SVG that shows `Custos` and the tier and score, or `unknown`. It has no scripts, links, or external references, every text is escaped, and it is served as `image/svg+xml` with `Cache-Control: public, max-age=300` (`max-age=60` when a source was unavailable, so a capped score does not linger in CDNs and image proxies), `X-Content-Type-Options: nosniff`, and a `default-src 'none'` CSP. Same validation and rate limit as the JSON, but a badge error (bad path, rate limit, failure) is never JSON: it is a small static SVG that says `unavailable`, with the real status code and `max-age=60`, so an embedded image does not break.
 
 ```markdown
 [![Custos agent reputation](https://api.custosprotocol.com/reputation/56/0xYOUR_AGENT/badge.svg)](https://custosprotocol.com/agent/0xYOUR_AGENT?chain=56)
@@ -536,7 +537,7 @@ The positive points add up to exactly 50, so a perfect record is 100. Tiers: `tr
 
 **Web page.** `https://custosprotocol.com/agent/<address>` (add `?chain=8453` or `?chain=97`; 56 is the default, and the page has a chain selector) shows the tier, score, reasons, every input with its source, the badge, and both embed snippets. It is read-only and needs no wallet. The wallet audit page `/wallet/<address>` links to it. The site's CSP allows images from `https://api.custosprotocol.com` for the badge.
 
-**MCP.** `custos_get_reputation(address, chainId)` is read-only and returns the same JSON, with an output schema. It is in the npm package (calls `GET /reputation`) and on the hosted `/mcp` (computed in the Worker), where it counts against `MCP_LIMIT` like the other tools.
+**MCP.** `custos_get_reputation(address, chainId)` is read-only and returns the same JSON, with an output schema. It is in the npm package (calls `GET /reputation`) and on the hosted `/mcp` (computed in the Worker), where it counts against `MCP_LIMIT` like the other tools and also against `REPUTATION_LIMIT` (falling back like the route) when it has to compute a fresh answer.
 
 ### Activity stats
 
@@ -588,6 +589,7 @@ It uses the existing `CACHE` namespace with the `stats:` prefix. `STATS_LIMIT` i
 - The client list adds at most 72 a day: 86400 seconds / 1200 (`FLUSH_MIN_INTERVAL` in `api/src/clients.ts`). An isolate waits that long plus up to 5 random minutes, and it also skips the write when `flushedAt` in the stored value is younger than the interval. No request adds its own write, and nothing is written when nothing is pending. KV has no compare-and-set, so two isolates can rarely flush at the same moment. The limit aimed for is 96, and the 24 spare writes are for that.
 - Verdict tracking adds at most about 200 a day, plus the overshoot described in Verdict tracking.
 - The wallet audit trail adds at most about 160 a day (4 shards × 40), plus the same kind of overshoot. See Wallet audit trail.
+- Agent reputation adds 0: it caches in isolate memory and the Workers Cache only. See Agent reputation.
 - `agents` is read when the body is served and is not part of the stored body, so a new client count never makes the cron or `/stats` write.
 - Reading a fresh body writes nothing. The fallback adds one lease write per on-demand refresh, plus the state and the body when they changed, and only while the body is missing or stale.
 - Before the cron, requests drove every refresh: the same 500 to 890 with the dashboard open all day, up to about 2200 during a backfill, and more with traffic from several locations. Those numbers apply again if the cron is not attached.
