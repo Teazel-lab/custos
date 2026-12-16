@@ -2,6 +2,7 @@ import '@fontsource/plus-jakarta-sans/latin-400.css'
 import '@fontsource/plus-jakarta-sans/latin-500.css'
 import '@fontsource/plus-jakarta-sans/latin-600.css'
 import '@fontsource/plus-jakarta-sans/latin-700.css'
+import { agentFromPath, chainFromSearch, renderAgentReputation } from './agent'
 import { renderWalletAudit, walletFromPath } from './audit'
 import { renderDashboard } from './dashboard'
 import { renderPolicies } from './policies'
@@ -127,14 +128,16 @@ function boot(): void {
     document.body.dataset.page = path === '/' ? 'home' : 'inner'
     setMenu(false)
     const wallet = walletFromPath(path)
-    document.title = titles[path] ?? (wallet ? `Wallet ${shortAddress(wallet)} — Custos` : 'Custos')
+    const agent = agentFromPath(path)
+    document.title = titles[path] ?? (wallet ? `Wallet ${shortAddress(wallet)} — Custos` : agent ? `Agent ${shortAddress(agent)} — Custos` : 'Custos')
     markCurrent(nav, path)
     const pathChanged = path !== active
     if (pathChanged) {
       cleanup()
       outlet.replaceChildren()
       outlet.className = path === '/' ? 'home-main' : 'page-wrap'
-      const render = pages[path] ?? (wallet ? (root: HTMLElement) => renderWalletAudit(root, wallet) : renderMissing)
+      const render = pages[path] ?? (wallet ? (root: HTMLElement) => renderWalletAudit(root, wallet)
+        : agent ? (root: HTMLElement) => renderAgentReputation(root, agent, chainFromSearch(location.search)) : renderMissing)
       cleanup = render(outlet)
       active = path
       outlet.focus({ preventScroll: true })

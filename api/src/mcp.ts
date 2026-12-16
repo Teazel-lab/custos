@@ -1,5 +1,6 @@
 import { listApprovals } from './approvals'
 import { allRevokes, killSwitch } from './revoke'
+import { agentReputation } from './agentrep'
 import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
@@ -67,6 +68,12 @@ const APPROVALS_DESCRIPTION =
   'Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. ' +
   'Read-only. Custos never signs or sends: the wallet owner must review and sign each revoke transaction in their own wallet ' +
   '(or use custosprotocol.com/revoke). Never ask for or send a private key or seed phrase.'
+const REPUTATION_DESCRIPTION =
+  'Read the Custos agent reputation of a wallet from GET /reputation/:chainId/:address: score (0-100 or null), ' +
+  'tier (trusted, ok, risky, or unknown), reasons with points, every input with its source, and which sources answered. ' +
+  'Deterministic formula agent-rep-v1, computed off-chain. unknown means too little evidence, not a bad agent. ' +
+  '"from" in a check is not authenticated, so check counts can be inflated by anyone. ' +
+  'Look up by 0x address only. This does not send a transaction and is not a substitute for custos_check.'
 
 const READ_ONLY = {
   readOnlyHint: true,
@@ -256,6 +263,31 @@ const APPROVALS_OUTPUT = {
     },
   },
   required: ['chainId', 'owner', 'approvals', 'summary', 'sources', 'partial', 'updatedAt', 'killSwitch', 'allTxs'],
+const NULLABLE_NUMBER = { type: ['number', 'null'] }
+const SOURCE_STATE = { type: 'string', enum: ['ok', 'unavailable', 'not_applicable'] }
+
+const REPUTATION_OUTPUT = {
+  type: 'object',
+  properties: {
+    chainId: CHAIN,
+    address: STRING,
+    score: NULLABLE_NUMBER,
+    tier: { type: 'string', enum: ['trusted', 'ok', 'risky', 'unknown'] },
+    reasons: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { code: STRING, impact: { type: 'string', enum: ['positive', 'negative', 'neutral'] }, points: { type: 'number' }, message: STRING },
+        required: ['code', 'impact', 'points', 'message'],
+      },
+    },
+    inputs: { type: 'object' },
+    sources: { type: 'object', additionalProperties: SOURCE_STATE },
+    formula: STRING,
+    updatedAt: STRING,
+    cached: { type: 'boolean' },
+  },
+  required: ['chainId', 'address', 'score', 'tier', 'reasons', 'inputs', 'sources', 'formula', 'updatedAt', 'cached'],
   additionalProperties: false,
 }
 
@@ -367,6 +399,19 @@ const TOOLS = [
       additionalProperties: false,
     },
     outputSchema: APPROVALS_OUTPUT,
+    name: 'custos_get_reputation',
+    title: 'Read agent reputation',
+    description: REPUTATION_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        address: { type: 'string', pattern: ADDRESS, description: 'Agent wallet address. Not a private key, and not an Agent ID name.' },
+        chainId: { type: 'number', enum: [56, 97, 8453], description: '56 BSC, 97 BSC testnet, or 8453 Base.' },
+      },
+      required: ['address', 'chainId'],
+      additionalProperties: false,
+    },
+    outputSchema: REPUTATION_OUTPUT,
     annotations: READ_ONLY,
   },
 ]
@@ -396,6 +441,10 @@ const TOOL_ERRORS = new Map([
   ['custos_log_check', {
     failed: 'Log-check lookup failed.',
     limited: 'Rate limit exceeded. Wait a minute and retry custos_log_check once, then stop and tell the user. Do not preview or execute.',
+  }],
+  ['custos_get_reputation', {
+    failed: 'Reputation lookup failed.',
+    limited: 'Rate limit exceeded. Wait a minute and retry custos_get_reputation once, then stop and tell the user.',
   }],
 ])
 
@@ -512,6 +561,7 @@ async function runTool(name: string, env: AppEnv, args: object, request: Request
   if (name === 'custos_report') return reportTool(env, args)
   if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
   if (name === 'custos_log_check') return logCheckPayload(env, parseLogCheck(args))
+  if (name === 'custos_get_reputation') return reputationTool(env, args)
   const { address } = onlyFields(args, ['address'])
   if (name === 'custos_status') return statusFor(env, statusAddress(address))
   return activation(address === undefined ? undefined : await statusFor(env, statusAddress(address)))
@@ -561,6 +611,14 @@ async function approvalsTool(env: AppEnv, args: object, request: Request): Promi
   }
   const report = await listApprovals(env, chainId, record.owner)
   return { ...report, killSwitch: killSwitch(chainId, report.approvals), allTxs: allRevokes(chainId, report.approvals) }
+async function reputationTool(env: AppEnv, args: object): Promise<unknown> {
+  const record = onlyFields(args, ['address', 'chainId'])
+  if (typeof record.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.address)) {
+    throw new HttpError(400, 'Address must be a 20-byte hex string.')
+  }
+  if (/^0x0{40}$/.test(record.address)) throw new HttpError(400, 'Address is the zero address.')
+  if (record.chainId !== 56 && record.chainId !== 97 && record.chainId !== 8453) throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+  return agentReputation(env, record.chainId, record.address.toLowerCase())
 }
 
 function checkView(result: CheckResponse): object {

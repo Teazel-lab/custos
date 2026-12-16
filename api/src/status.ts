@@ -61,6 +61,17 @@ export async function statusFor(env: AppEnv, address: string): Promise<AgentStat
   }
 }
 
+/** Agent ID, isProtected, and checkCount on chain 56, each null when its read failed. No handle lookup. Throws nothing. */
+export async function hubFacts(
+  env: AppEnv,
+  address: string,
+  ms: number,
+): Promise<{ hasAgentId: boolean | null; isProtected: boolean | null; checkCount: number | null }> {
+  const [balance, latch, checks] = await readWallet(env, address, [[AGENT_ID_56, BALANCE_OF], [HUB_56, IS_PROTECTED], [HUB_56, CHECK_COUNT]], ms)
+  const checkCount = typeof checks === 'bigint' && checks <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(checks) : null
+  return { hasAgentId: holds(balance), isProtected: flag(latch), checkCount }
+}
+
 /** True only when both reads answered. Throws nothing, and is bounded by `ms`. */
 export async function canActivate(env: AppEnv, address: string, ms: number): Promise<boolean> {
   const [balance, latch] = await readWallet(env, address, [[AGENT_ID_56, BALANCE_OF], [HUB_56, IS_PROTECTED]], ms)

@@ -13,6 +13,7 @@ const ALLOWED = new Set([
   'eth_chainId',
   'eth_blockNumber',
   'eth_getLogs',
+  'eth_getTransactionCount',
 ])
 
 const CODE_TTL = 600
