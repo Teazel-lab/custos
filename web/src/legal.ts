@@ -52,7 +52,7 @@ export const TERMS: LegalSection[] = [
   {
     title: 'Smart contracts and on-chain actions',
     blocks: [
-      'The CustosHub (0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945) and CustosRegistry (0x062D0452187094C1B2dd546B6a793A50eBDBfd06) contracts have no owner or admin powers and are not upgradeable proxies, so we cannot change how they work.',
+      'The CustosHub (0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945) and CustosRegistry (0x062D0452187094C1B2dd546B6a793A50eBDBfd06) contracts on BNB Chain have no owner or admin powers and are not upgradeable proxies, so we cannot change how they work.',
       'Anything you do on-chain, such as activating a wallet, filing a report or logging a check, is public and cannot be undone. Reports must be truthful. Do not file false, abusive or retaliatory reports.',
     ],
   },
@@ -105,21 +105,22 @@ export const PRIVACY: LegalSection[] = [
   {
     title: 'Wallets activated on CustosHub',
     blocks: [
-      'If you activate a wallet on CustosHub, Custos keeps an audit trail for that wallet: the time, chain, target, verdict, score and reasons of each check. It does not include calldata, value or IP address. It keeps the newest 100 checks per wallet, and it is shown publicly on the wallet audit page and through the API.',
-      'For activated wallets, Custos also records the targets that got a warn or danger verdict, to track verdicts and build the leaderboard.',
+      'If you activate a wallet on CustosHub, Custos keeps an audit trail for that wallet: the time, chain, target, verdict, score and reasons of each check. It does not include calldata, value or IP address. It keeps up to the newest 100 checks per wallet, and it is shown publicly on the wallet audit page and through the API.',
+      'For activated wallets, Custos also records the targets that got a warn or danger verdict, to track verdicts and build the leaderboard. These targets are also public, through the wallet verdicts API and the leaderboard.',
     ],
   },
   {
     title: 'IP addresses and logs',
     blocks: [
       'Custos uses your IP address for rate limiting (for IPv6, the /64 prefix). Custos does not store IP addresses in its own check records. Cloudflare, which hosts the service, processes request data as part of running it.',
-      'For each check that is not served from the cache, the API writes an operational log to Cloudflare with the route, chain, verdict, score and reason codes. These logs do not include addresses or calldata.',
+      'For each check that is not served from the cache, the API writes its own log line to Cloudflare with the route, chain, verdict, score and reason codes. That log line does not include addresses or calldata.',
+      'Separately, Cloudflare\'s request logs for the API may include the request URL, along with request metadata such as your IP address. For lookups like /token/:chainId/:address and /v1/wallets/:address, the URL contains the token or wallet address.',
     ],
   },
   {
     title: 'Plain-English explanations',
     blocks: [
-      'When this feature is turned on, the verdict and its reason findings (not the raw transaction) may be sent to an AI language-model provider (the OpenAI API) to rewrite the explanation in plain English.',
+      'When this feature is turned on, the verdict and its reason findings are sent to an AI language-model provider (the OpenAI API) to rewrite the explanation in plain English. The findings can include the recipient, spender or token addresses named in the transaction.',
     ],
   },
   {
@@ -129,6 +130,7 @@ export const PRIVACY: LegalSection[] = [
         'Cloudflare hosts the website and the API, and provides Cloudflare Web Analytics.',
         'GoPlus, Honeypot.is and public RPC providers receive the addresses, tokens and transactions being checked. The ScamSniffer list is downloaded from GitHub.',
         'The AI provider described above, when that feature is on.',
+        'SPACE ID\'s Agent ID service (agentid.prd.space.id) receives activated wallet addresses when Custos looks up their Agent ID names.',
       ],
       'Activations, reports and logged checks on-chain are public and permanent, and anyone can read them.',
     ],
@@ -138,12 +140,13 @@ export const PRIVACY: LegalSection[] = [
     blocks: [
       'The site\'s own code sets no cookies and uses no localStorage or sessionStorage. It uses Cloudflare Web Analytics, a privacy-friendly analytics service that measures page visits without using cookies.',
       'When you connect a wallet, that happens in your browser with your own wallet extension. The site asks your wallet to sign and never sees your keys.',
+      'The site in your browser talks directly to public RPC providers (for BNB Chain and Base) and to the Custos API, so they see your IP address, like any web request.',
     ],
   },
   {
     title: 'How long data is kept',
     blocks: [
-      'Cached results expire within about a minute. Stats, audit trails and policies are kept while the service runs, or until they are replaced or trimmed (audit trails keep the newest 100 checks per wallet). There is no fixed deletion schedule, but you can ask us about the off-chain data we hold or request that it be removed. On-chain data cannot be removed by anyone.',
+      'Cached check results expire within about a minute, and cached token scans within about 10 minutes. Stats, audit trails and policies are kept while the service runs, or until they are replaced or trimmed (audit trails keep up to the newest 100 checks per wallet). There is no fixed deletion schedule, but you can ask us about the off-chain data we hold or request that it be removed. On-chain data cannot be removed by anyone.',
     ],
   },
   {
@@ -188,7 +191,7 @@ function legalPage(title: string, lede: string, sections: LegalSection[], contac
                 children: [
                   `${contactPrompt} Open an issue on the Custos GitHub repository: `,
                   externalLink(ISSUES_URL, 'github.com/Teazel-lab/custos/issues'),
-                  '.',
+                  '. GitHub issues are public, so please don\'t post personal information there.',
                 ],
               }),
             ],
