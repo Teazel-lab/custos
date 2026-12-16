@@ -10,23 +10,13 @@ import { renderRevoke } from './revoke'
 import { el, shortAddress } from './dom'
 import { renderPrivacy, renderTerms } from './legal'
 import { renderActivate, renderDocs, renderLanding, renderMissing, renderReport, renderScanner } from './pages'
+import { applyHead } from './head'
+import { metaForPath } from './routes'
 import { currentPath, onRoute, routeLink } from './router'
+import { scrollToTarget } from './scroll'
 import { createTermsModal, subscribeTerms } from './terms'
 import { startDiscovery, subscribeWallet, walletState } from './wallet'
 import './styles.css'
-
-const titles: Record<string, string> = {
-  '/': 'Custos — pre-sign check for agents',
-  '/activate': 'Activate — Custos',
-  '/scanner': 'Scanner — Custos',
-  '/report': 'Report — Custos',
-  '/dashboard': 'Dashboard — Custos',
-  '/policies': 'Policies — Custos',
-  '/revoke': 'Revoke approvals — Custos',
-  '/docs': 'Docs — Custos',
-  '/terms': 'Terms of Use — Custos',
-  '/privacy': 'Privacy Policy — Custos',
-}
 
 const pages: Record<string, (root: HTMLElement) => () => void> = {
   '/': renderLanding,
@@ -131,7 +121,7 @@ function boot(): void {
     setMenu(false)
     const wallet = walletFromPath(path)
     const agent = agentFromPath(path)
-    document.title = titles[path] ?? (wallet ? `Wallet ${shortAddress(wallet)} — Custos` : agent ? `Agent ${shortAddress(agent)} — Custos` : 'Custos')
+    applyHead(metaForPath(path))
     markCurrent(nav, path)
     const pathChanged = path !== active
     if (pathChanged) {
@@ -147,7 +137,7 @@ function boot(): void {
     termsModal.evaluate(path)
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const target = location.hash ? document.getElementById(location.hash.slice(1)) : null
-    if (target) target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+    if (target) scrollToTarget(target, reduce)
     else if (pathChanged) window.scrollTo({ top: 0, behavior: 'auto' })
   }
   onRoute(show)

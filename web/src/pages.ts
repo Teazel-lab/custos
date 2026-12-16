@@ -24,6 +24,7 @@ import {
   type ReportReason,
 } from './config'
 import { el, externalLink, field, input, shortAddress } from './dom'
+import { FAQ, faqJsonLd } from './faq'
 import { routeLink } from './router'
 import { createGateScope, hasAcceptedTerms, setButtonBusy, type GateScope } from './terms'
 import {
@@ -158,10 +159,52 @@ export function renderLanding(root: HTMLElement): () => void {
         contracts,
       ],
     }),
+    faqSection(),
       ],
     }),
   )
-  return () => {}
+  // FAQPage structured data for this page only. A data block (type application/ld+json) is never executed, so the
+  // script-src CSP does not apply to it; see README.md "Structured data and CSP".
+  const jsonLd = el('script', { attrs: { type: 'application/ld+json', id: 'faq-jsonld' }, text: faqJsonLd() })
+  document.head.append(jsonLd)
+  const stopMotion = landingMotion(root)
+  return () => {
+    stopMotion()
+    jsonLd.remove()
+  }
+}
+
+/** Lenis and GSAP, fetched only for the landing page and only without prefers-reduced-motion. */
+function landingMotion(root: HTMLElement): () => void {
+  if (typeof window.matchMedia !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return () => {}
+  let stopped = false
+  let stop = () => {}
+  import('./motion')
+    .then(({ startLandingMotion }) => {
+      if (!stopped) stop = startLandingMotion(root)
+    })
+    .catch(() => {})
+  return () => {
+    stopped = true
+    stop()
+  }
+}
+
+function faqSection(): HTMLElement {
+  return el('section', {
+    class: 'panel',
+    attrs: { id: 'faq', 'aria-labelledby': 'faq-title' },
+    children: [
+      el('h2', { attrs: { id: 'faq-title' }, text: 'Frequently asked questions' }),
+      el('div', {
+        class: 'faq-list',
+        children: FAQ.map((entry) => el('details', {
+          class: 'faq-item',
+          children: [el('summary', { text: entry.question }), el('p', { text: entry.answer })],
+        })),
+      }),
+    ],
+  })
 }
 
 export function renderDocs(root: HTMLElement): () => void {

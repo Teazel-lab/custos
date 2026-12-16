@@ -563,7 +563,7 @@ p { margin: 0.35rem 0; }
 .verdict-danger { border-top-color: var(--danger); }
 .verdict h2 { text-transform: capitalize; }
 
-#how, #docs, #use-cases, #verdicts, #skill, #connectors, #mcp, #api { scroll-margin-top: 5.5rem; }
+#how, #docs, #use-cases, #faq, #verdicts, #skill, #connectors, #mcp, #api { scroll-margin-top: 5.5rem; }
 
 .section-head { max-width: 40rem; margin: 1.4rem 0 0.2rem; }
 .section-head h2 { margin-bottom: 0.35rem; }
@@ -896,3 +896,15 @@ body.terms-open { overflow: hidden; }
 .rep-chain { min-width: 12rem; }
 .rep-tier { font-size: 1.1rem; text-transform: capitalize; }
 .rep-badge { display: block; height: 20px; width: auto; }
+
+/* Lenis (landing page only; see src/motion.ts). */
+html.lenis, html.lenis body { height: auto; }
+.lenis.lenis-smooth { scroll-behavior: auto !important; }
+.lenis.lenis-stopped { overflow: clip; }
+
+/* FAQ on the landing page. */
+.faq-list { display: grid; gap: 0.6rem; margin-top: 1rem; }
+.faq-item { border: 1px solid var(--line); border-radius: 0.75rem; padding: 0.2rem 1rem; }
+.faq-item summary { cursor: pointer; padding: 0.75rem 0; font-weight: 600; }
+.faq-item summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 0.25rem; }
+.faq-item p { margin: 0 0 0.9rem; }
