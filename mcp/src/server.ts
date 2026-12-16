@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
-import { checkTransaction, listApprovals, lookupPolicy, lookupReport, lookupStatus, scanToken, type RequestOptions, type StatusResult } from "./api.js";
+import { checkTransaction, listApprovals, lookupPolicy, lookupReputation, lookupReport, lookupStatus, scanToken, type RequestOptions, type StatusResult } from "./api.js";
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
@@ -166,6 +166,29 @@ const policyOutput = z.object({
   hash: z.string().nullable(),
   nonce: z.number(),
   updatedAt: z.string().nullable(),
+}).strict();
+
+const reputationInput = z.object({
+  address: address.describe("Agent wallet address (0x…). Not a private key, and not an Agent ID name."),
+  chainId: chainId.describe("56 (BNB Smart Chain), 97 (BSC testnet), or 8453 (Base)."),
+}).strict();
+
+const reputationOutput = z.object({
+  chainId,
+  address: z.string(),
+  score: z.number().nullable().describe("0-100, higher is better. null when tier is unknown."),
+  tier: z.enum(["trusted", "ok", "risky", "unknown"]),
+  reasons: z.array(z.object({
+    code: z.string(),
+    impact: z.enum(["positive", "negative", "neutral"]),
+    points: z.number(),
+    message: z.string(),
+  })),
+  inputs: z.record(z.unknown()),
+  sources: z.record(z.enum(["ok", "unavailable", "not_applicable"])),
+  formula: z.string(),
+  updatedAt: z.string(),
+  cached: z.boolean(),
 }).strict();
 
 const statusOutput = z.object({
@@ -359,6 +382,29 @@ export function createServer(options: RequestOptions = {}): McpServer {
     async (args): Promise<CallToolResult> => {
       try {
         return jsonResult(await lookupPolicy(args.address, args.chainId, options));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_get_reputation",
+    {
+      title: "Read agent reputation",
+      description:
+        "Read the Custos agent reputation of a wallet from GET /reputation/:chainId/:address: score (0-100 or null), " +
+        "tier (trusted, ok, risky, or unknown), reasons with points, every input with its source, and which sources answered. " +
+        "Deterministic formula agent-rep-v1, computed off-chain. unknown means too little evidence, not a bad agent. " +
+        "\"from\" in a check is not authenticated, so check counts can be inflated by anyone. " +
+        "Look up by 0x address only. This does not send a transaction and is not a substitute for custos_check.",
+      inputSchema: reputationInput,
+      outputSchema: reputationOutput,
+      annotations: READ_ONLY,
+    },
+    async (args): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await lookupReputation(args.address, args.chainId, options));
       } catch (err) {
         return toolError(err);
       }

@@ -109,7 +109,7 @@ export function renderWalletAudit(root: HTMLElement, address: string, loaders: A
   const summary = el('div', { attrs: { 'aria-busy': 'true' }, children: [el('p', { class: 'muted', text: 'Loading this wallet…' })] })
   root.append(
     head,
-    el('div', { class: 'row audit-nav', children: [routeLink('/dashboard', '← Dashboard', 'button ghost')] }),
+    el('div', { class: 'row audit-nav', children: [routeLink('/dashboard', '← Dashboard', 'button ghost'), routeLink(`/agent/${address}`, 'Agent reputation', 'button ghost')] }),
     walletSearch(),
     summary,
   )

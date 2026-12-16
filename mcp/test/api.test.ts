@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiBase, checkTransaction, listApprovals, lookupPolicy, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
+import { apiBase, checkTransaction, listApprovals, lookupPolicy, lookupReputation, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
 import { USER_AGENT } from "../src/version.js";
 
 const FROM = "0x0000000000000000000000000000000000000001";
@@ -192,5 +192,41 @@ describe("listApprovals", () => {
   it("rejects a response that is not the expected shape", async () => {
     const fetchMock = vi.fn(async () => Response.json({ approvals: "nope" }));
     await expect(listApprovals(FROM, 56, { fetch: fetchMock as typeof fetch })).rejects.toThrow("not in the expected shape");
+  });
+});
+describe("custos_get_reputation", () => {
+  const AGENT = "0x00000000000000000000000000000000000000aa";
+  const REP = {
+    chainId: 56,
+    address: AGENT,
+    score: 72,
+    tier: "ok",
+    reasons: [{ code: "REP_ACTIVATED", impact: "positive", points: 10, message: "Activated." }],
+    inputs: { activated: { value: true, available: true, source: "hub" } },
+    sources: { hub: "ok", registry: "unavailable", reportsFiled: "not_applicable" },
+    formula: "agent-rep-v1",
+    updatedAt: "2026-12-16T00:00:00.000Z",
+    cached: false,
+  };
+
+  it("reads GET /reputation/:chainId/:address and sends no body", async () => {
+    const fetchMock = vi.fn(async () => Response.json(REP));
+    const result = await lookupReputation(AGENT.toUpperCase().replace("0X", "0x"), 56, { fetch: fetchMock as never, baseUrl: "https://api.test" });
+    expect(result).toEqual(REP);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://api.test/reputation/56/${AGENT}`);
+    expect(init.method).toBeUndefined();
+    expect(init.body).toBeUndefined();
+  });
+
+  it("accepts unknown with a null score and rejects a bad shape, chain, or address", async () => {
+    const opts = (body: unknown) => ({ fetch: (async () => Response.json(body)) as never, baseUrl: "https://api.test" });
+    expect((await lookupReputation(AGENT, 56, opts({ ...REP, score: null, tier: "unknown" }))).score).toBeNull();
+    for (const bad of [{ ...REP, score: null }, { ...REP, tier: "great" }, { ...REP, score: 101 }, { ...REP, address: TO }, { ...REP, sources: { hub: "maybe" } }, { ...REP, reasons: [{ code: "x" }] }]) {
+      await expect(lookupReputation(AGENT, 56, opts(bad))).rejects.toThrow(/expected shape/);
+    }
+    await expect(lookupReputation(AGENT, 1, { baseUrl: "https://api.test" })).rejects.toThrow(/chainId/);
+    await expect(lookupReputation("alice.ai", 56, { baseUrl: "https://api.test" })).rejects.toThrow(/address/);
+    await expect(lookupReputation(AGENT, 56, { fetch: (async () => Response.json({ error: "Rate limit exceeded." }, { status: 429 })) as never, baseUrl: "https://api.test" })).rejects.toThrow(/Rate limit/);
   });
 });

@@ -357,6 +357,11 @@ export async function cachedActivations(kv: KvStore): Promise<Set<string>> {
   return new Set(body?.verified.users.map((user) => user.address.toLowerCase()))
 }
 
+/** Activated wallets from the stored body, with their activation time and API counts. One KV read. Null when there is no usable body. */
+export async function cachedUsers(kv: KvStore): Promise<StatsUser[] | null> {
+  return parseBody(await cacheGet(kv, STATS_BODY_KEY))?.verified.users ?? null
+}
+
 async function loadState(env: AppEnv): Promise<{ state: HubState; stored: boolean; found: boolean }> {
   const fresh = freshState(chunkSize(env.STATS_LOG_CHUNK))
   try {

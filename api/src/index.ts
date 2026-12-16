@@ -1,4 +1,5 @@
 import { listApprovals } from './approvals'
+import { reputationRoute } from './agentrep'
 import { trackAudit, walletChecks } from './audit'
 import { authorize, secretField } from './auth'
 import { trackClient } from './clients'
@@ -48,6 +49,7 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (url.pathname.startsWith('/status/')) return status(request, env, url)
   if (url.pathname.startsWith('/token/')) return tokenScan(request, env, url)
   if (url.pathname.startsWith('/approvals/')) return approvals(request, env, url)
+  if (url.pathname.startsWith('/reputation/')) return reputationRoute(request, env, url)
   if (request.method === 'GET' && url.pathname === '/stats') return stats(request, env, ctx)
   const wallet = /^\/v1\/wallets\/([^/]*)\/verdicts$/.exec(url.pathname)
   if (request.method === 'GET' && wallet) return verdicts(request, env, wallet[1] ?? '')

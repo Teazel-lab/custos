@@ -891,3 +891,8 @@ body.terms-open { overflow: hidden; }
 .terms-check { display: flex; gap: 0.6rem; align-items: flex-start; }
 .terms-check input { margin-top: 0.25rem; flex: none; }
 .terms-check a { text-decoration: underline; }
+
+/* Agent reputation (/agent/:address) */
+.rep-chain { min-width: 12rem; }
+.rep-tier { font-size: 1.1rem; text-transform: capitalize; }
+.rep-badge { display: block; height: 20px; width: auto; }
