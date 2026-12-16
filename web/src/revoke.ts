@@ -2,7 +2,7 @@ import { encodeFunctionData, getAddress, isAddress, parseAbi, type Address } fro
 import { fetchApprovals, type ApprovalRow, type ApprovalsView } from './api'
 import { CHAINS, type ChainId } from './config'
 import { el, field, input, shortAddress } from './dom'
-import { hasAcceptedTerms, subscribeTerms } from './terms'
+import { createGateScope, hasAcceptedTerms, subscribeTerms } from './terms'
 import { connectButton } from './pages'
 import {
   browserWallet, discoveredProviders, isUserRejection, sendTransaction, subscribeDiscovery, subscribeWallet, switchNetwork,
@@ -183,7 +183,9 @@ export function renderRevoke(root: HTMLElement): () => void {
     return !!account && !!view && account.toLowerCase() === view.owner
   }
 
+  const connectGates = createGateScope()
   const drawConnect = () => {
+    connectGates.release()
     connectSlot.replaceChildren()
     const found = discoveredProviders()
     const injected = browserWallet()
@@ -196,8 +198,8 @@ export function renderRevoke(root: HTMLElement): () => void {
       connectSlot.append(el('p', { text: 'No injected wallet was found. Install MetaMask or Binance Wallet in this browser, then reload. You can still look up any address below. Custos does not show a QR code and does not ask for a seed phrase.' }))
       return
     }
-    for (const item of found) connectSlot.append(connectButton(item.info.name, item.provider, connectError, paint))
-    if (found.length === 0 && injected) connectSlot.append(connectButton('Browser wallet', injected, connectError, paint))
+    for (const item of found) connectSlot.append(connectButton(item.info.name, item.provider, connectError, paint, connectGates))
+    if (found.length === 0 && injected) connectSlot.append(connectButton('Browser wallet', injected, connectError, paint, connectGates))
   }
 
   const refresh = async (fresh: boolean): Promise<boolean> => {
@@ -441,5 +443,8 @@ export function renderRevoke(root: HTMLElement): () => void {
     if (account && !ownerBox.value) ownerBox.value = account.toLowerCase()
     draw()
   })]
-  return () => { for (const stop of stops) stop() }
+  return () => {
+    for (const stop of stops) stop()
+    connectGates.dispose()
+  }
 }

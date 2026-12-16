@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
-  TERMS_KEY, TERMS_VERSION, acceptTerms, gateButton, hasAcceptedTerms, isAcceptedRecord, isLegalPath,
-  resetTermsForTests, subscribeTerms, termsModalNeeded,
+  TERMS_KEY, TERMS_VERSION, acceptTerms, createGateScope, gateButton, hasAcceptedTerms, isAcceptedRecord, isLegalPath,
+  resetTermsForTests, setButtonBusy, subscribeTerms, termsModalNeeded,
 } from '../src/terms'
 
 class MemoryStorage {
@@ -105,5 +105,63 @@ describe('wallet button gate', () => {
     expect(other.disabled).toBe(true)
     acceptTerms()
     expect(refreshed).toBe(1)
+  })
+})
+
+describe('listener cleanup', () => {
+  it('gateButton returns an unsubscribe that stops updates', () => {
+    const button = { disabled: false }
+    let refreshed = 0
+    const stop = gateButton(button, () => { refreshed += 1 })
+    stop()
+    acceptTerms()
+    expect(refreshed).toBe(0)
+  })
+
+  it('a gate scope releases rebuilt buttons so listeners do not grow', () => {
+    const scope = createGateScope()
+    let refreshed = 0
+    for (let i = 0; i < 50; i += 1) {
+      scope.release()
+      scope.gate({ disabled: false }, () => { refreshed += 1 })
+    }
+    acceptTerms()
+    expect(refreshed).toBe(1)
+  })
+
+  it('a disposed scope releases listeners and refuses new ones', () => {
+    const scope = createGateScope()
+    let refreshed = 0
+    scope.gate({ disabled: false }, () => { refreshed += 1 })
+    scope.dispose()
+    const late = scope.gate({ disabled: false }, () => { refreshed += 1 })
+    expect(late.disabled).toBe(true)
+    acceptTerms()
+    expect(refreshed).toBe(0)
+  })
+})
+
+describe('busy buttons', () => {
+  it('stay disabled while mid-flight when terms state changes', () => {
+    acceptTerms()
+    const button = { disabled: false }
+    gateButton(button)
+    setButtonBusy(button, true)
+    expect(button.disabled).toBe(true)
+    storage.data.clear()
+    acceptTerms()
+    expect(button.disabled).toBe(true)
+    setButtonBusy(button, false)
+    expect(button.disabled).toBe(false)
+  })
+})
+
+describe('stale record with failing setItem', () => {
+  it('accepts via the in-memory record when the stored one is an old version', () => {
+    storage.data.set(TERMS_KEY, JSON.stringify({ version: '2020-01' }))
+    storage.setItem = () => { throw new Error('quota') }
+    expect(hasAcceptedTerms()).toBe(false)
+    acceptTerms()
+    expect(hasAcceptedTerms()).toBe(true)
   })
 })

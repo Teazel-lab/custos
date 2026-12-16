@@ -12,13 +12,15 @@ let memoryRecord: string | null = null
 let storageListening = false
 
 function readRaw(): string | null {
+  let stored: string | null = null
   try {
-    const value = localStorage.getItem(TERMS_KEY)
-    if (value !== null) return value
+    stored = localStorage.getItem(TERMS_KEY)
   } catch {
     // storage blocked: fall back to memory below
   }
-  return memoryRecord
+  // An accepted in-memory record wins over a stale stored one, so a failed write cannot trap the user.
+  if (memoryRecord !== null && isAcceptedRecord(memoryRecord) && !isAcceptedRecord(stored)) return memoryRecord
+  return stored !== null ? stored : memoryRecord
 }
 
 /** True only for a stored record whose version equals the current terms version. */
@@ -78,17 +80,63 @@ export function termsModalNeeded(path: string, accepted: boolean): boolean {
   return !accepted && !isLegalPath(path)
 }
 
+const busyButtons = new WeakSet<object>()
+
+/** Marks a button as mid-flight so a terms change does not re-enable it; the final state respects it. */
+export function setButtonBusy<T extends { disabled: boolean }>(button: T, busy: boolean): void {
+  if (busy) busyButtons.add(button)
+  else busyButtons.delete(button)
+  button.disabled = busy || !hasAcceptedTerms()
+}
+
+export function isButtonBusy(button: object): boolean {
+  return busyButtons.has(button)
+}
+
 /**
  * Keeps a wallet button disabled until terms are accepted. `refresh` lets a page that computes its own
- * disabled state recompute it on acceptance; without it the button is simply enabled.
+ * disabled state recompute it on acceptance; without it the button is enabled unless it is busy.
+ * Returns the unsubscribe function; call it when the button or its page goes away.
  */
-export function gateButton<T extends { disabled: boolean }>(button: T, refresh?: () => void): T {
+export function gateButton<T extends { disabled: boolean }>(button: T, refresh?: () => void): () => void {
   if (!hasAcceptedTerms()) button.disabled = true
-  subscribeTerms(() => {
+  return subscribeTerms(() => {
     if (refresh) refresh()
-    else button.disabled = !hasAcceptedTerms()
+    else button.disabled = busyButtons.has(button) || !hasAcceptedTerms()
   })
-  return button
+}
+
+export type GateScope = {
+  gate: <T extends { disabled: boolean }>(button: T, refresh?: () => void) => T
+  /** Drop every subscription made so far (buttons are about to be rebuilt). */
+  release: () => void
+  /** Release and refuse later subscriptions (the page unmounted). */
+  dispose: () => void
+}
+
+/** Groups gateButton subscriptions so rebuilt buttons and unmounted pages do not leak listeners. */
+export function createGateScope(): GateScope {
+  let stops: Array<() => void> = []
+  let closed = false
+  const release = () => {
+    for (const stop of stops) stop()
+    stops = []
+  }
+  return {
+    gate(button, refresh) {
+      if (closed) {
+        if (!hasAcceptedTerms()) button.disabled = true
+        return button
+      }
+      stops.push(gateButton(button, refresh))
+      return button
+    },
+    release,
+    dispose() {
+      closed = true
+      release()
+    },
+  }
 }
 
 let checkboxCount = 0
@@ -104,11 +152,12 @@ export function createTermsCheckbox(): TermsCheckbox {
   const id = `terms-check-${++checkboxCount}`
   const checkbox = el('input', { attrs: { type: 'checkbox', id } })
   checkbox.checked = false
-  const label = el('label', {
-    attrs: { for: id },
-    children: ['I agree to the ', routeLink('/terms', 'Terms of Use'), ' and ', routeLink('/privacy', 'Privacy Policy')],
+  const label = el('label', { attrs: { for: id }, text: 'I agree to the Terms of Use and Privacy Policy' })
+  const links = el('span', {
+    class: 'muted',
+    children: ['(read: ', routeLink('/terms', 'Terms of Use'), ', ', routeLink('/privacy', 'Privacy Policy'), ')'],
   })
-  const wrapper = el('div', { class: 'terms-check', children: [checkbox, label] })
+  const wrapper = el('div', { class: 'terms-check', children: [checkbox, label, links] })
   return {
     wrapper,
     checkbox,
@@ -141,7 +190,11 @@ export function createTermsModal(shell: () => HTMLElement[], fallbackFocus: () =
   }
 
   const open = () => {
-    if (overlay) return
+    if (overlay) {
+      // Already open (SPA navigation moved focus to the inert outlet): bring focus back into the dialog.
+      if (!overlay.contains(document.activeElement)) overlay.querySelector<HTMLElement>('input')?.focus()
+      return
+    }
     const active = document.activeElement
     returnTo = active instanceof HTMLElement && active !== document.body ? active : null
     const heading = el('h2', { text: 'Before you continue', attrs: { id: 'terms-modal-title' } })
@@ -154,10 +207,10 @@ export function createTermsModal(shell: () => HTMLElement[], fallbackFocus: () =
     })
     const dialog = el('div', {
       class: 'terms-dialog panel stack',
-      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'terms-modal-title', tabindex: '-1' },
+      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'terms-modal-title', 'aria-describedby': 'terms-modal-desc', tabindex: '-1' },
       children: [
         heading,
-        el('p', { text: 'Using Custos means you agree to the Terms of Use and the Privacy Policy. You can read both first; the links open the full text.' }),
+        el('p', { attrs: { id: 'terms-modal-desc' }, text: 'Using Custos means you agree to the Terms of Use and the Privacy Policy. You can read both first; the links open the full text.' }),
         check.wrapper,
         proceed,
       ],
