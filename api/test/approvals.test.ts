@@ -612,6 +612,8 @@ describe('POST /approvals/revoke', () => {
 describe('cleanText', () => {
   it('strips bidi controls, zero-width and invisible characters, and control characters', () => {
     expect(cleanText('Pan\u202ecake\u200bSwap\u2066\u2069\ufeff\u00ad\u061c\u180e\u2060\ufff9\u0000\u007f')).toBe('PancakeSwap')
+    expect(cleanText('Uni\u{E0041}\u{E0042}swap')).toBe('Uniswap')
+    expect(cleanText('a\u3164b\uFFA0c\u115F\u1160d\u034F\ufe0fe\u2028f\u2029g\u2800h')).toBe('abcdefgh')
     expect(cleanText('\u200b\u202e\u200f')).toBeUndefined()
     expect(cleanText('  Good Name ')).toBe('Good Name')
     expect(cleanText('a'.repeat(100))).toHaveLength(64)

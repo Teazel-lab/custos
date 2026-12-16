@@ -138,10 +138,25 @@ function networkButtons(initial: ChainId, onPick: (chainId: ChainId) => void): H
   return group
 }
 
+/** Which element shows a name: bold only for a verified name, a muted span for any claim, nothing without a name. */
+export function nameTag(name: string | undefined, verified: boolean): 'strong' | 'span' | null {
+  const line = nameLine(name, verified)
+  if (!line) return null
+  return line.trusted ? 'strong' : 'span'
+}
+
+/** Asks first and runs only on a yes. Returns whether it ran. */
+export async function confirmThenRun<T>(items: T[], confirm: () => boolean, run: (items: T[]) => Promise<void>): Promise<boolean> {
+  if (items.length === 0 || !confirm()) return false
+  await run(items)
+  return true
+}
+
 function nameNodes(name: string | undefined, verified: boolean): Node[] {
   const line = nameLine(name, verified)
-  if (!line) return []
-  return [el('br'), el(line.trusted ? 'strong' : 'span', { class: line.trusted ? undefined : 'muted', text: line.text })]
+  const tag = nameTag(name, verified)
+  if (!line || !tag) return []
+  return [el('br'), el(tag, { class: tag === 'span' ? 'muted' : undefined, text: line.text })]
 }
 
 export function renderRevoke(root: HTMLElement): () => void {
@@ -184,31 +199,43 @@ export function renderRevoke(root: HTMLElement): () => void {
     if (found.length === 0 && injected) connectSlot.append(connectButton('Browser wallet', injected, connectError, paint))
   }
 
-  const refresh = async (fresh: boolean) => {
+  const refresh = async (fresh: boolean): Promise<boolean> => {
     const owner = ownerBox.value.trim() || walletState().account || ''
     if (!isAddress(owner)) {
       say('Connect a wallet, or enter a 20-byte hex address.', true)
-      return
+      return false
     }
     ownerBox.value = owner.toLowerCase()
     load.disabled = true
     say('Reading approvals…')
     const mine = ++requestId
     const asked = chain
+    let ok = false
     try {
       const next = await fetchApprovals(owner, asked, fresh)
-      if (mine !== requestId || asked !== chain) return
+      if (mine !== requestId || asked !== chain) return false
       view = next
       states.clear()
       say('')
+      ok = true
     } catch (err) {
-      if (mine !== requestId || asked !== chain) return
+      if (mine !== requestId || asked !== chain) return false
       view = null
       say(err instanceof Error ? err.message : 'Approvals lookup failed.', true)
     } finally {
       if (mine === requestId) load.disabled = false
     }
     draw()
+    return ok
+  }
+
+  /** Reads the chain fresh, then revokes the refreshed list so approvals already revoked elsewhere are not resent. */
+  const revokeFresh = async (pick: (fresh: ApprovalsView) => ApprovalRow[], confirmFirst: boolean) => {
+    if (busy) return
+    if (!(await refresh(true)) || !view) return
+    const items = pick(view)
+    if (confirmFirst) await confirmThenRun(items, () => window.confirm(revokeAllMessage(items.length)), revoke)
+    else if (items.length > 0) await revoke(items)
   }
 
   const ensureChain = async (provider: Eip1193Provider, target: ChainId) => {
@@ -306,18 +333,14 @@ export function renderRevoke(root: HTMLElement): () => void {
       attrs: { type: 'button' },
     })
     killer.disabled = busy || risky.length === 0
-    killer.addEventListener('click', () => void revoke(risky))
+    killer.addEventListener('click', () => void revokeFresh(riskyRows, false))
     const killAll = el('button', {
       class: 'button ghost',
       text: `Revoke all (${everything.length})`,
       attrs: { type: 'button' },
     })
     killAll.disabled = busy || everything.length === 0
-    killAll.addEventListener('click', () => {
-      if (busy || everything.length === 0) return
-      if (!window.confirm(revokeAllMessage(everything.length))) return
-      void revoke(everything)
-    })
+    killAll.addEventListener('click', () => void revokeFresh(allRows, true))
     if (mine) {
       head.push(el('div', {
         class: 'revoke-actions',
@@ -337,8 +360,8 @@ export function renderRevoke(root: HTMLElement): () => void {
           el('td', {
             children: [
               el('code', { text: shortAddress(item.token) }),
-              el('br'),
               ...nameNodes(item.tokenSymbol && item.tokenName ? `${item.tokenSymbol} (${item.tokenName})` : item.tokenSymbol ?? item.tokenName, false),
+              el('br'),
               el('span', { class: 'muted', text: item.kind.toUpperCase() }),
             ],
           }),

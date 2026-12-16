@@ -296,6 +296,7 @@ function parseApprovals(value: unknown): ApprovalsResult {
     for (const key of ["tokenSymbol", "tokenName", "spenderName", "tokenId"] as const) {
       if (typeof item[key] === "string") entry[key] = item[key];
     }
+    if (item.spenderNameVerified === true) entry.spenderNameVerified = true;
     return entry;
   });
   const all = body.allTxs as Record<string, unknown> | undefined;

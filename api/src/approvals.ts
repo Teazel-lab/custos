@@ -267,7 +267,7 @@ function nonEmpty(value: unknown): boolean {
 }
 
 /** Controls, bidi overrides/isolates and zero-width or invisible characters, which could spoof a name. */
-const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]/g
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\u3164\uFFA0\u115F\u1160]/gu
 
 /** Names come from a third party and reach the UI and an LLM. Strip controls and invisible characters, and cap them. */
 export function cleanText(value: unknown): string | undefined {

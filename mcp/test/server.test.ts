@@ -153,7 +153,7 @@ describe("stdio tools", () => {
       chainId: 56, owner: FROM, summary: { total: 1, risky: 1 }, sources: { goplus: "ok", rpc: "ok", registry: "ok" }, partial: false, notes: [],
       updatedAt: "2026-01-01T00:00:00.000Z",
       approvals: [{
-        kind: "erc20", token: TO, tokenSymbol: "TKN", spender: FROM, allowance: "1", unlimited: true, approvedForAll: false, risk: "medium",
+        kind: "erc20", token: TO, tokenSymbol: "TKN", spenderName: "PancakeSwap Router", spenderNameVerified: true, spender: FROM, allowance: "1", unlimited: true, approvedForAll: false, risk: "medium",
         reasons: [{ code: "APPROVAL_UNLIMITED", severity: "warn", message: "x" }], revokeTx: tx,
       }],
       killSwitch: { txs: [tx], count: 1, note: "Unsigned transactions." },
@@ -173,6 +173,7 @@ describe("stdio tools", () => {
       expect(result.isError).toBeUndefined();
       expect(result.structuredContent).toMatchObject({ summary: { risky: 1 }, killSwitch: { count: 1, txs: [tx] }, allTxs: { count: 1, txs: [tx] } });
       expect(tool?.description).toContain("allTxs");
+      expect((result.structuredContent as { approvals: Array<{ spenderNameVerified?: boolean }> }).approvals[0]?.spenderNameVerified).toBe(true);
       expect(tool?.description).toContain("any approval, not only risky ones");
       const bad = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: "nope", chainId: 56 } }) as ToolResult;
       expect(bad.isError).toBe(true);

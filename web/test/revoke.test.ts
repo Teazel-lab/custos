@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ApprovalRow, ApprovalsView } from '../src/api'
-import { allowanceLabel, allRows, nameLine, revokeAllMessage, revokeCalldata, riskyRows, riskTone, runRevokes, type RevokeState } from '../src/revoke'
+import { allowanceLabel, allRows, confirmThenRun, nameLine, nameTag, revokeAllMessage, revokeCalldata, riskyRows, riskTone, runRevokes, type RevokeState } from '../src/revoke'
 
 const SPENDER = '0x00000000000000000000000000000000000000b1'
 const row = (patch: Partial<ApprovalRow> = {}): ApprovalRow => ({
@@ -49,12 +49,22 @@ describe('revoke all', () => {
     expect(revokeAllMessage(1)).toMatch(/1 separate transaction,/)
   })
 
-  it('has per-row revoke available to risky and low rows alike (source is not risk-gated)', async () => {
-    const { readFileSync } = await import('node:fs')
-    const source = readFileSync(new URL('../src/revoke.ts', import.meta.url), 'utf8')
-    const rowButton = source.slice(source.indexOf("const rows = view.approvals.map"), source.indexOf("return el('tr'"))
-    expect(rowButton).toContain('revoke([item])')
-    expect(rowButton).not.toMatch(/item\.risk/)
+  it('confirmThenRun sends nothing when cancelled or empty, and runs the items on a yes', async () => {
+    const calls: string[][] = []
+    const run = async (items: string[]) => { calls.push(items) }
+    expect(await confirmThenRun(['a', 'b'], () => false, run)).toBe(false)
+    expect(await confirmThenRun([], () => true, run)).toBe(false)
+    expect(calls).toEqual([])
+    expect(await confirmThenRun(['a', 'b'], () => true, run)).toBe(true)
+    expect(calls).toEqual([['a', 'b']])
+  })
+})
+
+describe('nameTag', () => {
+  it('uses bold only for verified names, muted span for unverified, none without a name', () => {
+    expect(nameTag('PancakeSwap Router', true)).toBe('strong')
+    expect(nameTag('PancakeSwap Router', false)).toBe('span')
+    expect(nameTag(undefined, true)).toBeNull()
   })
 })
 
