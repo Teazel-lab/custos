@@ -17,6 +17,8 @@ const ADDRESS_RE = /0x[0-9a-fA-F]{40}/g
 const UNLIMITED_AT = 1n << 128n
 const MAX_DECIMALS_SHOWN = 6
 const NATIVE_DECIMALS = 18
+const INCREASE_ALLOWANCE = '39509351'
+const DAI_PERMIT = '8fcbaf0c'
 
 interface TokenMeta {
   symbol: string
@@ -246,21 +248,50 @@ function approvalPool(ctx: PlainContext, kind: ApprovalKind): Approval[] {
   return preferred.length > 0 ? preferred : unlimited
 }
 
-function unlimitedSentence(ctx: PlainContext, approval: Approval | undefined): string {
+/**
+ * `reassure` is false for `unlimited_approval` (danger): even when the address is a known router (say, its
+ * calldata word had dirty high bits), the text must not play down a danger verdict.
+ */
+function unlimitedSentence(ctx: PlainContext, approval: Approval | undefined, reassure = true): string {
   if (!approval) return 'This gives another address unlimited access to one of your tokens.'
   const base = `This gives ${party(ctx, approval.spender)} unlimited access to ${allOf(ctx.chainId, approval.token)}`
-  if (isPermit2(approval.spender)) return `${base}; any Permit2 signature you sign later can move it.`
-  if (knownSpender(ctx.chainId, approval.spender)) return `${base}. It is a well-known router, but approving only what you need is safer.`
+  if (reassure && isPermit2(approval.spender)) return `${base}; any Permit2 signature you sign later can move it.`
+  if (reassure && knownSpender(ctx.chainId, approval.spender)) return `${base}. It is a well-known router, but approving only what you need is safer.`
   return `${base}, now and in the future.`
 }
 
+/** True when this approval is the one decoded from the transaction's own selector call. */
+function decodedFrom(ctx: PlainContext, approval: Approval, selector: string, spenderIndex: number): boolean {
+  return selectorOf(ctx.data) === selector && approval.token === ctx.to && approval.spender === addressAt(ctx.data, spenderIndex)
+}
+
+/** increaseAllowance(spender, n) adds n on top of whatever allowance already exists. */
+function isIncrease(ctx: PlainContext, approval: Approval): boolean {
+  return decodedFrom(ctx, approval, INCREASE_ALLOWANCE, 0) && approval.amount === wordAt(ctx.data, 1)?.toString()
+}
+
+/** A DAI-style permit(holder, spender, nonce, expiry, allowed, …) with allowed = false sets the allowance to zero. */
+function isDaiRevoke(ctx: PlainContext, approval: Approval): boolean {
+  return decodedFrom(ctx, approval, DAI_PERMIT, 1) && wordAt(ctx.data, 4) === 0n
+}
+
+/** "spend up to 100 USDT", "spend an extra 100 USDT on top of any existing allowance", or "spend your USDT". */
+function spendPhrase(ctx: PlainContext, approval: Approval): string {
+  const amount = formatTokenAmount(ctx.chainId, approval.token, approval.amount, approval.unlimited)
+  if (isIncrease(ctx, approval)) {
+    return amount ? `spend an extra ${amount.replace(/^an /, '')} on top of any existing allowance` : `spend more of ${yourTokens(ctx.chainId, approval.token)} on top of any existing allowance`
+  }
+  return amount ? `spend up to ${amount}` : `spend ${yourTokens(ctx.chainId, approval.token)}`
+}
+
 function limitedSentence(ctx: PlainContext, approval: Approval | undefined, permit: boolean): string {
+  if (!approval) return permit ? 'This signs a permit that lets another address spend your tokens without a separate approval transaction.' : 'This lets another address spend some of your tokens.'
+  if (permit && isDaiRevoke(ctx, approval)) {
+    return `This signs a permit that removes the permission of ${party(ctx, approval.spender)} to spend ${yourTokens(ctx.chainId, approval.token)}.`
+  }
   const lead = permit ? 'This signs a permit that lets' : 'This lets'
   const tail = permit ? ' without a separate approval transaction.' : ' from your wallet.'
-  if (!approval) return permit ? 'This signs a permit that lets another address spend your tokens without a separate approval transaction.' : 'This lets another address spend some of your tokens.'
-  const amount = formatTokenAmount(ctx.chainId, approval.token, approval.amount, approval.unlimited)
-  const what = amount ? `spend up to ${amount}` : `spend ${yourTokens(ctx.chainId, approval.token)}`
-  return `${lead} ${party(ctx, approval.spender)} ${what}${tail}`
+  return `${lead} ${party(ctx, approval.spender)} ${spendPhrase(ctx, approval)}${tail}`
 }
 
 function sends(ctx: PlainContext, recipient: string): string | null {
@@ -311,7 +342,7 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
 
   switch (reason.code) {
     case 'unlimited_approval':
-      return unlimitedSentence(ctx, pick('unlimited'))
+      return unlimitedSentence(ctx, pick('unlimited'), false)
     case 'unlimited_approval_known':
       return unlimitedSentence(ctx, pick('unlimitedKnown'))
     case 'approval':
@@ -334,10 +365,13 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
       if (selectorOf(ctx.data) === '23b872dd') {
         const owner = addressAt(ctx.data, 0)
         const recipient = addressAt(ctx.data, 1)
-        const amount = formatTokenAmount(ctx.chainId, ctx.to, wordAt(ctx.data, 2))
+        // ERC-721 shares this selector, and then the third word is a token ID. Only a known ERC-20 gets an amount.
+        const amount = tokenMeta(ctx.chainId, ctx.to) ? formatTokenAmount(ctx.chainId, ctx.to, wordAt(ctx.data, 2)) : null
         if (owner && recipient) {
-          const source = owner === ctx.from ? 'your wallet' : shortAddress(owner)
-          return `This moves ${amount ?? 'tokens'} from ${source} to ${party(ctx, recipient)} using an existing allowance.`
+          const what = amount ?? 'tokens (or an NFT)'
+          // Moving your own assets needs no allowance; someone else's needs one they gave earlier.
+          if (owner === ctx.from) return `This moves ${what} from your wallet to ${party(ctx, recipient)}.`
+          return `This moves ${what} from ${shortAddress(owner)} to ${party(ctx, recipient)} using an approval that wallet gave earlier.`
         }
       }
       return 'This uses transferFrom to move tokens that someone has already approved.'
@@ -399,7 +433,7 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
       return tax ? `${cap(subject())} takes a ${tax}% tax when you sell it.` : `${cap(subject())} takes a high tax when you sell it.`
     }
     case 'unknown_token':
-      return `No security database has a record of ${subject()}, so it may be new or obscure.`
+      return `GoPlus has no record of ${subject()}, so it may be new or obscure.`
     case 'address_malicious':
       return `${cap(shortAddress(firstAddress(message)))} is flagged as malicious by GoPlus address security.`
     case 'scam_blacklist':
@@ -520,8 +554,10 @@ function action(ctx: PlainContext): Action {
   }
   const limited = ctx.approvals.find((a) => !a.operator)
   if (limited) {
-    const amount = formatTokenAmount(ctx.chainId, limited.token, limited.amount)
-    return { kind: 'approval', parties: [limited.spender], text: `This lets ${party(ctx, limited.spender)} spend ${amount ? `up to ${amount}` : yourTokens(ctx.chainId, limited.token)}` }
+    if (isDaiRevoke(ctx, limited)) {
+      return { kind: 'approval', parties: [limited.spender], text: `This removes the permission of ${party(ctx, limited.spender)} to spend ${yourTokens(ctx.chainId, limited.token)}` }
+    }
+    return { kind: 'approval', parties: [limited.spender], text: `This lets ${party(ctx, limited.spender)} ${spendPhrase(ctx, limited)}` }
   }
   const recipients = [...new Set(ctx.outflows.map((change) => change.to.toLowerCase()))].filter((address) => isAddress(address))
   if (recipients.length > 0) {

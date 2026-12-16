@@ -11,6 +11,7 @@ import {
   withPlainEnglish,
   withTokenPlainEnglish,
 } from '../src/plain'
+import { decodeCalldata } from '../src/calldata'
 import { approvalToEoa, eoaDelegated, providerReason, unlimitedApproval, valueToContract, valueToEoa } from '../src/messages'
 import type { Approval, AssetChange, CheckResponse, Reason, Tx } from '../src/types'
 
@@ -204,7 +205,11 @@ describe('transfers and value', () => {
   it('explains transferFrom from calldata', () => {
     const data = calldata('23b872dd', [USER, SPENDER, 7n * ONE])
     expect(explain({ code: 'transfer_from', severity: 'warn', message: 'x' }, tx({ data }))).toBe(
-      'This moves 7 USDT from your wallet to 0x1234…78ab using an existing allowance.',
+      'This moves 7 USDT from your wallet to 0x1234…78ab.',
+    )
+    const other = calldata('23b872dd', [DRAINER, SPENDER, 7n * ONE])
+    expect(explain({ code: 'transfer_from', severity: 'warn', message: 'x' }, tx({ data: other }))).toBe(
+      'This moves 7 USDT from 0xdddd…0bad to 0x1234…78ab using an approval that wallet gave earlier.',
     )
     expect(explain({ code: 'transfer_from', severity: 'warn', message: 'x' })).toBe('This uses transferFrom to move tokens that someone has already approved.')
   })
@@ -255,6 +260,52 @@ describe('simulation, coverage and providers', () => {
   })
 })
 
+describe('review round 1', () => {
+  it('describes increaseAllowance as an extra amount, not a ceiling', () => {
+    const data = calldata('39509351', [SPENDER, 100n * ONE])
+    const reason: Reason = { code: 'approval', severity: 'warn', message: 'x' }
+    expect(explain(reason, tx({ data }))).toBe('This lets 0x1234…78ab spend an extra 100 USDT on top of any existing allowance from your wallet.')
+    const out = withPlainEnglish(tx({ data }), result({ verdict: 'warn', score: 70, reasons: [reason] }))
+    expect(out.summary).toBe('This lets 0x1234…78ab spend an extra 100 USDT on top of any existing allowance. Check it carefully before signing.')
+    expect(out.summary).not.toMatch(/up to/)
+    const unknown = calldata('39509351', [SPENDER, 5n])
+    expect(explain(reason, tx({ to: RANDOM_TOKEN, data: unknown }))).toBe(
+      'This lets 0x1234…78ab spend an extra 5 raw units of the token 0xabcd…1234 on top of any existing allowance from your wallet.',
+    )
+  })
+
+  it('never shows an ERC-721 token ID as an amount when the token is unknown', () => {
+    const reason: Reason = { code: 'transfer_from', severity: 'warn', message: 'x' }
+    const nft = calldata('23b872dd', [USER, SPENDER, 1234n])
+    expect(explain(reason, tx({ to: NFT, data: nft }))).toBe('This moves tokens (or an NFT) from your wallet to 0x1234…78ab.')
+    expect(explain(reason, tx({ to: NFT, data: nft }))).not.toMatch(/1234 |raw units/)
+    const huge = calldata('23b872dd', [DRAINER, SPENDER, 1n << 200n])
+    const text = explain(reason, tx({ to: NFT, data: huge }))
+    expect(text).toBe('This moves tokens (or an NFT) from 0xdddd…0bad to 0x1234…78ab using an approval that wallet gave earlier.')
+    expect(text).not.toMatch(/unlimited|raw units/)
+  })
+
+  it('describes a DAI-style permit with allowed=false as a revoke', () => {
+    const data = calldata('8fcbaf0c', [USER, SPENDER, 0n, 9999999999n, 0n, 27n, 1n, 2n])
+    const reason: Reason = { code: 'permit', severity: 'warn', message: 'x' }
+    expect(explain(reason, tx({ data }))).toBe('This signs a permit that removes the permission of 0x1234…78ab to spend your USDT.')
+    const out = withPlainEnglish(tx({ data }), result({ verdict: 'warn', score: 70, reasons: [reason] }))
+    expect(out.summary).toBe('This removes the permission of 0x1234…78ab to spend your USDT. Check it carefully before signing.')
+    const granted = calldata('8fcbaf0c', [USER, SPENDER, 0n, 9999999999n, 1n, 27n, 1n, 2n])
+    expect(explain(unlimitedApproval(56, SPENDER), tx({ data: granted }))).toBe('This gives 0x1234…78ab unlimited access to all your USDT, now and in the future.')
+  })
+
+  it('does not reassure about a known router when the unlimited approval is danger (dirty high bits)', () => {
+    const dirty = '0x095ea7b3' + 'ff'.repeat(12) + PANCAKE_V2.slice(2) + word(MAX)
+    const reason = decodeCalldata(tx({ data: dirty })).reasons[0]!
+    expect(reason.code).toBe('unlimited_approval')
+    expect(reason.severity).toBe('danger')
+    const text = explain(reason, tx({ data: dirty }))
+    expect(text).toBe('This gives PancakeSwap V2 Router (0x10ed…024e) unlimited access to all your USDT, now and in the future.')
+    expect(text).not.toMatch(/well-known router|safer/)
+  })
+})
+
 describe('token reputation codes', () => {
   it('covers honeypot, cannot_sell, high_tax and unknown_token', () => {
     expect(explain({ code: 'honeypot', severity: 'danger', message: `Token ${RANDOM_TOKEN} looks like a honeypot.` })).toBe(
@@ -264,7 +315,7 @@ describe('token reputation codes', () => {
     expect(explain({ code: 'high_tax', severity: 'warn', message: `Token ${RANDOM_TOKEN} has a high sell tax (35%).` })).toBe('The token 0xabcd…1234 takes a 35% tax when you sell it.')
     expect(explain({ code: 'high_tax', severity: 'warn', message: `Token ${RANDOM_TOKEN}` })).toBe('The token 0xabcd…1234 takes a high tax when you sell it.')
     expect(explain({ code: 'unknown_token', severity: 'warn', message: `Token ${RANDOM_TOKEN} has no GoPlus record.` })).toBe(
-      'No security database has a record of the token 0xabcd…1234, so it may be new or obscure.',
+      'GoPlus has no record of the token 0xabcd…1234, so it may be new or obscure.',
     )
   })
 
