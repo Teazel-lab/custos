@@ -163,10 +163,13 @@ export function renderLanding(root: HTMLElement): () => void {
       ],
     }),
   )
-  // FAQPage structured data for this page only. A data block (type application/ld+json) is never executed, so the
-  // script-src CSP does not apply to it; see README.md "Structured data and CSP".
-  const jsonLd = el('script', { attrs: { type: 'application/ld+json', id: 'faq-jsonld' }, text: faqJsonLd() })
-  document.head.append(jsonLd)
+  // FAQPage structured data for this page only. The built index.html already has it (prerender.ts), so it is only
+  // added after a client-side navigation from another page, and removed again on the way out. A data block (type
+  // application/ld+json) is never executed, so the script-src CSP does not apply to it; see README.md
+  // "Structured data and CSP".
+  const jsonLd =
+    document.getElementById('faq-jsonld') ?? el('script', { attrs: { type: 'application/ld+json', id: 'faq-jsonld' }, text: faqJsonLd() })
+  if (!jsonLd.isConnected) document.head.append(jsonLd)
   const stopMotion = landingMotion(root)
   return () => {
     stopMotion()

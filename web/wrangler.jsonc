@@ -4,13 +4,14 @@
   "compatibility_date": "2025-04-01",
   // Files in ./dist are served first. Anything that matches no file runs worker.ts, which returns a public page's
   // prerendered file (dist/_prerender/) or the SPA shell with 200 for a known client route, and the shell with 404
-  // for an unknown one (see worker.ts).
+  // for an unknown one (see worker.ts). /_prerender/* always runs worker.ts first, so those files are never served
+  // at their own URL (the Worker answers 404 there and reads them through the ASSETS binding).
   "main": "./worker.ts",
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none",
-    "run_worker_first": false
+    "run_worker_first": ["/_prerender/*"]
   }
 }

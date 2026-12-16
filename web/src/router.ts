@@ -1,3 +1,5 @@
+import { normalizePath } from './routes'
+
 type Listener = (path: string) => void
 
 let listener: Listener | null = null
@@ -9,15 +11,15 @@ export function onRoute(next: Listener): void {
 
 export function navigate(path: string): void {
   const url = new URL(path, location.origin)
-  const next = `${url.pathname.replace(/\/$/, '') || '/'}${url.hash}`
-  const current = `${location.pathname.replace(/\/$/, '') || '/'}${location.hash}`
+  const next = `${normalizePath(url.pathname)}${url.hash}`
+  const current = `${normalizePath(location.pathname)}${location.hash}`
   if (current !== next) history.pushState(null, '', next)
   listener?.(currentPath())
 }
 
+/** Same normalisation as the Worker (routes.ts normalizePath): every trailing slash goes, so /docs// is /docs. */
 export function currentPath(): string {
-  const path = location.pathname.replace(/\/$/, '')
-  return path || '/'
+  return normalizePath(location.pathname)
 }
 
 export function routeLink(href: string, text: string, className?: string): HTMLAnchorElement {

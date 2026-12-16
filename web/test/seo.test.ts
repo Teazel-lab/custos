@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import worker, { decide, type Env } from '../worker'
+import worker, { decide, SECURITY_HEADERS, type Env } from '../worker'
 import { FAQ, faqJsonLd } from '../src/faq'
 import { canonicalUrl, classifyPath, metaForPath, normalizePath, PUBLIC_ROUTES, robotsTxt, sitemapXml } from '../src/routes'
 
@@ -33,12 +33,40 @@ describe('route classification', () => {
 describe('worker', () => {
   it('decides 200, 404 and 405 for requests that matched no static file', () => {
     expect(decide('GET', '/revoke/')).toEqual({ action: 'shell', status: 200, asset: '/_prerender/revoke' })
-    expect(decide('HEAD', `/agent/${ADDR}`)).toEqual({ action: 'shell', status: 200, asset: '/' })
-    expect(decide('GET', '/nope')).toEqual({ action: 'shell', status: 404, asset: '/' })
-    expect(decide('GET', '/wallet/0x12')).toEqual({ action: 'shell', status: 404, asset: '/' })
+    expect(decide('HEAD', `/agent/${ADDR}`)).toEqual({ action: 'shell', status: 200, asset: '/_prerender/app', rewriteHead: true })
+    expect(decide('GET', '/nope')).toEqual({ action: 'shell', status: 404, asset: '/_prerender/404' })
+    expect(decide('GET', '/wallet/0x12')).toEqual({ action: 'shell', status: 404, asset: '/_prerender/404' })
     expect(decide('GET', '/assets/missing.js')).toEqual({ action: 'file-not-found' })
     expect(decide('GET', '/missing.png')).toEqual({ action: 'file-not-found' })
     expect(decide('POST', '/docs')).toEqual({ action: 'method-not-allowed' })
+  })
+
+  it('never serves a prerendered file at its own URL', () => {
+    for (const path of ['/_prerender', '/_prerender/', '/_prerender/docs', '/_prerender/docs/', '/_prerender/404', '/_prerender/app']) {
+      expect(decide('GET', path), path).toEqual({ action: 'shell', status: 404, asset: '/_prerender/404' })
+    }
+    expect(decide('GET', '/_prerender/docs.html')).toEqual({ action: 'file-not-found' })
+  })
+
+  it('normalises any number of trailing slashes the same way as the client router', () => {
+    const router = readFileSync(join(root, 'src', 'router.ts'), 'utf8')
+    expect(router).toContain("import { normalizePath } from './routes'")
+    expect(router).not.toMatch(/replace\(\/\\\/\$\//)
+    expect(normalizePath('/docs//')).toBe('/docs')
+    expect(normalizePath('///')).toBe('/')
+    expect(decide('GET', '/docs//')).toEqual({ action: 'shell', status: 200, asset: '/_prerender/docs' })
+  })
+
+  it('puts the _headers security headers on its own plain-text responses', async () => {
+    const lines = readFileSync(join(root, 'public', '_headers'), 'utf8').split('\n')
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) expect(lines).toContain(`  ${name}: ${value}`)
+    const responses = [
+      await worker.fetch(new Request('https://custosprotocol.com/assets/missing.js'), env),
+      await worker.fetch(new Request('https://custosprotocol.com/docs', { method: 'POST', body: '{}' }), env),
+    ]
+    for (const res of responses) {
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) expect(res.headers.get(name), name).toBe(value)
+    }
   })
 
   const shellHtml = '<!doctype html><title>Custos</title>'
@@ -93,7 +121,7 @@ describe('worker', () => {
     expect(config).toContain('"main": "./worker.ts"')
     expect(config).toContain('"binding": "ASSETS"')
     expect(config).toContain('"not_found_handling": "none"')
-    expect(config).toContain('"run_worker_first": false')
+    expect(config).toContain('"run_worker_first": ["/_prerender/*"]')
   })
 })
 
@@ -172,7 +200,9 @@ describe('FAQ', () => {
     const text = FAQ.map((f) => f.answer).join('\n')
     expect(text).toMatch(/never asks for your private key or seed phrase/)
     expect(text).toMatch(/never signs/)
-    expect(text).toMatch(/never holds your funds/)
+    expect(text).toMatch(/never broadcasts a transaction/)
+    // Not backed by existing site copy, so the FAQ must not claim it.
+    expect(text).not.toMatch(/holds? your funds/)
     expect(text).toMatch(/BNB Smart Chain \(56\), BSC testnet \(97\), and Base \(8453\)/)
     expect(text).toMatch(/custosprotocol-mcp/)
   })

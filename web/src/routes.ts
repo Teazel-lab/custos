@@ -147,7 +147,8 @@ export const AI_CRAWLERS = [
 ] as const
 
 export function robotsTxt(): string {
-  const groups = ['*', ...AI_CRAWLERS].map((agent) => `User-agent: ${agent}\nAllow: /\n`)
+  // Every group repeats the Disallow: a crawler that matches its own group ignores the `*` group.
+  const groups = ['*', ...AI_CRAWLERS].map((agent) => `User-agent: ${agent}\nAllow: /\nDisallow: /${PRERENDER_DIR}/\n`)
   return `${groups.join('\n')}\n# llms.txt: ${SITE_ORIGIN}/llms.txt\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`
 }
 
@@ -157,6 +158,14 @@ export function robotsTxt(): string {
  * reach the Worker, which serves the file for the route with 200 and no redirect. See ../worker.ts.
  */
 export const PRERENDER_DIR = '_prerender'
+
+/** Shell for /wallet/0x… and /agent/0x…: no canonical and a neutral noscript; the Worker fills in the head per address. */
+export const APP_SHELL_FILE = `${PRERENDER_DIR}/app.html`
+/** Shell for unknown pages: "Page not found" head and noscript, no canonical, robots noindex. */
+export const NOT_FOUND_FILE = `${PRERENDER_DIR}/404.html`
+/** ASSETS URL paths for those two files (extensionless, see prerenderAssetPath). */
+export const APP_SHELL_ASSET = `/${PRERENDER_DIR}/app`
+export const NOT_FOUND_ASSET = `/${PRERENDER_DIR}/404`
 
 /** dist-relative file for a public page, or null for "/" (served by index.html). */
 export function prerenderFile(path: string): string | null {

@@ -18,8 +18,8 @@ export const FAQ: readonly FaqEntry[] = [
     answer: 'Add the Custos skill to your agent, paste the hosted connector URL into ChatGPT or Claude, run the custosprotocol-mcp server for Cursor and any local MCP client, or call POST /check yourself with chainId, from, to, data, and value. The agent calls custos_check instead of signing blind.',
   },
   {
-    question: 'Does Custos sign transactions or hold my funds?',
-    answer: 'No. Custos never asks for your private key or seed phrase, never signs for you, never broadcasts a transaction, and never holds your funds. The API simulates the transaction and returns a verdict. The signature still happens in your own wallet.',
+    question: 'Does Custos sign or send transactions?',
+    answer: 'No. Custos never asks for your private key or seed phrase, never signs for you, and never broadcasts a transaction. The API simulates the transaction and returns a verdict. The signature still happens in your own wallet.',
   },
   {
     question: 'Which chains does Custos support?',

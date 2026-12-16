@@ -201,8 +201,8 @@ describe('worker serves prerendered files', () => {
       expect(decide('GET', path)).toEqual({ action: 'shell', status: 200, asset: `/_prerender${path}` })
       expect(decide('GET', `${path}/`)).toEqual({ action: 'shell', status: 200, asset: `/_prerender${path}` })
     }
-    expect(decide('GET', `/wallet/${ADDR}/`)).toEqual({ action: 'shell', status: 200, asset: '/' })
-    expect(decide('GET', `/agent/${ADDR}`)).toEqual({ action: 'shell', status: 200, asset: '/' })
+    expect(decide('GET', `/wallet/${ADDR}/`)).toEqual({ action: 'shell', status: 200, asset: '/_prerender/app', rewriteHead: true })
+    expect(decide('GET', `/agent/${ADDR}`)).toEqual({ action: 'shell', status: 200, asset: '/_prerender/app', rewriteHead: true })
   })
 
   it('serves /docs and /docs/ the docs file with 200 and no redirect, keeping asset headers', async () => {
@@ -215,7 +215,7 @@ describe('worker serves prerendered files', () => {
     }
   })
 
-  it('serves the generic shell for address pages and unknown pages', async () => {
+  it('falls back to index.html for address pages and unknown pages when their shell is missing', async () => {
     const agent = await call(`/agent/${ADDR}?chain=56`)
     expect(agent.status).toBe(200)
     expect(await agent.text()).toBe(files['/'])
@@ -249,12 +249,12 @@ describe('robots.txt AI crawler groups', () => {
 
   it('keeps the wildcard group and adds an Allow: / group for each AI crawler', () => {
     expect(robots).toBe(robotsTxt())
-    expect(groups[0]).toBe('User-agent: *\nAllow: /')
+    expect(groups[0]).toBe('User-agent: *\nAllow: /\nDisallow: /_prerender/')
     expect([...AI_CRAWLERS]).toEqual([
       'GPTBot', 'OAI-SearchBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-User', 'Claude-SearchBot',
       'PerplexityBot', 'Perplexity-User', 'Google-Extended', 'Applebot-Extended',
     ])
-    for (const bot of AI_CRAWLERS) expect(groups).toContain(`User-agent: ${bot}\nAllow: /`)
+    for (const bot of AI_CRAWLERS) expect(groups).toContain(`User-agent: ${bot}\nAllow: /\nDisallow: /_prerender/`)
   })
 
   it('keeps the sitemap, points to llms.txt in a comment, and stays valid robots syntax', () => {
@@ -263,8 +263,9 @@ describe('robots.txt AI crawler groups', () => {
     expect(robots.endsWith('\n')).toBe(true)
     for (const line of robots.split('\n')) {
       if (line === '' || line.startsWith('#')) continue
-      expect(line, line).toMatch(/^(User-agent: \S+|Allow: \/|Sitemap: https:\/\/\S+)$/)
+      expect(line, line).toMatch(/^(User-agent: \S+|Allow: \/|Disallow: \/_prerender\/|Sitemap: https:\/\/\S+)$/)
     }
-    expect(robots).not.toMatch(/Disallow/)
+    // The only thing disallowed is the internal prerender directory.
+    expect(robots.match(/^Disallow: .*$/gm)?.every((l) => l === 'Disallow: /_prerender/')).toBe(true)
   })
 })

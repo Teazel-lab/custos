@@ -41,6 +41,8 @@ export function startLandingMotion(root: HTMLElement): () => void {
     for (const node of root.querySelectorAll<HTMLElement>(REVEAL)) {
       // Only what is still below the fold: content already on screen is never hidden and faded back in.
       if (node.getBoundingClientRect().top < window.innerHeight) continue
+      // .reveal lets the print stylesheet force it visible (styles.css) if the page is printed before it scrolls in.
+      node.classList.add('reveal')
       gsap.set(node, { opacity: 0, y: 24 })
       observer.observe(node)
     }
@@ -51,6 +53,7 @@ export function startLandingMotion(root: HTMLElement): () => void {
     lockWatch.disconnect()
     observer.disconnect()
     ctx.revert()
+    for (const node of root.querySelectorAll('.reveal')) node.classList.remove('reveal')
     gsap.ticker.remove(raf)
     lenis.destroy()
   }

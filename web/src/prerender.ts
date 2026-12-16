@@ -9,9 +9,10 @@
  * scripts, no inline styles and no event handlers, so it needs nothing from the CSP.
  */
 import { GITHUB_URL } from './config'
-import { FAQ } from './faq'
+import { FAQ, faqJsonLd } from './faq'
+import { escapeHtml, replaceOnce, rewriteHead } from './headhtml'
 import { ISSUES_URL, LEGAL_UPDATED, PRIVACY, TERMS, type LegalSection } from './legal'
-import { canonicalUrl, metaForPath, PUBLIC_ROUTES } from './routes'
+import { metaForPath, PUBLIC_ROUTES } from './routes'
 import { CHECK_CURL, CHECK_FETCH, MCP_REMOTE_URL, SKILL_INSTALL, VERDICT_RULES } from './snippets'
 
 /** Where the noscript block goes in index.html. */
@@ -192,9 +193,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
   '/privacy': legal('Privacy Policy', 'What Custos processes, why, and who else sees it.', PRIVACY, 'Privacy questions or requests?', ['/terms', 'Terms of Use']),
 }
 
-export function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
+export { escapeHtml }
 
 function inline(part: Inline): string {
   if (typeof part === 'string') return escapeHtml(part)
@@ -214,51 +213,79 @@ function nav(label: string, links: ReadonlyArray<[string, string]>): string {
   return `<nav aria-label="${label}"><ul>${links.map(([href, text]) => `<li>${inline(a(href, text))}</li>`).join('')}</ul></nav>`
 }
 
-/** The <noscript> block for a public route: brand, navigation, the route's content, and the footer. */
-export function noscriptHtml(path: string): string {
-  const content = ROUTE_CONTENT[path]
-  if (!Object.hasOwn(PUBLIC_ROUTES, path) || !content) throw new Error(`no prerendered content for ${path}`)
-  const header = [`<p>${inline(a('/', 'Custos'))}</p>`, ...(path === '/' ? [] : SUMMARY.map(block)), nav('Primary', SITE_LINKS.slice(0, 9))]
+function noscriptBlock(header: Block[], content: Block[]): string {
+  const head = [`<p>${inline(a('/', 'Custos'))}</p>`, ...header.map(block), nav('Primary', SITE_LINKS.slice(0, 9))]
   const footer = [block(p(FOOTER)), nav('Legal', SITE_LINKS.slice(9))]
   return [
     `<noscript id="${NOSCRIPT_ID}">`,
-    `<header>${header.join('')}</header>`,
+    `<header>${head.join('')}</header>`,
     `<main>${content.map(block).join('\n')}</main>`,
     `<footer>${footer.join('')}</footer>`,
     '</noscript>',
   ].join('\n')
 }
 
-function replaceOnce(html: string, pattern: RegExp, replacement: string, what: string): string {
-  const matches = html.match(new RegExp(pattern.source, 'g'))
-  if (matches?.length !== 1) throw new Error(`index.html must contain exactly one ${what}, found ${matches?.length ?? 0}`)
-  return html.replace(pattern, () => replacement)
+/** The <noscript> block for a public route: brand, navigation, the route's content, and the footer. */
+export function noscriptHtml(path: string): string {
+  const content = ROUTE_CONTENT[path]
+  if (!Object.hasOwn(PUBLIC_ROUTES, path) || !content) throw new Error(`no prerendered content for ${path}`)
+  return noscriptBlock(path === '/' ? [] : SUMMARY, content)
 }
 
-function setMeta(html: string, attr: 'name' | 'property', key: string, value: string): string {
-  const pattern = new RegExp(`<meta\\s+${attr}="${key.replace(/[.:]/g, '\\$&')}"\\s+content="[^"]*"\\s*/>`)
-  return replaceOnce(html, pattern, `<meta ${attr}="${key}" content="${escapeHtml(value)}" />`, `${attr}="${key}" meta`)
+/** Main content of the not-found page, as renderMissing in pages.ts shows it. */
+export const MISSING_CONTENT: Block[] = [h1('Page not found'), p(a('/', 'Back to the start'))]
+
+/**
+ * The <noscript> block of the two non-page shells: "app" (/wallet/0x…, /agent/0x…; the per-address content needs
+ * the API, so it only carries the site summary) and "missing" (unknown pages).
+ */
+export function shellNoscriptHtml(kind: 'app' | 'missing'): string {
+  return kind === 'app' ? noscriptBlock([], SUMMARY) : noscriptBlock([], MISSING_CONTENT)
+}
+
+export const FAQ_JSONLD_ID = 'faq-jsonld'
+const FAQ_JSONLD = new RegExp(`[ \\t]*<script type="application/ld\\+json" id="${FAQ_JSONLD_ID}">[^<]*</script>\\n?`)
+
+function replaceNoscript(html: string, noscript: string): string {
+  return replaceOnce(html, new RegExp(`<noscript id="${NOSCRIPT_ID}">[\\s\\S]*?</noscript>`), noscript, 'noscript block')
+}
+
+/** Built index.html minus the landing-only FAQ JSON-LD. */
+function withoutFaqJsonLd(html: string): string {
+  return replaceOnce(html, FAQ_JSONLD, '', 'FAQ JSON-LD block')
 }
 
 /**
- * index.html (as built, with the landing noscript block) rewritten for a public route: its title, description,
- * canonical link, og:url / og:title / og:description, twitter:title / twitter:description, and its noscript block.
+ * index.html (as built, with the landing noscript block and FAQ JSON-LD) rewritten for a public route: its head
+ * (see rewriteHead in headhtml.ts), its noscript block, and no FAQ JSON-LD unless the route is "/".
  */
 export function renderRouteHtml(indexHtml: string, path: string): string {
-  const meta = metaForPath(path)
-  const canonical = canonicalUrl(path)
-  let html = replaceOnce(indexHtml, /<title>[^<]*<\/title>/, `<title>${escapeHtml(meta.title)}</title>`, '<title>')
-  html = setMeta(html, 'name', 'description', meta.description)
-  html = replaceOnce(html, /<link rel="canonical" href="[^"]*" \/>/, `<link rel="canonical" href="${canonical}" />`, 'canonical link')
-  html = setMeta(html, 'property', 'og:url', canonical)
-  html = setMeta(html, 'property', 'og:title', meta.title)
-  html = setMeta(html, 'property', 'og:description', meta.description)
-  html = setMeta(html, 'name', 'twitter:title', meta.title)
-  html = setMeta(html, 'name', 'twitter:description', meta.description)
-  return replaceOnce(html, new RegExp(`<noscript id="${NOSCRIPT_ID}">[\\s\\S]*?</noscript>`), noscriptHtml(path), 'noscript block')
+  if (!Object.hasOwn(PUBLIC_ROUTES, path)) throw new Error(`not a public route: ${path}`)
+  const html = rewriteHead(path === '/' ? indexHtml : withoutFaqJsonLd(indexHtml), metaForPath(path))
+  return replaceNoscript(html, noscriptHtml(path))
 }
 
-/** index.html source with the placeholder replaced by the landing page's noscript block. */
-export function injectLandingNoscript(indexHtml: string): string {
-  return replaceOnce(indexHtml, new RegExp(NOSCRIPT_PLACEHOLDER), noscriptHtml('/'), 'noscript placeholder')
+/**
+ * The shell for /wallet/0x… and /agent/0x…: index.html's head (the Worker rewrites it per address) with the
+ * neutral noscript block and no FAQ JSON-LD.
+ */
+export function renderAppShellHtml(indexHtml: string): string {
+  return replaceNoscript(withoutFaqJsonLd(indexHtml), shellNoscriptHtml('app'))
 }
+
+/** The shell for unknown pages: "Page not found" head and noscript, no canonical or og:url, robots noindex. */
+export function renderNotFoundHtml(indexHtml: string): string {
+  const html = rewriteHead(withoutFaqJsonLd(indexHtml), metaForPath('/__not-found__'))
+  return replaceNoscript(html, shellNoscriptHtml('missing'))
+}
+
+/**
+ * index.html source as built: the placeholder replaced by the landing page's noscript block, and the FAQPage
+ * JSON-LD in <head> so readers without JavaScript see it too. A data block (type application/ld+json) is never
+ * executed, so the script-src CSP does not apply; see README.md "Structured data and CSP".
+ */
+export function injectLandingNoscript(indexHtml: string): string {
+  const html = replaceOnce(indexHtml, new RegExp(NOSCRIPT_PLACEHOLDER), noscriptHtml('/'), 'noscript placeholder')
+  return replaceOnce(html, /<\/head>/, `  <script type="application/ld+json" id="${FAQ_JSONLD_ID}">${faqJsonLd()}</script>\n  </head>`, '</head>')
+}
+
