@@ -73,6 +73,8 @@ export interface Reason {
   code: string
   severity: Severity
   message: string
+  /** One plain-English sentence, built from templates (plain.ts). Added to responses; not part of the cached check. */
+  explanation?: string
 }
 
 export interface AssetChange {
@@ -113,6 +115,8 @@ export interface CheckResponse {
   reasons: Reason[]
   simulation: Simulation
   explanation: string
+  /** One plain-English line for the whole result, built from templates (plain.ts). No LLM. */
+  summary?: string
   checkedAt: string
   /** Present only when the agent has an owner-set spending policy, or it could not be read. */
   policy?: { applied: boolean; hash?: string; spendRecorded?: boolean }

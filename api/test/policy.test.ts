@@ -231,7 +231,10 @@ describe('POST /check enforcement', () => {
 
   it('leaves the no-policy path unchanged', async () => {
     const r = await check(PERMIT_ZERO)
-    expect(r).toEqual(safe)
+    // `summary` is the only addition: plain-English text added on the way out.
+    const { summary, ...rest } = r
+    expect(rest).toEqual(safe)
+    expect(summary).toBe('This sends an empty transaction to 0x0000…00aa. No risk signals were found.')
     expect(r.policy).toBeUndefined()
   })
 

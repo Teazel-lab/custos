@@ -5,6 +5,7 @@ import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDL
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
 import { applyPolicy } from './policy'
+import { withPlainEnglish } from './plain'
 import { trackClient } from './clients'
 import { HttpError, json, readLimitedBody } from './http'
 import { LOG_CHECK_DESCRIPTION, logCheckPayload, parseLogCheck } from './logcheck'
@@ -99,7 +100,7 @@ const CHECK_OUTPUT = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { code: STRING, severity: STRING, message: STRING },
+        properties: { code: STRING, severity: STRING, message: STRING, explanation: STRING },
         required: ['code', 'severity', 'message'],
       },
     },
@@ -109,6 +110,7 @@ const CHECK_OUTPUT = {
       required: ['goplus', 'honeypot', 'scamSniffer', 'registry'],
     },
     explanation: STRING,
+    summary: STRING,
     activationHint: STRING,
   },
   required: ['verdict', 'complete', 'reasons', 'providers', 'explanation'],
@@ -592,7 +594,7 @@ async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<u
   trackCheck(ctx, env.CACHE, tx, result.verdict)
   trackVerdict(ctx, env, tx, result.verdict)
   trackAudit(ctx, env, tx, result, 'mcp')
-  const view = checkView(result)
+  const view = checkView(withPlainEnglish(tx, result))
   // The verdict is final here. The hint is one more field or nothing.
   const hint = await activationHint(env, tx)
   return hint ? { ...view, activationHint: hint } : view
@@ -643,6 +645,7 @@ function checkView(result: CheckResponse): object {
     reasons: result.reasons,
     providers: result.providers,
     explanation: result.explanation,
+    ...(typeof result.summary === 'string' ? { summary: result.summary } : {}),
     ...(result.policy ? { policy: result.policy } : {}),
   }
 }

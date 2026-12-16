@@ -352,8 +352,12 @@ describe('GET /token/:chainId/:address', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('access-control-allow-origin')).toBe('https://custosprotocol.com')
     const body = (await res.json()) as TokenReport
-    expect(Object.keys(body).sort()).toEqual(['address', 'chainId', 'reasons', 'score', 'signals', 'sources', 'updatedAt', 'verdict'])
+    expect(Object.keys(body).sort()).toEqual(['address', 'chainId', 'reasons', 'score', 'signals', 'sources', 'summary', 'updatedAt', 'verdict'])
     expect(body.address).toBe(TOKEN)
+    const plain = body as TokenReport & { summary: string; reasons: { explanation?: string }[] }
+    expect(typeof plain.summary).toBe('string')
+    expect(plain.summary.length).toBeGreaterThan(0)
+    for (const reason of plain.reasons) expect(typeof reason.explanation).toBe('string')
   })
 
   it('rejects a bad chain or address and a non-GET method, and honours the rate limit', async () => {

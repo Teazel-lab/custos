@@ -235,6 +235,26 @@ describe('POST /check', () => {
     }
   })
 
+  it('adds a plain-English summary and per-reason explanation without changing the verdict', async () => {
+    const calls = installFetch(() => {
+      throw new Error('rpc down')
+    })
+    try {
+      const response = await post(testEnv(), tx(encode('095ea7b3', [BigInt(SPENDER), MAX])))
+      const body = await response.json() as CheckBody & { summary: string; reasons: { code: string; explanation?: string }[] }
+      expect(body.verdict).toBe('danger')
+      expect(body.score).toBe(30)
+      const short = `${SPENDER.toLowerCase().slice(0, 6)}…${SPENDER.toLowerCase().slice(-4)}`
+      expect(body.summary.startsWith(`This gives ${short} unlimited access to all your `)).toBe(true)
+      expect(body.summary).toContain('Custos blocks this.')
+      for (const reason of body.reasons) expect(typeof reason.explanation).toBe('string')
+      expect(body.reasons.find((reason) => reason.code === 'unlimited_approval')?.explanation).toContain(`This gives ${short} unlimited access`)
+      expect(calls.some((url) => url.startsWith('https://api.openai.com/'))).toBe(false)
+    } finally {
+      calls.restore()
+    }
+  })
+
   it('uses debug_traceCall when TRACE_RPC_URL answers', async () => {
     const calls = installFetch((body) => {
       if (body.method === 'eth_getCode') {
