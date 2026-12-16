@@ -1,0 +1,291 @@
+/**
+ * Build-time HTML for readers that do not run JavaScript (crawlers, AI agents, curl). The Vite plugin in
+ * ../vite.config.ts writes one file per public route: index.html with that route's head (title, description,
+ * canonical, Open Graph, Twitter) and a <noscript> block in <body> holding the route's main content.
+ *
+ * Not part of the browser bundle. Every string below is quoted verbatim from the copy the client renders (pages.ts,
+ * dashboard.ts, policies.ts, revoke.ts, main.ts) or comes from the shared data (faq.ts, legal.ts, snippets.ts,
+ * routes.ts); test/prerender.test.ts checks that against the sources, so nothing here is new copy. The block has no
+ * scripts, no inline styles and no event handlers, so it needs nothing from the CSP.
+ */
+import { GITHUB_URL } from './config'
+import { FAQ, faqJsonLd } from './faq'
+import { escapeHtml, replaceOnce, rewriteHead } from './headhtml'
+import { ISSUES_URL, LEGAL_UPDATED, PRIVACY, TERMS, type LegalSection } from './legal'
+import { metaForPath, PUBLIC_ROUTES } from './routes'
+import { CHECK_CURL, CHECK_FETCH, MCP_REMOTE_URL, SKILL_INSTALL, VERDICT_RULES } from './snippets'
+
+/** Where the noscript block goes in index.html. */
+export const NOSCRIPT_PLACEHOLDER = '<!-- prerender:noscript -->'
+export const NOSCRIPT_ID = 'custos-noscript'
+
+export type Inline = string | { href: string; text: string }
+export type Block =
+  | { h1: string }
+  | { h2: string }
+  | { h3: string }
+  | { p: Inline[] }
+  | { ul: Inline[][] }
+  | { pre: string }
+
+const h1 = (text: string): Block => ({ h1: text })
+const h2 = (text: string): Block => ({ h2: text })
+const h3 = (text: string): Block => ({ h3: text })
+const p = (...parts: Inline[]): Block => ({ p: parts })
+const pre = (text: string): Block => ({ pre: text })
+const a = (href: string, text: string): Inline => ({ href, text })
+
+/** Primary and legal navigation, with the labels main.ts uses. */
+export const SITE_LINKS: ReadonlyArray<[string, string]> = [
+  ['/', 'Home'],
+  ['/#how', 'How it works'],
+  ['/scanner', 'Check'],
+  ['/activate', 'Agents'],
+  ['/dashboard', 'Dashboard'],
+  ['/policies', 'Policies'],
+  ['/revoke', 'Revoke'],
+  ['/docs', 'Docs'],
+  ['/report', 'File a report'],
+  ['/terms', 'Terms of Use'],
+  ['/privacy', 'Privacy Policy'],
+]
+
+const FOOTER = 'Custos never asks for a private key or a seed phrase, and it never sends a transaction unless you press the button and confirm it in your wallet.'
+
+/** Short site summary for every page other than the landing page, which says all of it in its own content. */
+const SUMMARY: Block[] = [p('Pre-sign security for AI agents'), p("When money is involved, trust isn't optional."), p(FAQ[0].answer)]
+
+const WALLET_NOTE = p('Injected provider only, discovered with EIP-6963. No WalletConnect QR. No seed phrase.')
+
+const REGISTRY = 'Agent ID holders can file a report against an address. Reason codes are 1 drainer, 2 honeypot, 3 phishing approval or permit, 4 owner can mint or rug, and 5 other. A report is a statement by a holder. It is not proof that a contract is safe or unsafe.'
+
+const USE_CASES: Array<[string, string, string, string]> = [
+  ['Add the skill', 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, or Base, it POSTs the transaction and follows the verdict.', '/docs#skill', 'Skill install'],
+  ['Plug in the MCP server', 'Paste the hosted connector URL into ChatGPT or Claude, or run custosprotocol-mcp for Cursor and any local MCP client. The agent calls custos_check instead of signing blind.', '/docs#mcp', 'MCP config'],
+  ['Call the API', 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value. Nothing else.', '/docs#api', 'curl and fetch'],
+  ['Protect a .ai wallet', 'Agent ID owners activate protection for that wallet. The first activate checks the .ai token. Custos never asks for a key.', '/activate', 'Activate'],
+  ['Check it by hand', 'Paste a transaction or a token in the scanner and read the verdict, the reasons, and the registry counts. Nothing is signed.', '/scanner', 'Open the scanner'],
+  ['Stop a bad swap', 'Trading and DeFi bots refuse honeypots and malicious approvals. Danger blocks even when the check is incomplete. Warn, or an incomplete check that is not danger, stops for the owner.', '/docs#verdicts', 'Verdict rules'],
+]
+
+function legal(title: string, lede: string, sections: LegalSection[], contactPrompt: string, related: [string, string]): Block[] {
+  return [
+    p('Legal'),
+    h1(title),
+    p(lede),
+    p('Last updated: ', LEGAL_UPDATED),
+    ...sections.flatMap(({ title: heading, blocks }) => [
+      h2(heading),
+      ...blocks.map((block): Block => (typeof block === 'string' ? p(block) : { ul: block.map((item) => [item]) })),
+    ]),
+    h2('Contact'),
+    p(contactPrompt, ' Open an issue on the Custos GitHub repository: ', a(ISSUES_URL, 'github.com/Teazel-lab/custos/issues'), ". GitHub issues are public, so please don't post personal information there."),
+    p('See also the ', a(related[0], related[1]), '.'),
+  ]
+}
+
+/** Main content per public route. */
+export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
+  '/': [
+    p('Pre-sign security for AI agents'),
+    h1('Check before Your Agent Signs'),
+    p("When money is involved, trust isn't optional."),
+    p('Custos simulates every transaction your AI agent is about to sign on BNB Chain or Base and flags drainers, unlimited approvals and scam addresses before any funds move.'),
+    p(a('/scanner', 'Run a free check'), ' · ', a('/docs', 'Read the docs'), ' · ', a('/report', 'File a report')),
+    h2('Safe'),
+    p('Reputation checks finished and no warn or danger signal fired. If ScamSniffer fails, or neither GoPlus nor Honeypot.is covers a token, complete is false and the verdict is warn.'),
+    h2('Warn'),
+    p('Something needs a look: an allowance, value leaving the sender, a community report, or a reputation check that did not finish.'),
+    h2('Danger'),
+    p('A stronger signal, such as a honeypot, an unlimited allowance, or a flagged address.'),
+    h2('How it works'),
+    {
+      ul: [
+        ['The agent builds the transaction.', ' Chain, sender, target, value, and calldata. Custos never receives a key or a seed phrase.'],
+        ['The agent POSTs it to /check.', ' The API simulates the call and reads reputation and the community registry. It does not sign or broadcast.'],
+        ['The person confirms in their wallet.', ' The verdict is safe, warn, or danger, with reasons. The signature still happens in MetaMask or Binance Wallet.'],
+      ],
+    },
+    h2('Use cases'),
+    p('Same check, six ways in. The agent, the MCP client, a direct call, an Agent ID wallet, the scanner, or a bot.'),
+    ...USE_CASES.flatMap(([title, body, href, link]) => [h3(title), p(body), p(a(href, link))]),
+    h2('Community registry'),
+    p(REGISTRY),
+    p(a('/report', 'File a report')),
+    h2('Docs'),
+    p('POST /check with chainId 56, 97, or 8453, plus from, to, data, and value. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base has no registry. The docs page has the skill, the MCP config, and the verdict rules.'),
+    pre(CHECK_CURL),
+    p(a('/docs', 'Open the docs'), ' · ', a(GITHUB_URL, 'GitHub')),
+    h2('Contracts'),
+    p('BNB Chain and BSC testnet are live. Base has no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.'),
+    h2('Frequently asked questions'),
+    ...FAQ.flatMap((entry) => [h3(entry.question), p(entry.answer)]),
+  ],
+  '/activate': [
+    h1('Agents'),
+    p('Connect the wallet you already use in this browser. Custos reads your Agent ID, shows whether the hub marks the wallet protected, and sends activate only when you press the button.'),
+    h2('Wallet'),
+    WALLET_NOTE,
+    p('You need an Agent ID before the first activate or report.'),
+  ],
+  '/scanner': [
+    h1('Check'),
+    p('POST a transaction to the live /check API, and read the community registry for the target address. This page does not connect a wallet and does not send a transaction.'),
+    h2('Token scan'),
+    p('Looks for honeypots, high taxes, owner privileges, upgradeable code, thin or unlocked liquidity, and Custos registry reports. Free data only; a source that is down is shown, not guessed.'),
+  ],
+  '/report': [
+    h1('Report'),
+    p('Agent ID holders can file one community report. You confirm CustosRegistry.report in your wallet. Custos does not take a key.'),
+    h2('Community registry'),
+    p(REGISTRY),
+    h2('Wallet'),
+    WALLET_NOTE,
+  ],
+  '/dashboard': [
+    p('Live activity'),
+    h1('Dashboard'),
+    p('Agent ID wallets that activated on CustosHub, other agents that use Custos, and the checks they ran before signing. This page is read-only and does not connect a wallet.'),
+  ],
+  '/policies': [
+    h1('Policies'),
+    p('Set spending limits for an agent wallet. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy with personal_sign in your own wallet. Custos never asks for a key, a seed phrase, or a pairing code, and signing sends nothing on-chain.'),
+  ],
+  '/revoke': [
+    h1('Revoke approvals'),
+    p('See which tokens and collections a wallet has approved, which approvals look risky, and revoke them. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data, on-chain reads, and the Custos registry, and is a guide, not a guarantee.'),
+  ],
+  '/docs': [
+    p('Copy and use'),
+    h1('Docs'),
+    p('Add the skill, paste the hosted connector URL, run the stdio server, or call the API yourself. Every path reviews the transaction before a signature. Custos never asks for a key and never signs.'),
+    h2('Verdicts'),
+    p('The API returns verdict safe, warn, or danger, plus complete, reasons, and providers. Map that onto one action. Danger blocks even when complete is false. complete false is warn when the verdict is not danger. A provider_failed reason only means that provider did not answer. The explanation says the check is incomplete only when complete is false.'),
+    ...VERDICT_RULES.flatMap((rule) => [h3(rule.title), p(rule.text)]),
+    h2('Skill'),
+    p('The skill tells an agent to POST the transaction to /check before it signs on chain 56, 97, or 8453, then obey block, warn, or allow.'),
+    pre(SKILL_INSTALL),
+    p(a(`${GITHUB_URL}/tree/main/skill/custos`, 'skill/custos on GitHub')),
+    h2('Automatic pre-sign protection'),
+    p('The MCP server instructions and the skill tell an agent to check every BSC or Base transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.'),
+    h3('Claude Code hook'),
+    p('For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, blocks on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.'),
+    p(a(`${GITHUB_URL}/tree/main/hooks`, 'hooks on GitHub')),
+    h2('Add to ChatGPT / Claude'),
+    p('ChatGPT and Claude can add Custos by URL. The connector is public and read-only. It does not ask for a key, and it does not sign. Tools are custos_check, custos_report, custos_status, custos_activate, and custos_log_check. custos_activate and custos_log_check (which records a check on-chain from an activated wallet, BNB Smart Chain only) return an unsigned transaction. Value is always 0, only gas is spent, and nothing may be executed without your explicit yes.'),
+    pre(MCP_REMOTE_URL),
+    h3('ChatGPT'),
+    p('Settings, then Apps & Connectors, then Advanced settings. Turn on developer mode, then Create a connector and paste the URL.'),
+    h3('Claude'),
+    p('Settings, then Connectors, then Add custom connector, and paste the URL. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.'),
+    h2('MCP server'),
+    p('custosprotocol-mcp is a stdio server for desktop clients. The same tools are hosted at the connector URL above. npx custosprotocol-mcp starts the local server. Do not send a key or a seed.'),
+    h3('Any MCP client'),
+    p('Launch the stdio command npx -y custosprotocol-mcp. The env block is optional.'),
+    h2('API'),
+    p('POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, or 8453. The report route defaults to 97. Base has no registry.'),
+    h3('curl'),
+    pre(CHECK_CURL),
+    h3('fetch'),
+    pre(CHECK_FETCH),
+  ],
+  '/terms': legal('Terms of Use', 'The rules for using Custos, in plain English.', TERMS, 'Questions about these terms?', ['/privacy', 'Privacy Policy']),
+  '/privacy': legal('Privacy Policy', 'What Custos processes, why, and who else sees it.', PRIVACY, 'Privacy questions or requests?', ['/terms', 'Terms of Use']),
+}
+
+export { escapeHtml }
+
+function inline(part: Inline): string {
+  if (typeof part === 'string') return escapeHtml(part)
+  return `<a href="${escapeHtml(part.href)}">${escapeHtml(part.text)}</a>`
+}
+
+function block(b: Block): string {
+  if ('h1' in b) return `<h1>${escapeHtml(b.h1)}</h1>`
+  if ('h2' in b) return `<h2>${escapeHtml(b.h2)}</h2>`
+  if ('h3' in b) return `<h3>${escapeHtml(b.h3)}</h3>`
+  if ('p' in b) return `<p>${b.p.map(inline).join('')}</p>`
+  if ('ul' in b) return `<ul>${b.ul.map((item) => `<li>${item.map(inline).join('')}</li>`).join('')}</ul>`
+  return `<pre><code>${escapeHtml(b.pre)}</code></pre>`
+}
+
+function nav(label: string, links: ReadonlyArray<[string, string]>): string {
+  return `<nav aria-label="${label}"><ul>${links.map(([href, text]) => `<li>${inline(a(href, text))}</li>`).join('')}</ul></nav>`
+}
+
+function noscriptBlock(header: Block[], content: Block[]): string {
+  const head = [`<p>${inline(a('/', 'Custos'))}</p>`, ...header.map(block), nav('Primary', SITE_LINKS.slice(0, 9))]
+  const footer = [block(p(FOOTER)), nav('Legal', SITE_LINKS.slice(9))]
+  return [
+    `<noscript id="${NOSCRIPT_ID}">`,
+    `<header>${head.join('')}</header>`,
+    `<main>${content.map(block).join('\n')}</main>`,
+    `<footer>${footer.join('')}</footer>`,
+    '</noscript>',
+  ].join('\n')
+}
+
+/** The <noscript> block for a public route: brand, navigation, the route's content, and the footer. */
+export function noscriptHtml(path: string): string {
+  const content = ROUTE_CONTENT[path]
+  if (!Object.hasOwn(PUBLIC_ROUTES, path) || !content) throw new Error(`no prerendered content for ${path}`)
+  return noscriptBlock(path === '/' ? [] : SUMMARY, content)
+}
+
+/** Main content of the not-found page, as renderMissing in pages.ts shows it. */
+export const MISSING_CONTENT: Block[] = [h1('Page not found'), p(a('/', 'Back to the start'))]
+
+/**
+ * The <noscript> block of the two non-page shells: "app" (/wallet/0x…, /agent/0x…; the per-address content needs
+ * the API, so it only carries the site summary) and "missing" (unknown pages).
+ */
+export function shellNoscriptHtml(kind: 'app' | 'missing'): string {
+  return kind === 'app' ? noscriptBlock([], SUMMARY) : noscriptBlock([], MISSING_CONTENT)
+}
+
+export const FAQ_JSONLD_ID = 'faq-jsonld'
+const FAQ_JSONLD = new RegExp(`[ \\t]*<script type="application/ld\\+json" id="${FAQ_JSONLD_ID}">[^<]*</script>\\n?`)
+
+function replaceNoscript(html: string, noscript: string): string {
+  return replaceOnce(html, new RegExp(`<noscript id="${NOSCRIPT_ID}">[\\s\\S]*?</noscript>`), noscript, 'noscript block')
+}
+
+/** Built index.html minus the landing-only FAQ JSON-LD. */
+function withoutFaqJsonLd(html: string): string {
+  return replaceOnce(html, FAQ_JSONLD, '', 'FAQ JSON-LD block')
+}
+
+/**
+ * index.html (as built, with the landing noscript block and FAQ JSON-LD) rewritten for a public route: its head
+ * (see rewriteHead in headhtml.ts), its noscript block, and no FAQ JSON-LD unless the route is "/".
+ */
+export function renderRouteHtml(indexHtml: string, path: string): string {
+  if (!Object.hasOwn(PUBLIC_ROUTES, path)) throw new Error(`not a public route: ${path}`)
+  const html = rewriteHead(path === '/' ? indexHtml : withoutFaqJsonLd(indexHtml), metaForPath(path))
+  return replaceNoscript(html, noscriptHtml(path))
+}
+
+/**
+ * The shell for /wallet/0x… and /agent/0x…: index.html's head (the Worker rewrites it per address) with the
+ * neutral noscript block and no FAQ JSON-LD.
+ */
+export function renderAppShellHtml(indexHtml: string): string {
+  return replaceNoscript(withoutFaqJsonLd(indexHtml), shellNoscriptHtml('app'))
+}
+
+/** The shell for unknown pages: "Page not found" head and noscript, no canonical or og:url, robots noindex. */
+export function renderNotFoundHtml(indexHtml: string): string {
+  const html = rewriteHead(withoutFaqJsonLd(indexHtml), metaForPath('/__not-found__'))
+  return replaceNoscript(html, shellNoscriptHtml('missing'))
+}
+
+/**
+ * index.html source as built: the placeholder replaced by the landing page's noscript block, and the FAQPage
+ * JSON-LD in <head> so readers without JavaScript see it too. A data block (type application/ld+json) is never
+ * executed, so the script-src CSP does not apply; see README.md "Structured data and CSP".
+ */
+export function injectLandingNoscript(indexHtml: string): string {
+  const html = replaceOnce(indexHtml, new RegExp(NOSCRIPT_PLACEHOLDER), noscriptHtml('/'), 'noscript placeholder')
+  return replaceOnce(html, /<\/head>/, `  <script type="application/ld+json" id="${FAQ_JSONLD_ID}">${faqJsonLd()}</script>\n  </head>`, '</head>')
+}
+

@@ -1,0 +1,45 @@
+/**
+ * Landing-page FAQ. The visible <details> list and the FAQPage JSON-LD are both built from FAQ, so their text
+ * always matches. Every answer restates copy that already exists on the site (pages.ts, legal.ts) or in the READMEs.
+ */
+
+export interface FaqEntry {
+  question: string
+  answer: string
+}
+
+export const FAQ: readonly FaqEntry[] = [
+  {
+    question: 'What is Custos?',
+    answer: 'Custos is a pre-sign security check for AI agents. Before your agent signs a transaction on BNB Chain or Base, Custos simulates it and flags drainers, unlimited approvals and scam addresses. The verdict is safe, warn, or danger, with reasons.',
+  },
+  {
+    question: 'How does my agent use Custos?',
+    answer: 'Add the Custos skill to your agent, paste the hosted connector URL into ChatGPT or Claude, run the custosprotocol-mcp server for Cursor and any local MCP client, or call POST /check yourself with chainId, from, to, data, and value. The agent calls custos_check instead of signing blind.',
+  },
+  {
+    question: 'Does Custos sign or send transactions?',
+    answer: 'No. Custos never asks for your private key or seed phrase, never signs for you, and never broadcasts a transaction. The API simulates the transaction and returns a verdict. The signature still happens in your own wallet.',
+  },
+  {
+    question: 'Which chains does Custos support?',
+    answer: 'BNB Smart Chain (56), BSC testnet (97), and Base (8453). The Custos contracts and the community registry are live on BNB Chain and BSC testnet. Base has no Custos contracts and no registry.',
+  },
+  {
+    question: 'How much does Custos cost?',
+    answer: 'Checks are free: the API is free and keyless, and the scanner runs a free check. On-chain actions, such as activating protection or recording a check with logCheck, are transactions from your own wallet and cost the normal network gas, which you pay.',
+  },
+]
+
+/** schema.org FAQPage for FAQ. */
+export function faqJsonLd(entries: readonly FaqEntry[] = FAQ): string {
+  return JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: entries.map((entry) => ({
+      '@type': 'Question',
+      name: entry.question,
+      acceptedAnswer: { '@type': 'Answer', text: entry.answer },
+    })),
+  }).replace(/</g, '\\u003c')
+}

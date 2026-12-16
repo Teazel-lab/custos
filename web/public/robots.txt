@@ -1,0 +1,46 @@
+User-agent: *
+Allow: /
+Disallow: /_prerender/
+
+User-agent: GPTBot
+Allow: /
+Disallow: /_prerender/
+
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /_prerender/
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /_prerender/
+
+User-agent: ClaudeBot
+Allow: /
+Disallow: /_prerender/
+
+User-agent: Claude-User
+Allow: /
+Disallow: /_prerender/
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /_prerender/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /_prerender/
+
+User-agent: Perplexity-User
+Allow: /
+Disallow: /_prerender/
+
+User-agent: Google-Extended
+Allow: /
+Disallow: /_prerender/
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /_prerender/
+
+# llms.txt: https://custosprotocol.com/llms.txt
+Sitemap: https://custosprotocol.com/sitemap.xml

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getAddress } from 'viem'
 import { describe, expect, it } from 'vitest'
+import { ANALYTICS_PLACEHOLDER, cfAnalyticsSnippet, DEFAULT_CF_ANALYTICS_TOKEN } from '../src/analytics'
 import { applyAddressPaste, buildCheckRequest, EXAMPLE_SENDER, parseCheckResponse, parseReportResponse, parseTokenResponse, reportUrl, tokenUrl, severityClass } from '../src/api'
 import { validateReportTarget } from '../src/chain'
 import { API_BASE, CHAINS, contractsReady } from '../src/config'
@@ -262,11 +263,16 @@ describe('favicons and social image', () => {
 describe('web analytics', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-  it('loads the Cloudflare Web Analytics beacon once, at the end of the body', () => {
+  it('injects the Cloudflare Web Analytics beacon once, at the end of the body, from the build-time token', () => {
     const html = readFileSync(join(root, 'index.html'), 'utf8')
     const snippet = `<!-- Cloudflare Web Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "d98c0bf69e20493abab792f75fd18a93"}'></script><!-- End Cloudflare Web Analytics -->`
-    expect(html.split(snippet)).toHaveLength(2)
-    expect(html).toMatch(/<!-- End Cloudflare Web Analytics -->\s*<\/body>/)
+    expect(html.split(ANALYTICS_PLACEHOLDER)).toHaveLength(2)
+    expect(html).toMatch(/<!-- cf-web-analytics -->\s*<\/body>/)
+    expect(cfAnalyticsSnippet(undefined)).toBe(snippet)
+    expect(DEFAULT_CF_ANALYTICS_TOKEN).toBe('d98c0bf69e20493abab792f75fd18a93')
+    expect(cfAnalyticsSnippet('abcdef0123456789abcdef0123456789')).toContain('"token": "abcdef0123456789abcdef0123456789"')
+    expect(cfAnalyticsSnippet('')).toBe('')
+    expect(() => cfAnalyticsSnippet(`x'"><script>`)).toThrow(/letters and digits/)
   })
 
   it('lets the beacon load and report under the content security policy', () => {

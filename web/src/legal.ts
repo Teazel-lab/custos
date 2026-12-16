@@ -152,7 +152,8 @@ export const PRIVACY: LegalSection[] = [
   {
     title: 'The website',
     blocks: [
-      'The site\'s own code sets no cookies and uses no sessionStorage. The only thing it stores in your browser is a record that you accepted the terms (the accepted terms version and the time you accepted), kept in localStorage. It stays in your browser and is never sent to Custos. It also uses Cloudflare Web Analytics, a privacy-friendly analytics service that measures page visits without using cookies.',
+      'The site\'s own code sets no cookies and uses no sessionStorage. The only thing it stores in your browser is a record that you accepted the terms (the accepted terms version and the time you accepted), kept in localStorage. It stays in your browser and is never sent to Custos.',
+      'The site uses Cloudflare Web Analytics to measure page visits in aggregate: which pages are viewed, the referring site, browser, device type, country, and page load times. It is cookie-free: it sets no cookies and stores nothing in your browser, and Cloudflare states that it does not fingerprint visitors or track them across sites. The beacon script loads from Cloudflare and reports to Cloudflare, so Cloudflare sees your IP address, like any web request. Custos only sees the aggregate counts.',
       'When you connect a wallet, that happens in your browser with your own wallet extension. The site asks your wallet to sign and never sees your keys.',
       'The site in your browser talks directly to public RPC providers (for BNB Chain and Base) and to the Custos API, so they see your IP address, like any web request.',
     ],
