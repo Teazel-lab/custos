@@ -6,7 +6,7 @@ Repository: https://github.com/punkpeye/awesome-mcp-servers
 
 ## Category
 
-**🔒 Security** (alternative: 💰 Finance & Fintech). Add the line in alphabetical order within the section.
+**🔒 Security** (alternative: 💰 Finance & Fintech). Add the line in alphabetical order within the section: in 🔒 Security it goes after `RafaCoelho33/web3-systemic-agent` and before `tunahanaliozturk/derbent`.
 
 ## README line
 

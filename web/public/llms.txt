@@ -22,7 +22,7 @@ What an agent must do with a verdict:
 
 Safety rules: Custos never signs, never broadcasts, and never asks for or accepts a private key, seed phrase, mnemonic, or keystore. Requests that contain such fields are rejected. Revoke, activate, and log-check transactions are returned unsigned for the owner to sign in their own wallet.
 
-MCP, local stdio (npm `custosprotocol-mcp` 0.4.0). Tools: `custos_check`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, `custos_log_check`. Claude Desktop (`claude_desktop_config.json`), Claude Code (`.mcp.json`), and Cursor (`.cursor/mcp.json`) use the same block:
+MCP, local stdio (npm `custosprotocol-mcp`). Tools: `custos_check`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, `custos_log_check`. Claude Desktop (`claude_desktop_config.json`), Claude Code (`.mcp.json`), and Cursor (`.cursor/mcp.json`) use the same block:
 
 ```json
 {
