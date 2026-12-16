@@ -1,0 +1,220 @@
+import { GITHUB_URL } from './config'
+import { el, externalLink } from './dom'
+import { routeLink } from './router'
+
+export const LEGAL_UPDATED = 'December 2026'
+export const ISSUES_URL = `${GITHUB_URL}/issues`
+
+/** A block is a paragraph (string) or a bulleted list (string[]). */
+export type LegalBlock = string | string[]
+export type LegalSection = { title: string; blocks: LegalBlock[] }
+
+export const TERMS: LegalSection[] = [
+  {
+    title: 'Who we are',
+    blocks: [
+      'Custos Protocol ("Custos", "we") is run by Harold, known as Teazel. These terms cover the website, the API at api.custosprotocol.com, the hosted MCP server, the npm package custosprotocol-mcp, and the Custos smart contracts (together, "the service"). By using the service you agree to these terms.',
+    ],
+  },
+  {
+    title: 'What Custos does',
+    blocks: [
+      'Custos gives automated, best-effort risk verdicts (safe, warn or danger) for transactions before they are signed on BNB Chain (56), BNB testnet (97) and Base (8453), and risk scores for tokens. To do this it uses transaction simulation, GoPlus, Honeypot.is, the public ScamSniffer scam-address list hosted on GitHub, public RPC nodes, and reports filed in the CustosRegistry contract.',
+    ],
+  },
+  {
+    title: 'No guarantees and no advice',
+    blocks: [
+      [
+        'Verdicts and scores are not guarantees. A "safe" result does not mean a transaction or token is safe.',
+        'They are not financial, legal or investment advice.',
+        'They may be wrong, incomplete or unavailable. Outside providers can fail or time out; when a check could not finish, the result is marked as incomplete.',
+      ],
+      'Use Custos as one signal among others, and use your own judgement.',
+    ],
+  },
+  {
+    title: 'You stay in control',
+    blocks: [
+      'You and your agent decide on and sign every transaction yourselves. Custos never signs for you, never holds your funds, never takes custody of anything, and never asks for your private key or seed phrase. If anyone claiming to be Custos asks for them, it is not us.',
+    ],
+  },
+  {
+    title: 'Spending policies',
+    blocks: [
+      'Owner-signed spending policies are a convenience, not a guarantee.',
+      [
+        'If the policy store is unavailable, policies are not enforced, and the check result says so.',
+        'Daily caps only count checks that carry the agent\'s signed auth header. Transactions sent without a Custos check, or checked without that header, are not counted.',
+      ],
+    ],
+  },
+  {
+    title: 'Smart contracts and on-chain actions',
+    blocks: [
+      'The CustosHub (0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945) and CustosRegistry (0x062D0452187094C1B2dd546B6a793A50eBDBfd06) contracts on BNB Chain have no owner or admin powers and are not upgradeable proxies, so we cannot change how they work.',
+      'Anything you do on-chain, such as activating a wallet, filing a report or logging a check, is public and cannot be undone. Reports must be truthful. Do not file false, abusive or retaliatory reports.',
+    ],
+  },
+  {
+    title: 'Fair use',
+    blocks: [
+      'The API, the hosted MCP server and the npm package are rate limited. When you use them, do not:',
+      [
+        'abuse the service or try to get around its rate limits;',
+        'scrape the service or its data in order to resell it;',
+        'attack, overload, probe or otherwise interfere with the service or the people using it.',
+      ],
+      'We may block access that breaks these rules.',
+    ],
+  },
+  {
+    title: 'No warranty and limits of liability',
+    blocks: [
+      'The service is provided "as is" and "as available", without warranties of any kind. To the extent permitted by law, Custos Protocol and the people who run it are not liable for any loss or damage arising from your use of the service or from relying on its verdicts, scores or policies, including lost funds.',
+    ],
+  },
+  {
+    title: 'Changes to these terms',
+    blocks: [
+      'We may update these terms. The date at the top of this page shows when they last changed. If you keep using the service after a change, you accept the updated terms.',
+    ],
+  },
+]
+
+export const PRIVACY: LegalSection[] = [
+  {
+    title: 'Summary',
+    blocks: [
+      'Custos needs the transactions and addresses you ask it to check, and little else. It never collects private keys, seed phrases, pairing codes or login sessions. This page explains what is processed, why, and who else sees it. Custos Protocol is run by Harold, known as Teazel.',
+    ],
+  },
+  {
+    title: 'What we process',
+    blocks: [
+      [
+        'Transactions you check: the wallet addresses and transaction data (chain, from, to, calldata, value) sent to /check or through the MCP server, and the tokens you look up.',
+        'Check results: cached for about 60 seconds under a hash of the request, so repeated identical checks are fast.',
+        'Spending policies: the policy settings, the owner address, nonces and the signatures that authorize changes. The stored policy record keeps the settings, their hash, the owner, the nonce and the time of the last update.',
+        'Daily caps: hourly spend totals per agent, used to enforce daily caps.',
+        'Aggregate stats: total checks, counts per verdict and per chain, and truncated hashes of the "from" address with a count per wallet.',
+        'Client names: the name a client reports about itself (for example, an MCP client) with usage counts. No addresses or IP addresses are stored with these.',
+      ],
+    ],
+  },
+  {
+    title: 'Wallets activated on CustosHub',
+    blocks: [
+      'If you activate a wallet on CustosHub, Custos keeps an audit trail for that wallet: the time, chain, target, verdict, score and reasons of each check. It does not include calldata, value or IP address. It keeps up to the newest 100 checks per wallet, and it is shown publicly on the wallet audit page and through the API.',
+      'For activated wallets, Custos also records the targets that got a warn or danger verdict, to track verdicts and build the leaderboard. These targets are also public, through the wallet verdicts API and the leaderboard.',
+    ],
+  },
+  {
+    title: 'IP addresses and logs',
+    blocks: [
+      'Custos uses your IP address for rate limiting (for IPv6, the /64 prefix). Custos does not store IP addresses in its own check records. Cloudflare, which hosts the service, processes request data as part of running it.',
+      'For each check that is not served from the cache, the API writes its own log line to Cloudflare with the route, chain, verdict, score and reason codes. That log line does not include addresses or calldata.',
+      'Separately, Cloudflare\'s request logs for the API may include the request URL, along with request metadata such as your IP address. For lookups like /token/:chainId/:address and /v1/wallets/:address, the URL contains the token or wallet address.',
+    ],
+  },
+  {
+    title: 'Plain-English explanations',
+    blocks: [
+      'When this feature is turned on, the verdict and its reason findings are sent to an AI language-model provider (the OpenAI API) to rewrite the explanation in plain English. The findings can include the recipient, spender or token addresses named in the transaction.',
+    ],
+  },
+  {
+    title: 'Who else sees data',
+    blocks: [
+      [
+        'Cloudflare hosts the website and the API, and provides Cloudflare Web Analytics.',
+        'GoPlus, Honeypot.is and public RPC providers receive the addresses, tokens and transactions being checked. The ScamSniffer list is downloaded from GitHub.',
+        'The AI provider described above, when that feature is on.',
+        'SPACE ID\'s Agent ID service (agentid.prd.space.id) receives activated wallet addresses when Custos looks up their Agent ID names.',
+      ],
+      'Activations, reports and logged checks on-chain are public and permanent, and anyone can read them.',
+    ],
+  },
+  {
+    title: 'The website',
+    blocks: [
+      'The site\'s own code sets no cookies and uses no localStorage or sessionStorage. It uses Cloudflare Web Analytics, a privacy-friendly analytics service that measures page visits without using cookies.',
+      'When you connect a wallet, that happens in your browser with your own wallet extension. The site asks your wallet to sign and never sees your keys.',
+      'The site in your browser talks directly to public RPC providers (for BNB Chain and Base) and to the Custos API, so they see your IP address, like any web request.',
+    ],
+  },
+  {
+    title: 'How long data is kept',
+    blocks: [
+      'Cached check results expire within about a minute, and cached token scans within about 10 minutes. Stats, audit trails and policies are kept while the service runs, or until they are replaced or trimmed (audit trails keep up to the newest 100 checks per wallet). There is no fixed deletion schedule, but you can ask us about the off-chain data we hold or request that it be removed. On-chain data cannot be removed by anyone.',
+    ],
+  },
+  {
+    title: 'Changes to this policy',
+    blocks: [
+      'We may update this policy. The date at the top of this page shows when it last changed.',
+    ],
+  },
+]
+
+export function renderTerms(root: HTMLElement): () => void {
+  root.append(legalPage('Terms of Use', 'The rules for using Custos, in plain English.', TERMS, 'Questions about these terms?'))
+  return () => {}
+}
+
+export function renderPrivacy(root: HTMLElement): () => void {
+  root.append(legalPage('Privacy Policy', 'What Custos processes, why, and who else sees it.', PRIVACY, 'Privacy questions or requests?'))
+  return () => {}
+}
+
+function legalPage(title: string, lede: string, sections: LegalSection[], contactPrompt: string): HTMLElement {
+  return el('div', {
+    class: 'legal',
+    children: [
+      el('header', {
+        class: 'page-head',
+        children: [
+          el('p', { class: 'eyebrow-line', children: [el('span', { text: 'Legal' })] }),
+          el('h1', { text: title }),
+          el('p', { text: lede }),
+          el('p', { class: 'meta', text: `Last updated: ${LEGAL_UPDATED}` }),
+        ],
+      }),
+      el('article', {
+        class: 'panel legal-body',
+        children: [
+          ...sections.map(section),
+          el('section', {
+            children: [
+              el('h2', { text: 'Contact' }),
+              el('p', {
+                children: [
+                  `${contactPrompt} Open an issue on the Custos GitHub repository: `,
+                  externalLink(ISSUES_URL, 'github.com/Teazel-lab/custos/issues'),
+                  '. GitHub issues are public, so please don\'t post personal information there.',
+                ],
+              }),
+            ],
+          }),
+          el('p', {
+            class: 'meta legal-related',
+            children: title === 'Terms of Use'
+              ? ['See also the ', routeLink('/privacy', 'Privacy Policy'), '.']
+              : ['See also the ', routeLink('/terms', 'Terms of Use'), '.'],
+          }),
+        ],
+      }),
+    ],
+  })
+}
+
+function section({ title, blocks }: LegalSection): HTMLElement {
+  return el('section', {
+    children: [
+      el('h2', { text: title }),
+      ...blocks.map((block) => typeof block === 'string'
+        ? el('p', { text: block })
+        : el('ul', { children: block.map((item) => el('li', { text: item })) })),
+    ],
+  })
+}
