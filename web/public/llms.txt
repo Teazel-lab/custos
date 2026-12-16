@@ -1,0 +1,104 @@
+# Custos
+
+> Custos is a pre-sign transaction check for AI agents on BNB Smart Chain (chain 56), BSC testnet (97), and Base (8453). An agent sends the exact transaction it is about to sign (chainId, from, to, data, value) and gets a `safe`, `warn`, or `danger` verdict with reasons. Custos never signs, never broadcasts, and never accepts private keys or seed phrases. When money is involved, trust isn't optional.
+
+The API is free and keyless. Using the API, the MCP servers, or the npm package means you agree to the [Terms of Use](https://custosprotocol.com/terms) and the [Privacy Policy](https://custosprotocol.com/privacy). Every API response carries `Link: <https://custosprotocol.com/terms>; rel="terms-of-service"`.
+
+What Custos does:
+
+- **Pre-sign check** (`POST /check`, `custos_check`): simulates the transaction (trace, `eth_simulateV1`, or `eth_call`), decodes approvals, permits, Permit2, and transfers, and checks addresses and tokens with GoPlus, Honeypot.is, ScamSniffer, and the on-chain Custos community registry.
+- **Token scanner** (`GET /token/:chainId/:address`, `custos_scan_token`, website `/scanner`): a 0 to 100 risk score (higher is riskier) from honeypot, tax, owner-privilege, proxy, liquidity, holder, and registry signals.
+- **Approval kill switch** (`GET /approvals/:chainId/:owner`, `custos_list_approvals`, website `/revoke`): lists a wallet's token and NFT approvals with a risk level and an unsigned revoke transaction for each.
+- **Spending policies** (`/policy`, `custos_get_policy`, website `/policies`): owner-signed per-chain limits (max value per tx, daily cap, allowlist, blocklist, deny unlimited approvals) that `/check` enforces. A policy only makes a verdict stricter.
+- **Agent reputation** (`GET /reputation/:chainId/:address`, `custos_get_reputation`, website `/agent/<address>`): a deterministic 0 to 100 score and tier (`trusted`, `ok`, `risky`, `unknown`), formula `agent-rep-v1`, with an embeddable SVG badge.
+- **Activation and on-chain logs** (BNB Smart Chain only): a wallet holding a Binance Agent ID can call `activate()` on CustosHub `0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945` and later record checks with `logCheck`. Optional; `/check` works without it.
+
+What an agent must do with a verdict:
+
+- `danger`: do not sign. Tell the owner. Danger blocks even when `complete` is false.
+- `warn`, or `complete: false`: stop and get the owner's explicit confirmation.
+- `safe` with `complete: true`: hand the transaction to the owner's wallet, which still confirms it.
+- Check failed, timed out, or rate limited: do not sign until a check succeeds, or tell the owner it is unchecked and get explicit confirmation.
+
+Safety rules: Custos never signs, never broadcasts, and never asks for or accepts a private key, seed phrase, mnemonic, or keystore. Requests that contain such fields are rejected. Revoke, activate, and log-check transactions are returned unsigned for the owner to sign in their own wallet.
+
+MCP, local stdio (npm `custosprotocol-mcp`). Tools: `custos_check`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, `custos_log_check`. Claude Desktop (`claude_desktop_config.json`), Claude Code (`.mcp.json`), and Cursor (`.cursor/mcp.json`) use the same block:
+
+```json
+{
+  "mcpServers": {
+    "custos": {
+      "command": "npx",
+      "args": ["-y", "custosprotocol-mcp"]
+    }
+  }
+}
+```
+
+MCP, hosted connector (Streamable HTTP, keyless, read-only): `https://api.custosprotocol.com/mcp`. Tools: `custos_check`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, `custos_get_reputation`. In Claude: Settings → Connectors → Add custom connector, and paste the URL. In ChatGPT: Settings → Apps & Connectors → Advanced settings → Developer mode, then Create a connector. Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp`, or in `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "custos": {
+      "type": "http",
+      "url": "https://api.custosprotocol.com/mcp"
+    }
+  }
+}
+```
+
+Public API endpoints on `https://api.custosprotocol.com`:
+
+- `POST /check`: check a transaction before signing; returns verdict, score, complete, reasons, providers, simulation, explanation.
+- `GET /token/:chainId/:address`: scan one token for rug and honeypot signals.
+- `GET /approvals/:chainId/:owner`: list approvals with risk and unsigned revoke transactions (`?fresh=1` skips the cache).
+- `POST /approvals/revoke`: build unsigned revoke transactions for chosen items, `"all-risky"`, or `"all"`.
+- `GET /reputation/:chainId/:address`: deterministic agent reputation.
+- `GET /reputation/:chainId/:address/badge.svg`: reputation badge image.
+- `GET /report/:address?chainId=`: community report counts from the Custos registry (`chainId` defaults to 97).
+- `GET /status/:address`: Agent ID and activation status of a wallet on chain 56.
+- `POST /log-check`: build the unsigned CustosHub `logCheck` transaction for a reviewed transaction (chain 56 only).
+- `GET /policy/:chainId/:address`: read an agent's spending policy.
+- `POST /policy/message`: get the exact message the owner must sign for a policy change.
+- `PUT`, `POST`, or `DELETE /policy`: store or remove an owner-signed policy.
+- `GET /v1/wallets/:address/checks`: audit trail of checks that named an activated wallet.
+- `GET /v1/wallets/:address/verdicts`: WARN and BLOCK targets recorded for an activated wallet.
+- `GET /v1/leaderboard?limit=`: wallets ranked by recorded WARN and BLOCK targets.
+- `GET /stats`: activity stats behind the dashboard.
+- `GET /health`: liveness, `{ "ok": true }`.
+- `POST /mcp`: the hosted MCP connector.
+
+## Docs
+
+- [Full LLM context](https://custosprotocol.com/llms-full.txt): this file with tool descriptions, the verdict table, and request and response shapes inlined.
+- [Custos website](https://custosprotocol.com): overview of the pre-sign check.
+- [Docs](https://custosprotocol.com/docs): website documentation for the API, the MCP connector, and the npm package.
+- [Scanner](https://custosprotocol.com/scanner): check a transaction or scan a token in the browser.
+- [Revoke](https://custosprotocol.com/revoke): approval kill switch; the user signs each revoke in their own wallet.
+- [Policies](https://custosprotocol.com/policies): set an owner-signed spending policy.
+- [Activate](https://custosprotocol.com/activate): activate an Agent ID wallet on CustosHub (BNB Smart Chain).
+- [Dashboard](https://custosprotocol.com/dashboard): activated wallets and check activity.
+
+## MCP
+
+- [custosprotocol-mcp on npm](https://www.npmjs.com/package/custosprotocol-mcp): the stdio MCP server, run with `npx -y custosprotocol-mcp`.
+- [MCP package README](https://github.com/Teazel-lab/custos/blob/main/mcp/README.md): tools and config for Claude Desktop, Claude Code, Cursor, and other clients.
+- [Hosted MCP connector](https://api.custosprotocol.com/mcp): Streamable HTTP endpoint (POST only) for ChatGPT, Claude, and other URL-based clients.
+- [Agent Skill](https://github.com/Teazel-lab/custos/blob/main/skill/custos/SKILL.md): pre-sign check instructions for agents that call `POST /check` directly.
+
+## Source
+
+- [GitHub repository](https://github.com/Teazel-lab/custos): contracts, API Worker, website, MCP server, skill, and Claude Code hook.
+- [Repository README](https://github.com/Teazel-lab/custos/blob/main/README.md): full API reference, contract addresses, and limits.
+
+## Legal
+
+- [Terms of Use](https://custosprotocol.com/terms): using the API, MCP servers, or npm package means agreeing to these terms.
+- [Privacy Policy](https://custosprotocol.com/privacy): how Custos handles data.
+
+## Optional
+
+- [API health](https://api.custosprotocol.com/health): returns `{ "ok": true }`.
+- [Activity stats](https://api.custosprotocol.com/stats): JSON behind the dashboard.
+- [Leaderboard](https://api.custosprotocol.com/v1/leaderboard): wallets ranked by recorded WARN and BLOCK targets.

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Teazel-lab/custos",
+  "title": "Custos",
+  "description": "Pre-sign transaction check for AI agents on BNB Chain and Base: safe, warn, or danger verdicts.",
+  "repository": {
+    "url": "https://github.com/Teazel-lab/custos",
+    "source": "github",
+    "subfolder": "mcp"
+  },
+  "version": "0.4.1",
+  "websiteUrl": "https://custosprotocol.com",
+  "icons": [
+    {
+      "src": "https://custosprotocol.com/icon-512.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "custosprotocol-mcp",
+      "version": "0.4.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.custosprotocol.com/mcp"
+    }
+  ]
+}
