@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiBase, checkTransaction, listApprovals, lookupPolicy, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
-import { apiBase, checkTransaction, lookupPolicy, lookupReport, lookupReputation, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
+import { apiBase, checkTransaction, listApprovals, lookupPolicy, lookupReputation, lookupReport, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
 import { USER_AGENT } from "../src/version.js";
 
 const FROM = "0x0000000000000000000000000000000000000001";
@@ -193,6 +192,8 @@ describe("listApprovals", () => {
   it("rejects a response that is not the expected shape", async () => {
     const fetchMock = vi.fn(async () => Response.json({ approvals: "nope" }));
     await expect(listApprovals(FROM, 56, { fetch: fetchMock as typeof fetch })).rejects.toThrow("not in the expected shape");
+  });
+});
 describe("custos_get_reputation", () => {
   const AGENT = "0x00000000000000000000000000000000000000aa";
   const REP = {

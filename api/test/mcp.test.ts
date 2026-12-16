@@ -122,8 +122,7 @@ describe('hosted MCP', () => {
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
-    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check', 'custos_list_approvals'])
-    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check', 'custos_get_reputation'])
+    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check', "custos_list_approvals", "custos_get_reputation"])
     expect(tools[0]?.description).toContain('Danger blocks even when complete is false')
     expect(tools[0]?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/)
     expect(tools[0]?.description).toContain('On BLOCK (verdict danger) stop')

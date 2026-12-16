@@ -2,8 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
-import { checkTransaction, listApprovals, lookupPolicy, lookupReport, lookupStatus, scanToken, type RequestOptions, type StatusResult } from "./api.js";
-import { checkTransaction, lookupPolicy, lookupReport, lookupReputation, lookupStatus, scanToken, type RequestOptions, type StatusResult } from "./api.js";
+import { checkTransaction, listApprovals, lookupPolicy, lookupReputation, lookupReport, lookupStatus, scanToken, type RequestOptions, type StatusResult } from "./api.js";
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 

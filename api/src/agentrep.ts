@@ -35,6 +35,8 @@ import type { AppEnv, ChainId } from './types'
  *     violations) never take the score below OK_MIN (50): they come from the unauthenticated `from` field.
  * Caps (REP_TIER_CAP, with the points it removes): 1+ registry report caps the score at 79 (at most ok), 3+ at 49
  * (risky). A source that should have answered and did not caps the score at 79: a partial read is never trusted.
+ * Check-based points (REP_CHECKS_MANY, REP_LOW_BLOCK_SHARE) never carry a score from below TRUSTED_MIN to 80+: when
+ * the score reaches 80 only because of them, it is capped at 79, the other direction of REP_UNAUTHENTICATED_FLOOR.
  * REP_CLAMPED lifts a negative total to 0. When scored, BASE + the sum of all reason points is the score.
  * Tiers: trusted 80-100, ok 50-79, risky 0-49.
  *
@@ -45,8 +47,8 @@ import type { AppEnv, ChainId } from './types'
  * evidence, and is named by a REP_SOURCE_UNAVAILABLE reason.
  *
  * What it cannot prove. `from` in a check is not authenticated, so anyone can add checks that name any wallet, in
- * either direction. That is why check counts are never evidence, carry few points, and their penalties stop at OK_MIN
- * unless a registry report (an on-chain, staked act) agrees.
+ * either direction. That is why check counts are never evidence, carry few points, their points never make a wallet
+ * trusted, and their penalties stop at OK_MIN unless a registry report (an on-chain, staked act) agrees.
  * Custos never learns whether a wallet signed after a BLOCK, so this uses the share of BLOCK and WARN verdicts, not
  * "signed after a block". Agent ID, activation, and logCheck are read on chain 56 for every chainId: they describe
  * the wallet. Reports the wallet filed are not read (that needs a log scan per request): `not_applicable`.
@@ -55,6 +57,10 @@ import type { AppEnv, ChainId } from './types'
  * are kept in isolate memory (MEMORY_MS) and in the colo's Workers Cache (caches.default, REPUTATION_TTL, or
  * REPUTATION_DEGRADED_TTL when a source failed), which has no write quota. Every helper that would cache to KV on its
  * own (rpcMatchesChain, readRegistry) gets readOnly(). Concurrent misses for one key share one computation.
+ * It does read KV. The global reads (the telemetry counters, 32 keys, and the stored GET /stats body, 1 key) are the
+ * same for every wallet, so they are kept in isolate memory for MEMORY_MS too (sharedRead). A miss then costs about
+ * 5-6 per-wallet KV reads (audit shard, policy, registry cache, chain-id cache) plus, at most once per MEMORY_MS per
+ * isolate, the 33 global reads.
  */
 export const REPUTATION_FORMULA = 'agent-rep-v1'
 export const REPUTATION_TTL = 300
@@ -174,11 +180,14 @@ export function scoreReputation(
   // Penalties from checks: `from` is not authenticated, so anyone can produce these. Summed for the floor below.
   let checkPenalty = 0
   const penalize = (code: string, points: number, message: string) => { checkPenalty += points; add(code, points, message) }
+  // Points from checks: same unauthenticated source. Summed for the trusted cap below.
+  let checkBonus = 0
+  const credit = (code: string, points: number, message: string) => { checkBonus += points; add(code, points, message) }
   const checks = facts.checks
   if (checks) {
     const total = checks.total
-    if (total >= 50) add('REP_CHECKS_MANY', 4, `${total} answered checks named this wallet (50+). "from" is not authenticated, so this counts little.`)
-    else if (total >= 10) add('REP_CHECKS_MANY', 2, `${total} answered checks named this wallet (10+). "from" is not authenticated, so this counts little.`)
+    if (total >= 50) credit('REP_CHECKS_MANY', 4, `${total} answered checks named this wallet (50+). "from" is not authenticated, so this counts little.`)
+    else if (total >= 10) credit('REP_CHECKS_MANY', 2, `${total} answered checks named this wallet (10+). "from" is not authenticated, so this counts little.`)
     if (total >= MIX_MIN_CHECKS) {
       const block = checks.danger / total
       const warn = checks.warn / total
@@ -186,7 +195,7 @@ export function scoreReputation(
       else if (block >= 0.2) penalize('REP_HIGH_BLOCK_SHARE', -10, `${pct(block)} of its checks were BLOCK (20%+).`)
       if (warn >= 0.5) penalize('REP_HIGH_WARN_SHARE', -5, `${pct(warn)} of its checks were WARN (50%+).`)
       if (total >= 10 && block < 0.05 && warn < 0.25) {
-        add('REP_LOW_BLOCK_SHARE', 5, `${pct(block)} BLOCK and ${pct(warn)} WARN over ${total} checks.`)
+        credit('REP_LOW_BLOCK_SHARE', 5, `${pct(block)} BLOCK and ${pct(warn)} WARN over ${total} checks.`)
       }
     }
   }
@@ -232,8 +241,12 @@ export function scoreReputation(
   const why: string[] = []
   if (reports !== null && reports >= 3) { cap = OK_MIN - 1; why.push('3+ registry reports') }
   else if (reported) { cap = TRUSTED_MIN - 1; why.push('a registry report') }
-  if (missing.length > 0 && cap > TRUSTED_MIN - 1) { cap = TRUSTED_MIN - 1; why.push('a source could not be read') }
-  else if (missing.length > 0) why.push('a source could not be read')
+  if (missing.length > 0) { cap = Math.min(cap, TRUSTED_MIN - 1); why.push('a source could not be read') }
+  // Unauthenticated check points alone never make a wallet trusted: they cannot carry a score from below 80 to 80+.
+  if (checkBonus > 0 && score >= TRUSTED_MIN && score - checkBonus < TRUSTED_MIN) {
+    cap = Math.min(cap, TRUSTED_MIN - 1)
+    why.push(`check-based points (unauthenticated "from" fields), without which the score is below ${TRUSTED_MIN}`)
+  }
   if (score > cap) {
     add('REP_TIER_CAP', cap - score, `Capped at ${cap} because of ${why.join(' and ')}.`)
     score = cap
@@ -259,11 +272,33 @@ export function reputationKey(chainId: ChainId, address: string): string {
 
 let memory = new Map<string, { until: number; body: Omit<Reputation, 'cached'> }>()
 let flights = new Map<string, Promise<Reputation>>()
+type Shared = { until: number; value: Promise<unknown> }
+let shared = new WeakMap<object, Map<string, Shared>>()
 
 /** Forgets what this isolate holds. For tests. */
 export function resetReputationCaches(): void {
   memory = new Map()
   flights = new Map()
+  shared = new WeakMap()
+}
+
+/**
+ * A global KV read (the same for every wallet), kept in isolate memory for MEMORY_MS per KV namespace, so a cache
+ * miss does not read it again. Concurrent callers share one read. A null or failed read is not kept: the next miss
+ * reads again, so an outage is not remembered.
+ */
+async function sharedRead<T>(kv: object | undefined, name: string, now: number, read: () => Promise<T | null>): Promise<T | null> {
+  if (!kv) return read()
+  let reads = shared.get(kv)
+  if (!reads) shared.set(kv, (reads = new Map()))
+  const held = reads.get(name)
+  if (held && now < held.until) return held.value as Promise<T | null>
+  const value = read()
+  const entry: Shared = { until: now + MEMORY_MS, value }
+  reads.set(name, entry)
+  const forget = () => { if (reads.get(name) === entry) reads.delete(name) }
+  value.then((result) => { if (result === null) forget() }, forget)
+  return value
 }
 
 /** A private URL used only as a Cache API key. It is never fetched. */
@@ -363,7 +398,7 @@ export async function computeReputation(env: AppEnv, chainId: ChainId, address: 
   const registryApplies = chainProfile(chainId).registry !== 'unsupported' && REGISTRIES[chainId] !== null
   const [hub, users, trail, registry, policy, nonce] = await Promise.all([
     hubFacts(quiet, address, READ_MS),
-    cachedUsers(quiet.CACHE).catch(() => null),
+    sharedRead(env.CACHE, 'users', now, () => cachedUsers(quiet.CACHE)).catch(() => null),
     walletChecks(quiet, address).catch(() => null),
     registryApplies
       ? readRegistry(quiet, chainId, address).then((view) => safeNumber(view.reportCount)).catch(() => null)
@@ -380,7 +415,7 @@ export async function computeReputation(env: AppEnv, chainId: ChainId, address: 
   let checks: ApiChecks | null = user?.apiChecks ?? null
   let checksSource = 'GET /stats body (KV stats:body, apiChecks), all chains'
   if (!checks) {
-    const counters = await readChecks(quiet.CACHE)
+    const counters = await sharedRead(env.CACHE, 'checks', now, () => readChecks(quiet.CACHE))
     checks = counters ? await counters.forWallet(address).catch(() => null) : null
     checksSource = 'telemetry counters (KV stats:checks:*), all chains'
   }

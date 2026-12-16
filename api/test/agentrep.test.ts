@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   agentReputation,
   BASE,
+  MEMORY_MS,
   OK_MIN,
   reputationCacheUrl,
   UNAVAILABLE_BADGE,
@@ -240,6 +241,30 @@ describe('scoreReputation', () => {
     expect(codes(activated.reasons)).toContain('REP_UNAUTHENTICATED_FLOOR')
   })
 
+  it('does not let unauthenticated check points carry a score from ok to trusted (capped at 79)', () => {
+    // The attack: an agent with an Agent ID, activated under 30 days ago, nonce 10+: 50 + 10 + 10 + 2 = 72 (ok).
+    const agent = { hasAgentId: true, activated: true, activatedAt: NOW_S - 2 * DAY, onchainLogs: 0, policySet: false, registryReports: 0, policyViolations: 0, txCount: 10 }
+    const honest = scoreReputation(facts({ ...agent, checks: { total: 0, safe: 0, warn: 0, danger: 0 } }), ALL_OK, NOW_S)
+    expect(honest).toMatchObject({ score: 72, tier: 'ok' })
+    // It sends 50 SAFE checks naming itself: +4 (REP_CHECKS_MANY) +5 (REP_LOW_BLOCK_SHARE) would be 81, trusted.
+    const gamed = scoreReputation(facts({ ...agent, checks: { total: 50, safe: 50, warn: 0, danger: 0 } }), ALL_OK, NOW_S)
+    expect(gamed).toMatchObject({ score: 79, tier: 'ok' })
+    expect(codes(gamed.reasons)).toEqual(expect.arrayContaining(['REP_CHECKS_MANY', 'REP_LOW_BLOCK_SHARE', 'REP_TIER_CAP']))
+    const cap = gamed.reasons.find((r) => r.code === 'REP_TIER_CAP')
+    expect(cap?.points).toBe(-2)
+    expect(cap?.message).toContain('unauthenticated')
+    expect(BASE + sum(gamed.reasons)).toBe(79)
+    // Check points still count inside ok: 72 + 4 + 5 below 80 needs no cap.
+    const short = scoreReputation(facts({ ...agent, hasAgentId: false, checks: { total: 50, safe: 50, warn: 0, danger: 0 } }), ALL_OK, NOW_S)
+    expect(short).toMatchObject({ score: 71, tier: 'ok' })
+    expect(codes(short.reasons)).not.toContain('REP_TIER_CAP')
+    // A wallet already at 80+ without them keeps them: the perfect record is still 100.
+    const earned = scoreReputation(facts({ ...agent, activatedAt: NOW_S - 60 * DAY, txCount: 100, checks: { total: 50, safe: 50, warn: 0, danger: 0 } }), ALL_OK, NOW_S)
+    // 50 + 10 + 10 + 5 + 5 = 80 without check points, 89 with them.
+    expect(earned).toMatchObject({ score: 89, tier: 'trusted' })
+    expect(codes(earned.reasons)).not.toContain('REP_TIER_CAP')
+  })
+
   it('marks low-data agents unknown with a null score instead of a low one', () => {
     const result = scoreReputation(facts({ hasAgentId: true, activated: false, activatedAt: null, checks: { total: 3, safe: 3, warn: 0, danger: 0 }, onchainLogs: 0, policySet: false, txCount: 2 }), ALL_OK, NOW_S)
     expect(result).toMatchObject({ score: null, tier: 'unknown' })
@@ -344,6 +369,27 @@ describe('agentReputation', () => {
     expect((await agentReputation(e, 56, WALLET, NOW)).cached).toBe(false)
     expect((await agentReputation(e, 56, WALLET, NOW + 1000)).cached).toBe(true)
     expect(e.CACHE.puts).toEqual([])
+  })
+
+  it('reads the global KV keys (telemetry counters, /stats body) once per MEMORY_MS, not on every miss', async () => {
+    install({ nonce: 1 })
+    const e = env()
+    e.CACHE.store.set(STATS_BODY_KEY, JSON.stringify({ verified: { count: 0, users: [], indexing: false }, usage: null, degraded: false, updatedAt: '2026-12-15T00:00:00.000Z' }))
+    const keys: string[] = []
+    const get = e.CACHE.get.bind(e.CACHE)
+    e.CACHE.get = async (key: string) => { keys.push(key); return get(key) }
+    await agentReputation(e, 56, '0x' + '1'.padStart(40, '0'), NOW)
+    const first = keys.length
+    expect(first).toBeGreaterThan(30)
+    for (let i = 2; i <= 21; i += 1) await agentReputation(e, 56, '0x' + i.toString(16).padStart(40, '0'), NOW + i)
+    const perMiss = (keys.length - first) / 20
+    expect(perMiss).toBeLessThanOrEqual(6)
+    expect(keys.filter((key) => key === STATS_BODY_KEY)).toHaveLength(1)
+    // After MEMORY_MS the global keys are read again.
+    keys.length = 0
+    await agentReputation(e, 56, '0x' + 'ff'.padStart(40, '0'), NOW + MEMORY_MS + 1)
+    expect(keys).toContain(STATS_BODY_KEY)
+    expect(keys.length).toBeGreaterThan(30)
   })
 
   it('says the audit trail is unavailable, not "not applicable", when activation could not be read', async () => {

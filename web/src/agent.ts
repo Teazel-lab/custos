@@ -251,7 +251,7 @@ export function reputationView(rep: AgentReputation): HTMLElement[] {
     el('p', {
       class: 'meta',
       text: 'The score is off-chain and deterministic: the same inputs always give the same score, and no model is involved. ' +
-        '“from” in a check is not authenticated, so anyone can add checks that name any wallet. Check counts are therefore never evidence and count little, and without a registry report the verdict mix and policy violations cannot take a score below 50. ' +
+        '“from” in a check is not authenticated, so anyone can add checks that name any wallet. Check counts are therefore never evidence and count little: they cannot lift a score to trusted (80+) on their own, and without a registry report the verdict mix and policy violations cannot take a score below 50. ' +
         'Custos does not know whether a wallet signed after a BLOCK, so the score uses the share of BLOCK and WARN verdicts instead. ' +
         'A registry report against the wallet caps the tier. Agent ID, activation, and logCheck are read on BNB Smart Chain for every chain.',
     }),

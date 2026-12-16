@@ -263,6 +263,9 @@ const APPROVALS_OUTPUT = {
     },
   },
   required: ['chainId', 'owner', 'approvals', 'summary', 'sources', 'partial', 'updatedAt', 'killSwitch', 'allTxs'],
+  additionalProperties: false,
+}
+
 const NULLABLE_NUMBER = { type: ['number', 'null'] }
 const SOURCE_STATE = { type: 'string', enum: ['ok', 'unavailable', 'not_applicable'] }
 
@@ -399,6 +402,9 @@ const TOOLS = [
       additionalProperties: false,
     },
     outputSchema: APPROVALS_OUTPUT,
+    annotations: READ_ONLY,
+  },
+  {
     name: 'custos_get_reputation',
     title: 'Read agent reputation',
     description: REPUTATION_DESCRIPTION,
@@ -599,6 +605,20 @@ async function reportTool(env: AppEnv, args: object): Promise<unknown> {
   return reportFor(env, chainOf(record.chainId), record.address.toLowerCase())
 }
 
+async function approvalsTool(env: AppEnv, args: object, request: Request): Promise<unknown> {
+  const record = onlyFields(args, ['owner', 'chainId'])
+  if (typeof record.owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.owner) || /^0x0{40}$/.test(record.owner)) {
+    throw new HttpError(400, 'owner must be a 20-byte hex address.')
+  }
+  if (record.chainId === undefined) throw new HttpError(400, 'chainId is required.')
+  const chainId = chainOf(record.chainId)
+  // The GoPlus and RPC path is expensive, so it also answers to its own limiter.
+  if (!(await allowRequest(env.APPROVALS_LIMIT ?? env.CHECK_LIMIT, request))) {
+    throw new HttpError(429, 'Rate limit exceeded. Wait a minute and retry custos_list_approvals once, then stop and tell the user.')
+  }
+  const report = await listApprovals(env, chainId, record.owner)
+  return { ...report, killSwitch: killSwitch(chainId, report.approvals), allTxs: allRevokes(chainId, report.approvals) }
+}
 async function reputationTool(env: AppEnv, args: object, request: Request): Promise<unknown> {
   const record = onlyFields(args, ['address', 'chainId'])
   if (typeof record.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.address)) {
