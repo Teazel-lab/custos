@@ -1,0 +1,50 @@
+# Custos plugins
+
+Integrations that put a [Custos](https://custosprotocol.com) pre-sign check in front of third-party agent wallets.
+Custos checks a transaction on BNB Smart Chain (56), BSC testnet (97), or Base (8453) before anyone signs it, through
+`POST https://api.custosprotocol.com/check`, `GET /token/{chainId}/{address}`, or the `custosprotocol-mcp` server.
+
+Custos Terms of Use: https://custosprotocol.com/terms. Using any of these integrations means accepting them.
+
+| Integration | Wallet | What is in the folder | Status |
+| --- | --- | --- | --- |
+| [`binance-agentic-wallet/`](binance-agentic-wallet/) | Binance Agentic Wallet CLI (`baw`) | Hub-format skill `custos-transaction-guard`, helper script and tests, draft hub PR | Draft PR not submitted |
+| [`bnbchain-mcp/`](bnbchain-mcp/) | BNB Chain MCP (`@bnb-chain/mcp`) | Two-server MCP config, agent instructions, helper script and tests, draft upstream issue | Draft issue not submitted |
+| [`paybox/`](paybox/) | PayBox plugin (MoonPay) | PayBox-format skill `custos-paybox-guard`, helper script and tests | — |
+
+## Shared safety rules
+
+Every integration follows the same rules:
+
+1. **Custos never signs.** It never sends, broadcasts, or runs a wallet command, and it needs no key.
+2. **BLOCK stops.** `verdict: "danger"` (even with `complete: false`) means the wallet action is not started.
+   The agent tells the user the reasons.
+3. **WARN asks.** `verdict: "warn"`, `complete: false`, or any other verdict means the agent shows the reasons and
+   waits for the user's explicit yes.
+4. **ALLOW and WARN still go through the wallet's own confirmation.** `verdict: "safe"` with `complete: true` lets the
+   agent continue, but every wallet preview, confirmation, approval mode, and signing window stays in place. Never
+   bypass a confirmation, never auto-sign, never turn confirmation off.
+5. **No keys, ever.** Never ask for, accept, store, or pass a private key, seed phrase, mnemonic, keystore,
+   passphrase, or pairing code. The helper scripts refuse such flags before making any request.
+6. **Unchecked is not safe.** A failed check (error, timeout, rate limit, malformed answer) or a chain Custos does not
+   cover is reported to the user as unchecked. The agent never calls it safe and never blocks it silently.
+7. **Be honest about coverage.** Where a wallet builds the calldata itself (swaps, x402 authorizations), Custos checks
+   only the tokens and addresses involved, and the agent says so.
+
+The API values are `safe`, `warn`, and `danger`. The skills show them to users as ALLOW, WARN, and BLOCK, and use the
+real values in their logic.
+
+## Helper script
+
+Each integration ships the same zero-dependency Node 18+ helper, `custos-guard.mjs`, so that each folder can be
+copied on its own. The copies must stay identical; `node --test sync.test.mjs` in this folder checks that.
+
+```bash
+node --test sync.test.mjs
+node --test binance-agentic-wallet/custos-transaction-guard/scripts/*.test.mjs
+node --test bnbchain-mcp/scripts/*.test.mjs
+node --test paybox/custos-paybox-guard/scripts/*.test.mjs
+```
+
+Exit codes: `0` allow, `2` warn, `3` block, `1` unchecked (check failed or input rejected), `4` unchecked (chain not
+covered).
