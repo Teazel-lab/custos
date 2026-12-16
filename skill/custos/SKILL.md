@@ -131,7 +131,7 @@ The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` 
 
 ## MCP
 
-The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The hosted connector has six tools: `custos_check`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, and the read-only `custos_get_reputation`. The npm package has those and two more read-only tools: `custos_scan_token` and `custos_get_policy`.
+The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The hosted connector has seven tools: `custos_check`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, and the read-only `custos_get_reputation`. The npm package has those and two more read-only tools: `custos_scan_token` and `custos_get_policy`.
 
 On chain `56`, `custos_check` may add `activationHint`. It is separate from the verdict. Follow the verdict table first, with or without the hint.
 
