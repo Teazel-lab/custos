@@ -32,10 +32,10 @@ describe('route classification', () => {
 
 describe('worker', () => {
   it('decides 200, 404 and 405 for requests that matched no static file', () => {
-    expect(decide('GET', '/revoke/')).toEqual({ action: 'shell', status: 200 })
-    expect(decide('HEAD', `/agent/${ADDR}`)).toEqual({ action: 'shell', status: 200 })
-    expect(decide('GET', '/nope')).toEqual({ action: 'shell', status: 404 })
-    expect(decide('GET', '/wallet/0x12')).toEqual({ action: 'shell', status: 404 })
+    expect(decide('GET', '/revoke/')).toEqual({ action: 'shell', status: 200, asset: '/_prerender/revoke' })
+    expect(decide('HEAD', `/agent/${ADDR}`)).toEqual({ action: 'shell', status: 200, asset: '/' })
+    expect(decide('GET', '/nope')).toEqual({ action: 'shell', status: 404, asset: '/' })
+    expect(decide('GET', '/wallet/0x12')).toEqual({ action: 'shell', status: 404, asset: '/' })
     expect(decide('GET', '/assets/missing.js')).toEqual({ action: 'file-not-found' })
     expect(decide('GET', '/missing.png')).toEqual({ action: 'file-not-found' })
     expect(decide('POST', '/docs')).toEqual({ action: 'method-not-allowed' })

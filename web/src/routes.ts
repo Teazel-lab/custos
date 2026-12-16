@@ -132,6 +132,43 @@ export function sitemapXml(): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`
 }
 
+/** AI crawlers and agent fetchers that get an explicit allow group in robots.txt, on top of `User-agent: *`. */
+export const AI_CRAWLERS = [
+  'GPTBot',
+  'OAI-SearchBot',
+  'ChatGPT-User',
+  'ClaudeBot',
+  'Claude-User',
+  'Claude-SearchBot',
+  'PerplexityBot',
+  'Perplexity-User',
+  'Google-Extended',
+  'Applebot-Extended',
+] as const
+
 export function robotsTxt(): string {
-  return `User-agent: *\nAllow: /\n\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`
+  const groups = ['*', ...AI_CRAWLERS].map((agent) => `User-agent: ${agent}\nAllow: /\n`)
+  return `${groups.join('\n')}\n# llms.txt: ${SITE_ORIGIN}/llms.txt\nSitemap: ${SITE_ORIGIN}/sitemap.xml\n`
+}
+
+/**
+ * Build-time prerendered HTML for each public page other than "/" (which is dist/index.html itself). The files
+ * live under /_prerender/ so the assets layer never matches /docs or /docs/ to them directly: those requests
+ * reach the Worker, which serves the file for the route with 200 and no redirect. See ../worker.ts.
+ */
+export const PRERENDER_DIR = '_prerender'
+
+/** dist-relative file for a public page, or null for "/" (served by index.html). */
+export function prerenderFile(path: string): string | null {
+  if (path === '/' || !Object.hasOwn(PUBLIC_ROUTES, path)) return null
+  return `${PRERENDER_DIR}${path}.html`
+}
+
+/**
+ * The ASSETS URL path for a public page's prerendered file. Extensionless on purpose: with html_handling
+ * "auto-trailing-slash", /_prerender/docs serves _prerender/docs.html with 200, while /_prerender/docs.html would
+ * answer with a 307 to the extensionless path.
+ */
+export function prerenderAssetPath(path: string): string {
+  return prerenderFile(path) === null ? '/' : `/${PRERENDER_DIR}${path}`
 }

@@ -2,8 +2,9 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "custos-web",
   "compatibility_date": "2025-04-01",
-  // Files in ./dist are served first. Anything that matches no file runs worker.ts, which returns the SPA shell
-  // with 200 for a known client route and with 404 for an unknown one (see worker.ts).
+  // Files in ./dist are served first. Anything that matches no file runs worker.ts, which returns a public page's
+  // prerendered file (dist/_prerender/) or the SPA shell with 200 for a known client route, and the shell with 404
+  // for an unknown one (see worker.ts).
   "main": "./worker.ts",
   "assets": {
     "directory": "./dist",
