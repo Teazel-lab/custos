@@ -66,6 +66,22 @@ export interface AppEnv {
   TRACE_RPC_URL_4663?: string
   /** Solana mainnet JSON-RPC (simulateTransaction, getMultipleAccounts). Empty falls back to https://api.mainnet-beta.solana.com. */
   RPC_URL_SOLANA?: string
+  /** Plain JSON-RPC for HyperEVM (chain 999). Empty falls back to https://rpc.hyperliquid.xyz/evm. */
+  RPC_URL_999?: string
+  /** debug_traceCall for HyperEVM. Empty skips the trace tier. */
+  TRACE_RPC_URL_999?: string
+  /** Plain JSON-RPC for Avalanche C-Chain (chain 43114). Empty falls back to https://api.avax.network/ext/bc/C/rpc. */
+  RPC_URL_43114?: string
+  /** debug_traceCall for Avalanche C-Chain. Empty skips the trace tier. */
+  TRACE_RPC_URL_43114?: string
+  /** Plain JSON-RPC for Optimism (chain 10). Empty falls back to https://mainnet.optimism.io. */
+  RPC_URL_10?: string
+  /** debug_traceCall for Optimism. Empty skips the trace tier. */
+  TRACE_RPC_URL_10?: string
+  /** Plain JSON-RPC for World Chain (chain 480). Empty falls back to https://worldchain-mainnet.g.alchemy.com/public. */
+  RPC_URL_480?: string
+  /** debug_traceCall for World Chain. Empty skips the trace tier. */
+  TRACE_RPC_URL_480?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -79,7 +95,7 @@ export interface AppEnv {
   GOPLUS_APP_SECRET?: string
 }
 
-export type ChainId = 1 | 56 | 97 | 137 | 4663 | 5042 | 8453 | 42161 | 99901
+export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901
 
 /** Counter and stats key: an EVM chain id, or `solana`. Solana is not EVM and never enters ChainId. */
 export type ChainKey = ChainId | 'solana'
@@ -91,7 +107,7 @@ export interface Providers {
   goplus: ProviderState
   honeypot: ProviderState
   scamSniffer: ProviderState
-  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain are `skipped`. `unconfigured` is reserved for a chain whose address is empty. */
+  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism and World Chain are `skipped`. `unconfigured` is reserved for a chain whose address is empty. */
   registry: ProviderState | 'unconfigured'
 }
 export type Verdict = 'safe' | 'warn' | 'danger'

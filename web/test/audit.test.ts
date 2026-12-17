@@ -269,7 +269,7 @@ describe('response shape', () => {
       wallet: ADDRESS, recordingSince: 'yesterday', updatedAt: null, count: 4, dropped: -1,
       checks: [
         { timestamp: '2026-12-06T10:00:00.000Z', chainId: 56, target: 'javascript:alert(1)', verdict: 'SAFE', score: 90, reasons: [] },
-        { timestamp: '2026-12-06T10:00:00.000Z', chainId: 10, target: TARGET, verdict: 'SAFE', score: 90, reasons: [] },
+        { timestamp: '2026-12-06T10:00:00.000Z', chainId: 11, target: TARGET, verdict: 'SAFE', score: 90, reasons: [] },
         { timestamp: '2026-12-06T10:00:00.000Z', chainId: 56, target: TARGET, verdict: 'danger', score: 90, reasons: [] },
         {
           timestamp: '2026-12-06T10:00:00.000Z', chainId: 56, target: TARGET, verdict: 'WARN', score: 40, complete: false, via: 'x',

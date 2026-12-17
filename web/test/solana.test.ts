@@ -50,7 +50,7 @@ describe('Solana on the site', () => {
     expect(FAQ.map((item) => item.answer).join('\n')).toContain('Solana mainnet')
     expect(read('src', 'pages.ts')).toContain('chain "solana"')
     expect(read('src', 'prerender.ts')).toContain('chain "solana"')
-    expect(read('index.html')).toContain('Robinhood Chain or Solana transaction')
+    expect(read('index.html')).toContain('BNB Chain, Base, Ethereum, Solana and other chains')
     expect(flat(TERMS)).toContain('Solana mainnet')
     expect(flat(PRIVACY)).not.toMatch(/Solana/)
     expect(LEGAL_UPDATED).toBe('16 December 2026')

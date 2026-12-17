@@ -187,7 +187,7 @@ export function auditView(address: string, data: AuditData): HTMLElement[] {
         attrs: { 'aria-label': 'Flagged contracts' },
         children: [
           el('h2', { text: 'Flagged contracts' }),
-          el('p', { class: 'muted', text: 'Unique contracts that a WARN or BLOCK check on BNB Smart Chain, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium or Robinhood Chain named, recorded while this wallet was activated. Recorded since verdict tracking began, so this list can include contracts from before the check log.' }),
+          el('p', { class: 'muted', text: 'Unique contracts that a WARN or BLOCK check on BNB Smart Chain, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism or World Chain named, recorded while this wallet was activated. Recorded since verdict tracking began, so this list can include contracts from before the check log.' }),
           ...flaggedView(verdicts),
         ],
       }),
@@ -380,7 +380,7 @@ async function getJson(url: string, name: string): Promise<unknown> {
 
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/
 const HEX_ADDRESS = /^0x[0-9a-fA-F]{40}$/
-const CHAIN_IDS: readonly number[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663]
+const CHAIN_IDS: readonly number[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480]
 const SEVERITIES: readonly string[] = ['info', 'warn', 'danger']
 
 /** Rows with a bad address, chain, or verdict are dropped: they would become links and class names. */

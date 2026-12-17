@@ -11,7 +11,7 @@ export interface FaqEntry {
 export const FAQ: readonly FaqEntry[] = [
   {
     question: 'What is Custos?',
-    answer: 'Custos is a pre-sign security check for AI agents. Before your agent signs a transaction on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain or Solana, Custos simulates it and flags drainers, unlimited approvals and scam addresses. The verdict is safe, warn, or danger, with reasons.',
+    answer: 'Custos is a pre-sign security check for AI agents. Before your agent signs a transaction on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain or Solana, Custos simulates it and flags drainers, unlimited approvals and scam addresses. The verdict is safe, warn, or danger, with reasons.',
   },
   {
     question: 'How does my agent use Custos?',
@@ -23,7 +23,7 @@ export const FAQ: readonly FaqEntry[] = [
   },
   {
     question: 'Which chains does Custos support?',
-    answer: 'BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), and Robinhood Chain (4663), plus Solana mainnet (API and MCP only: send chain "solana", a base64 transaction and the signer key). The Custos contracts and the community registry are live on BNB Chain and BSC testnet. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no Custos contracts and no registry. On Arc, GoPlus checks token risk, but GoPlus address security and Honeypot.is do not cover Arc yet, so an Arc check that involves a spender or contract is marked incomplete, never safe on missing data. On Robinhood Chain, GoPlus checks token and spender risk; Honeypot.is does not cover it. On Elysium, GoPlus and Honeypot.is do not cover the chain, so an Elysium check that involves a token, spender or contract is marked incomplete, never safe on missing data. On Solana, Custos simulates the transaction and uses GoPlus token and address security only: ScamSniffer, Honeypot.is and the registry do not cover Solana, and a token or address GoPlus cannot answer for makes the check incomplete.',
+    answer: 'BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), and World Chain (480), plus Solana mainnet (API and MCP only: send chain "solana", a base64 transaction and the signer key). The Custos contracts and the community registry are live on BNB Chain and BSC testnet. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism and World Chain have no Custos contracts and no registry. On Arc and World Chain, GoPlus checks token risk, but GoPlus address security and Honeypot.is do not cover them yet, so a check there that involves a spender or contract is marked incomplete, never safe on missing data. On Robinhood Chain, Avalanche and Optimism, GoPlus checks token and spender risk; Honeypot.is does not cover them. On Elysium and HyperEVM, GoPlus and Honeypot.is do not cover the chain, so a check there that involves a token, spender or contract is marked incomplete, never safe on missing data. On Solana, Custos simulates the transaction and uses GoPlus token and address security only: ScamSniffer, Honeypot.is and the registry do not cover Solana, and a token or address GoPlus cannot answer for makes the check incomplete.',
   },
   {
     question: 'How much does Custos cost?',

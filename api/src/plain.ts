@@ -2,7 +2,7 @@ import { addressAt, isAddress, selectorOf, wordAt } from './abi'
 import { decodeCalldata } from './calldata'
 import {
   ARB_DAI, ARB_USDC, ARB_USDCE, ARB_USDT, ARB_WETH, CHAINS, ETH_DAI, ETH_USDC, ETH_USDT, ETH_WETH,
-  ARC_CIRBTC, ARC_EURC, ARC_USDC, ARC_WETH, ELYSIUM_USDC, ELYSIUM_WHYPE, ROBINHOOD_USDG, ROBINHOOD_WETH, POLYGON_DAI, POLYGON_USDC, POLYGON_USDCE, POLYGON_USDT, POLYGON_WETH, POLYGON_WPOL,
+  ARC_CIRBTC, ARC_EURC, ARC_USDC, ARC_WETH, ELYSIUM_USDC, ELYSIUM_WHYPE, ROBINHOOD_USDG, ROBINHOOD_WETH, HYPEREVM_WHYPE, HYPEREVM_USDC, AVAX_WAVAX, AVAX_USDC, AVAX_USDT, OP_WETH, OP_USDC, OP_USDT, WORLD_WETH, WORLD_USDC, POLYGON_DAI, POLYGON_USDC, POLYGON_USDCE, POLYGON_USDT, POLYGON_WETH, POLYGON_WPOL,
 } from './chains'
 import { isPermit2, knownSpender } from './spenders'
 import type { TokenReport } from './token'
@@ -74,6 +74,24 @@ const DECIMALS: Record<ChainId, Record<string, number>> = {
     [ROBINHOOD_WETH]: 18,
     [ROBINHOOD_USDG]: 6,
   },
+  999: {
+    [HYPEREVM_WHYPE]: 18,
+    [HYPEREVM_USDC]: 6,
+  },
+  43114: {
+    [AVAX_WAVAX]: 18,
+    [AVAX_USDC]: 6,
+    [AVAX_USDT]: 6,
+  },
+  10: {
+    [OP_WETH]: 18,
+    [OP_USDC]: 6,
+    [OP_USDT]: 6,
+  },
+  480: {
+    [WORLD_WETH]: 18,
+    [WORLD_USDC]: 6,
+  },
 }
 const EXTRA_TOKENS: Record<ChainId, Record<string, TokenMeta>> = {
   56: { '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c': { symbol: 'WBNB', decimals: 18 } },
@@ -85,6 +103,10 @@ const EXTRA_TOKENS: Record<ChainId, Record<string, TokenMeta>> = {
   5042: {},
   99901: {},
   4663: {},
+  999: {},
+  43114: {},
+  10: {},
+  480: {},
 }
 
 export function tokenMeta(chainId: ChainId, address: string): TokenMeta | null {

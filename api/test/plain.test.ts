@@ -249,6 +249,12 @@ describe('simulation, coverage and providers', () => {
     expect(explain(unsupported, tx({ chainId: 42161 }))).toContain('not used for Arbitrum One')
     expect(explain(unsupported, tx({ chainId: 137 }))).toContain('not used for Polygon')
     expect(explain(unsupported, tx({ chainId: 5042 }))).toContain('not used for Arc')
+    expect(explain(unsupported, tx({ chainId: 999 }))).toContain('not used for HyperEVM')
+    expect(explain(unsupported, tx({ chainId: 43114 }))).toContain('not used for Avalanche')
+    expect(explain(unsupported, tx({ chainId: 10 }))).toContain('not used for Optimism')
+    expect(explain(unsupported, tx({ chainId: 480 }))).toContain('not used for World Chain')
+    expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 480 }))).toContain('Spender safety databases do not cover World Chain yet')
+    expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 999 }))).toContain('Token safety databases do not cover HyperEVM yet')
     expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 5042 }))).toContain('Spender safety databases do not cover Arc yet. Token risk was checked')
     expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 99901 }))).toContain('Token safety databases do not cover Elysium yet')
     expect(explain({ code: 'registry_unconfigured', severity: 'warn', message: '' })).toContain('not set up')
@@ -556,6 +562,16 @@ describe('token metadata on Ethereum, Arbitrum One and Polygon', () => {
       [99901, '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65', 'USDC', 6],
       [4663, '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73', 'WETH', 18],
       [4663, '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', 'USDG', 6],
+      [999, '0x5555555555555555555555555555555555555555', 'WHYPE', 18],
+      [999, '0xb88339CB7199b77E23DB6E890353E22632Ba630f', 'USDC', 6],
+      [43114, '0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7', 'WAVAX', 18],
+      [43114, '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E', 'USDC', 6],
+      [43114, '0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7', 'USDT', 6],
+      [10, '0x4200000000000000000000000000000000000006', 'WETH', 18],
+      [10, '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', 'USDC', 6],
+      [10, '0x94b008aA00579c1307B0EF2c499aD98a8ce58e58', 'USDT', 6],
+      [480, '0x4200000000000000000000000000000000000006', 'WETH', 18],
+      [480, '0x79A02482A880bCE3F13e09Da970dC34db4CD24d1', 'USDC', 6],
     ]
     for (const [chainId, address, symbol, decimals] of cases) {
       expect(tokenMeta(chainId, address), `${chainId} ${symbol}`).toEqual({ symbol, decimals })
@@ -570,6 +586,11 @@ describe('token metadata on Ethereum, Arbitrum One and Polygon', () => {
     expect(formatNative(99901, 10n ** 18n)).toBe('1 HYPE')
     expect(formatTokenAmount(99901, '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65', 2_500_000n)).toBe('2.5 USDC')
     expect(formatNative(4663, 10n ** 18n)).toBe('1 ETH')
+    expect(formatNative(999, 10n ** 18n)).toBe('1 HYPE')
+    expect(formatNative(43114, 10n ** 18n)).toBe('1 AVAX')
+    expect(formatNative(10, 10n ** 18n)).toBe('1 ETH')
+    expect(formatNative(480, 10n ** 18n)).toBe('1 ETH')
+    expect(formatTokenAmount(43114, '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E', 2_500_000n)).toBe('2.5 USDC')
     expect(formatTokenAmount(4663, '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', 2_500_000n)).toBe('2.5 USDG')
   })
 

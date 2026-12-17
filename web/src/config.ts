@@ -1,9 +1,9 @@
 import { getAddress, type Address } from 'viem'
 
-export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663
+export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663 | 999 | 43114 | 10 | 480
 
 /** Every chain the API accepts, in display order. Only 56 and 97 have Custos contracts. */
-export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663]
+export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480]
 
 export function isChainId(value: unknown): value is ChainId {
   return typeof value === 'number' && (CHAIN_IDS as readonly number[]).includes(value)
@@ -147,6 +147,62 @@ export const CHAINS: Record<ChainId, ChainConfig> = {
     rpc: 'https://rpc.mainnet.chain.robinhood.com',
     explorer: 'https://robinhoodchain.blockscout.com',
     explorerName: 'Blockscout',
+    native: { name: 'Ether', symbol: 'ETH' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /** HyperEVM, Hyperliquid's EVM. HYPE is the native gas token (18 decimals). */
+  999: {
+    id: 999,
+    name: 'HyperEVM',
+    short: 'HyperEVM',
+    rpc: 'https://rpc.hyperliquid.xyz/evm',
+    explorer: 'https://hyperevmscan.io',
+    explorerName: 'HyperEVMScan',
+    native: { name: 'HYPE', symbol: 'HYPE' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /** Avalanche C-Chain. AVAX is the native gas token (18 decimals). Not Fuji (43113). */
+  43114: {
+    id: 43114,
+    name: 'Avalanche',
+    short: 'Avalanche',
+    rpc: 'https://api.avax.network/ext/bc/C/rpc',
+    explorer: 'https://snowtrace.io',
+    explorerName: 'Snowtrace',
+    native: { name: 'AVAX', symbol: 'AVAX' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /** Optimism (OP Mainnet). ETH is the native gas token. */
+  10: {
+    id: 10,
+    name: 'Optimism',
+    short: 'Optimism',
+    rpc: 'https://mainnet.optimism.io',
+    explorer: 'https://explorer.optimism.io',
+    explorerName: 'Optimism Explorer',
+    native: { name: 'Ether', symbol: 'ETH' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /** World Chain, an OP Stack L2. ETH is the native gas token. */
+  480: {
+    id: 480,
+    name: 'World Chain',
+    short: 'World Chain',
+    rpc: 'https://worldchain-mainnet.g.alchemy.com/public',
+    explorer: 'https://worldscan.org',
+    explorerName: 'Worldscan',
     native: { name: 'Ether', symbol: 'ETH' },
     agentId: null,
     agentIdHasHandle: false,

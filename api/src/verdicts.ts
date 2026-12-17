@@ -8,7 +8,7 @@ import { withTimeout } from './time'
 import type { AppEnv, ChainId, KvStore, Tx, Verdict } from './types'
 
 /** Mainnets whose warn and block verdicts are recorded. The testnet (97) is not. */
-const PUBLIC_CHAINS: ReadonlySet<ChainId> = new Set([56, 8453, 1, 42161, 137, 5042, 99901, 4663])
+const PUBLIC_CHAINS: ReadonlySet<ChainId> = new Set([56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480])
 
 /**
  * Unique WARN and BLOCK targets per activated wallet, for GET /v1/wallets/:address/verdicts and
@@ -363,7 +363,7 @@ async function readVerdicts(kv: KvStore): Promise<StoredVerdicts> {
 }
 
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
-const LINE = /^(?:56|8453|1|42161|137|5042|99901|4663) 0x[0-9a-f]{40} (?:WARN|BLOCK) \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
+const LINE = /^(?:56|8453|1|42161|137|5042|99901|4663|999|43114|10|480) 0x[0-9a-f]{40} (?:WARN|BLOCK) \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
 const ISO_LENGTH = 24
 
 /** A missing key is empty. A corrupt one throws, so it is neither reported nor overwritten. */

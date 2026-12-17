@@ -258,8 +258,29 @@ test("chain detection", () => {
   assert.equal(detectChain({ rpcUrl: "https://robinhood-mainnet.g.alchemy.com/v2/abc" }), 4663);
   assert.equal(detectChain({ rpcUrl: "https://rpc.testnet.chain.robinhood.com" }), null);
   assert.equal(detectChain({ rpcUrl: "https://rpc.testnet.arc.network" }), null);
+  for (const chain of ["999", "hyperevm", "HyperEVM", "hyperliquid", "0x3e7"]) assert.equal(detectChain({ chain }), 999, chain);
+  for (const chain of ["998", "hyperevm-testnet", "hyperliquid-testnet"]) assert.equal(detectChain({ chain }), null, chain);
+  assert.equal(detectChain({ rpcUrl: "https://rpc.hyperliquid.xyz/evm" }), 999);
+  assert.equal(detectChain({ rpcUrl: "https://hyperliquid-mainnet.g.alchemy.com/v2/abc" }), 999);
+  assert.equal(detectChain({ rpcUrl: "https://rpc.hyperliquid-testnet.xyz/evm" }), null);
+  for (const chain of ["43114", "avax", "Avalanche", "0xa86a"]) assert.equal(detectChain({ chain }), 43114, chain);
+  for (const chain of ["43113", "fuji", "avalanche-fuji", "avalanche-testnet"]) assert.equal(detectChain({ chain }), null, chain);
+  assert.equal(detectChain({ rpcUrl: "https://api.avax.network/ext/bc/C/rpc" }), 43114);
+  assert.equal(detectChain({ rpcUrl: "https://avax-mainnet.g.alchemy.com/v2/abc" }), 43114);
+  assert.equal(detectChain({ rpcUrl: "https://api.avax-test.network/ext/bc/C/rpc" }), null);
+  for (const chain of ["10", "optimism", "OP", "Optimism-Mainnet", "0xa"]) assert.equal(detectChain({ chain }), 10, chain);
+  for (const chain of ["11155420", "optimism-sepolia", "op-sepolia"]) assert.equal(detectChain({ chain }), null, chain);
+  assert.equal(detectChain({ rpcUrl: "https://mainnet.optimism.io" }), 10);
+  assert.equal(detectChain({ rpcUrl: "https://opt-mainnet.g.alchemy.com/v2/abc" }), 10);
+  assert.equal(detectChain({ rpcUrl: "https://optimism-mainnet.infura.io/v3/k" }), 10);
+  assert.equal(detectChain({ rpcUrl: "https://sepolia.optimism.io" }), null);
+  for (const chain of ["480", "world", "worldchain", "World-Chain", "0x1e0"]) assert.equal(detectChain({ chain }), 480, chain);
+  for (const chain of ["4801", "worldchain-sepolia", "world-chain-sepolia"]) assert.equal(detectChain({ chain }), null, chain);
+  assert.equal(detectChain({ rpcUrl: "https://worldchain-mainnet.g.alchemy.com/public" }), 480);
+  assert.equal(detectChain({ rpcUrl: "https://world-chain.example/rpc" }), 480);
+  assert.equal(detectChain({ rpcUrl: "https://worldchain-sepolia.g.alchemy.com/v2/abc" }), null);
   assert.equal(detectChain({ rpcUrl: "https://search.example.com" }), UNRESOLVED);
-  for (const chain of ["97", "bsc-testnet", "base-sepolia", "CT_501", "10", "optimism", "arbitrum-nova", "polygon-zkevm", "sepolia"]) assert.equal(detectChain({ chain }), null, chain);
+  for (const chain of ["97", "bsc-testnet", "base-sepolia", "CT_501", "11", "arbitrum-nova", "polygon-zkevm", "sepolia"]) assert.equal(detectChain({ chain }), null, chain);
   assert.equal(detectChain({ chain: "$CHAIN" }), UNRESOLVED);
   assert.equal(detectChain({ rpcUrl: "https://mainnet.base.org" }), 8453);
   assert.equal(detectChain({ rpcUrl: "https://base-mainnet.g.alchemy.com/v2/abcdefghijklmnopqrstuvwxyz" }), 8453);
@@ -273,7 +294,7 @@ test("chain detection", () => {
   assert.equal(detectChain({ rpcUrl: "https://arbitrum-mainnet.infura.io/v3/k" }), 42161);
   assert.equal(detectChain({ rpcUrl: "https://polygon-rpc.com" }), 137);
   assert.equal(detectChain({ rpcUrl: "https://polygon-mainnet.g.alchemy.com/v2/abcdefghijklmnopqrstuvwxyz" }), 137);
-  for (const url of ["https://nova.arbitrum.io/rpc", "https://zkevm-rpc.com", "https://polygon-amoy.drpc.org", "https://arbitrum-sepolia.drpc.org", "https://eth-sepolia.g.alchemy.com/v2/k", "https://optimism-mainnet.infura.io/v3/k"]) {
+  for (const url of ["https://nova.arbitrum.io/rpc", "https://zkevm-rpc.com", "https://polygon-amoy.drpc.org", "https://arbitrum-sepolia.drpc.org", "https://eth-sepolia.g.alchemy.com/v2/k"]) {
     assert.equal(detectChain({ rpcUrl: url }), null, url);
   }
   assert.equal(detectChain({ rpcUrl: "bsc_testnet" }), null);
@@ -298,7 +319,11 @@ test("chain is read from flags and assignments in the command", () => {
   assert.equal(chain(`cast send ${TO} --rpc-url https://arb1.arbitrum.io/rpc`), 42161);
   assert.equal(chain(`cast send -c 137 ${TO}`), 137);
   assert.equal(chain(`ETH_RPC_URL=https://polygon-rpc.com cast send ${TO}`), 137);
-  assert.equal(chain(`cast send ${TO} --chain optimism`), null);
+  assert.equal(chain(`cast send ${TO} --chain optimism`), 10);
+  assert.equal(chain(`cast send ${TO} --chain avalanche`), 43114);
+  assert.equal(chain(`cast send ${TO} --rpc-url https://rpc.hyperliquid.xyz/evm`), 999);
+  assert.equal(chain(`cast send ${TO} --chain worldchain`), 480);
+  assert.equal(chain(`cast send ${TO} --chain linea`), null);
 });
 
 test("an Ethereum, Arbitrum One, or Polygon transaction is checked on its own chain", async () => {
@@ -306,8 +331,13 @@ test("an Ethereum, Arbitrum One, or Polygon transaction is checked on its own ch
   assert.deepEqual(result.calls.map((call) => call.body.chainId), [1, 42161, 137]);
 });
 
+test("Avalanche, Optimism, World Chain and HyperEVM commands are checked on their own chain", async () => {
+  const result = await run(`cast send ${TO} --chain 10; cast send ${TO} --chain avalanche; cast send ${TO} --chain worldchain; cast send ${TO} --rpc-url https://rpc.hyperliquid.xyz/evm`);
+  assert.deepEqual(result.calls.map((call) => call.body.chainId), [10, 43114, 480, 999]);
+});
+
 test("a chain Custos does not cover is skipped silently", async () => {
-  const result = await run(`cast send ${TO} --chain 10; baw contract-call preview --binanceChainId 10 --to ${TO}`, { env: { CUSTOS_FAIL_CLOSED: "1" } });
+  const result = await run(`cast send ${TO} --chain 11; baw contract-call preview --binanceChainId 11 --to ${TO}`, { env: { CUSTOS_FAIL_CLOSED: "1" } });
   assert.deepEqual([result.code, result.stdout, result.stderr, result.calls.length], [0, "", "", 0]);
 });
 
@@ -446,7 +476,7 @@ test("RPC hosts match by whole labels", () => {
   for (const url of ["https://coinbase.example", "https://database.example", "https://1rpc.io/op", "https://rpc.example.com", "mainnet"]) {
     assert.equal(detectChain({ rpcUrl: url }), UNRESOLVED, url);
   }
-  for (const url of ["https://opbnb-mainnet-rpc.bnbchain.org", "https://coinbase-optimism.example"]) assert.equal(detectChain({ rpcUrl: url }), null, url);
+  for (const url of ["https://opbnb-mainnet-rpc.bnbchain.org"]) assert.equal(detectChain({ rpcUrl: url }), null, url);
   for (const url of ["https://coinbase-eth.example", "https://1rpc.io/eth", "https://rpc.ankr.com/eth"]) assert.equal(detectChain({ rpcUrl: url }), 1, url);
   for (const url of ["https://1rpc.io/arb", "https://rpc.ankr.com/arbitrum"]) assert.equal(detectChain({ rpcUrl: url }), 42161, url);
   for (const url of ["https://1rpc.io/matic", "https://rpc.ankr.com/polygon"]) assert.equal(detectChain({ rpcUrl: url }), 137, url);
@@ -488,7 +518,7 @@ test("the hook's own environment names the chain only when the command does not"
   assert.equal(chain(`cast send ${TO}`, { ETH_RPC_URL: base }), 8453);
   assert.equal(chain(`cast send ${TO}`, { ETH_RPC: base }), 8453);
   assert.equal(chain(`cast send ${TO}`, { ETH_RPC_URL: "https://eth.llamarpc.com" }), 1);
-  assert.equal(chain(`cast send ${TO}`, { ETH_RPC_URL: "https://optimism.llamarpc.com" }), null);
+  assert.equal(chain(`cast send ${TO}`, { ETH_RPC_URL: "https://optimism.llamarpc.com" }), 10);
   assert.equal(chain(`cast send ${TO} --chain bsc`, { CHAIN: "base" }), 56);
   assert.equal(chain(`cast send ${TO} --rpc-url bsc`, { CHAIN: "base" }), 56);
   assert.equal(chain(`ETH_RPC_URL=${base} cast send ${TO}`, { CHAIN: "bsc" }), 8453);

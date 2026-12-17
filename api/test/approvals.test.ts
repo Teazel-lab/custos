@@ -502,7 +502,7 @@ describe('GET /approvals', () => {
 
   it('validates chain, owner, and method', async () => {
     install({})
-    expect((await get(env(), `/approvals/10/${OWNER}`)).status).toBe(400)
+    expect((await get(env(), `/approvals/11/${OWNER}`)).status).toBe(400)
     expect((await get(env(), '/approvals/56/0x123')).status).toBe(400)
     expect((await get(env(), `/approvals/56/0x${'0'.repeat(40)}`)).status).toBe(400)
     expect((await get(env(), '/approvals/56')).status).toBe(400)
@@ -576,7 +576,7 @@ describe('POST /approvals/revoke', () => {
     install({})
     expect((await post(env(), { chainId: 56, owner: OWNER, items: 'all', privateKey: '0x1' })).status).toBe(400)
     expect((await post(env(), { chainId: 56, owner: '0x12', items: 'all' })).status).toBe(400)
-    expect((await post(env(), { chainId: 10, owner: OWNER, items: 'all' })).status).toBe(400)
+    expect((await post(env(), { chainId: 11, owner: OWNER, items: 'all' })).status).toBe(400)
     const no = { limit: async () => ({ success: false }) }
     expect((await post({ ...env(), APPROVALS_LIMIT: no }, { chainId: 56, owner: OWNER, items: 'all' })).status).toBe(429)
   })
@@ -603,7 +603,7 @@ describe('POST /approvals/revoke', () => {
   it('rejects bad bodies with 400, keys with 400, and honours the limit', async () => {
     install({})
     expect((await post(env(), null, 'not json')).status).toBe(400)
-    expect((await post(env(), { chainId: 10, owner: OWNER, items: [] })).status).toBe(400)
+    expect((await post(env(), { chainId: 11, owner: OWNER, items: [] })).status).toBe(400)
     expect((await post(env(), { chainId: 56, owner: '0x12', items: [] })).status).toBe(400)
     expect((await post(env(), { chainId: 56, owner: OWNER, items: [] })).status).toBe(400)
     expect((await post(env(), { chainId: 56, owner: OWNER, items: [{ kind: 'erc20', token: '0x1', spender: SPENDER }] })).status).toBe(400)
@@ -714,4 +714,22 @@ describe('approvals on Robinhood Chain (4663)', () => {
     expect(report.partial).toBe(true)
     expect(calls.some((c) => c.url.includes('gopluslabs'))).toBe(false)
   })
+})
+
+describe('approvals on HyperEVM, Avalanche, Optimism and World Chain', () => {
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://api.test${path}`), e)
+
+  for (const chainId of [999, 43114, 10, 480]) {
+    it(`answers on chain ${chainId} from recent logs only, with no GoPlus approval call, and marks the list partial`, async () => {
+      clearGoPlusRateLimitForTests()
+      install({ erc20: [], allowance: {} })
+      const response = await get(env(), `/approvals/${chainId}/${OWNER}`)
+      expect(response.status).toBe(200)
+      const report = (await response.json()) as ApprovalsReport
+      expect(report.chainId).toBe(chainId)
+      expect(report.sources.goplus).toBe('unavailable')
+      expect(report.partial).toBe(true)
+      expect(calls.some((c) => c.url.includes('gopluslabs'))).toBe(false)
+    })
+  }
 })

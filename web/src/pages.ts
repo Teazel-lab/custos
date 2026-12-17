@@ -95,7 +95,7 @@ export function renderLanding(root: HTMLElement): () => void {
                 el('p', { class: 'hero-trust', text: "When money is involved, trust isn't optional." }),
                 el('p', {
                   class: 'lede',
-                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain or Solana and flags drainers, unlimited approvals and scam addresses before any funds move.',
+                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain or Solana and flags drainers, unlimited approvals and scam addresses before any funds move.',
                 }),
                 el('div', { class: 'hero-actions', children: [primary, secondary] }),
                 featureRow(),
@@ -154,7 +154,7 @@ export function renderLanding(root: HTMLElement): () => void {
           attrs: { id: 'docs' },
           children: [
             el('h2', { text: 'Docs' }),
-            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663, plus from, to, data, and value. For Solana mainnet, POST /check with chain "solana", transaction (the base64 serialized transaction) and signer (the base58 public key) instead of the EVM fields. On Solana the transaction is simulated and GoPlus is the only reputation source (ScamSniffer, Honeypot.is and the Custos registry do not cover it), so a token or address GoPlus cannot answer for makes the check incomplete. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain and Solana have no registry. On Arc, GoPlus covers token risk only (no address security, no Honeypot.is), so an Arc check with a spender or contract is incomplete. On Elysium (99901), neither GoPlus nor Honeypot.is covers the chain, so an Elysium check with a token, spender or contract is incomplete. On Robinhood Chain (4663), GoPlus covers token and spender risk, Honeypot.is does not cover the chain, and approvals come from recent logs only. The docs page has the skill, the MCP config, and the verdict rules.' }),
+            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, or 480, plus from, to, data, and value. For Solana mainnet, POST /check with chain "solana", transaction (the base64 serialized transaction) and signer (the base58 public key) instead of the EVM fields. On Solana the transaction is simulated and GoPlus is the only reputation source (ScamSniffer, Honeypot.is and the Custos registry do not cover it), so a token or address GoPlus cannot answer for makes the check incomplete. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and Solana have no registry. On Arc and World Chain (480), GoPlus covers token risk only (no address security, no Honeypot.is), so a check there with a spender or contract is incomplete. On Elysium (99901) and HyperEVM (999), neither GoPlus nor Honeypot.is covers the chain, so a check there with a token, spender or contract is incomplete. On Robinhood Chain (4663), Avalanche (43114) and Optimism (10), GoPlus covers token and spender risk, Honeypot.is does not cover the chain, and approvals come from recent logs only. The docs page has the skill, the MCP config, and the verdict rules.' }),
             el('pre', { text: CHECK_CURL }),
             el('div', { class: 'row', children: [routeLink('/docs', 'Open the docs', 'button ghost'), externalLink(GITHUB_URL, 'GitHub', 'button ghost')] }),
           ],
@@ -165,7 +165,7 @@ export function renderLanding(root: HTMLElement): () => void {
       class: 'panel',
       children: [
         el('h2', { text: 'Contracts' }),
-        el('p', { text: 'BNB Chain and BSC testnet are live. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain and Solana have no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
+        el('p', { text: 'BNB Chain and BSC testnet are live. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and Solana have no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
         contracts,
       ],
     }),
@@ -253,7 +253,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'skill' },
       children: [
         el('h2', { text: 'Skill' }),
-        el('p', { text: 'The skill tells an agent to POST the transaction to /check before it signs on chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663, then obey block, warn, or allow.' }),
+        el('p', { text: 'The skill tells an agent to POST the transaction to /check before it signs on chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, or 480, then obey block, warn, or allow.' }),
         el('pre', { text: SKILL_INSTALL }),
         externalLink(`${GITHUB_URL}/tree/main/skill/custos`, 'skill/custos on GitHub', 'button ghost'),
       ],
@@ -263,7 +263,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'auto' },
       children: [
         el('h2', { text: 'Automatic pre-sign protection' }),
-        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, or Solana transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
+        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, or Solana transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
         el('h3', { text: 'Claude Code hook' }),
         el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, blocks on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.' }),
         el('pre', { text: HOOK_SETTINGS }),
@@ -310,7 +310,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'api' },
       children: [
         el('h2', { text: 'API' }),
-        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663, or chain "solana" with transaction and signer for Solana. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain and Solana have no registry.' }),
+        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, or 480, or chain "solana" with transaction and signer for Solana. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and Solana have no registry.' }),
         el('h3', { text: 'curl' }),
         el('pre', { text: CHECK_CURL }),
         el('h3', { text: 'fetch' }),
@@ -934,11 +934,15 @@ const CHAIN_LABELS: Record<ChainId, string> = {
   5042: 'Arc (5042)',
   99901: 'Elysium (99901)',
   4663: 'Robinhood Chain (4663)',
+  999: 'HyperEVM (999)',
+  43114: 'Avalanche (43114)',
+  10: 'Optimism (10)',
+  480: 'World Chain (480)',
 }
 
 function chainPicker(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
   const group = el('div', { class: 'chain-picker', attrs: { role: 'radiogroup', 'aria-label': 'Chain' } })
-  const buttons = ([97, 56, 8453, 1, 42161, 137, 5042, 99901, 4663] as const).map((chainId) => {
+  const buttons = ([97, 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480] as const).map((chainId) => {
     const selected = chainId === initial
     const button = el('button', {
       class: selected ? 'chain-option is-selected' : 'chain-option',
@@ -972,6 +976,10 @@ function networksStrip(): HTMLElement {
       chainName(5042, 'Arc'),
       chainName(99901, 'Elysium'),
       chainName(4663, 'Robinhood Chain'),
+      chainName(999, 'HyperEVM'),
+      chainName(43114, 'Avalanche'),
+      chainName(10, 'Optimism'),
+      chainName(480, 'World Chain'),
       solanaName(),
     ],
   })
@@ -1029,7 +1037,7 @@ function chainName(chainId: ChainId, label = CHAINS[chainId].name): HTMLElement 
 }
 
 /** Official logo files for live chains: [src, intrinsic width, intrinsic height, extra class]. */
-const CHAIN_LOGOS: Record<ChainId, [string, number, number, string?]> = {
+const CHAIN_LOGOS: Partial<Record<ChainId, [string, number, number, string?]>> = {
   56: [bnbMark, 96, 96],
   97: [bnbMark, 96, 96],
   8453: [baseMark, 1280, 1280],
@@ -1128,7 +1136,7 @@ function useCases(): HTMLElement {
   const cards: Array<{ title: string; body: string; href: string; link: string; code?: string }> = [
     {
       title: 'Add the skill',
-      body: 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, or Robinhood Chain, it POSTs the transaction and follows the verdict.',
+      body: 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, or World Chain, it POSTs the transaction and follows the verdict.',
       href: '/docs#skill',
       link: 'Skill install',
     },

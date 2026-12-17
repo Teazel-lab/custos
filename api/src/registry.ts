@@ -8,7 +8,7 @@ import type { AppEnv, ChainId, ProviderState, Reason } from './types'
 /**
  * Chain 56 and chain 97 registries are live. The addresses match the deployer
  * nonce, so chain 56's registry is chain 97's hub. Base, Ethereum, Arbitrum One,
- * Polygon, Arc, Elysium and Robinhood Chain have no registry.
+ * Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism and World Chain have no registry.
  */
 export const REGISTRIES: Record<ChainId, string | null> = {
   56: '0x062d0452187094c1b2dd546b6a793a50ebdbfd06',
@@ -20,6 +20,10 @@ export const REGISTRIES: Record<ChainId, string | null> = {
   5042: null,
   99901: null,
   4663: null,
+  999: null,
+  43114: null,
+  10: null,
+  480: null,
 }
 
 export type RegistryState = ProviderState | 'unconfigured'

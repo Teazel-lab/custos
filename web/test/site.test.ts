@@ -190,7 +190,7 @@ describe('site copy and chain marks', () => {
     // Ethereum, Arbitrum and Solana are live now: their marks moved out of the coming-soon strip.
     for (const name of ['Ethereum', 'Arbitrum', 'Solana']) expect(pages).not.toContain(`['${name}', [`)
     expect(pages).toContain("'aria-label': `${name} (coming soon)`")
-    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 56, 97, 137, 4663, 5042, 8453, 42161, 99901])
+    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 10, 56, 97, 137, 480, 999, 4663, 5042, 8453, 42161, 43114, 99901])
   })
 
   it('lists Ethereum, Arbitrum One, Polygon and Arc as live chains with no Custos contracts', () => {
@@ -199,7 +199,7 @@ describe('site copy and chain marks', () => {
       expect(pages).toContain(label)
     }
     for (const label of ["1: 'Ethereum (1)'", "42161: 'Arbitrum One (42161)'", "137: 'Polygon (137)'", "5042: 'Arc (5042)'"]) expect(pages).toContain(label)
-    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663])
+    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480])
     for (const id of [1, 42161, 137, 5042] as const) {
       expect(CHAINS[id].hub, String(id)).toBeNull()
       expect(CHAINS[id].registry, String(id)).toBeNull()
@@ -224,7 +224,7 @@ describe('site copy and chain marks', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("chainName(99901, 'Elysium')")
     expect(pages).toContain("99901: 'Elysium (99901)'")
-    expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901, 4663\] as const/)
+    expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480\] as const/)
     expect(pages).toMatch(/^\s*99901: \[elysiumMark, 400, 400, 'chain-logo-round'\]/m)
     expect(CHAINS[99901].name).toBe('Elysium')
     expect(CHAINS[99901].native.symbol).toBe('HYPE')
@@ -238,6 +238,34 @@ describe('site copy and chain marks', () => {
     expect(chainHex(99901)).toBe('0x1863d')
     expect(buildCheckRequest({ chainId: 99901, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(99901)
     for (const id of [99801, 1339]) expect(isChainId(id)).toBe(false)
+  })
+
+  it('lists HyperEVM, Avalanche, Optimism and World Chain as live chains with no Custos contracts', () => {
+    const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
+    for (const label of ["chainName(999, 'HyperEVM')", "chainName(43114, 'Avalanche')", "chainName(10, 'Optimism')", "chainName(480, 'World Chain')", "999: 'HyperEVM (999)'", "43114: 'Avalanche (43114)'", "10: 'Optimism (10)'", "480: 'World Chain (480)'"]) {
+      expect(pages).toContain(label)
+    }
+    const expected = {
+      999: ['HyperEVM', 'HYPE', 'https://rpc.hyperliquid.xyz/evm', 'https://hyperevmscan.io', '0x3e7'],
+      43114: ['Avalanche', 'AVAX', 'https://api.avax.network/ext/bc/C/rpc', 'https://snowtrace.io', '0xa86a'],
+      10: ['Optimism', 'ETH', 'https://mainnet.optimism.io', 'https://explorer.optimism.io', '0xa'],
+      480: ['World Chain', 'ETH', 'https://worldchain-mainnet.g.alchemy.com/public', 'https://worldscan.org', '0x1e0'],
+    } as const
+    for (const [id, [name, symbol, rpc, explorer, hex]] of Object.entries(expected)) {
+      const chainId = Number(id) as 999 | 43114 | 10 | 480
+      expect(isChainId(chainId)).toBe(true)
+      expect(CHAINS[chainId].name).toBe(name)
+      expect(CHAINS[chainId].native.symbol).toBe(symbol)
+      expect(CHAINS[chainId].rpc).toBe(rpc)
+      expect(CHAINS[chainId].explorer).toBe(explorer)
+      expect(CHAINS[chainId].hub).toBeNull()
+      expect(CHAINS[chainId].registry).toBeNull()
+      expect(CHAINS[chainId].agentId).toBeNull()
+      expect(contractsReady(chainId)).toBe(false)
+      expect(chainHex(chainId)).toBe(hex)
+      expect(buildCheckRequest({ chainId, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(chainId)
+    }
+    expect(isChainId(43113)).toBe(false)
   })
 
   it('lists Robinhood Chain (4663) by its full name, with ETH, no Custos contracts and the official logo', () => {

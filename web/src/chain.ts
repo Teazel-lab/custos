@@ -1,5 +1,5 @@
 import { createPublicClient, defineChain, encodeFunctionData, getAddress, http, isAddress, type Address } from 'viem'
-import { arbitrum, arc, base, bsc, bscTestnet, mainnet, polygon } from 'viem/chains'
+import { arbitrum, arc, avalanche, base, bsc, bscTestnet, hyperEvm, mainnet, optimism, polygon, worldchain } from 'viem/chains'
 import { agentIdAbi, hubAbi, registryAbi } from './abi'
 import { CHAINS, type ChainId, type ReportReason } from './config'
 import { sendTransaction, walletError, type Eip1193Provider } from './wallet'
@@ -28,7 +28,7 @@ const robinhoodChain = defineChain({
   blockExplorers: { default: { name: CHAINS[4663].explorerName, url: CHAINS[4663].explorer } },
 })
 
-const VIEM_CHAINS = { 56: bsc, 97: bscTestnet, 8453: base, 1: mainnet, 42161: arbitrum, 137: polygon, 5042: arc, 99901: elysium, 4663: robinhoodChain } as const
+const VIEM_CHAINS = { 56: bsc, 97: bscTestnet, 8453: base, 1: mainnet, 42161: arbitrum, 137: polygon, 5042: arc, 99901: elysium, 4663: robinhoodChain, 999: hyperEvm, 43114: avalanche, 10: optimism, 480: worldchain } as const
 
 export function publicClient(chainId: ChainId) {
   const chain = CHAINS[chainId]

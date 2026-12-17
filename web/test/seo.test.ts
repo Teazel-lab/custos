@@ -203,7 +203,7 @@ describe('FAQ', () => {
     expect(text).toMatch(/never broadcasts a transaction/)
     // Not backed by existing site copy, so the FAQ must not claim it.
     expect(text).not.toMatch(/holds? your funds/)
-    expect(text).toMatch(/BNB Smart Chain \(56\), BSC testnet \(97\), Base \(8453\), Ethereum \(1\), Arbitrum One \(42161\), Polygon \(137\), Arc \(5042\), Elysium \(99901\), and Robinhood Chain \(4663\)/)
+    expect(text).toMatch(/BNB Smart Chain \(56\), BSC testnet \(97\), Base \(8453\), Ethereum \(1\), Arbitrum One \(42161\), Polygon \(137\), Arc \(5042\), Elysium \(99901\), Robinhood Chain \(4663\), HyperEVM \(999\), Avalanche \(43114\), Optimism \(10\), and World Chain \(480\)/)
     expect(text).toContain('Solana mainnet')
     expect(text).toMatch(/custosprotocol-mcp/)
   })
