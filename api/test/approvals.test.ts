@@ -42,6 +42,7 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_5042: 'https://rpc.test',
     RPC_URL_99901: 'https://rpc.test',
     RPC_URL_4663: 'https://rpc.test',
+    RPC_URL_3338: 'https://rpc.test',
   }
 }
 
@@ -719,7 +720,7 @@ describe('approvals on Robinhood Chain (4663)', () => {
 describe('approvals on HyperEVM, Avalanche, Optimism and World Chain', () => {
   const get = (e: AppEnv, path: string) => handle(new Request(`https://api.test${path}`), e)
 
-  for (const chainId of [999, 43114, 10, 480]) {
+  for (const chainId of [999, 43114, 10, 480, 3338]) {
     it(`answers on chain ${chainId} from recent logs only, with no GoPlus approval call, and marks the list partial`, async () => {
       clearGoPlusRateLimitForTests()
       install({ erc20: [], allowance: {} })

@@ -23,13 +23,13 @@ export interface ChainProfile {
   /** GoPlus token_security covers this chain. Chain 97 is not covered. */
   tokenReputation: boolean
   /**
-   * GoPlus address_security covers this chain. Where it does not on a mainnet (Arc, Elysium, HyperEVM, World Chain), spender and
+   * GoPlus address_security covers this chain. Where it does not on a mainnet (Arc, Elysium, HyperEVM, World Chain, peaq), spender and
    * contract reputation is a coverage gap.
    */
   addressReputation: boolean
   /**
    * GoPlus token_approval_security, nft721_approval_security and nft1155_approval_security cover this chain.
-   * Where they do not (97, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain), approvals come from recent logs only.
+   * Where they do not (97, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq), approvals come from recent logs only.
    */
   approvalReputation: boolean
   /** Honeypot.is IsHoneypot covers this chain. Where it does not, GoPlus alone covers tokens. */
@@ -39,7 +39,7 @@ export interface ChainProfile {
    * GoPlus address coverage (Arc) it is a gap: the check is incomplete and never `safe` on spender data alone.
    */
   testnet: boolean
-  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism and World Chain have no Custos registry. Chain 56 and chain 97 are live. */
+  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq have no Custos registry. Chain 56 and chain 97 are live. */
   registry: 'live' | 'unconfigured' | 'unsupported'
   knownTokens: KnownToken[]
 }
@@ -345,12 +345,30 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
       { symbol: 'WETH', address: WORLD_WETH },
     ],
   },
+  /** peaq, a Substrate-based EVM L1 for machine economy and DePIN. PEAQ is the native gas token (18 decimals). Mainnet 3338, not the agung testnet (9990). */
+  3338: {
+    id: 3338,
+    name: 'peaq',
+    native: { name: 'PEAQ', symbol: 'PEAQ' },
+    publicRpc: 'https://peaq-rpc.publicnode.com',
+    // GoPlus supported_chains (checked 17 Dec 2026) does not list 3338 for token_security, address_security or
+    // approvals, and Honeypot.is answers "Invalid chain". tokenDataMissing() and addressDataMissing() mark token,
+    // spender and contract reputation as gaps. None of the public RPCs support eth_simulateV1 or debug_traceCall, so
+    // the check falls back to eth_call, which is never safe-and-complete.
+    tokenReputation: false,
+    addressReputation: false,
+    approvalReputation: false,
+    honeypot: false,
+    registry: 'unsupported',
+    testnet: false,
+    knownTokens: [],
+  },
 }
 
 /** Every chain the API accepts, in numeric order. */
-export const CHAIN_IDS: readonly ChainId[] = [1, 10, 56, 97, 137, 480, 999, 4663, 5042, 8453, 42161, 43114, 99901]
+export const CHAIN_IDS: readonly ChainId[] = [1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, 99901]
 
-/** "1, 10, 56, 97, 137, 480, 999, 4663, 5042, 8453, 42161, 43114, or 99901", for error messages. */
+/** "1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, or 99901", for error messages. */
 export const CHAIN_LIST = `${CHAIN_IDS.slice(0, -1).join(', ')}, or ${CHAIN_IDS[CHAIN_IDS.length - 1]}`
 
 export const CHAIN_ERROR = `chainId must be ${CHAIN_LIST}.`
@@ -381,7 +399,7 @@ export function knownToken(chainId: ChainId, address: string): KnownToken | unde
 }
 
 /**
- * A mainnet whose tokens GoPlus does not cover (Elysium, HyperEVM; Arc has GoPlus token_security). A token in the
+ * A mainnet whose tokens GoPlus does not cover (Elysium, HyperEVM, peaq; Arc has GoPlus token_security). A token in the
  * transaction there is a coverage gap: the result is incomplete and never `safe` on that basis.
  */
 export function tokenDataMissing(chainId: ChainId): boolean {
@@ -390,7 +408,7 @@ export function tokenDataMissing(chainId: ChainId): boolean {
 }
 
 /**
- * A mainnet where GoPlus address security is unavailable (Arc, Elysium, HyperEVM, World Chain). An allowance spender or a contract
+ * A mainnet where GoPlus address security is unavailable (Arc, Elysium, HyperEVM, World Chain, peaq). An allowance spender or a contract
  * `to` there is a coverage gap: the result is incomplete and never `safe` on that basis.
  */
 export function addressDataMissing(chainId: ChainId): boolean {

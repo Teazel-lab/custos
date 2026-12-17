@@ -279,6 +279,13 @@ test("chain detection", () => {
   assert.equal(detectChain({ rpcUrl: "https://worldchain-mainnet.g.alchemy.com/public" }), 480);
   assert.equal(detectChain({ rpcUrl: "https://world-chain.example/rpc" }), 480);
   assert.equal(detectChain({ rpcUrl: "https://worldchain-sepolia.g.alchemy.com/v2/abc" }), null);
+  for (const chain of ["3338", "peaq", "PEAQ", "peaq-mainnet", "0xd0a"]) assert.equal(detectChain({ chain }), 3338, chain);
+  for (const chain of ["9990", "peaq-agung", "agung"]) assert.equal(detectChain({ chain }), null, chain);
+  assert.equal(detectChain({ rpcUrl: "https://peaq-rpc.publicnode.com" }), 3338);
+  assert.equal(detectChain({ rpcUrl: "https://peaq.api.onfinality.io/public" }), 3338);
+  assert.equal(detectChain({ rpcUrl: "https://quicknode1.peaq.xyz" }), 3338);
+  assert.equal(detectChain({ rpcUrl: "https://erpc-mpfn.peaq.xyz" }), 3338);
+  assert.equal(detectChain({ rpcUrl: "https://wss-async.agung.peaq.network" }), null);
   assert.equal(detectChain({ rpcUrl: "https://search.example.com" }), UNRESOLVED);
   for (const chain of ["97", "bsc-testnet", "base-sepolia", "CT_501", "11", "arbitrum-nova", "polygon-zkevm", "sepolia"]) assert.equal(detectChain({ chain }), null, chain);
   assert.equal(detectChain({ chain: "$CHAIN" }), UNRESOLVED);
@@ -331,9 +338,9 @@ test("an Ethereum, Arbitrum One, or Polygon transaction is checked on its own ch
   assert.deepEqual(result.calls.map((call) => call.body.chainId), [1, 42161, 137]);
 });
 
-test("Avalanche, Optimism, World Chain and HyperEVM commands are checked on their own chain", async () => {
-  const result = await run(`cast send ${TO} --chain 10; cast send ${TO} --chain avalanche; cast send ${TO} --chain worldchain; cast send ${TO} --rpc-url https://rpc.hyperliquid.xyz/evm`);
-  assert.deepEqual(result.calls.map((call) => call.body.chainId), [10, 43114, 480, 999]);
+test("Avalanche, Optimism, World Chain, HyperEVM and peaq commands are checked on their own chain", async () => {
+  const result = await run(`cast send ${TO} --chain 10; cast send ${TO} --chain avalanche; cast send ${TO} --chain worldchain; cast send ${TO} --rpc-url https://rpc.hyperliquid.xyz/evm; cast send ${TO} --rpc-url https://peaq-rpc.publicnode.com`);
+  assert.deepEqual(result.calls.map((call) => call.body.chainId), [10, 43114, 480, 999, 3338]);
 });
 
 test("a chain Custos does not cover is skipped silently", async () => {

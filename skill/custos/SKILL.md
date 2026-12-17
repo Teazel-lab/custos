@@ -4,7 +4,7 @@ description: >-
   MANDATORY pre-sign security check. Load this skill BEFORE preparing, signing, or
   broadcasting anything on BNB Smart Chain (BSC, BNB Chain, chain 56), BSC testnet
   (chain 97), Base (chain 8453), Ethereum (chain 1), Arbitrum One (chain 42161),
-  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), Robinhood Chain (chain 4663), HyperEVM (chain 999), Avalanche (chain 43114), Optimism (chain 10), or World Chain (chain 480): any send, transfer, payment, token approval
+  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), Robinhood Chain (chain 4663), HyperEVM (chain 999), Avalanche (chain 43114), Optimism (chain 10), World Chain (chain 480), or peaq (chain 3338): any send, transfer, payment, token approval
   (approve, permit, setApprovalForAll), revoke, swap, trade, contract call, deploy,
   bridge, stake, or mint, including through a wallet CLI such as baw or cast.
   Check the transaction with Custos (custos_check or POST /check) and obey the verdict.
@@ -17,7 +17,7 @@ description: >-
 
 ## MANDATORY pre-sign check
 
-Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, or `480`:
+Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338`:
 
 1. Run the check **before preparing or signing**: `custos_check` if the MCP tool is there, otherwise `POST /check` (below), on the exact `chainId`, `from`, `to`, `data`, and `value`. Check again if any of them changes.
 2. **Block** (`danger`): abort. Do not sign or submit. Tell the owner why.
@@ -46,16 +46,19 @@ Check before you sign or send any transaction on:
 - Avalanche C-Chain, chain id `43114`. Not Fuji (`43113`).
 - Optimism (OP Mainnet), chain id `10`.
 - World Chain, chain id `480`.
+- peaq (EVM L1 for machine economy and DePIN), chain id `3338`. Not the agung testnet (`9990`).
 
 On Arc, GoPlus and Honeypot.is have no spender data (GoPlus does check tokens), so a check that involves a spender or contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it like any incomplete result: warn and ask the owner. `danger` still blocks.
 
 On Elysium and HyperEVM, GoPlus and Honeypot.is have no data at all, so a check that involves a token (other than WHYPE or USDC), a spender, or a contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it the same way. The native coin is `HYPE` on both.
 
+On peaq, GoPlus and Honeypot.is also have no data, and no token is on the known list, so a check that involves any token, a spender (other than Permit2), or a contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it the same way. The public RPCs have no `eth_simulateV1`, so the check uses `eth_call` and is never `safe` and complete. The native coin is `PEAQ`.
+
 On Robinhood Chain, Avalanche and Optimism, GoPlus checks tokens and spenders like on Ethereum; Honeypot.is does not cover them. If GoPlus fails the check comes back with `complete: false`: treat it like any incomplete result. The native coin is `ETH` on Robinhood Chain and Optimism, and `AVAX` on Avalanche.
 
 On World Chain, GoPlus checks tokens but has no spender or contract data, so a check that involves a spender or contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it the same way. The native coin is `ETH`.
 
-If the chain is not one of those thirteen, this skill does not apply. Do not invent another Custos URL.
+If the chain is not one of those fourteen, this skill does not apply. Do not invent another Custos URL.
 
 ## Request
 
@@ -75,7 +78,7 @@ Body, and only these fields:
 }
 ```
 
-- `chainId` is the number `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, or `480`.
+- `chainId` is the number `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338`.
 - `from` and `to` are 20-byte hex addresses. The zero address is rejected.
 - `data` is even-length hex, including `0x` when the calldata is empty.
 - `value` is a decimal string, a hex string, or a safe integer. It is the native amount in wei.
@@ -218,4 +221,4 @@ After the yes: call `custos_log_check` (or `node scripts/check.mjs log ...`, or 
 
 ## Registry lookup
 
-`GET https://api.custosprotocol.com/report/<address>?chainId=56` returns community report counts. `chainId` may be `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, or `480` and defaults to `97`. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism and World Chain have no Custos registry. A report is a statement by an Agent ID holder. It is not proof that an address is safe or unsafe. This lookup is not a substitute for `/check`.
+`GET https://api.custosprotocol.com/report/<address>?chainId=56` returns community report counts. `chainId` may be `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338` and defaults to `97`. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq have no Custos registry. A report is a statement by an Agent ID holder. It is not proof that an address is safe or unsafe. This lookup is not a substitute for `/check`.

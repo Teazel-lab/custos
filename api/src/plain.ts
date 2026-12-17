@@ -92,6 +92,7 @@ const DECIMALS: Record<ChainId, Record<string, number>> = {
     [WORLD_WETH]: 18,
     [WORLD_USDC]: 6,
   },
+  3338: {},
 }
 const EXTRA_TOKENS: Record<ChainId, Record<string, TokenMeta>> = {
   56: { '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c': { symbol: 'WBNB', decimals: 18 } },
@@ -107,6 +108,7 @@ const EXTRA_TOKENS: Record<ChainId, Record<string, TokenMeta>> = {
   43114: {},
   10: {},
   480: {},
+  3338: {},
 }
 
 export function tokenMeta(chainId: ChainId, address: string): TokenMeta | null {

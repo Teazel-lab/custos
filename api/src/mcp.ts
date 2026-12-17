@@ -28,21 +28,21 @@ const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
 
 /** Sent on initialize. mcp/src/server.ts has the same text. */
 const PRESIGN_INSTRUCTIONS =
-  'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or Solana transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
-  'Pass chainId, from, to, data, value of that exact transaction (Solana: chain solana, transaction, signer), and check again if any changes. ' +
-  'BLOCK (danger): stop, do not sign or submit; explain why. Danger blocks even when complete is false. ' +
-  "WARN (warn, or complete false): show it; require the user's explicit confirmation. " +
+  'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), or Solana transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
+  'Pass the exact chainId, from, to, data, value (Solana: chain, transaction, signer); check again if any changes. ' +
+  'BLOCK (danger): do not sign or submit; explain why. Danger blocks even when complete is false. ' +
+  'WARN (warn, or complete false): show it; require explicit user confirmation. ' +
   "Safe with complete true still needs wallet confirmation. " +
   'If the check fails, times out, or is rate limited, do not sign until one succeeds, or say it is unchecked and get explicit confirmation. ' +
   'Never send a private key or seed phrase. ' +
-  "Never activate() automatically: only if the user asks. " +
-  'After a BSC check for an activated wallet, OFFER custos_log_check (user approves in the Binance app). Never without a yes. ' +
+  'Never activate() automatically unless asked. ' +
+  'After a BSC check for an activated wallet, OFFER custos_log_check (user approves in Binance app). Never without a yes. ' +
   'Using Custos means accepting the Terms of Use (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).'
 
 const CHECK_DESCRIPTION =
-  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), or World Chain (480) transaction, token approval, or swap. ' +
+  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) transaction, token approval, or swap. ' +
   'On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. ' +
-  'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), or World Chain (480). Arc and World Chain have no spender reputation source, and Elysium and HyperEVM have no token or spender reputation source, so a check there with a token, spender or contract is incomplete. ' +
+  'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338). Arc and World Chain have no spender reputation source, and Elysium, HyperEVM and peaq have no token or spender reputation source, so a check there with a token, spender or contract is incomplete. ' +
   'Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. ' +
   'Solana mainnet is also supported with a different shape: send only chain "solana", transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not send chainId, from, to, data or value with it. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Every other tool is EVM only. ' +
   'Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. ' +
@@ -55,7 +55,7 @@ const CHECK_DESCRIPTION =
 
 const REPORT_DESCRIPTION =
   'Read Custos community-report counts for an address from GET /report/:address. ' +
-  'chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, or 480 and defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, and World Chain have no registry. ' +
+  'chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338 and defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, and peaq have no registry. ' +
   'A report is a statement by an Agent ID holder, not proof that an address is safe or unsafe. ' +
   'This does not send a transaction and is not a substitute for custos_check.'
 
@@ -67,7 +67,7 @@ const STATUS_DESCRIPTION =
   'This does not send a transaction and is not a substitute for custos_check.'
 
 const APPROVALS_DESCRIPTION =
-  'List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), or World Chain (480), ' +
+  'List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338), ' +
   'with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, killSwitch.txs for every risky one, and allTxs for every listed approval. ' +
   'Owners can revoke any approval, not only risky ones. Token and spender names are unverified claims unless spenderNameVerified is true. ' +
   'Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. ' +
@@ -90,9 +90,9 @@ const READ_ONLY = {
 const ADDRESS = '^0x[0-9a-fA-F]{40}$'
 const HEX_DATA = '^0x(?:[0-9a-fA-F]{2})*$'
 const VALUE = '^(?:0x[0-9a-fA-F]+|\\d+)$'
-const CHAIN_ENUM = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480]
+const CHAIN_ENUM = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338]
 const CHAIN = { type: 'number', enum: CHAIN_ENUM }
-const CHAIN_NAMES = '56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, or 480 World Chain.'
+const CHAIN_NAMES = '56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, 480 World Chain, or 3338 peaq.'
 const STRING = { type: 'string' }
 const BOOLEAN_OR_NULL = { type: ['boolean', 'null'] }
 
@@ -339,7 +339,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         address: { type: 'string', pattern: ADDRESS, description: 'Address to look up in the Custos registry.' },
-        chainId: { type: 'number', enum: CHAIN_ENUM, description: '56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, or 480. Defaults to 97, matching the API.' },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: '56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. Defaults to 97, matching the API.' },
       },
       required: ['address'],
       additionalProperties: false,

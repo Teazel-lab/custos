@@ -10,7 +10,7 @@ import { routeLink } from './router'
  */
 
 export const SITE_URL = 'https://custosprotocol.com'
-export const REPUTATION_CHAINS: readonly ChainId[] = [56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 97]
+export const REPUTATION_CHAINS: readonly ChainId[] = [56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338, 97]
 
 export type Tier = 'trusted' | 'ok' | 'risky' | 'unknown'
 export type SourceState = 'ok' | 'unavailable' | 'not_applicable'

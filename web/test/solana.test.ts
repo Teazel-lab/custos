@@ -50,7 +50,7 @@ describe('Solana on the site', () => {
     expect(FAQ.map((item) => item.answer).join('\n')).toContain('Solana mainnet')
     expect(read('src', 'pages.ts')).toContain('chain "solana"')
     expect(read('src', 'prerender.ts')).toContain('chain "solana"')
-    expect(read('index.html')).toContain("When money is involved, trust isn't optional. Custos reviews a transaction on BNB Chain, Base and 11 more chains")
+    expect(read('index.html')).toContain("When money is involved, trust isn't optional. Custos reviews a transaction on BNB Chain, Base and 12 more chains")
     expect(flat(TERMS)).toContain('Solana mainnet')
     expect(flat(PRIVACY)).not.toMatch(/Solana/)
     expect(LEGAL_UPDATED).toBe('16 December 2026')

@@ -1,9 +1,9 @@
 import { getAddress, type Address } from 'viem'
 
-export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663 | 999 | 43114 | 10 | 480
+export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663 | 999 | 43114 | 10 | 480 | 3338
 
 /** Every chain the API accepts, in display order. Only 56 and 97 have Custos contracts. */
-export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480]
+export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338]
 
 export function isChainId(value: unknown): value is ChainId {
   return typeof value === 'number' && (CHAIN_IDS as readonly number[]).includes(value)
@@ -204,6 +204,20 @@ export const CHAINS: Record<ChainId, ChainConfig> = {
     explorer: 'https://worldscan.org',
     explorerName: 'Worldscan',
     native: { name: 'Ether', symbol: 'ETH' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /** peaq, an EVM L1 for the machine economy. PEAQ is the native gas token. Mainnet 3338, not the agung testnet (9990). */
+  3338: {
+    id: 3338,
+    name: 'peaq',
+    short: 'peaq',
+    rpc: 'https://peaq-rpc.publicnode.com',
+    explorer: 'https://peaq.subscan.io',
+    explorerName: 'Subscan',
+    native: { name: 'PEAQ', symbol: 'PEAQ' },
     agentId: null,
     agentIdHasHandle: false,
     hub: null,

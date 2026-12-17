@@ -160,7 +160,7 @@ describe('unlimited allowance to a known spender', () => {
   })
 
   it('knows the canonical Permit2 on HyperEVM, Avalanche, Optimism and World Chain, and nothing else there', () => {
-    for (const chainId of [999, 43114, 10, 480] as const) {
+    for (const chainId of [999, 43114, 10, 480, 3338] as const) {
       expect(knownSpender(chainId, PERMIT2)).toBe('Uniswap Permit2')
       expect(knownSpender(chainId, PERMIT2.toUpperCase().replace('0X', '0x'))).toBe('Uniswap Permit2')
       expect(knownSpender(chainId, SPENDER)).toBeNull()

@@ -2,7 +2,7 @@
 /**
  * Claude Code PreToolUse hook: ask Custos about a BSC (56), Base (8453), Ethereum (1),
  * Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999),
- * Avalanche (43114), Optimism (10), or World Chain (480) wallet command
+ * Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) wallet command
  * before Bash runs it. No dependencies. Node 18 or newer.
  *
  * It only reads the command text and calls POST /check. It never runs the command, never
@@ -303,7 +303,9 @@ const AVAX_NAMES = new Set(["43114", "0xa86a", "avax", "avalanche", "avax-mainne
 const OPTIMISM_NAMES = new Set(["10", "0xa", "op", "optimism", "op-mainnet", "op_mainnet", "optimism-mainnet", "optimism_mainnet", "opt-mainnet"]);
 /** World Chain. Its testnet stays uncovered. */
 const WORLD_NAMES = new Set(["480", "0x1e0", "world", "worldchain", "world-chain", "worldchain-mainnet", "world-chain-mainnet"]);
-const TESTNET = /testnet|sepolia|goerli|holesky|chapel|prebsc|fuji|avax-test|amoy|mumbai/;
+/** peaq mainnet (3338). Its agung testnet (9990) stays uncovered. */
+const PEAQ_NAMES = new Set(["3338", "0xd0a", "peaq", "peaq-mainnet", "peaq_mainnet"]);
+const TESTNET = /testnet|sepolia|goerli|holesky|chapel|prebsc|fuji|avax-test|amoy|mumbai|agung/;
 const OTHER_NETWORK = /(?:^|[^a-z])(?:solana|linea|scroll|zksync)(?:[^a-z]|$)/;
 const BSC_TOKENS = ["bsc", "bnb", "binance", "bnbchain"];
 const ARB_TOKENS = ["arb", "arb1", "arbitrum"];
@@ -323,6 +325,8 @@ const AVAX_TOKENS = ["avax", "avalanche"];
 const OPTIMISM_TOKENS = ["optimism", "opt"];
 /** worldchain-mainnet.g.alchemy.com. */
 const WORLD_TOKENS = ["worldchain"];
+/** peaq-rpc.publicnode.com, peaq.api.onfinality.io and quicknode.peaq.xyz. The agung testnet is caught above. */
+const PEAQ_TOKENS = ["peaq"];
 /** Networks that share a name with a covered one: Arbitrum Nova, Polygon zkEVM. */
 const SIBLING_TOKENS = ["nova", "zkevm"];
 const isUnexpanded = (text) => /[$`]/.test(text);
@@ -383,6 +387,7 @@ function chainFromLiteral(raw) {
   if (tokens.some((token) => AVAX_TOKENS.includes(token))) return 43114;
   if (tokens.some((token) => OPTIMISM_TOKENS.includes(token))) return 10;
   if (tokens.some((token, i) => WORLD_TOKENS.includes(token) || (token === "world" && tokens[i + 1] === "chain"))) return 480;
+  if (tokens.some((token) => PEAQ_TOKENS.includes(token))) return 3338;
   if (OTHER_NETWORK.test(name)) return null;
   // Infura's Ethereum host is mainnet.infura.io; other Infura networks name themselves first.
   if (tokens.some((token) => ETH_TOKENS.includes(token)) || name.startsWith("mainnet.infura.io")) return 1;
@@ -390,7 +395,7 @@ function chainFromLiteral(raw) {
 }
 
 /**
- * 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, null for a chain Custos does not cover, or UNRESOLVED. Nothing said means 56.
+ * 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338, null for a chain Custos does not cover, or UNRESOLVED. Nothing said means 56.
  * An explicit chain wins over the RPC URL. An unexpanded variable is judged by its name.
  */
 export function detectChain({ chain, rpcUrl } = {}) {
@@ -413,6 +418,7 @@ export function detectChain({ chain, rpcUrl } = {}) {
     if (AVAX_NAMES.has(name)) return 43114;
     if (OPTIMISM_NAMES.has(name)) return 10;
     if (WORLD_NAMES.has(name)) return 480;
+    if (PEAQ_NAMES.has(name)) return 3338;
     return null;
   }
   return hasRpc ? chainFromRpc(rpcUrl) : 56;
@@ -766,7 +772,7 @@ function readBaw(args) {
 // ---------------------------------------------------------------- command
 
 /**
- * Every wallet action in the command that is on a covered chain (BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain):
+ * Every wallet action in the command that is on a covered chain (BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq):
  * { label, chainId, txs: [{ to, from, data, value, partial? }], unchecked, unresolvedChain? }.
  * An empty list means the hook has nothing to do. `ambient` is the hook's own environment,
  * of which only CHAIN, ETH_RPC_URL, ETH_RPC, and ETH_FROM are read here.

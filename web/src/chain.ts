@@ -28,7 +28,16 @@ const robinhoodChain = defineChain({
   blockExplorers: { default: { name: CHAINS[4663].explorerName, url: CHAINS[4663].explorer } },
 })
 
-const VIEM_CHAINS = { 56: bsc, 97: bscTestnet, 8453: base, 1: mainnet, 42161: arbitrum, 137: polygon, 5042: arc, 99901: elysium, 4663: robinhoodChain, 999: hyperEvm, 43114: avalanche, 10: optimism, 480: worldchain } as const
+/** peaq mainnet (3338). Defined here so it does not depend on the viem version. */
+const peaq = defineChain({
+  id: 3338,
+  name: 'peaq',
+  nativeCurrency: { name: 'PEAQ', symbol: 'PEAQ', decimals: 18 },
+  rpcUrls: { default: { http: [CHAINS[3338].rpc] } },
+  blockExplorers: { default: { name: CHAINS[3338].explorerName, url: CHAINS[3338].explorer } },
+})
+
+const VIEM_CHAINS = { 56: bsc, 97: bscTestnet, 8453: base, 1: mainnet, 42161: arbitrum, 137: polygon, 5042: arc, 99901: elysium, 4663: robinhoodChain, 999: hyperEvm, 43114: avalanche, 10: optimism, 480: worldchain, 3338: peaq } as const
 
 export function publicClient(chainId: ChainId) {
   const chain = CHAINS[chainId]

@@ -82,6 +82,10 @@ export interface AppEnv {
   RPC_URL_480?: string
   /** debug_traceCall for World Chain. Empty skips the trace tier. */
   TRACE_RPC_URL_480?: string
+  /** Plain JSON-RPC for peaq (chain 3338). Empty falls back to https://peaq-rpc.publicnode.com. */
+  RPC_URL_3338?: string
+  /** debug_traceCall for peaq. Empty skips the trace tier. */
+  TRACE_RPC_URL_3338?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -95,7 +99,7 @@ export interface AppEnv {
   GOPLUS_APP_SECRET?: string
 }
 
-export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901
+export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 3338 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901
 
 /** Counter and stats key: an EVM chain id, or `solana`. Solana is not EVM and never enters ChainId. */
 export type ChainKey = ChainId | 'solana'
@@ -107,7 +111,7 @@ export interface Providers {
   goplus: ProviderState
   honeypot: ProviderState
   scamSniffer: ProviderState
-  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism and World Chain are `skipped`. `unconfigured` is reserved for a chain whose address is empty. */
+  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq are `skipped`. `unconfigured` is reserved for a chain whose address is empty. */
   registry: ProviderState | 'unconfigured'
 }
 export type Verdict = 'safe' | 'warn' | 'danger'

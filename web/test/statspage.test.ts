@@ -123,6 +123,7 @@ describe('catch-rate math', () => {
     expect(chainName('43114')).toBe('Avalanche')
     expect(chainName('10')).toBe('Optimism')
     expect(chainName('480')).toBe('World Chain')
+    expect(chainName('3338')).toBe('peaq')
     expect(chainName('11')).toBe('Chain 11')
   })
 })

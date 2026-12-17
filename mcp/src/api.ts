@@ -26,10 +26,10 @@ const SECRET_FIELDS = new Set([
 const HANDLE = /^(?!0x[0-9a-f]{40}\.ai$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ai$/;
 const NEXT_STEP_MAX = 300;
 
-export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663 | 999 | 43114 | 10 | 480;
+export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663 | 999 | 43114 | 10 | 480 | 3338;
 
-/** Chains the API accepts. Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10) and World Chain (480) work like Base: no Custos registry. */
-export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480];
+/** Chains the API accepts. Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480) and peaq (3338) work like Base: no Custos registry. */
+export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338];
 
 /** The Solana request: the base64 wire transaction and the base58 key that signs it. */
 export interface SolanaCheckInput {
@@ -590,7 +590,7 @@ function parseStatusResult(value: unknown, target: string): StatusResult {
 
 function chainField(value: unknown): ChainId {
   if (typeof value === "number" && (CHAIN_IDS as readonly number[]).includes(value)) return value as ChainId;
-  throw new Error("chainId must be 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, or 480.");
+  throw new Error("chainId must be 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338.");
 }
 
 function addressField(value: unknown, name: string): string {

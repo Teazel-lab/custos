@@ -41,6 +41,7 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_43114: 'https://rpc.test',
     RPC_URL_10: 'https://rpc.test',
     RPC_URL_480: 'https://rpc.test',
+    RPC_URL_3338: 'https://rpc.test',
   }
 }
 

@@ -38,7 +38,7 @@ export function tokenDataUnavailable(chainId: ChainId): string {
 export const REGISTRY_BASE =
   'The Custos registry and Agent ID are on BNB Chain. This Base check does not use them.'
 
-/** The registry_unsupported message for a chain with no Custos registry (Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain). */
+/** The registry_unsupported message for a chain with no Custos registry (Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq). */
 export function registryElsewhere(chainId: ChainId): string {
   return `The Custos registry and Agent ID are on BNB Chain. This ${chainProfile(chainId).name} check does not use them.`
 }

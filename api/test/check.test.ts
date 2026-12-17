@@ -2878,9 +2878,9 @@ describe('Ethereum, Arbitrum One and Polygon', () => {
       expect(isChainId(chainId)).toBe(true)
       expect(parseTx(tx('0x', chainId)).chainId).toBe(chainId)
     }
-    expect(CHAIN_IDS).toEqual([1, 10, 56, 97, 137, 480, 999, 4663, 5042, 8453, 42161, 43114, 99901])
+    expect(CHAIN_IDS).toEqual([1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, 99901])
     expect(isChainId(11)).toBe(false)
-    expect(() => parseTx(tx('0x', 97, { chainId: 11 }))).toThrow('chainId must be 1, 10, 56, 97, 137, 480, 999, 4663, 5042, 8453, 42161, 43114, or 99901.')
+    expect(() => parseTx(tx('0x', 97, { chainId: 11 }))).toThrow('chainId must be 1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, or 99901.')
   })
 
   for (const { chainId, usdc, router, name, honeypotIs } of CASES) {
@@ -3430,6 +3430,73 @@ describe('Robinhood Chain (4663)', () => {
     try {
       const body = await (await post({ ...env(), TRACE_RPC_URL_4663: 'https://trace.test' }, tx('0x', 4663, { to: SPENDER, value: '16' }))).json() as CheckBody
       expect(body.simulation.assetChanges[0]?.asset).toBe('ETH')
+    } finally {
+      calls.restore()
+    }
+  })
+})
+
+describe('peaq (3338)', () => {
+  const codes = (body: CheckBody) => body.reasons.map((reason) => reason.code)
+  const PERMIT2 = '0x000000000022d473030f116ddee9f6b43ac78ba3'
+  const TOKEN = '0x00000000000000000000000000000000000000aa'
+  const env = (extra: Record<string, string> = {}) => ({ ...testEnv(), RPC_URL_3338: 'https://rpc.test', ...extra }) as AppEnv
+
+  it('accepts chain 3338 and rejects the agung testnet 9990, with PEAQ, the public RPC and no known tokens', () => {
+    expect(isChainId(3338)).toBe(true)
+    expect(isChainId(9990)).toBe(false)
+    expect(parseTx(tx('0x', 3338)).chainId).toBe(3338)
+    expect(() => parseTx(tx('0x', 97, { chainId: 9990 }))).toThrow('chainId must be')
+    expect(chainProfile(3338)).toMatchObject({ name: 'peaq', publicRpc: 'https://peaq-rpc.publicnode.com', native: { symbol: 'PEAQ' }, registry: 'unsupported', honeypot: false, testnet: false, knownTokens: [] })
+    expect(chainProfile(3338).approvalReputation).toBe(false)
+    expect([tokenDataMissing(3338), addressDataMissing(3338)]).toEqual([true, true])
+  })
+
+  it('has no token or spender source: incomplete, never safe, and no GoPlus or Honeypot.is calls', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1_000_000n]), 3338, { to: TOKEN }))).json() as CheckBody
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
+      expect(codes(body)).toContain('token_data_unavailable')
+      expect(body.reasons.some((reason) => reason.severity === 'danger')).toBe(false)
+      expect(calls.some((url) => url.includes('gopluslabs') || url.startsWith('https://api.honeypot.is/'))).toBe(false)
+      const unlimited = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), MAX]), 3338, { to: TOKEN }))).json() as CheckBody
+      expect(unlimited.verdict).toBe('danger')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('knows Permit2 as a spender, and labels the native coin PEAQ', async () => {
+    const calls = installFetch((body) => {
+      if (body.method !== 'debug_traceCall') return undefined
+      return rpcOk({ from: USER, to: SPENDER, value: '0x10', type: 'CALL' })
+    })
+    try {
+      const body = await (await post(env({ TRACE_RPC_URL_3338: 'https://trace.test' }), tx('0x', 3338, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(body.simulation.assetChanges[0]?.asset).toBe('PEAQ')
+      const permit = await (await post(env(), tx(encode('095ea7b3', [BigInt(PERMIT2), MAX]), 3338, { to: TOKEN }))).json() as CheckBody
+      expect(codes(permit)).toContain('unlimited_approval_known')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('falls back to eth_call when the public RPC has no eth_simulateV1, and is never safe in call mode', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      if (body.method === 'eth_simulateV1') return { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'the method eth_simulateV1 does not exist/is not available' } }
+      return undefined
+    })
+    try {
+      const body = await (await post(env(), tx('0x', 3338, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods).not.toContain('debug_traceCall')
+      expect(methods).toContain('eth_call')
+      expect(body.simulation.mode).toBe('call')
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
     } finally {
       calls.restore()
     }

@@ -247,7 +247,7 @@ describe('GET /stats', () => {
     })
     expect(body.usage).toEqual({
       totalChecks: 0, uniqueAgents: 0, uniqueAgentsCapped: false, verdicts: { safe: 0, warn: 0, danger: 0 },
-      chains: { 1: 0, 10: 0, 56: 0, 97: 0, 137: 0, 480: 0, 999: 0, 4663: 0, 5042: 0, 8453: 0, 42161: 0, 43114: 0, 99901: 0, solana: 0 },
+      chains: { 1: 0, 10: 0, 56: 0, 97: 0, 137: 0, 480: 0, 999: 0, 3338: 0, 4663: 0, 5042: 0, 8453: 0, 42161: 0, 43114: 0, 99901: 0, solana: 0 },
     })
     expect(body.degraded).toBe(false)
     expect(body.updatedAt).toBeTruthy()
@@ -895,7 +895,7 @@ describe('stored /stats entries', () => {
     kv.puts = []
     resetStats()
     const served = await stats(env)
-    expect(served.usage?.chains).toEqual({ 1: 0, 10: 0, 56: 2, 97: 1, 137: 0, 480: 0, 999: 0, 4663: 0, 5042: 0, 8453: 4, 42161: 0, 43114: 0, 99901: 0, solana: 0 })
+    expect(served.usage?.chains).toEqual({ 1: 0, 10: 0, 56: 2, 97: 1, 137: 0, 480: 0, 999: 0, 3338: 0, 4663: 0, 5042: 0, 8453: 4, 42161: 0, 43114: 0, 99901: 0, solana: 0 })
     expect(served.degraded).toBe(old.degraded)
   })
 
@@ -1121,14 +1121,14 @@ describe('API checks per wallet', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0)
     const kv = new Kv()
     kv.store.set(counterKey(0), JSON.stringify({ total: 3, verdicts: { safe: 3, warn: 0, danger: 0 }, chains: { 56: 1, 97: 1, 8453: 1 } }))
-    expect((await readUsage(kv))?.chains).toEqual({ 1: 0, 10: 0, 56: 1, 97: 1, 137: 0, 480: 0, 999: 0, 4663: 0, 5042: 0, 8453: 1, 42161: 0, 43114: 0, 99901: 0, solana: 0 })
+    expect((await readUsage(kv))?.chains).toEqual({ 1: 0, 10: 0, 56: 1, 97: 1, 137: 0, 480: 0, 999: 0, 3338: 0, 4663: 0, 5042: 0, 8453: 1, 42161: 0, 43114: 0, 99901: 0, solana: 0 })
     await recordCheck(kv, { chainId: 1, from: TEAZEL }, 'safe')
     await recordCheck(kv, { chainId: 42161, from: TEAZEL }, 'warn')
     await recordCheck(kv, { chainId: 137, from: TEAZEL }, 'danger')
     await recordCheck(kv, { chainId: 137, from: TEAZEL }, 'safe')
     const usage = await readUsage(kv)
     expect(usage?.totalChecks).toBe(7)
-    expect(usage?.chains).toEqual({ 1: 1, 10: 0, 56: 1, 97: 1, 137: 2, 480: 0, 999: 0, 4663: 0, 5042: 0, 8453: 1, 42161: 1, 43114: 0, 99901: 0, solana: 0 })
+    expect(usage?.chains).toEqual({ 1: 1, 10: 0, 56: 1, 97: 1, 137: 2, 480: 0, 999: 0, 3338: 0, 4663: 0, 5042: 0, 8453: 1, 42161: 1, 43114: 0, 99901: 0, solana: 0 })
     kv.store.set(counterKey(1), JSON.stringify({ total: 1, verdicts: { safe: 1, warn: 0, danger: 0 }, chains: { 56: 1, 97: 0, 8453: 0, 1: -1 } }))
     expect(await readUsage(kv)).toBeNull()
   })

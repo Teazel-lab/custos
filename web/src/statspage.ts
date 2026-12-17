@@ -22,6 +22,7 @@ export const CHAIN_NAMES: Readonly<Record<string, string>> = {
   '43114': 'Avalanche',
   '10': 'Optimism',
   '480': 'World Chain',
+  '3338': 'peaq',
 }
 
 export function chainName(id: string): string {

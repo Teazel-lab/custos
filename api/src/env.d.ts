@@ -54,6 +54,10 @@ declare global {
     RPC_URL_480?: string
     /** debug_traceCall for World Chain. Empty skips the trace tier. */
     TRACE_RPC_URL_480?: string
+    /** Plain JSON-RPC for peaq (chain 3338). Empty falls back to https://peaq-rpc.publicnode.com. */
+    RPC_URL_3338?: string
+    /** debug_traceCall for peaq. Empty skips the trace tier. */
+    TRACE_RPC_URL_3338?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */

@@ -190,7 +190,7 @@ describe('site copy and chain marks', () => {
     // Ethereum, Arbitrum and Solana are live now: their marks moved out of the coming-soon strip.
     for (const name of ['Ethereum', 'Arbitrum', 'Solana']) expect(pages).not.toContain(`['${name}', [`)
     expect(pages).toContain("'aria-label': `${name} (coming soon)`")
-    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 10, 56, 97, 137, 480, 999, 4663, 5042, 8453, 42161, 43114, 99901])
+    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, 99901])
   })
 
   it('lists Ethereum, Arbitrum One, Polygon and Arc as live chains with no Custos contracts', () => {
@@ -199,7 +199,7 @@ describe('site copy and chain marks', () => {
       expect(pages).toContain(label)
     }
     for (const label of ["1: 'Ethereum (1)'", "42161: 'Arbitrum One (42161)'", "137: 'Polygon (137)'", "5042: 'Arc (5042)'"]) expect(pages).toContain(label)
-    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480])
+    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338])
     for (const id of [1, 42161, 137, 5042] as const) {
       expect(CHAINS[id].hub, String(id)).toBeNull()
       expect(CHAINS[id].registry, String(id)).toBeNull()
@@ -224,7 +224,7 @@ describe('site copy and chain marks', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("chainName(99901, 'Elysium')")
     expect(pages).toContain("99901: 'Elysium (99901)'")
-    expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480\] as const/)
+    expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338\] as const/)
     expect(pages).toMatch(/^\s*99901: \[elysiumMark, 400, 400, 'chain-logo-round'\]/m)
     expect(CHAINS[99901].name).toBe('Elysium')
     expect(CHAINS[99901].native.symbol).toBe('HYPE')
@@ -266,6 +266,31 @@ describe('site copy and chain marks', () => {
       expect(buildCheckRequest({ chainId, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(chainId)
     }
     expect(isChainId(43113)).toBe(false)
+  })
+
+  it('lists peaq (3338) with PEAQ, no Custos contracts, Subscan and the official logo', () => {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src')
+    const pages = readFileSync(join(dir, 'pages.ts'), 'utf8')
+    expect(pages).toContain("chainName(3338, 'peaq')")
+    expect(pages).toContain("3338: 'peaq (3338)'")
+    expect(pages).toContain("import peaqMark from './assets/peaq.png'")
+    expect(pages).toMatch(/^\s*3338: \[peaqMark, 256, 256\],/m)
+    const png = readFileSync(join(dir, 'assets', 'peaq.png'))
+    expect(png.subarray(1, 4).toString()).toBe('PNG')
+    expect(png.readUInt32BE(16)).toBe(256)
+    expect(png.readUInt32BE(20)).toBe(256)
+    expect(isChainId(3338)).toBe(true)
+    expect(isChainId(9990)).toBe(false)
+    expect(CHAINS[3338].name).toBe('peaq')
+    expect(CHAINS[3338].native.symbol).toBe('PEAQ')
+    expect(CHAINS[3338].rpc).toBe('https://peaq-rpc.publicnode.com')
+    expect(CHAINS[3338].explorer).toBe('https://peaq.subscan.io')
+    expect(CHAINS[3338].hub).toBeNull()
+    expect(CHAINS[3338].registry).toBeNull()
+    expect(CHAINS[3338].agentId).toBeNull()
+    expect(contractsReady(3338)).toBe(false)
+    expect(chainHex(3338)).toBe('0xd0a')
+    expect(buildCheckRequest({ chainId: 3338, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(3338)
   })
 
   it('wires the official HyperEVM, Avalanche, Optimism and World Chain logos', () => {

@@ -6,7 +6,7 @@
  * BSC (chain 56): each address was checked to have code on BSC. Ethereum (1), Arbitrum One (42161) and
  * Polygon (137): each address is from the official Uniswap deployment pages
  * (developers.uniswap.org/contracts/v2|v3|v4 deployments) or, for QuickSwap, docs.quickswap.exchange.
- * Elysium (99901) lists Permit2 only (elysium.kinetiq.xyz/docs/contract-addresses). Robinhood Chain (4663) lists Permit2 only (docs.robinhood.com/chain/contracts). HyperEVM (999), Avalanche (43114), Optimism (10) and World Chain (480) list Permit2 only (canonical address, code verified on-chain). Base and Arc (5042) have none yet. Keep this list short.
+ * Elysium (99901) lists Permit2 only (elysium.kinetiq.xyz/docs/contract-addresses). Robinhood Chain (4663) lists Permit2 only (docs.robinhood.com/chain/contracts). HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480) and peaq (3338) list Permit2 only (canonical address, code verified on-chain). Base and Arc (5042) have none yet. Keep this list short.
  */
 export const PERMIT2_ADDRESS = '0x000000000022d473030f116ddee9f6b43ac78ba3'
 /** Same address on Ethereum, Arbitrum One and Polygon. */
@@ -68,6 +68,8 @@ const KNOWN_SPENDERS = new Map<number, Map<string, string>>([
   [43114, new Map([[PERMIT2_ADDRESS, 'Uniswap Permit2']])],
   [10, new Map([[PERMIT2_ADDRESS, 'Uniswap Permit2']])],
   [480, new Map([[PERMIT2_ADDRESS, 'Uniswap Permit2']])],
+  // peaq (3338): the canonical Permit2 has contract code (9152 bytes, checked on-chain, 17 Dec 2026). No routers.
+  [3338, new Map([[PERMIT2_ADDRESS, 'Uniswap Permit2']])],
 ])
 
 /** The spender's name when it is on the allowlist for this chain, otherwise null. Case-insensitive. */

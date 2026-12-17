@@ -133,8 +133,8 @@ export async function scanToken(env: AppEnv, chainId: ChainId, rawAddress: strin
 }
 
 /**
- * A source that should have answered did not. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism and World Chain have no registry,
- * so its absence is not a gap. On Elysium and HyperEVM no token source covers the chain at all, which is always a gap.
+ * A source that should have answered did not. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq have no registry,
+ * so its absence is not a gap. On Elysium, HyperEVM and peaq no token source covers the chain at all, which is always a gap.
  */
 function degraded(report: TokenReport): boolean {
   const { chainId, sources } = report
