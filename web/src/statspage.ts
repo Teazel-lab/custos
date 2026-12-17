@@ -17,6 +17,7 @@ export const CHAIN_NAMES: Readonly<Record<string, string>> = {
   '5042': 'Arc',
   '99901': 'Elysium',
   '4663': 'Robinhood Chain',
+  solana: 'Solana',
 }
 
 export function chainName(id: string): string {

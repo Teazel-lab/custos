@@ -1,5 +1,5 @@
 import { CHAIN_IDS } from './chains'
-import type { ChainId, KvStore, Tx, Verdict } from './types'
+import type { ChainKey, KvStore, Tx, Verdict } from './types'
 
 /**
  * Aggregate check counts, kept in the CACHE namespace under `stats:`.
@@ -49,7 +49,7 @@ const TALLY_SLOT: Record<Verdict, 0 | 1 | 2> = { safe: 0, warn: 1, danger: 2 }
 export interface Counters {
   total: number
   verdicts: Record<Verdict, number>
-  chains: Record<ChainId, number>
+  chains: Record<ChainKey, number>
   /** By wallet hash. Missing in a value written before per-wallet counts. */
   wallets?: Record<string, Tally>
 }
@@ -67,7 +67,7 @@ export interface Usage {
   uniqueAgents: number
   uniqueAgentsCapped: boolean
   verdicts: Record<Verdict, number>
-  chains: Record<ChainId, number>
+  chains: Record<ChainKey, number>
 }
 
 export interface Checks {
@@ -86,10 +86,23 @@ export function trackCheck(ctx: Background | undefined, kv: KvStore | undefined,
   }
 }
 
+/**
+ * Counts a Solana check. The wallet count is keyed by a hash of `solana:<signer>`, so a base58 key never
+ * collides with an EVM address hash and the signer itself is not stored.
+ */
+export function trackSolanaCheck(ctx: Background | undefined, kv: KvStore | undefined, signer: string, verdict: Verdict): void {
+  try {
+    ctx?.waitUntil(recordCheck(kv, { chainId: 'solana', from: `solana:${signer}` }, verdict))
+  } catch {
+    // The check already has its answer.
+  }
+}
+
 /** Never rejects. A failed read skips the write, so an outage cannot reset a counter. */
-export async function recordCheck(kv: KvStore | undefined, tx: Pick<Tx, 'chainId' | 'from'>, verdict: Verdict): Promise<void> {
+export async function recordCheck(kv: KvStore | undefined, tx: { chainId: ChainKey; from: string }, verdict: Verdict): Promise<void> {
   if (!kv) return
-  const address = tx.from.toLowerCase()
+  // Base58 keys are case-sensitive; only EVM addresses are lowercased.
+  const address = tx.chainId === 'solana' ? tx.from : tx.from.toLowerCase()
   // A hash that cannot be made loses the wallet, not the check.
   const hash = address === EXAMPLE_SENDER ? null : await walletHash(address).catch(() => null)
   await Promise.allSettled([countCheck(kv, tx.chainId, verdict, hash), hash === null ? null : rememberAgent(kv, hash)])
@@ -114,7 +127,7 @@ export async function readChecks(kv: KvStore | undefined): Promise<Checks | null
       sum.verdicts.safe += item.verdicts.safe
       sum.verdicts.warn += item.verdicts.warn
       sum.verdicts.danger += item.verdicts.danger
-      for (const id of CHAIN_IDS) sum.chains[id] += item.chains[id]
+      for (const id of CHAIN_KEYS) sum.chains[id] += item.chains[id]
     }
     const usage: Usage = {
       totalChecks: sum.total,
@@ -141,7 +154,7 @@ function walletSum(shards: Counters[], hash: string): ApiChecks {
   return sum
 }
 
-async function countCheck(kv: KvStore, chainId: ChainId, verdict: Verdict, hash: string | null): Promise<void> {
+async function countCheck(kv: KvStore, chainId: ChainKey, verdict: Verdict, hash: string | null): Promise<void> {
   const key = counterKey(Math.floor(Math.random() * COUNTER_SHARDS))
   const counters = parseCounters(await kv.get(key))
   counters.total += 1
@@ -179,19 +192,22 @@ function emptyCounters(): Counters {
 }
 
 /** Every supported chain at zero. */
-export function zeroChains(): Record<ChainId, number> {
-  return Object.fromEntries(CHAIN_IDS.map((id) => [id, 0])) as Record<ChainId, number>
+export function zeroChains(): Record<ChainKey, number> {
+  return Object.fromEntries(CHAIN_KEYS.map((id) => [id, 0])) as Record<ChainKey, number>
 }
 
+/** Every counter key: the EVM chain ids and `solana`. */
+export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana']
+
 /**
- * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663) is missing from a
+ * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana) is missing from a
  * value written before it was supported, and counts as zero. Throws on anything else.
  */
-export function normalizeChains(raw: unknown): Record<ChainId, number> {
+export function normalizeChains(raw: unknown): Record<ChainKey, number> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('chain shape')
   const body = raw as Record<string, unknown>
   const chains = zeroChains()
-  for (const id of CHAIN_IDS) {
+  for (const id of CHAIN_KEYS) {
     const value = body[id]
     if (value === undefined && !LEGACY_CHAINS.has(id)) continue
     if (!natural(value)) throw new Error('chain shape')
@@ -200,7 +216,7 @@ export function normalizeChains(raw: unknown): Record<ChainId, number> {
   return chains
 }
 
-const LEGACY_CHAINS: ReadonlySet<ChainId> = new Set([56, 97, 8453])
+const LEGACY_CHAINS: ReadonlySet<ChainKey> = new Set([56, 97, 8453])
 
 /** A missing key is zero. A corrupt one throws, so it is neither reported nor overwritten. */
 function parseCounters(raw: string | null): Counters {

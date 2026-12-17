@@ -36,6 +36,8 @@ declare global {
     RPC_URL_4663?: string
     /** debug_traceCall for Robinhood Chain. Empty skips the trace tier. */
     TRACE_RPC_URL_4663?: string
+    /** Solana mainnet JSON-RPC. Empty falls back to https://api.mainnet-beta.solana.com. */
+    RPC_URL_SOLANA?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */

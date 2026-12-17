@@ -1,0 +1,273 @@
+import { cacheGet, cachePut } from '../cache'
+import { applyReputationCap, dedupe, judge } from '../check'
+import { explain, stateCompleteness } from '../explain'
+import { HttpError } from '../http'
+import { providerReason } from '../messages'
+import type { AppEnv, CheckResponse, ProviderState, Providers, Reason, SolanaTx } from '../types'
+import { analyze } from './analyze'
+import { base64Decode, isPubkey } from './bytes'
+import { withSolanaPlainEnglish } from './plain'
+import { checkSolanaAddresses, loadSolanaTokens, solanaTokenReasons } from './reputation'
+import { MAX_STATE_ACCOUNTS, readAccounts, simulateSolana, type RpcAccount, type SimulationValue } from './rpc'
+import { isWritableStatic, parseTransaction, resolveAccounts, signerKeys, TxParseError, type ParsedTransaction } from './tx'
+
+/** Largest packet a transaction may be, and its base64 length. https://solana.com/docs/core/transactions#transaction-size */
+export const MAX_TX_BYTES = 1232
+export const MAX_TX_BASE64 = 1644
+const TOKEN_CAP = 5
+const ADDRESS_CAP = 8
+const DEADLINE_MS = 12_000
+const CHECK_TTL = 60
+const ALLOWED_FIELDS = new Set(['chain', 'transaction', 'signer'])
+
+export const SOLANA_COVERAGE =
+  'ScamSniffer, Honeypot.is and the Custos registry do not cover Solana, so GoPlus is the only reputation source for this check.'
+
+export interface ParsedSolana {
+  request: SolanaTx
+  parsed: ParsedTransaction
+}
+
+/** A body that names a `chain` is a Solana request. EVM bodies use `chainId` and never `chain`. */
+export function isSolanaBody(body: unknown): boolean {
+  return !!body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'chain')
+}
+
+export function parseSolanaTx(body: unknown): ParsedSolana {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object.')
+  const record = body as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_FIELDS.has(key)) throw new HttpError(400, `Unknown field ${key}.`)
+  }
+  if (record.chain !== 'solana') throw new HttpError(400, 'chain must be "solana" for a Solana check.')
+  const signer = record.signer
+  if (typeof signer !== 'string' || !isPubkey(signer)) throw new HttpError(400, 'signer must be a base58 32-byte Solana public key.')
+  const transaction = record.transaction
+  if (typeof transaction !== 'string' || transaction.length === 0) throw new HttpError(400, 'transaction must be a base64 string.')
+  if (transaction.length > MAX_TX_BASE64) throw new HttpError(400, `transaction is too large (at most ${MAX_TX_BYTES} bytes, ${MAX_TX_BASE64} base64 characters).`)
+  const bytes = base64Decode(transaction)
+  if (!bytes) throw new HttpError(400, 'transaction must be standard base64 (with padding).')
+  if (bytes.length > MAX_TX_BYTES) throw new HttpError(400, `transaction is too large (at most ${MAX_TX_BYTES} bytes).`)
+  let parsed: ParsedTransaction
+  try {
+    parsed = parseTransaction(bytes)
+  } catch (err) {
+    throw new HttpError(400, err instanceof TxParseError ? err.message : 'transaction could not be parsed.')
+  }
+  if (!signerKeys(parsed).includes(signer)) throw new HttpError(400, 'signer must be one of the transaction signers.')
+  return { request: { chain: 'solana', signer, transaction }, parsed }
+}
+
+/** Static writable accounts, the signer first, capped at what one RPC call reads. */
+function stateAddresses(parsed: ParsedTransaction, signer: string): { addresses: string[]; truncated: boolean } {
+  const list = [signer]
+  parsed.staticKeys.forEach((key, index) => {
+    if (isWritableStatic(parsed, index) && !list.includes(key)) list.push(key)
+  })
+  return { addresses: list.slice(0, MAX_STATE_ACCOUNTS), truncated: list.length > MAX_STATE_ACCOUNTS }
+}
+
+function describeError(err: unknown): string {
+  const text = typeof err === 'string' ? err : JSON.stringify(err)
+  return (text ?? 'unknown error').replace(/[^\x20-\x7e]/g, '').slice(0, 140)
+}
+
+const GAP_TEXT: Record<string, string> = {
+  simulation_unavailable: 'The simulation did not run, so what the transaction does to the wallet was not seen.',
+  state_unavailable: 'Account state could not be read before the transaction, so ownership changes may be missed.',
+  post_state_unavailable: 'Account state after the transaction was not returned, so ownership changes may be missed.',
+  state_truncated: 'The transaction writes to more accounts than were read, so some changes may be missed.',
+  lookups_unresolved: 'Address lookup table accounts could not be resolved, so part of the transaction cannot be read.',
+  lookup_state_unread: 'Accounts loaded through lookup tables could not be read, so changes to them may be missed.',
+  inner_unavailable: 'The RPC did not return inner (CPI) instructions for an unrecognised program.',
+  balances_unavailable: 'Balances before and after were not available, so outflows could not be measured.',
+  token_data_missing: 'GoPlus has no usable security record for a token in this transaction.',
+  received_token_unchecked: 'GoPlus gave no answer for a token that comes back, so it could not be judged.',
+  token_cap: 'More tokens are involved than Custos checks at once.',
+  address_data_missing: 'GoPlus has no answer for an address that receives rights or funds.',
+  address_cap: 'More addresses are involved than Custos checks at once.',
+}
+
+export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: AbortSignal): Promise<CheckResponse> {
+  const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
+  const { request, parsed } = input
+  const { signer, transaction } = request
+  const gaps = new Set<string>()
+  const reasons: Reason[] = []
+  const wanted = stateAddresses(parsed, signer)
+  if (wanted.truncated) gaps.add('state_truncated')
+
+  const [simResult, preResult] = await Promise.allSettled([
+    simulateSolana(env, transaction, wanted.addresses, deadline),
+    readAccounts(env, wanted.addresses, deadline),
+  ])
+  let sim: SimulationValue | null = null
+  let pre: (RpcAccount | null)[] | null = null
+  if (simResult.status === 'fulfilled') sim = simResult.value
+  else {
+    gaps.add('simulation_unavailable')
+    reasons.push(providerReason('Simulation', simResult.reason instanceof Error ? simResult.reason.message : undefined))
+  }
+  if (preResult.status === 'fulfilled') pre = preResult.value
+  else {
+    gaps.add('state_unavailable')
+    if (sim) reasons.push(providerReason('Account state', preResult.reason instanceof Error ? preResult.reason.message : undefined))
+  }
+
+  let post: (RpcAccount | null)[] | null = null
+  if (sim && sim.err === null) {
+    if (Array.isArray(sim.accounts) && sim.accounts.length === wanted.addresses.length) post = sim.accounts
+    else gaps.add('post_state_unavailable')
+  }
+
+  // Writable accounts loaded through lookup tables are not in the state reads above. Their balances are only
+  // visible in the simulation's pre/postTokenBalances, so without those the check cannot see what happens to them.
+  if (sim && sim.err === null && Array.isArray(sim.loadedAddresses?.writable) && sim.loadedAddresses.writable.length > 0) {
+    if (!Array.isArray(sim.preTokenBalances) || !Array.isArray(sim.postTokenBalances)) gaps.add('lookup_state_unread')
+  }
+
+  const resolved = resolveAccounts(parsed, sim?.loadedAddresses)
+  let accounts: (string | undefined)[]
+  if (resolved) accounts = resolved
+  else {
+    gaps.add('lookups_unresolved')
+    const missing = parsed.lookups.reduce((sum, lookup) => sum + lookup.writableIndexes.length + lookup.readonlyIndexes.length, 0)
+    accounts = [...parsed.staticKeys, ...new Array<undefined>(missing).fill(undefined)]
+  }
+
+  if (sim && sim.err !== null) {
+    reasons.push({
+      code: 'reverted',
+      severity: 'warn',
+      message: `Simulation failed: ${describeError(sim.err)}.`,
+      explanation: 'The network says this transaction would fail if sent now, so it would not do what it was built to do.',
+    })
+  }
+
+  const base = { tx: parsed, accounts, signer, sim, stateAddresses: wanted.addresses, pre, post }
+  // Two passes: the first finds the mints worth a GoPlus look, the second knows which of them are trusted,
+  // because only a trusted token coming back can offset a drain.
+  const first = analyze(base)
+  const tokens = first.mints.slice(0, TOKEN_CAP)
+  if (first.mints.length > tokens.length) gaps.add('token_cap')
+  // Token and address lookups do not depend on each other (the second pass only changes the drain judgement), so run them together.
+  const addressPool = [...first.sensitive, ...first.optional.filter((address) => !first.sensitive.includes(address))]
+  const addresses = addressPool.slice(0, ADDRESS_CAP)
+  if (first.sensitive.some((address) => !addresses.includes(address))) gaps.add('address_cap')
+  const [tokenRead, addressRead] = await Promise.all([
+    loadSolanaTokens(env, tokens, deadline),
+    checkSolanaAddresses(env, addresses, deadline),
+  ])
+  const trustedMints = new Set(tokens.filter((mint) => isTrusted(tokenRead.records.get(mint))))
+  const cleanMints = new Set(
+    tokens.filter((mint) => {
+      const record = tokenRead.records.get(mint)
+      return !!record && !isTrusted(record) && !solanaTokenReasons(mint, record).some((reason) => reason.severity === 'danger' || reason.severity === 'warn')
+    }),
+  )
+  const failedMints = tokenRead.failed
+  const analysis = analyze({ ...base, trustedMints, cleanMints, failedMints })
+  analysis.gaps.forEach((gap) => gaps.add(gap))
+  reasons.push(...analysis.reasons)
+
+  for (const mint of tokens) {
+    const record = tokenRead.records.get(mint)
+    if (record) reasons.push(...solanaTokenReasons(mint, record))
+    else gaps.add('token_data_missing')
+  }
+  if (tokenRead.failed.size > 0) reasons.push(providerReason('GoPlus', tokenRead.detail ?? undefined))
+  reasons.push(...addressRead.reasons)
+  for (const address of analysis.sensitive) {
+    if (addresses.includes(address) && !addressRead.answered.has(address)) gaps.add('address_data_missing')
+  }
+  reasons.push({ code: 'solana_coverage', severity: 'info', message: SOLANA_COVERAGE, explanation: SOLANA_COVERAGE })
+  for (const gap of gaps) {
+    const text = GAP_TEXT[gap]
+    if (text) reasons.push({ code: 'incomplete_data', severity: 'info', message: text, explanation: text })
+  }
+
+  const tokenState: ProviderState = tokenRead.failed.size > 0 ? 'failed' : tokens.length > 0 ? 'answered' : 'skipped'
+  const providers: Providers = {
+    goplus: worse(tokenState, addressRead.state),
+    honeypot: 'skipped',
+    scamSniffer: 'skipped',
+    registry: 'skipped',
+  }
+  const all = dedupe(reasons)
+  const judged = applyReputationCap(judge(all), providers, gaps.size > 0)
+  const result: CheckResponse = {
+    verdict: judged.verdict,
+    score: judged.score,
+    complete: judged.complete,
+    providers,
+    reasons: all,
+    simulation: {
+      mode: 'simulate',
+      success: sim !== null && sim.err === null,
+      revertReason: sim === null ? 'simulation unavailable' : sim.err === null ? null : describeError(sim.err),
+      assetChanges: analysis.assetChanges,
+      approvals: analysis.approvals,
+    },
+    explanation: stateCompleteness(judged.complete, await explain(env, judged.verdict, all, deadline)),
+    checkedAt: new Date().toISOString(),
+  }
+  return withSolanaPlainEnglish(signer, result)
+}
+
+/** Only reads the trusted_token flag. Callers pass records from loadSolanaTokens, which are already filtered for completeness (tokenRecordComplete). */
+function isTrusted(record: Record<string, unknown> | undefined): boolean {
+  return !!record && (record.trusted_token === 1 || record.trusted_token === '1')
+}
+
+function worse(...states: ProviderState[]): ProviderState {
+  if (states.includes('failed')) return 'failed'
+  if (states.includes('answered')) return 'answered'
+  return 'skipped'
+}
+
+export interface CachedSolanaCheck {
+  result: CheckResponse
+  encoded: string
+  hit: boolean
+}
+
+export async function solanaRequestHash(request: SolanaTx): Promise<string> {
+  const canonical = `solana|${request.signer}|${request.transaction}`
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** The same 60s request-hash cache as EVM checks. A check with a provider miss or a gap is not stored. */
+export async function cachedSolanaCheck(env: AppEnv, input: ParsedSolana): Promise<CachedSolanaCheck> {
+  const key = `check:${await solanaRequestHash(input.request)}`
+  const cached = await cacheGet(env.CACHE, key)
+  if (cached !== null) {
+    try {
+      return { result: JSON.parse(cached) as CheckResponse, encoded: cached, hit: true }
+    } catch {
+      // A corrupt entry is a miss.
+    }
+  }
+  const result = await runSolanaCheck(env, input)
+  const encoded = JSON.stringify(result)
+  if (result.complete && !result.reasons.some((reason) => reason.code === 'provider_failed')) {
+    await cachePut(env.CACHE, key, encoded, CHECK_TTL)
+  }
+  return { result, encoded, hit: false }
+}
+
+/** One log line per uncached check. No transaction bytes, no addresses. */
+export function logSolanaCheck(route: 'check' | 'mcp', plan: string, result: CheckResponse): void {
+  console.log(
+    JSON.stringify({
+      route,
+      plan,
+      chain: 'solana',
+      verdict: result.verdict,
+      score: result.score,
+      complete: result.complete,
+      mode: result.simulation.mode,
+      reasons: result.reasons.map((reason) => reason.code),
+    }),
+  )
+}

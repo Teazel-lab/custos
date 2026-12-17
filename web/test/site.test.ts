@@ -186,9 +186,9 @@ describe('site copy and chain marks', () => {
   it('shows planned chains as coming-soon marks without adding them to CHAINS', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("text: 'Coming soon'")
-    for (const name of ['Solana', 'Monad']) expect(pages).toContain(`['${name}', [`)
-    // Ethereum and Arbitrum are live now: their marks moved out of the coming-soon strip.
-    for (const name of ['Ethereum', 'Arbitrum']) expect(pages).not.toContain(`['${name}', [`)
+    expect(pages).toContain("['Monad', [")
+    // Ethereum, Arbitrum and Solana are live now: their marks moved out of the coming-soon strip.
+    for (const name of ['Ethereum', 'Arbitrum', 'Solana']) expect(pages).not.toContain(`['${name}', [`)
     expect(pages).toContain("'aria-label': `${name} (coming soon)`")
     expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 56, 97, 137, 4663, 5042, 8453, 42161, 99901])
   })

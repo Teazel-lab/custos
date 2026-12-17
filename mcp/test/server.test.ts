@@ -103,6 +103,83 @@ describe("stdio tools", () => {
     }
   });
 
+  describe("Solana", () => {
+    const SIGNER = "11111111111111111111111111111112";
+    const TX = "AQAAAA==";
+    const reply = () => Response.json({
+      verdict: "safe",
+      score: 100,
+      complete: true,
+      providers: { goplus: "answered", honeypot: "skipped", scamSniffer: "skipped", registry: "skipped" },
+      reasons: [],
+      simulation: { mode: "simulate", success: true, revertReason: null, assetChanges: [], approvals: [] },
+      explanation: "Verdict: safe.",
+      checkedAt: "2026-12-17T00:00:00.000Z",
+    });
+
+    it("accepts the Solana shape and posts exactly chain, transaction and signer", async () => {
+      const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => reply());
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      try {
+        const result = await session.client.callTool({ name: "custos_check", arguments: { chain: "solana", transaction: TX, signer: SIGNER } }) as ToolResult;
+        expect(result.isError).toBeUndefined();
+        expect(result.structuredContent).toMatchObject({ verdict: "safe", providers: { scamSniffer: "skipped" } });
+        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ chain: "solana", transaction: TX, signer: SIGNER });
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("lists the Solana fields and mentions Solana in the description and instructions", async () => {
+      const session = await connect(vi.fn());
+      try {
+        const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
+        expect(Object.keys(check?.inputSchema.properties ?? {})).toEqual(expect.arrayContaining(["chainId", "chain", "transaction", "signer"]));
+        expect(check?.description).toContain("Solana");
+        expect(session.client.getInstructions()).toContain("Solana");
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("rejects a mixed or incomplete Solana call before any request", async () => {
+      const fetchMock = vi.fn();
+      const session = await connect(fetchMock);
+      try {
+        for (const args of [
+          { chain: "solana", transaction: TX, signer: SIGNER, from: FROM },
+          { chain: "solana", transaction: TX },
+          { chain: "solana", transaction: "not base64!", signer: SIGNER },
+        ]) {
+          const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
+          expect(result.isError).toBe(true);
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("refuses chainId solana on the EVM-only tools with a plain message", async () => {
+      const fetchMock = vi.fn();
+      const session = await connect(fetchMock);
+      try {
+        for (const [name, args] of [
+          ["custos_scan_token", { address: FROM, chainId: "solana" }],
+          ["custos_list_approvals", { owner: FROM, chainId: "solana" }],
+          ["custos_report", { address: FROM, chainId: "solana" }],
+        ] as const) {
+          const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
+          expect(result.isError).toBe(true);
+          expect(result.content[0]?.text).toContain("Solana is only supported by custos_check. This tool works on EVM chains only.");
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
   it("passes the plain-English summary and per-reason explanation through custos_check", async () => {
     const fetchMock = vi.fn(async () => Response.json({
       verdict: "danger",

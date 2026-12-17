@@ -11,6 +11,7 @@ const API_HEADERS = {
 };
 
 const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value"]);
+const SOLANA_FIELDS = new Set(["chain", "transaction", "signer"]);
 const SECRET_FIELDS = new Set([
   "privatekey",
   "private_key",
@@ -29,6 +30,13 @@ export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663;
 
 /** Chains the API accepts. Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901) and Robinhood Chain (4663) work like Base: no Custos registry. */
 export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663];
+
+/** The Solana request: the base64 wire transaction and the base58 key that signs it. */
+export interface SolanaCheckInput {
+  chain: "solana";
+  transaction: string;
+  signer: string;
+}
 
 export interface CheckInput {
   chainId: ChainId;
@@ -461,9 +469,27 @@ function parsePolicyResult(value: unknown, target: string, chain: ChainId): Poli
   return { agent: target, chainId: chain, policy: p as PolicyResult["policy"], hash, nonce, updatedAt };
 }
 
-export function parseCheckInput(input: unknown): CheckInput {
+function parseSolanaInput(record: Record<string, unknown>): SolanaCheckInput {
+  for (const key of Object.keys(record)) {
+    const normalized = key.toLowerCase().replaceAll("-", "_");
+    if (SECRET_FIELDS.has(normalized)) throw new Error("Custos does not accept a key or a seed, and it never signs.");
+    if (!SOLANA_FIELDS.has(key)) throw new Error(`Unknown field ${key}.`);
+  }
+  if (record.chain !== "solana") throw new Error('chain must be "solana" for a Solana check.');
+  const { transaction, signer } = record;
+  if (typeof signer !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(signer)) {
+    throw new Error("signer must be a base58 Solana public key.");
+  }
+  if (typeof transaction !== "string" || transaction.length === 0 || transaction.length > 1644 || !/^[A-Za-z0-9+/]+={0,2}$/.test(transaction) || transaction.length % 4 !== 0) {
+    throw new Error("transaction must be a standard base64 string of at most 1644 characters.");
+  }
+  return { chain: "solana", transaction, signer };
+}
+
+export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Body must be a JSON object.");
   const record = input as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(record, "chain")) return parseSolanaInput(record);
   for (const key of Object.keys(record)) {
     const normalized = key.toLowerCase().replaceAll("-", "_");
     if (SECRET_FIELDS.has(normalized)) throw new Error("Custos does not accept a key or a seed, and it never signs.");

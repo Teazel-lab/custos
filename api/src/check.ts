@@ -155,7 +155,7 @@ function chainProfileHasTokens(chainId: ChainId): boolean {
  * Unknown code is treated as a contract. A spender or `to` dropped by the address cap is a gap.
  * A plain native or ERC-20 transfer to an EOA is not. ScamSniffer failure still caps a safe verdict.
  */
-function applyReputationCap(
+export function applyReputationCap(
   judged: { verdict: Verdict; score: number },
   providers: Providers,
   tokenGap: boolean,
@@ -358,7 +358,7 @@ async function settleSimulation(
   }
 }
 
-function dedupe(reasons: Reason[]): Reason[] {
+export function dedupe(reasons: Reason[]): Reason[] {
   const seen = new Set<string>()
   const uniqueReasons: Reason[] = []
   for (const reason of reasons) {
@@ -370,7 +370,7 @@ function dedupe(reasons: Reason[]): Reason[] {
   return uniqueReasons
 }
 
-function judge(reasons: Reason[]): { verdict: Verdict; score: number } {
+export function judge(reasons: Reason[]): { verdict: Verdict; score: number } {
   let score = 100
   let verdict: Verdict = 'safe'
   for (const reason of reasons) {

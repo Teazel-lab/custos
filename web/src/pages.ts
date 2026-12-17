@@ -48,6 +48,7 @@ import arbitrumMark from './assets/arbitrum.svg'
 import arcMark from './assets/arc.png'
 import elysiumMark from './assets/elysium.jpg'
 import robinhoodMark from './assets/robinhood.jpg'
+import solanaMark from './assets/solana-logomark.svg'
 import baseMark from './assets/base-square.svg'
 import bnbMark from './assets/bnb-chain.svg'
 import ethereumMark from './assets/ethereum.svg'
@@ -94,7 +95,7 @@ export function renderLanding(root: HTMLElement): () => void {
                 el('p', { class: 'hero-trust', text: "When money is involved, trust isn't optional." }),
                 el('p', {
                   class: 'lede',
-                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium or Robinhood Chain and flags drainers, unlimited approvals and scam addresses before any funds move.',
+                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain or Solana and flags drainers, unlimited approvals and scam addresses before any funds move.',
                 }),
                 el('div', { class: 'hero-actions', children: [primary, secondary] }),
                 featureRow(),
@@ -153,7 +154,7 @@ export function renderLanding(root: HTMLElement): () => void {
           attrs: { id: 'docs' },
           children: [
             el('h2', { text: 'Docs' }),
-            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663, plus from, to, data, and value. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no registry. On Arc, GoPlus covers token risk only (no address security, no Honeypot.is), so an Arc check with a spender or contract is incomplete. On Elysium (99901), neither GoPlus nor Honeypot.is covers the chain, so an Elysium check with a token, spender or contract is incomplete. On Robinhood Chain (4663), GoPlus covers token and spender risk, Honeypot.is does not cover the chain, and approvals come from recent logs only. The docs page has the skill, the MCP config, and the verdict rules.' }),
+            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663, plus from, to, data, and value. For Solana mainnet, POST /check with chain "solana", transaction (the base64 serialized transaction) and signer (the base58 public key) instead of the EVM fields. On Solana the transaction is simulated and GoPlus is the only reputation source (ScamSniffer, Honeypot.is and the Custos registry do not cover it), so a token or address GoPlus cannot answer for makes the check incomplete. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain and Solana have no registry. On Arc, GoPlus covers token risk only (no address security, no Honeypot.is), so an Arc check with a spender or contract is incomplete. On Elysium (99901), neither GoPlus nor Honeypot.is covers the chain, so an Elysium check with a token, spender or contract is incomplete. On Robinhood Chain (4663), GoPlus covers token and spender risk, Honeypot.is does not cover the chain, and approvals come from recent logs only. The docs page has the skill, the MCP config, and the verdict rules.' }),
             el('pre', { text: CHECK_CURL }),
             el('div', { class: 'row', children: [routeLink('/docs', 'Open the docs', 'button ghost'), externalLink(GITHUB_URL, 'GitHub', 'button ghost')] }),
           ],
@@ -164,7 +165,7 @@ export function renderLanding(root: HTMLElement): () => void {
       class: 'panel',
       children: [
         el('h2', { text: 'Contracts' }),
-        el('p', { text: 'BNB Chain and BSC testnet are live. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
+        el('p', { text: 'BNB Chain and BSC testnet are live. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain and Solana have no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
         contracts,
       ],
     }),
@@ -262,7 +263,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'auto' },
       children: [
         el('h2', { text: 'Automatic pre-sign protection' }),
-        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, or Robinhood Chain transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
+        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, or Solana transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
         el('h3', { text: 'Claude Code hook' }),
         el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, blocks on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.' }),
         el('pre', { text: HOOK_SETTINGS }),
@@ -309,7 +310,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'api' },
       children: [
         el('h2', { text: 'API' }),
-        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no registry.' }),
+        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663, or chain "solana" with transaction and signer for Solana. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain and Solana have no registry.' }),
         el('h3', { text: 'curl' }),
         el('pre', { text: CHECK_CURL }),
         el('h3', { text: 'fetch' }),
@@ -971,6 +972,7 @@ function networksStrip(): HTMLElement {
       chainName(5042, 'Arc'),
       chainName(99901, 'Elysium'),
       chainName(4663, 'Robinhood Chain'),
+      solanaName(),
     ],
   })
 }
@@ -979,11 +981,6 @@ type MarkShape = [string, Record<string, string>]
 
 /** Planned networks, shown as marks only. Not live: no chain ids, no API support. */
 const COMING_SOON: Array<[string, MarkShape[]]> = [
-  ['Solana', [
-    ['path', { d: 'M7 4.5h13l-3 3.2H4l3-3.2Z' }],
-    ['path', { d: 'M4 10.4h13l3 3.2H7l-3-3.2Z' }],
-    ['path', { d: 'M7 16.3h13l-3 3.2H4l3-3.2Z' }],
-  ]],
   ['Monad', [
     ['path', { d: 'M12 3c-2.6 0-9 6.4-9 9s6.4 9 9 9 9-6.4 9-9-6.4-9-9-9Zm0 4.6c1.3 0 4.4 3.1 4.4 4.4s-3.1 4.4-4.4 4.4-4.4-3.1-4.4-4.4 3.1-4.4 4.4-4.4Z', 'fill-rule': 'evenodd' }],
   ]],
@@ -1014,6 +1011,17 @@ function chainMark(shapes: MarkShape[]): SVGSVGElement {
     svg.append(node)
   }
   return svg
+}
+
+/** Solana is API and MCP only, so it is not a ChainId. Official logomark from solana.com/branding, unaltered. */
+function solanaName(): HTMLElement {
+  return el('span', {
+    class: 'chain-label',
+    children: [
+      el('img', { class: 'chain-logo', attrs: { src: solanaMark, alt: '', width: '101', height: '88', 'aria-hidden': 'true' } }),
+      el('span', { text: 'Solana' }),
+    ],
+  })
 }
 
 function chainName(chainId: ChainId, label = CHAINS[chainId].name): HTMLElement {

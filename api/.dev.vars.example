@@ -72,6 +72,10 @@ RPC_URL_4663=
 # eth_simulateV1 on RPC_URL_4663, then eth_call.
 TRACE_RPC_URL_4663=
 
+# Solana mainnet JSON-RPC (simulateTransaction, getMultipleAccounts). Empty falls back to
+# https://api.mainnet-beta.solana.com (rate limited, not for production).
+RPC_URL_SOLANA=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 
