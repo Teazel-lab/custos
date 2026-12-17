@@ -1,20 +1,22 @@
 # Official MCP Registry
 
-Entry: [`server.json`](server.json), name `io.github.Teazel-lab/custos`, version `0.4.1`.
+Entry: [`server.json`](server.json), name `io.github.Teazel-lab/custos`, version `0.5.0`.
 
-> **Status (16 Dec 2026):** Custos is already published to the Official MCP Registry as `io.github.Teazel-lab/custos` **0.4.0**, listing only the remote endpoint `https://api.custosprotocol.com/mcp` (no npm package). After `custosprotocol-mcp` 0.4.1 is on npm, the full `server.json` here (npm package + remote) gets published as **0.4.1**.
+> **Status (16 Dec 2026):** Custos is already published to the Official MCP Registry as `io.github.Teazel-lab/custos` **0.4.0**, listing only the remote endpoint `https://api.custosprotocol.com/mcp` (no npm package).
+>
+> **Update (17 Dec 2026):** a later 0.4.x release of `custosprotocol-mcp` has since been published to npm (with `mcpName`) and to the registry, where it is the latest version. The next release is **0.5.0**: publish it to npm, then publish the `server.json` here (npm package + remote) as **0.5.0**.
 
-The registry verifies an npm package by reading `mcpName` from the **published** package.json. 0.4.0 on npm does not have `mcpName`, so a 0.4.1 publish is required first. `mcp/package.json` is already at 0.4.1 with `mcpName` set, and `mcp/test/package.test.ts` asserts 0.4.1.
+The registry verifies an npm package by reading `mcpName` from the **published** package.json. 0.4.0 on npm does not have `mcpName`; the current npm release does. The next publish is 0.5.0: `mcp/package.json` is at 0.5.0 with `mcpName` set, and `mcp/test/package.test.ts` asserts 0.5.0.
 
 ## Steps
 
-1. **Publish `custosprotocol-mcp` 0.4.1** with `"mcpName": "io.github.Teazel-lab/custos"`.
+1. **Publish `custosprotocol-mcp` 0.5.0** with `"mcpName": "io.github.Teazel-lab/custos"`.
 
    ```bash
    cd mcp
    npm ci
    npm publish          # prepublishOnly runs the build and the tests
-   npm view custosprotocol-mcp@0.4.1 mcpName   # should print io.github.Teazel-lab/custos
+   npm view custosprotocol-mcp@0.5.0 mcpName   # should print io.github.Teazel-lab/custos
    ```
 
 2. **Install `mcp-publisher`.**
