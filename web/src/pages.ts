@@ -151,7 +151,7 @@ export function renderLanding(root: HTMLElement): () => void {
           attrs: { id: 'docs' },
           children: [
             el('h2', { text: 'Docs' }),
-            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, or 5042, plus from, to, data, and value. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon and Arc have no registry. Arc has no GoPlus or Honeypot.is coverage, so an Arc check with a token or spender is incomplete. The docs page has the skill, the MCP config, and the verdict rules.' }),
+            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, or 5042, plus from, to, data, and value. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon and Arc have no registry. On Arc, GoPlus covers token risk only (no address security, no Honeypot.is), so an Arc check with a spender or contract is incomplete. The docs page has the skill, the MCP config, and the verdict rules.' }),
             el('pre', { text: CHECK_CURL }),
             el('div', { class: 'row', children: [routeLink('/docs', 'Open the docs', 'button ghost'), externalLink(GITHUB_URL, 'GitHub', 'button ghost')] }),
           ],

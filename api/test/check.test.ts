@@ -28,7 +28,7 @@ import { INCOMPLETE_NOTE, providerReason, UNLIMITED_PERMIT2, WALLET_SENTENCE } f
 import { clientKey } from '../src/ratelimit'
 import { classifyRpcError, rpc, RpcError } from '../src/rpc'
 import { withTimeout } from '../src/time'
-import { CHAIN_IDS, chainProfile, isChainId, tokenDataMissing } from '../src/chains'
+import { addressDataMissing, CHAIN_IDS, chainProfile, isChainId, tokenDataMissing } from '../src/chains'
 import type { AppEnv, ChainId } from '../src/types'
 
 const USER = '0x0000000000000000000000000000000000000001'
@@ -2999,8 +2999,8 @@ describe('Arc (5042)', () => {
   const ARC_USDC = '0x3600000000000000000000000000000000000000'
   const ARC_EURC = '0xbef5f6d51cb62b58e6a8f77868681825c6fe21c1'
   const env = () => ({ ...testEnv(), RPC_URL_5042: 'https://rpc.test' })
-  const noReputationCalls = (calls: string[]) =>
-    calls.every((url) => !url.startsWith('https://api.gopluslabs.io/') && !url.startsWith('https://api.honeypot.is/'))
+  const goplusTokenOnly = (calls: string[]) =>
+    calls.every((url) => !url.startsWith('https://api.honeypot.is/') && !(url.startsWith('https://api.gopluslabs.io/') && !url.includes('/token_security/5042?')))
 
   it('accepts chain 5042 and uses mainnet values only', () => {
     expect(isChainId(5042)).toBe(true)
@@ -3009,25 +3009,56 @@ describe('Arc (5042)', () => {
     expect(chainProfile(5042).publicRpc).toBe('https://rpc.mainnet.arc.io')
     expect(chainProfile(5042).native.symbol).toBe('USDC')
     expect(chainProfile(5042).knownTokens.map((t) => t.symbol)).toEqual(['USDC', 'EURC', 'cirBTC', 'WETH'])
-    expect(tokenDataMissing(5042)).toBe(true)
-    expect(tokenDataMissing(97)).toBe(false)
-    expect(tokenDataMissing(1)).toBe(false)
+    expect(chainProfile(5042).tokenReputation).toBe(true)
+    expect(chainProfile(5042).addressReputation).toBe(false)
+    expect(chainProfile(5042).honeypot).toBe(false)
+    expect(tokenDataMissing(5042)).toBe(false)
+    expect(addressDataMissing(5042)).toBe(true)
+    for (const chainId of [1, 56, 97, 137, 8453, 42161] as const) {
+      expect(tokenDataMissing(chainId), String(chainId)).toBe(false)
+      expect(addressDataMissing(chainId), String(chainId)).toBe(false)
+      expect(chainProfile(chainId).addressReputation, String(chainId)).toBe(chainProfile(chainId).tokenReputation)
+    }
   })
 
-  it('returns non-danger but incomplete for a limited USDC approval: token-risk data is unavailable', async () => {
-    const calls = installFetch()
+  it('checks the token with GoPlus but stays incomplete for a limited USDC approval: spender data is unavailable', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, (url) => {
+      if (url.includes('/token_security/5042?')) return { code: 1, result: { [ARC_USDC]: { is_honeypot: '0', cannot_sell_all: '0' } } }
+      return undefined
+    })
     try {
       const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1_000_000n]), 5042, { to: ARC_USDC }))).json() as CheckBody
       expect(body.verdict).toBe('warn')
       expect(body.complete).toBe(false)
       expect(body.reasons.some((reason) => reason.severity === 'danger')).toBe(false)
       expect(codes(body)).toContain('token_data_unavailable')
+      expect(body.reasons.find((reason) => reason.code === 'token_data_unavailable')?.message).toContain('GoPlus address security and Honeypot.is do not cover Arc')
       expect(codes(body)).toContain('registry_unsupported')
-      expect(body.providers?.goplus).toBe('skipped')
+      expect(body.providers?.goplus).toBe('answered')
       expect(body.providers?.honeypot).toBe('skipped')
       expect(body.providers?.registry).toBe('skipped')
-      expect(noReputationCalls(calls)).toBe(true)
+      expect(calls.some((url) => url.includes('/token_security/5042?'))).toBe(true)
+      expect(goplusTokenOnly(calls)).toBe(true)
     } finally {
+      clearGoPlusRateLimitForTests()
+      calls.restore()
+    }
+  })
+
+  it('returns BLOCK when GoPlus token security flags the token as a honeypot on Arc', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, (url) => {
+      if (url.includes('/token_security/5042?')) return { code: 1, result: { [TOKEN]: { is_honeypot: '1', cannot_sell_all: '0' } } }
+      return undefined
+    })
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1n]), 5042))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(body.reasons.some((reason) => reason.severity === 'danger')).toBe(true)
+      expect(goplusTokenOnly(calls)).toBe(true)
+    } finally {
+      clearGoPlusRateLimitForTests()
       calls.restore()
     }
   })

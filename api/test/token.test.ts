@@ -518,19 +518,32 @@ describe('POST /check token scan', () => {
 })
 
 describe('token scan on Arc (5042)', () => {
-  const ARC_USDC = '0x3600000000000000000000000000000000000000'
   const get = (e: AppEnv, path: string) => handle(new Request(`https://custos.test${path}`), e)
 
-  it('never calls GoPlus and never returns safe on missing token data, even for USDC', async () => {
-    install({ goplus: clean })
-    const res = await get(env(), `/token/5042/${ARC_USDC}`)
+  it('uses GoPlus token security on Arc and never calls Honeypot.is', async () => {
+    install({ goplus: clean, chainHex: '0x13b2' })
+    const res = await get(env(), `/token/5042/${TOKEN}`)
     expect(res.status).toBe(200)
     const body = (await res.json()) as TokenReport
     expect(body.chainId).toBe(5042)
-    expect(body.verdict).not.toBe('safe')
-    expect(body.sources.goplus).toBe('unavailable')
-    expect(body.reasons.map((r) => r.code)).toContain('TOKEN_DATA_PARTIAL')
-    expect(body.reasons.find((r) => r.code === 'TOKEN_DATA_PARTIAL')?.message).toContain('do not cover Arc')
-    expect(calls.some((url) => url.includes('gopluslabs') || url.includes('honeypot.is'))).toBe(false)
+    expect(body.sources.goplus).toBe('ok')
+    expect(body.reasons.map((r) => r.code)).not.toContain('TOKEN_DATA_PARTIAL')
+    expect(calls.some((url) => url.includes('/token_security/5042?'))).toBe(true)
+    expect(calls.some((url) => url.includes('honeypot.is') || url.includes('address_security'))).toBe(false)
+  })
+
+  it('marks a token GoPlus flags as a honeypot on Arc as danger', async () => {
+    install({ goplus: { ...clean, is_honeypot: '1' }, chainHex: '0x13b2' })
+    const report = await scanToken(env(), 5042, TOKEN)
+    expect(report.verdict).toBe('danger')
+    expect(report.reasons.map((r) => r.code)).toContain('TOKEN_HONEYPOT')
+  })
+
+  it('is never safe on Arc when GoPlus is down', async () => {
+    install({ goplus: 'down', chainHex: '0x13b2' })
+    const report = await scanToken(env(), 5042, TOKEN)
+    expect(report.verdict).not.toBe('safe')
+    expect(report.sources.goplus).toBe('unavailable')
+    expect(report.reasons.find((r) => r.code === 'TOKEN_DATA_PARTIAL')?.message).toContain('GoPlus has no data')
   })
 })

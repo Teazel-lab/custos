@@ -114,7 +114,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     p(REGISTRY),
     p(a('/report', 'File a report')),
     h2('Docs'),
-    p('POST /check with chainId 56, 97, 8453, 1, 42161, 137, or 5042, plus from, to, data, and value. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon and Arc have no registry. Arc has no GoPlus or Honeypot.is coverage, so an Arc check with a token or spender is incomplete. The docs page has the skill, the MCP config, and the verdict rules.'),
+    p('POST /check with chainId 56, 97, 8453, 1, 42161, 137, or 5042, plus from, to, data, and value. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon and Arc have no registry. On Arc, GoPlus covers token risk only (no address security, no Honeypot.is), so an Arc check with a spender or contract is incomplete. The docs page has the skill, the MCP config, and the verdict rules.'),
     pre(CHECK_CURL),
     p(a('/docs', 'Open the docs'), ' · ', a(GITHUB_URL, 'GitHub')),
     h2('Contracts'),

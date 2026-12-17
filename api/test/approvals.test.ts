@@ -669,7 +669,7 @@ describe('approvals on Ethereum, Arbitrum One and Polygon', () => {
 describe('approvals on Arc (5042)', () => {
   const get = (e: AppEnv, path: string) => handle(new Request(`https://api.test${path}`), e)
 
-  it('answers without GoPlus, which does not cover Arc, and marks the list partial', async () => {
+  it('answers without GoPlus approval security, which does not list Arc, and marks the list partial', async () => {
     clearGoPlusRateLimitForTests()
     install({ erc20: [], allowance: {} })
     const response = await get(env(), `/approvals/5042/${OWNER}`)

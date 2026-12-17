@@ -4,7 +4,7 @@ MCP server for the [Custos](https://custosprotocol.com) pre-sign check. It speak
 
 By using this package you agree to the [Terms of Use](https://custosprotocol.com/terms) and [Privacy Policy](https://custosprotocol.com/privacy).
 
-`custos_check` posts `{ chainId, from, to, data, value }` to `POST /check` and returns `verdict`, `complete`, `reasons`, `providers`, and `explanation`. `chainId` is `56` (BNB Smart Chain), `97` (BSC testnet), `8453` (Base), `1` (Ethereum), `42161` (Arbitrum One), `137` (Polygon), or `5042` (Arc). GoPlus and Honeypot.is do not cover Arc, so an Arc check that touches a token or spender comes back with `complete: false`.
+`custos_check` posts `{ chainId, from, to, data, value }` to `POST /check` and returns `verdict`, `complete`, `reasons`, `providers`, and `explanation`. `chainId` is `56` (BNB Smart Chain), `97` (BSC testnet), `8453` (Base), `1` (Ethereum), `42161` (Arbitrum One), `137` (Polygon), or `5042` (Arc). On Arc, GoPlus checks token risk, but GoPlus address security and Honeypot.is do not cover Arc, so an Arc check that touches a spender or contract comes back with `complete: false`.
 
 The server sends `instructions` on `initialize` telling the model to call `custos_check` before it prepares, signs, or broadcasts a BSC, Base, Ethereum, Arbitrum One, or Polygon transaction, approval, or swap. Models usually comply, but that is not guaranteed. `custosprotocol-mcp` sends them starting with 0.2.1 (0.2.0 does not). For enforcement in Claude Code, see Automatic Pre-Sign Protection in the repository README.
 

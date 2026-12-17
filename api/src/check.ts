@@ -6,7 +6,7 @@ import { HttpError } from './http'
 import { providerReason, tokenDataUnavailable, UNSUPPORTED_TESTNET } from './messages'
 import { REGISTRIES, registrySignal, type RegistryState } from './registry'
 import { checkAddresses, checkTokens, type AddressReputation, type TokenReputation } from './reputation'
-import { CHAIN_ERROR, chainProfile, isChainId, tokenDataMissing } from './chains'
+import { addressDataMissing, CHAIN_ERROR, chainProfile, isChainId, tokenDataMissing } from './chains'
 import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
 import { isErc721, scanTargets, scanToken } from './token'
@@ -68,7 +68,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     ...extraRegistry.reasons,
     ...scan.reasons,
     ...(tx.chainId === 97 ? [unsupportedTestnet()] : []),
-    ...(tokenDataMissing(tx.chainId) ? [tokenDataUnavailableReason(tx.chainId)] : []),
+    ...(tokenDataMissing(tx.chainId) || addressDataMissing(tx.chainId) ? [tokenDataUnavailableReason(tx.chainId)] : []),
   ])
   const providers: Providers = {
     goplus: worse(tokenRep.goplus, extraTokens.goplus, addressRep.goplus, extraAddresses.goplus),

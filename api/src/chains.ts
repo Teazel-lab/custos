@@ -20,13 +20,18 @@ export interface ChainProfile {
   name: string
   native: NativeCoin
   publicRpc: string
-  /** GoPlus covers this chain (token, address and approval security). Chain 97 is not covered. */
+  /** GoPlus token_security covers this chain. Chain 97 is not covered. */
   tokenReputation: boolean
+  /**
+   * GoPlus address_security and the approval security endpoints cover this chain. Where they do not on a
+   * mainnet (Arc), spender and contract reputation is a coverage gap and approvals come from recent logs only.
+   */
+  addressReputation: boolean
   /** Honeypot.is IsHoneypot covers this chain. Where it does not, GoPlus alone covers tokens. */
   honeypot: boolean
   /**
    * A test network. Missing token data there is expected (`unsupported_on_testnet`). On a mainnet without
-   * GoPlus coverage (Arc) it is a gap: the check is incomplete and never `safe` on token or spender data alone.
+   * GoPlus address coverage (Arc) it is a gap: the check is incomplete and never `safe` on spender data alone.
    */
   testnet: boolean
   /** Base, Ethereum, Arbitrum One, Polygon and Arc have no Custos registry. Chain 56 and chain 97 are live. */
@@ -71,6 +76,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     native: { name: 'BNB', symbol: 'BNB' },
     publicRpc: 'https://bsc.publicnode.com',
     tokenReputation: true,
+    addressReputation: true,
     honeypot: true,
     registry: 'live',
     testnet: false,
@@ -85,6 +91,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     native: { name: 'BNB', symbol: 'tBNB' },
     publicRpc: 'https://bsc-testnet.publicnode.com',
     tokenReputation: false,
+    addressReputation: false,
     honeypot: false,
     registry: 'live',
     testnet: true,
@@ -96,6 +103,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     native: { name: 'Ether', symbol: 'ETH' },
     publicRpc: 'https://mainnet.base.org',
     tokenReputation: true,
+    addressReputation: true,
     honeypot: true,
     registry: 'unsupported',
     testnet: false,
@@ -110,6 +118,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     native: { name: 'Ether', symbol: 'ETH' },
     publicRpc: 'https://ethereum-rpc.publicnode.com',
     tokenReputation: true,
+    addressReputation: true,
     honeypot: true,
     registry: 'unsupported',
     testnet: false,
@@ -126,6 +135,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     native: { name: 'Ether', symbol: 'ETH' },
     publicRpc: 'https://arbitrum-one-rpc.publicnode.com',
     tokenReputation: true,
+    addressReputation: true,
     // Honeypot.is supports Ethereum, BSC and Base only (docs.honeypot.is/chains). GoPlus covers tokens here.
     honeypot: false,
     registry: 'unsupported',
@@ -144,6 +154,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     native: { name: 'POL', symbol: 'POL' },
     publicRpc: 'https://polygon-bor-rpc.publicnode.com',
     tokenReputation: true,
+    addressReputation: true,
     honeypot: false,
     registry: 'unsupported',
     testnet: false,
@@ -161,9 +172,11 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     name: 'Arc',
     native: { name: 'USD Coin', symbol: 'USDC' },
     publicRpc: 'https://rpc.mainnet.arc.io',
-    // GoPlus and Honeypot.is do not list Arc. Token and spender reputation data is unavailable here, so
-    // tokenDataMissing() marks those checks as gaps instead of passing them.
-    tokenReputation: false,
+    // GoPlus supported_chains (checked 17 Dec 2026) lists Arc for token_security only, not for
+    // address_security, approval_security or token_approval_security. Honeypot.is answers "Invalid chain".
+    // addressDataMissing() marks spender and contract reputation as a gap instead of passing it.
+    tokenReputation: true,
+    addressReputation: false,
     honeypot: false,
     registry: 'unsupported',
     testnet: false,
@@ -210,10 +223,19 @@ export function knownToken(chainId: ChainId, address: string): KnownToken | unde
 }
 
 /**
- * A mainnet that GoPlus does not cover (Arc). Token, spender and approval reputation cannot be read, so a
- * token or spender in the transaction is a coverage gap: the result is incomplete and never `safe` on that basis.
+ * A mainnet whose tokens GoPlus does not cover. None today (Arc has GoPlus token_security). A token in the
+ * transaction there is a coverage gap: the result is incomplete and never `safe` on that basis.
  */
 export function tokenDataMissing(chainId: ChainId): boolean {
   const profile = CHAINS[chainId]
   return !profile.tokenReputation && !profile.testnet
+}
+
+/**
+ * A mainnet where GoPlus address and approval security are unavailable (Arc). An allowance spender or a contract
+ * `to` there is a coverage gap: the result is incomplete and never `safe` on that basis.
+ */
+export function addressDataMissing(chainId: ChainId): boolean {
+  const profile = CHAINS[chainId]
+  return !profile.addressReputation && !profile.testnet
 }

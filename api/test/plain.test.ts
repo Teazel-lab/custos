@@ -249,7 +249,7 @@ describe('simulation, coverage and providers', () => {
     expect(explain(unsupported, tx({ chainId: 42161 }))).toContain('not used for Arbitrum One')
     expect(explain(unsupported, tx({ chainId: 137 }))).toContain('not used for Polygon')
     expect(explain(unsupported, tx({ chainId: 5042 }))).toContain('not used for Arc')
-    expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 5042 }))).toContain('do not cover Arc yet')
+    expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 5042 }))).toContain('Spender safety databases do not cover Arc yet. Token risk was checked')
     expect(explain({ code: 'registry_unconfigured', severity: 'warn', message: '' })).toContain('not set up')
     expect(explain({ code: 'registry_reports', severity: 'warn', message: `Custos registry has 1 report(s) on ${SPENDER}: unspecified.` })).toBe(
       'Custos users have filed 1 report against 0x1234…78ab.',

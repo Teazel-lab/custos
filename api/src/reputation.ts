@@ -1,6 +1,6 @@
 import { isAddress } from './abi'
 import { cacheGet, cachePut } from './cache'
-import { chainProfile, knownToken, tokenDataMissing } from './chains'
+import { addressDataMissing, chainProfile, knownToken, tokenDataMissing } from './chains'
 import { fetchGoPlus, isTimeout, linked, logProviderFailure, ProviderError, providerDetail, providerHeaders } from './goplus'
 import { providerReason } from './messages'
 import type { AppEnv, ChainId, ProviderState, Reason } from './types'
@@ -60,8 +60,7 @@ export async function checkTokens(
 ): Promise<TokenReputation> {
   const unique = cap(tokens)
   if (unique.length === 0) return SKIPPED_TOKENS
-  // Arc: no token source covers the chain, so every token but a canonical one (USDC, EURC, cirBTC, WETH)
-  // stays uncovered: a gap, never a pass.
+  // A mainnet with no token source: every token but a canonical one stays uncovered, a gap, never a pass.
   if (!chainProfile(chainId).tokenReputation) {
     if (!tokenDataMissing(chainId)) return SKIPPED_TOKENS
     return { ...SKIPPED_TOKENS, uncovered: unique.filter((token) => !knownToken(chainId, token)) }
@@ -93,9 +92,9 @@ export async function checkAddresses(
     providerReason('ScamSniffer', providerDetail(err, 'ScamSniffer')),
   ])
   const scamSniffer: ProviderState = scam.some((reason) => reason.code === 'provider_failed') ? 'failed' : 'answered'
-  if (!chainProfile(chainId).tokenReputation) {
+  if (!chainProfile(chainId).addressReputation) {
     // Arc: GoPlus address security is unavailable, so a sensitive spender or contract `to` is a gap.
-    return { reasons: scam, scamSniffer, goplus: 'skipped', goplusFailed: tokenDataMissing(chainId) ? unique : [] }
+    return { reasons: scam, scamSniffer, goplus: 'skipped', goplusFailed: addressDataMissing(chainId) ? unique : [] }
   }
   const goplus = await goplusAddressReasons(env, chainId, unique, signal).catch((err) => ({
     reasons: [providerReason('GoPlus', providerDetail(err, 'GoPlus'))],
@@ -118,7 +117,7 @@ interface HoneypotRead {
 
 /**
  * Honeypot.is IsHoneypot. Docs (docs.honeypot.is) say X-API-KEY is optional and
- * not required yet, so we do not send one. chainID is 1, 56 or 8453 (chains.ts `honeypot`). A non-OK
+ * not required yet, so we do not send one. chainID is 1, 56 or 8453 (chains.ts `honeypot`); Arc is skipped. A non-OK
  * response is not cached.
  */
 async function honeypotReasons(

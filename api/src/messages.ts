@@ -29,7 +29,11 @@ export const UNSUPPORTED_TESTNET =
   'Honeypot.is and GoPlus do not cover this testnet. Those checks were skipped.'
 /** A mainnet GoPlus and Honeypot.is do not cover (Arc). */
 export function tokenDataUnavailable(chainId: ChainId): string {
-  return `GoPlus and Honeypot.is do not cover ${chainProfile(chainId).name}. Token and spender reputation could not be checked, so this result is incomplete.`
+  const profile = chainProfile(chainId)
+  if (!profile.tokenReputation) {
+    return `GoPlus and Honeypot.is do not cover ${profile.name}. Token and spender reputation could not be checked, so this result is incomplete.`
+  }
+  return `GoPlus address security and Honeypot.is do not cover ${profile.name}. Token risk was checked with GoPlus, but spender and contract reputation could not be checked, so a result that depends on them is incomplete.`
 }
 export const REGISTRY_BASE =
   'The Custos registry and Agent ID are on BNB Chain. This Base check does not use them.'

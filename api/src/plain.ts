@@ -449,7 +449,9 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
     case 'unsupported_on_testnet':
       return 'Token safety databases do not cover this testnet, so those checks were skipped.'
     case 'token_data_unavailable':
-      return `Token safety databases do not cover ${CHAINS[ctx.chainId]?.name ?? 'this chain'} yet, so token and spender risk could not be checked and the result is incomplete.`
+      return CHAINS[ctx.chainId]?.tokenReputation
+        ? `Spender safety databases do not cover ${CHAINS[ctx.chainId]?.name ?? 'this chain'} yet. Token risk was checked, but spender and contract risk could not be, so a result that depends on them is incomplete.`
+        : `Token safety databases do not cover ${CHAINS[ctx.chainId]?.name ?? 'this chain'} yet, so token and spender risk could not be checked and the result is incomplete.`
     case 'registry_unsupported':
       return `The Custos community report registry is on BNB Chain, so it is not used for ${CHAINS[ctx.chainId]?.name ?? 'this chain'}.`
     case 'registry_unconfigured':
