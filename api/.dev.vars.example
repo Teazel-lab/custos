@@ -76,6 +76,49 @@ TRACE_RPC_URL_4663=
 # https://api.mainnet-beta.solana.com (rate limited, not for production).
 RPC_URL_SOLANA=
 
+# Plain JSON-RPC for HyperEVM mainnet (chain 999). Alchemy looks like https://hyperliquid-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://rpc.hyperliquid.xyz/evm, which has no eth_simulateV1 (the check then uses eth_call).
+RPC_URL_999=
+
+# debug_traceCall for HyperEVM. The public RPC does not offer it. Empty skips the trace tier and uses
+# eth_simulateV1 on RPC_URL_999, then eth_call.
+TRACE_RPC_URL_999=
+
+# Plain JSON-RPC for Avalanche C-Chain (chain 43114). Alchemy looks like https://avax-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://api.avax.network/ext/bc/C/rpc. Never used for another chain. Not Fuji (43113).
+RPC_URL_43114=
+
+# debug_traceCall for Avalanche. The public RPC does not offer it, and Alchemy has no eth_simulateV1 on Avalanche, so
+# point this at the Alchemy URL for traces. Empty skips the trace tier and uses eth_simulateV1 on RPC_URL_43114, then eth_call.
+TRACE_RPC_URL_43114=
+
+# Plain JSON-RPC for Optimism (chain 10). Alchemy looks like https://opt-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://mainnet.optimism.io. Never used for another chain.
+RPC_URL_10=
+
+# debug_traceCall for Optimism. The public RPC does not offer it. Empty skips the trace tier and uses
+# eth_simulateV1 on RPC_URL_10, then eth_call.
+TRACE_RPC_URL_10=
+
+# Plain JSON-RPC for World Chain (chain 480). Alchemy looks like https://worldchain-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://worldchain-mainnet.g.alchemy.com/public, which rejects eth_simulateV1 and
+# debug_traceCall (the check then uses eth_call).
+RPC_URL_480=
+
+# debug_traceCall for World Chain. The public RPC does not offer it. Empty skips the trace tier and uses
+# eth_simulateV1 on RPC_URL_480, then eth_call.
+TRACE_RPC_URL_480=
+
+# Plain JSON-RPC for peaq mainnet (chain 3338, not the agung testnet 9990). Empty falls back to
+# https://peaq-rpc.publicnode.com, which has no eth_simulateV1 (the check then uses eth_call).
+# Alchemy has a peaq-mainnet network (https://peaq-mainnet.g.alchemy.com/v2/<key>), but it is not enabled
+# for the Custos Alchemy app: enable it in the Alchemy dashboard before using it here.
+RPC_URL_3338=
+
+# debug_traceCall for peaq. None of the public RPCs offer it. Empty skips the trace tier and uses
+# eth_simulateV1 on RPC_URL_3338, then eth_call.
+TRACE_RPC_URL_3338=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 

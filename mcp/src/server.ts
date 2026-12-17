@@ -7,7 +7,7 @@ import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
 const SOLANA_EVM_ONLY = "Solana is only supported by custos_check. This tool works on EVM chains only.";
-const chainId = z.union([z.literal(56), z.literal(97), z.literal(8453), z.literal(1), z.literal(42161), z.literal(137), z.literal(5042), z.literal(99901), z.literal(4663)], {
+const chainId = z.union([z.literal(56), z.literal(97), z.literal(8453), z.literal(1), z.literal(42161), z.literal(137), z.literal(5042), z.literal(99901), z.literal(4663), z.literal(999), z.literal(43114), z.literal(10), z.literal(480), z.literal(3338)], {
   errorMap: (_issue, ctx) => ({ message: ctx.data === "solana" ? SOLANA_EVM_ONLY : ctx.defaultError }),
 });
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a 20-byte hex address");
@@ -15,7 +15,7 @@ const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a 20-byte hex a
 // One object with every field optional: the EVM shape (chainId, from, to, data, value) or the Solana shape
 // (chain, transaction, signer). checkTransaction() in api.ts requires a complete shape and rejects a mix.
 const checkInput = z.object({
-  chainId: chainId.optional().describe("EVM: 56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, or 4663 Robinhood Chain."),
+  chainId: chainId.optional().describe("EVM: 56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, 480 World Chain, or 3338 peaq."),
   from: address.optional().describe("EVM: simulated sender. Not a private key."),
   to: address.optional().describe("EVM: transaction target."),
   data: z.string().regex(/^0x(?:[0-9a-fA-F]{2})*$/, "even-length hex").optional().describe("EVM: calldata, or 0x when empty."),
@@ -30,12 +30,12 @@ const checkInput = z.object({
 
 const reportInput = z.object({
   address: address.describe("Address to look up in the Custos registry."),
-  chainId: chainId.optional().describe("56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663. Defaults to 97, matching the API."),
+  chainId: chainId.optional().describe("56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. Defaults to 97, matching the API."),
 }).strict();
 
 const scanTokenInput = z.object({
   address: address.describe("Token contract address."),
-  chainId: chainId.describe("56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, or 4663 Robinhood Chain."),
+  chainId: chainId.describe("56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, 480 World Chain, or 3338 peaq."),
 }).strict();
 
 const scanTokenOutput = z.object({
@@ -52,7 +52,7 @@ const scanTokenOutput = z.object({
 
 const approvalsInput = z.object({
   owner: address.describe("Wallet address whose approvals to list. Not a private key."),
-  chainId: chainId.describe("56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, or 4663 Robinhood Chain."),
+  chainId: chainId.describe("56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, 480 World Chain, or 3338 peaq."),
 }).strict();
 
 const revokeTxSchema = z.object({ to: z.string(), data: z.string(), value: z.literal("0x0"), chainId });
@@ -161,7 +161,7 @@ const reportOutput = z.object({
 
 const policyInput = z.object({
   address: z.string().describe("The agent wallet address (0x…)."),
-  chainId: chainId.describe("56 (BNB Smart Chain), 97 (BSC testnet), 8453 (Base), 1 (Ethereum), 42161 (Arbitrum One), 137 (Polygon), 5042 (Arc), 99901 (Elysium), or 4663 (Robinhood Chain)."),
+  chainId: chainId.describe("56 (BNB Smart Chain), 97 (BSC testnet), 8453 (Base), 1 (Ethereum), 42161 (Arbitrum One), 137 (Polygon), 5042 (Arc), 99901 (Elysium), 4663 (Robinhood Chain), 999 (HyperEVM), 43114 (Avalanche), 10 (Optimism), 480 (World Chain), or 3338 (peaq)."),
 }).strict();
 
 const policyOutput = z.object({
@@ -181,7 +181,7 @@ const policyOutput = z.object({
 
 const reputationInput = z.object({
   address: address.describe("Agent wallet address (0x…). Not a private key, and not an Agent ID name."),
-  chainId: chainId.describe("56 (BNB Smart Chain), 97 (BSC testnet), 8453 (Base), 1 (Ethereum), 42161 (Arbitrum One), 137 (Polygon), 5042 (Arc), 99901 (Elysium), or 4663 (Robinhood Chain)."),
+  chainId: chainId.describe("56 (BNB Smart Chain), 97 (BSC testnet), 8453 (Base), 1 (Ethereum), 42161 (Arbitrum One), 137 (Polygon), 5042 (Arc), 99901 (Elysium), 4663 (Robinhood Chain), 999 (HyperEVM), 43114 (Avalanche), 10 (Optimism), 480 (World Chain), or 3338 (peaq)."),
 }).strict();
 
 const reputationOutput = z.object({
@@ -232,16 +232,16 @@ const HINT_MAX = 1_000;
 
 /** Sent on initialize. api/src/mcp.ts has the same text. */
 const INSTRUCTIONS =
-  "ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), or Solana transaction, token approval (approve, permit, setApprovalForAll), or swap. " +
-  "Pass chainId, from, to, data, value of that exact transaction (Solana: chain solana, transaction, signer), and check again if any changes. " +
-  "BLOCK (danger): stop, do not sign or submit; explain why. Danger blocks even when complete is false. " +
-  "WARN (warn, or complete false): show it; require the user's explicit confirmation. " +
-  "Safe with complete true still needs wallet confirmation. " +
-  "If the check fails, times out, or is rate limited, do not sign until one succeeds, or tell the user it is unchecked and ask for explicit confirmation. " +
+  "ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), or Solana transaction, token approval (approve, permit, setApprovalForAll), or swap. " +
+  "Pass exact chainId, from, to, data, value (Solana: chain solana, transaction, signer); recheck if any changes. " +
+  "BLOCK (danger): stop, do not sign or submit; say why. Danger blocks even when complete is false. " +
+  "WARN (warn, or complete false): show it; user must explicitly confirm. " +
+  "Safe and complete still needs wallet confirmation. " +
+  "If the check fails, times out, or is rate limited, do not sign until one succeeds, or say it is unchecked and get the user's explicit confirmation. " +
   "Never send a private key or seed phrase. " +
-  "Never activate() automatically: only if the user asks. " +
-  "After a BSC check for an activated wallet, OFFER custos_log_check (user approves in the Binance app). Never without a yes. " +
-  "Using Custos means accepting the Terms of Use (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).";
+  "Never activate() automatically: only if user asks. " +
+  "After a BSC check for an activated wallet, OFFER custos_log_check (user approves in Binance). Never without a yes. " +
+  "Using Custos means accepting the Terms (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).";
 
 const READ_ONLY = {
   readOnlyHint: true,
@@ -259,9 +259,9 @@ export function createServer(options: RequestOptions = {}): McpServer {
     {
       title: "Check a transaction",
       description:
-        "MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), or Solana transaction, token approval, or swap. " +
+        "MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), or Solana transaction, token approval, or swap. " +
         "On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. " +
-        "Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663). Arc has no spender reputation source and Elysium has no token or spender reputation source, so a check there with a token, spender or contract is incomplete. " +
+        "Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338). Arc and World Chain have no spender reputation source, and Elysium, HyperEVM and peaq have no token or spender reputation source, so a check there with a token, spender or contract is incomplete. " +
         "Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. " +
         "Solana mainnet is also supported with a different shape: send only chain solana, transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not mix it with chainId, from, to, data or value. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Every other tool is EVM only. " +
         "Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. " +
@@ -293,7 +293,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
       title: "Look up community reports",
       description:
         "Read Custos community-report counts for an address from GET /report/:address. " +
-        "chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663 and defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, and Robinhood Chain have no registry. " +
+        "chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338 and defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, and peaq have no registry. " +
         "A report is a statement by an Agent ID holder, not proof that an address is safe or unsafe. " +
         "This does not send a transaction and is not a substitute for custos_check.",
       inputSchema: reportInput,
@@ -337,7 +337,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
     {
       title: "List approvals and revoke transactions",
       description:
-        "List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663), " +
+        "List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338), " +
         "with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, killSwitch.txs for every risky one, and allTxs for every listed approval. " +
         "Owners can revoke any approval, not only risky ones. Token and spender names are unverified claims unless spenderNameVerified is true. " +
         "Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. " +

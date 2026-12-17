@@ -587,7 +587,7 @@ describe('POST /check', () => {
   })
 
   it('rejects an unknown chain', async () => {
-    const response = await post(testEnv(), tx('0x', 97, { chainId: 10 }))
+    const response = await post(testEnv(), tx('0x', 97, { chainId: 11 }))
     expect(response.status).toBe(400)
   })
 
@@ -2878,9 +2878,9 @@ describe('Ethereum, Arbitrum One and Polygon', () => {
       expect(isChainId(chainId)).toBe(true)
       expect(parseTx(tx('0x', chainId)).chainId).toBe(chainId)
     }
-    expect(CHAIN_IDS).toEqual([1, 56, 97, 137, 4663, 5042, 8453, 42161, 99901])
-    expect(isChainId(10)).toBe(false)
-    expect(() => parseTx(tx('0x', 97, { chainId: 10 }))).toThrow('chainId must be 1, 56, 97, 137, 4663, 5042, 8453, 42161, or 99901.')
+    expect(CHAIN_IDS).toEqual([1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, 99901])
+    expect(isChainId(11)).toBe(false)
+    expect(() => parseTx(tx('0x', 97, { chainId: 11 }))).toThrow('chainId must be 1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, or 99901.')
   })
 
   for (const { chainId, usdc, router, name, honeypotIs } of CASES) {
@@ -3430,6 +3430,280 @@ describe('Robinhood Chain (4663)', () => {
     try {
       const body = await (await post({ ...env(), TRACE_RPC_URL_4663: 'https://trace.test' }, tx('0x', 4663, { to: SPENDER, value: '16' }))).json() as CheckBody
       expect(body.simulation.assetChanges[0]?.asset).toBe('ETH')
+    } finally {
+      calls.restore()
+    }
+  })
+})
+
+describe('peaq (3338)', () => {
+  const codes = (body: CheckBody) => body.reasons.map((reason) => reason.code)
+  const PERMIT2 = '0x000000000022d473030f116ddee9f6b43ac78ba3'
+  const TOKEN = '0x00000000000000000000000000000000000000aa'
+  const env = (extra: Record<string, string> = {}) => ({ ...testEnv(), RPC_URL_3338: 'https://rpc.test', ...extra }) as AppEnv
+
+  it('accepts chain 3338 and rejects the agung testnet 9990, with PEAQ, the public RPC and no known tokens', () => {
+    expect(isChainId(3338)).toBe(true)
+    expect(isChainId(9990)).toBe(false)
+    expect(parseTx(tx('0x', 3338)).chainId).toBe(3338)
+    expect(() => parseTx(tx('0x', 97, { chainId: 9990 }))).toThrow('chainId must be')
+    expect(chainProfile(3338)).toMatchObject({ name: 'peaq', publicRpc: 'https://peaq-rpc.publicnode.com', native: { symbol: 'PEAQ' }, registry: 'unsupported', honeypot: false, testnet: false, knownTokens: [] })
+    expect(chainProfile(3338).approvalReputation).toBe(false)
+    expect([tokenDataMissing(3338), addressDataMissing(3338)]).toEqual([true, true])
+  })
+
+  it('has no token or spender source: incomplete, never safe, and no GoPlus or Honeypot.is calls', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1_000_000n]), 3338, { to: TOKEN }))).json() as CheckBody
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
+      expect(codes(body)).toContain('token_data_unavailable')
+      expect(body.reasons.some((reason) => reason.severity === 'danger')).toBe(false)
+      expect(calls.some((url) => url.includes('gopluslabs') || url.startsWith('https://api.honeypot.is/'))).toBe(false)
+      const unlimited = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), MAX]), 3338, { to: TOKEN }))).json() as CheckBody
+      expect(unlimited.verdict).toBe('danger')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('knows Permit2 as a spender, and labels the native coin PEAQ', async () => {
+    const calls = installFetch((body) => {
+      if (body.method !== 'debug_traceCall') return undefined
+      return rpcOk({ from: USER, to: SPENDER, value: '0x10', type: 'CALL' })
+    })
+    try {
+      const body = await (await post(env({ TRACE_RPC_URL_3338: 'https://trace.test' }), tx('0x', 3338, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(body.simulation.assetChanges[0]?.asset).toBe('PEAQ')
+      const permit = await (await post(env(), tx(encode('095ea7b3', [BigInt(PERMIT2), MAX]), 3338, { to: TOKEN }))).json() as CheckBody
+      expect(codes(permit)).toContain('unlimited_approval_known')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('falls back to eth_call when the public RPC has no eth_simulateV1, and is never safe in call mode', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      if (body.method === 'eth_simulateV1') return { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'the method eth_simulateV1 does not exist/is not available' } }
+      return undefined
+    })
+    try {
+      const body = await (await post(env(), tx('0x', 3338, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods).not.toContain('debug_traceCall')
+      expect(methods).toContain('eth_call')
+      expect(body.simulation.mode).toBe('call')
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
+    } finally {
+      calls.restore()
+    }
+  })
+})
+
+describe('HyperEVM (999), Avalanche (43114), Optimism (10) and World Chain (480)', () => {
+  const codes = (body: CheckBody) => body.reasons.map((reason) => reason.code)
+  const HYPE_USDC = '0xb88339cb7199b77e23db6e890353e22632ba630f'
+  const AVAX_USDC = '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e'
+  const OP_USDC = '0x0b2c639c533813f4aa9d7837caf62653d097ff85'
+  const WORLD_USDC = '0x79a02482a880bce3f13e09da970dc34db4cd24d1'
+  const BAD = '0x00000000000000000000000000000000000000bd'
+  const env = (chainId: ChainId, extra: Record<string, string> = {}) => ({ ...testEnv(), [`RPC_URL_${chainId}`]: 'https://rpc.test', ...extra }) as AppEnv
+  const goplusUrls = (calls: string[]) => calls.filter((url) => url.startsWith('https://api.gopluslabs.io/'))
+  /** GoPlus answers with a clean token row for `token`, and clean address rows unless flagged. */
+  const providers = (token: string, flagged?: string) => (url: string) => {
+    if (url.includes('/token_security/')) return { code: 1, result: { [token]: { is_honeypot: '0', cannot_sell_all: '0' } } }
+    if (url.includes('/address_security/')) {
+      return { code: 1, result: { phishing_activities: flagged !== undefined && url.includes(flagged) ? '1' : '0', cybercrime: '0' } }
+    }
+    return undefined
+  }
+
+  it('accepts the four chains with the official RPCs, native coins and canonical tokens', () => {
+    for (const chainId of [999, 43114, 10, 480] as const) {
+      expect(isChainId(chainId)).toBe(true)
+      expect(parseTx(tx('0x', chainId)).chainId).toBe(chainId)
+      expect(chainProfile(chainId).registry).toBe('unsupported')
+      expect(chainProfile(chainId).honeypot).toBe(false)
+      expect(chainProfile(chainId).approvalReputation).toBe(false)
+      expect(chainProfile(chainId).testnet).toBe(false)
+    }
+    expect(chainProfile(999)).toMatchObject({ name: 'HyperEVM', publicRpc: 'https://rpc.hyperliquid.xyz/evm', native: { symbol: 'HYPE' } })
+    expect(chainProfile(43114)).toMatchObject({ name: 'Avalanche', publicRpc: 'https://api.avax.network/ext/bc/C/rpc', native: { symbol: 'AVAX' } })
+    expect(chainProfile(10)).toMatchObject({ name: 'Optimism', publicRpc: 'https://mainnet.optimism.io', native: { symbol: 'ETH' } })
+    expect(chainProfile(480)).toMatchObject({ name: 'World Chain', publicRpc: 'https://worldchain-mainnet.g.alchemy.com/public', native: { symbol: 'ETH' } })
+    expect(chainProfile(999).knownTokens).toEqual([
+      { symbol: 'WHYPE', address: '0x5555555555555555555555555555555555555555' },
+      { symbol: 'USDC', address: HYPE_USDC },
+    ])
+    expect(chainProfile(43114).knownTokens.map((token) => token.symbol)).toEqual(['USDC', 'USDT', 'WAVAX'])
+    expect(chainProfile(10).knownTokens.map((token) => token.symbol)).toEqual(['USDC', 'USDT', 'WETH'])
+    expect(chainProfile(480).knownTokens.map((token) => token.symbol)).toEqual(['USDC', 'WETH'])
+    expect(([999, 43114, 10, 480] as const).map((id) => [tokenDataMissing(id), addressDataMissing(id)])).toEqual([
+      [true, true], [false, false], [false, false], [false, true],
+    ])
+  })
+
+  for (const { chainId, usdc } of [{ chainId: 43114, usdc: AVAX_USDC }, { chainId: 10, usdc: OP_USDC }] as const) {
+    describe(`GoPlus token and address security on chain ${chainId}`, () => {
+      it('returns non-danger for a limited USDC approval, with GoPlus, no Honeypot.is and no registry', async () => {
+        clearGoPlusRateLimitForTests()
+        const calls = installFetch(undefined, providers(usdc))
+        try {
+          const body = await (await post(env(chainId), tx(encode('095ea7b3', [BigInt(SPENDER), 1_000_000n]), chainId, { to: usdc }))).json() as CheckBody
+          expect(body.verdict).not.toBe('danger')
+          expect(codes(body)).toContain('registry_unsupported')
+          expect(codes(body)).not.toContain('token_data_unavailable')
+          expect(body.providers?.goplus).toBe('answered')
+          expect(body.providers?.honeypot).toBe('skipped')
+          expect(calls.some((url) => url.includes(`/token_security/${chainId}?`))).toBe(true)
+          expect(calls.some((url) => url.includes(`/address_security/${SPENDER}?chain_id=${chainId}`))).toBe(true)
+          expect(calls.some((url) => url.startsWith('https://api.honeypot.is/'))).toBe(false)
+        } finally {
+          clearGoPlusRateLimitForTests()
+          calls.restore()
+        }
+      })
+
+      it('returns BLOCK for an unlimited approval to an unknown spender and for a GoPlus-flagged spender', async () => {
+        clearGoPlusRateLimitForTests()
+        const calls = installFetch(undefined, providers(usdc, BAD))
+        try {
+          const unlimited = await (await post(env(chainId), tx(encode('095ea7b3', [BigInt(SPENDER), MAX]), chainId, { to: usdc }))).json() as CheckBody
+          expect(unlimited.verdict).toBe('danger')
+          expect(codes(unlimited)).toContain('unlimited_approval')
+          const flagged = await (await post(env(chainId), tx(encode('095ea7b3', [BigInt(BAD), 1_000_000n]), chainId, { to: usdc }))).json() as CheckBody
+          expect(flagged.verdict).toBe('danger')
+          expect(codes(flagged)).toContain('address_malicious')
+        } finally {
+          clearGoPlusRateLimitForTests()
+          calls.restore()
+        }
+      })
+
+      it('is incomplete and never safe when GoPlus fails', async () => {
+        clearGoPlusRateLimitForTests()
+        const calls = installFetch(undefined, (url) => (url.startsWith('https://api.gopluslabs.io/') ? { code: 5000, message: 'error' } : undefined))
+        try {
+          const body = await (await post(env(chainId), tx(encode('095ea7b3', [BigInt(SPENDER), 1n]), chainId, { to: TOKEN }))).json() as CheckBody
+          expect(body.verdict).not.toBe('safe')
+          expect(body.complete).toBe(false)
+        } finally {
+          clearGoPlusRateLimitForTests()
+          calls.restore()
+        }
+      })
+    })
+  }
+
+  it('World Chain checks tokens with GoPlus but not spenders, so a spender is a gap', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, providers(WORLD_USDC))
+    try {
+      const body = await (await post(env(480), tx(encode('095ea7b3', [BigInt(SPENDER), 1_000_000n]), 480, { to: WORLD_USDC }))).json() as CheckBody
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
+      expect(body.reasons.some((reason) => reason.severity === 'danger')).toBe(false)
+      expect(codes(body)).toContain('token_data_unavailable')
+      expect(body.reasons.find((reason) => reason.code === 'token_data_unavailable')?.message).toContain('GoPlus address security and Honeypot.is do not cover World Chain')
+      expect(calls.some((url) => url.includes('/token_security/480?'))).toBe(true)
+      expect(calls.some((url) => url.includes('/address_security/'))).toBe(false)
+      expect(calls.some((url) => url.startsWith('https://api.honeypot.is/'))).toBe(false)
+      const unlimited = await (await post(env(480), tx(encode('095ea7b3', [BigInt(SPENDER), MAX]), 480, { to: WORLD_USDC }))).json() as CheckBody
+      expect(unlimited.verdict).toBe('danger')
+    } finally {
+      clearGoPlusRateLimitForTests()
+      calls.restore()
+    }
+  })
+
+  it('HyperEVM has no token or spender source: incomplete, never safe, and no GoPlus or Honeypot.is calls', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(env(999), tx(encode('095ea7b3', [BigInt(SPENDER), 1_000_000n]), 999, { to: HYPE_USDC }))).json() as CheckBody
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
+      expect(body.reasons.some((reason) => reason.severity === 'danger')).toBe(false)
+      expect(body.reasons.find((reason) => reason.code === 'token_data_unavailable')?.message).toContain('GoPlus and Honeypot.is do not cover HyperEVM')
+      expect(goplusUrls(calls)).toEqual([])
+      expect(calls.some((url) => url.startsWith('https://api.honeypot.is/'))).toBe(false)
+      const unknown = await (await post(env(999), tx(encode('095ea7b3', [BigInt(SPENDER), 1n]), 999))).json() as CheckBody
+      expect(unknown.verdict).not.toBe('safe')
+      expect(unknown.complete).toBe(false)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('labels the native coin per chain', async () => {
+    for (const [chainId, symbol] of [[999, 'HYPE'], [43114, 'AVAX'], [10, 'ETH'], [480, 'ETH']] as const) {
+      const calls = installFetch((body) => {
+        if (body.method !== 'debug_traceCall') return undefined
+        return rpcOk({ from: USER, to: SPENDER, value: '0x10', type: 'CALL' })
+      })
+      try {
+        const body = await (await post(env(chainId, { [`TRACE_RPC_URL_${chainId}`]: 'https://trace.test' }), tx('0x', chainId, { to: SPENDER, value: '16' }))).json() as CheckBody
+        expect(body.simulation.assetChanges[0]?.asset).toBe(symbol)
+      } finally {
+        calls.restore()
+      }
+    }
+  })
+
+  it('Avalanche falls back from trace to eth_simulateV1 to eth_call, and is never safe in call mode', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      if (body.method === 'debug_traceCall') return { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'the method debug_traceCall does not exist' } }
+      if (body.method === 'eth_simulateV1') return { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'the method eth_simulateV1 does not exist/is not available' } }
+      return undefined
+    })
+    try {
+      const body = await (await post(env(43114, { TRACE_RPC_URL_43114: 'https://trace.test' }), tx('0x', 43114, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods.indexOf('eth_simulateV1')).toBeGreaterThan(methods.indexOf('debug_traceCall'))
+      expect(methods.indexOf('eth_call')).toBeGreaterThan(methods.indexOf('eth_simulateV1'))
+      expect(body.simulation.mode).toBe('call')
+      expect(codes(body)).toContain('trace_unavailable')
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('Avalanche without a trace URL skips debug_traceCall and uses eth_call when eth_simulateV1 is rejected', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      if (body.method === 'eth_simulateV1') return { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'the method eth_simulateV1 does not exist/is not available' } }
+      return undefined
+    })
+    try {
+      const body = await (await post(env(43114), tx('0x', 43114, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods).not.toContain('debug_traceCall')
+      expect(methods).toContain('eth_call')
+      expect(body.simulation.mode).toBe('call')
+      expect(body.verdict).not.toBe('safe')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('World Chain falls back to eth_call when the public RPC rejects eth_simulateV1', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      if (body.method === 'eth_simulateV1') return { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'Only core evm requests are allowed' } }
+      return undefined
+    })
+    try {
+      const body = await (await post(env(480), tx('0x', 480, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods).not.toContain('debug_traceCall')
+      expect(methods).toContain('eth_call')
+      expect(body.simulation.mode).toBe('call')
+      expect(body.complete).toBe(false)
     } finally {
       calls.restore()
     }

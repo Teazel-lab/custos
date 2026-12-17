@@ -399,7 +399,7 @@ describe('hosted MCP', () => {
       // custos_log_check records on CustosHub, which is on BSC only.
       if (chain?.enum && tool.name !== 'custos_log_check') expect(chain.enum, tool.name).toEqual(expect.arrayContaining([56, 97, 8453, 1, 42161, 137]))
     }
-    expect(tools[0]?.description).toContain('Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663)')
+    expect(tools[0]?.description).toContain('Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338)')
     const calls = installFetch()
     try {
       for (const chainId of [1, 42161, 137]) {
@@ -446,7 +446,7 @@ describe('hosted MCP', () => {
       expect(body.result.structuredContent).toMatchObject({ chainId: 56, address: TO, formula: 'agent-rep-v1' })
       // The reputation tool writes no KV.
       expect([...store.keys()].filter((key) => key.startsWith('reputation:'))).toEqual([])
-      for (const args of [{ address: 'nope', chainId: 56 }, { address: TO, chainId: 10 }, { address: TO }, { address: TO, chainId: 56, extra: 1 }]) {
+      for (const args of [{ address: 'nope', chainId: 56 }, { address: TO, chainId: 11 }, { address: TO }, { address: TO, chainId: 56, extra: 1 }]) {
         const bad = await handle(post('tools/call', { name: 'custos_get_reputation', arguments: args }), env())
         expect((await bad.json() as { result: { isError: boolean } }).result.isError).toBe(true)
       }
@@ -515,7 +515,7 @@ describe('hosted MCP', () => {
       expect(secretBody.result.content[0]?.text).toContain('does not accept keys')
       const bad = await handle(post('tools/call', {
         name: 'custos_check',
-        arguments: { chainId: 10, from: FROM, to: TO, data: '0x', value: '0' },
+        arguments: { chainId: 11, from: FROM, to: TO, data: '0x', value: '0' },
       }), env())
       const badBody = await bad.json() as { result: { isError: boolean; content: { text: string }[] } }
       expect(badBody.result.isError).toBe(true)

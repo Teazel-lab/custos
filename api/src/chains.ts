@@ -23,13 +23,13 @@ export interface ChainProfile {
   /** GoPlus token_security covers this chain. Chain 97 is not covered. */
   tokenReputation: boolean
   /**
-   * GoPlus address_security covers this chain. Where it does not on a mainnet (Arc, Elysium), spender and
+   * GoPlus address_security covers this chain. Where it does not on a mainnet (Arc, Elysium, HyperEVM, World Chain, peaq), spender and
    * contract reputation is a coverage gap.
    */
   addressReputation: boolean
   /**
    * GoPlus token_approval_security, nft721_approval_security and nft1155_approval_security cover this chain.
-   * Where they do not (97, Arc, Elysium, Robinhood Chain), approvals come from recent logs only.
+   * Where they do not (97, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq), approvals come from recent logs only.
    */
   approvalReputation: boolean
   /** Honeypot.is IsHoneypot covers this chain. Where it does not, GoPlus alone covers tokens. */
@@ -39,7 +39,7 @@ export interface ChainProfile {
    * GoPlus address coverage (Arc) it is a gap: the check is incomplete and never `safe` on spender data alone.
    */
   testnet: boolean
-  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no Custos registry. Chain 56 and chain 97 are live. */
+  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq have no Custos registry. Chain 56 and chain 97 are live. */
   registry: 'live' | 'unconfigured' | 'unsupported'
   knownTokens: KnownToken[]
 }
@@ -79,6 +79,20 @@ export const ELYSIUM_USDC = '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65'
 /** Robinhood Chain. WETH and USDG from docs.robinhood.com/chain/contracts (symbols and decimals read on-chain). */
 export const ROBINHOOD_WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73'
 export const ROBINHOOD_USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168'
+/** HyperEVM. WHYPE from the Hyperliquid wrapped-HYPE docs; USDC is Circle's native USDC (circle.com/multi-chain-usdc). */
+export const HYPEREVM_WHYPE = '0x5555555555555555555555555555555555555555'
+export const HYPEREVM_USDC = '0xb88339cb7199b77e23db6e890353e22632ba630f'
+/** Avalanche C-Chain. USDC is Circle's native USDC. */
+export const AVAX_WAVAX = '0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7'
+export const AVAX_USDC = '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e'
+export const AVAX_USDT = '0x9702230a8ea53601f5cd2dc00fdbc13d4df4a8c7'
+/** Optimism (OP Mainnet). WETH is the OP Stack predeploy; USDC is Circle's native USDC. */
+export const OP_WETH = '0x4200000000000000000000000000000000000006'
+export const OP_USDC = '0x0b2c639c533813f4aa9d7837caf62653d097ff85'
+export const OP_USDT = '0x94b008aa00579c1307b0ef2c499ad98a8ce58e58'
+/** World Chain. WETH and USDC from docs.world.org/world-chain/reference/useful-contracts. */
+export const WORLD_WETH = '0x4200000000000000000000000000000000000006'
+export const WORLD_USDC = '0x79a02482a880bce3f13e09da970dc34db4cd24d1'
 
 export const CHAINS: Record<ChainId, ChainProfile> = {
   56: {
@@ -249,12 +263,112 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
       { symbol: 'USDG', address: ROBINHOOD_USDG },
     ],
   },
+  /** HyperEVM, Hyperliquid's EVM. Mainnet 999. HYPE is the native gas token (18 decimals). */
+  999: {
+    id: 999,
+    name: 'HyperEVM',
+    native: { name: 'HYPE', symbol: 'HYPE' },
+    publicRpc: 'https://rpc.hyperliquid.xyz/evm',
+    // GoPlus supported_chains (checked 17 Dec 2026) does not list 999 for token_security, address_security or
+    // approvals, and Honeypot.is answers "Invalid chain". tokenDataMissing() and addressDataMissing() mark token,
+    // spender and contract reputation as gaps.
+    tokenReputation: false,
+    addressReputation: false,
+    approvalReputation: false,
+    honeypot: false,
+    registry: 'unsupported',
+    testnet: false,
+    knownTokens: [
+      { symbol: 'WHYPE', address: HYPEREVM_WHYPE },
+      { symbol: 'USDC', address: HYPEREVM_USDC },
+    ],
+  },
+  /** Avalanche C-Chain. AVAX is the native gas token (18 decimals). */
+  43114: {
+    id: 43114,
+    name: 'Avalanche',
+    native: { name: 'AVAX', symbol: 'AVAX' },
+    publicRpc: 'https://api.avax.network/ext/bc/C/rpc',
+    // GoPlus supported_chains (checked 17 Dec 2026) lists 43114 for token_security and address_security. Its
+    // token_approval_security and NFT approval feeds do not, so approvals come from recent logs only.
+    // Honeypot.is answers "Invalid chain".
+    tokenReputation: true,
+    addressReputation: true,
+    approvalReputation: false,
+    honeypot: false,
+    registry: 'unsupported',
+    testnet: false,
+    knownTokens: [
+      { symbol: 'USDC', address: AVAX_USDC },
+      { symbol: 'USDT', address: AVAX_USDT },
+      { symbol: 'WAVAX', address: AVAX_WAVAX },
+    ],
+  },
+  /** Optimism (OP Mainnet). ETH is the native gas token. */
+  10: {
+    id: 10,
+    name: 'Optimism',
+    native: { name: 'Ether', symbol: 'ETH' },
+    publicRpc: 'https://mainnet.optimism.io',
+    // GoPlus supported_chains (checked 17 Dec 2026) lists 10 for token_security and address_security, not for the
+    // approval feeds. Honeypot.is answers "Invalid chain".
+    tokenReputation: true,
+    addressReputation: true,
+    approvalReputation: false,
+    honeypot: false,
+    registry: 'unsupported',
+    testnet: false,
+    knownTokens: [
+      { symbol: 'USDC', address: OP_USDC },
+      { symbol: 'USDT', address: OP_USDT },
+      { symbol: 'WETH', address: OP_WETH },
+    ],
+  },
+  /** World Chain, an OP Stack L2. ETH is the native gas token. */
+  480: {
+    id: 480,
+    name: 'World Chain',
+    native: { name: 'Ether', symbol: 'ETH' },
+    publicRpc: 'https://worldchain-mainnet.g.alchemy.com/public',
+    // GoPlus supported_chains (checked 17 Dec 2026) lists 480 for token_security only, not for address_security or
+    // approvals. Honeypot.is answers "Invalid chain". addressDataMissing() marks spender and contract reputation as
+    // a gap. The public RPC rejects eth_simulateV1 and debug_traceCall, so without an RPC_URL_480 override the
+    // check falls back to eth_call.
+    tokenReputation: true,
+    addressReputation: false,
+    approvalReputation: false,
+    honeypot: false,
+    registry: 'unsupported',
+    testnet: false,
+    knownTokens: [
+      { symbol: 'USDC', address: WORLD_USDC },
+      { symbol: 'WETH', address: WORLD_WETH },
+    ],
+  },
+  /** peaq, a Substrate-based EVM L1 for machine economy and DePIN. PEAQ is the native gas token (18 decimals). Mainnet 3338, not the agung testnet (9990). */
+  3338: {
+    id: 3338,
+    name: 'peaq',
+    native: { name: 'PEAQ', symbol: 'PEAQ' },
+    publicRpc: 'https://peaq-rpc.publicnode.com',
+    // GoPlus supported_chains (checked 17 Dec 2026) does not list 3338 for token_security, address_security or
+    // approvals, and Honeypot.is answers "Invalid chain". tokenDataMissing() and addressDataMissing() mark token,
+    // spender and contract reputation as gaps. None of the public RPCs support eth_simulateV1 or debug_traceCall, so
+    // the check falls back to eth_call, which is never safe-and-complete.
+    tokenReputation: false,
+    addressReputation: false,
+    approvalReputation: false,
+    honeypot: false,
+    registry: 'unsupported',
+    testnet: false,
+    knownTokens: [],
+  },
 }
 
 /** Every chain the API accepts, in numeric order. */
-export const CHAIN_IDS: readonly ChainId[] = [1, 56, 97, 137, 4663, 5042, 8453, 42161, 99901]
+export const CHAIN_IDS: readonly ChainId[] = [1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, 99901]
 
-/** "1, 56, 97, 137, 4663, 5042, 8453, 42161, or 99901", for error messages. */
+/** "1, 10, 56, 97, 137, 480, 999, 3338, 4663, 5042, 8453, 42161, 43114, or 99901", for error messages. */
 export const CHAIN_LIST = `${CHAIN_IDS.slice(0, -1).join(', ')}, or ${CHAIN_IDS[CHAIN_IDS.length - 1]}`
 
 export const CHAIN_ERROR = `chainId must be ${CHAIN_LIST}.`
@@ -285,7 +399,7 @@ export function knownToken(chainId: ChainId, address: string): KnownToken | unde
 }
 
 /**
- * A mainnet whose tokens GoPlus does not cover (Elysium; Arc has GoPlus token_security). A token in the
+ * A mainnet whose tokens GoPlus does not cover (Elysium, HyperEVM, peaq; Arc has GoPlus token_security). A token in the
  * transaction there is a coverage gap: the result is incomplete and never `safe` on that basis.
  */
 export function tokenDataMissing(chainId: ChainId): boolean {
@@ -294,7 +408,7 @@ export function tokenDataMissing(chainId: ChainId): boolean {
 }
 
 /**
- * A mainnet where GoPlus address security is unavailable (Arc, Elysium). An allowance spender or a contract
+ * A mainnet where GoPlus address security is unavailable (Arc, Elysium, HyperEVM, World Chain, peaq). An allowance spender or a contract
  * `to` there is a coverage gap: the result is incomplete and never `safe` on that basis.
  */
 export function addressDataMissing(chainId: ChainId): boolean {

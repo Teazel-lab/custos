@@ -15,12 +15,12 @@ import type { AppEnv, ChainId, Reason } from './types'
  * revoke transaction for each. Custos never signs or sends anything.
  *
  * Sources (free only):
- *   GoPlus  v2 token_approval_security, nft721_approval_security, nft1155_approval_security (chains 56, 8453, 1, 42161 and 137; not 97, Arc 5042, Elysium 99901 or Robinhood Chain 4663, which GoPlus does not list for approvals, so approvals come from recent logs only).
+ *   GoPlus  v2 token_approval_security, nft721_approval_security, nft1155_approval_security (chains 56, 8453, 1, 42161 and 137; not 97, Arc 5042, Elysium 99901, Robinhood Chain 4663, HyperEVM 999, Avalanche 43114, Optimism 10, World Chain 480 or peaq 3338, which GoPlus does not list for approvals, so approvals come from recent logs only).
  *   RPC     eth_call allowance / isApprovedForAll confirm the approval is still live (the authority for
  *           the amount), eth_getCode finds EOA spenders. Sent as JSON-RPC batches. When GoPlus is not
  *           available, a bounded eth_getLogs scan of the last LOG_WINDOW blocks (Approval and
  *           ApprovalForAll with the owner as topic 1) supplies the candidates. Best effort, recent only.
- *   Custos registry  reportCount(spender) on chains 56 and 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have none.
+ *   Custos registry  reportCount(spender) on chains 56 and 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq have none.
  *
  * Risk (deterministic):
  *   high    spender reported in the Custos registry, flagged malicious by GoPlus, or an EOA (no code).

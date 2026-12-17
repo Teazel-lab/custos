@@ -200,7 +200,7 @@ export function zeroChains(): Record<ChainKey, number> {
 export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana']
 
 /**
- * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana) is missing from a
+ * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338) is missing from a
  * value written before it was supported, and counts as zero. Throws on anything else.
  */
 export function normalizeChains(raw: unknown): Record<ChainKey, number> {

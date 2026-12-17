@@ -334,7 +334,7 @@ describe('client tracking on requests', () => {
       post('/mcp', rpc('initialize', { clientInfo: { name: 'cursor' } })),
       post('/mcp', rpc('tools/call', { name: 'nope' })),
       post('/mcp', rpc('tools/call', { name: 'custos_status', arguments: { address: 'bad' } })),
-      post('/check', { chainId: 10 }),
+      post('/check', { chainId: 11 }),
       post('/check', tx, { Origin: 'https://custosprotocol.com' }),
     ])).toEqual({})
   })

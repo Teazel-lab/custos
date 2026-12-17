@@ -101,7 +101,7 @@ describe('routing', () => {
     expect(chainFromSearch('?chain=8453')).toBe(8453)
     expect(chainFromSearch('?chain=97')).toBe(97)
     for (const id of [1, 42161, 137, 5042]) expect(chainFromSearch(`?chain=${id}`)).toBe(id)
-    expect(chainFromSearch('?chain=10')).toBe(56)
+    expect(chainFromSearch('?chain=11')).toBe(56)
     expect(chainFromSearch('?chain=5042002')).toBe(56)
     expect(agentPath(CHECKSUM)).toBe(`/agent/${ADDRESS}`)
     expect(agentPath(ADDRESS, 8453)).toBe(`/agent/${ADDRESS}?chain=8453`)
@@ -202,7 +202,7 @@ describe('parseReputation', () => {
   })
 
   it('rejects a bad core shape', () => {
-    for (const bad of [null, [], { ...rep(), tier: 'great' }, { ...rep(), score: 101 }, { ...rep(), score: null }, { ...rep(), chainId: 10 }, { ...rep(), address: 'teazel.ai' }]) {
+    for (const bad of [null, [], { ...rep(), tier: 'great' }, { ...rep(), score: 101 }, { ...rep(), score: null }, { ...rep(), chainId: 11 }, { ...rep(), address: 'teazel.ai' }]) {
       expect(() => parseReputation(bad)).toThrow(/expected shape/)
     }
   })

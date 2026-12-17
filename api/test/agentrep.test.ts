@@ -536,7 +536,7 @@ describe('GET /reputation/:chainId/:address', () => {
 
   it('rejects a bad chain, a bad or zero address, extra path, and a non-GET method', async () => {
     install({})
-    for (const path of [`/reputation/10/${WALLET}`, '/reputation/56/0x123', `/reputation/56/${WALLET}/extra`, `/reputation/56/${'0x' + '0'.repeat(40)}`, '/reputation/56']) {
+    for (const path of [`/reputation/11/${WALLET}`, '/reputation/56/0x123', `/reputation/56/${WALLET}/extra`, `/reputation/56/${'0x' + '0'.repeat(40)}`, '/reputation/56']) {
       const res = await get(env(), path)
       expect(res.status, path).toBe(400)
       expect(((await res.json()) as { error: string }).error).toMatch(/chainId|address/i)
@@ -549,7 +549,7 @@ describe('GET /reputation/:chainId/:address', () => {
   it('makes every error readable cross-origin, and echoes the site origin with Vary', async () => {
     install({})
     const cases: Array<[string, Partial<AppEnv>, RequestInit | undefined, number]> = [
-      [`/reputation/10/${WALLET}`, {}, undefined, 400],
+      [`/reputation/11/${WALLET}`, {}, undefined, 400],
       [`/reputation/56/${'0x' + '0'.repeat(40)}`, {}, undefined, 400],
       [`/reputation/56/${WALLET}`, { REPUTATION_LIMIT: no }, undefined, 429],
       [`/reputation/56/${WALLET}`, {}, { method: 'POST' }, 404],
@@ -600,7 +600,7 @@ describe('GET /reputation/:chainId/:address', () => {
   it('answers badge errors with a static "unavailable" SVG, not JSON, so an <img> never breaks', async () => {
     install({})
     for (const [path, change, status] of [
-      [`/reputation/10/${WALLET}/badge.svg`, {}, 400],
+      [`/reputation/11/${WALLET}/badge.svg`, {}, 400],
       ['/reputation/56/0x123/badge.svg', {}, 400],
       [`/reputation/56/${WALLET}/badge.svg`, { REPUTATION_LIMIT: no }, 429],
     ] as Array<[string, Partial<AppEnv>, number]>) {

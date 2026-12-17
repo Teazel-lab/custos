@@ -37,6 +37,11 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_137: 'https://rpc.test',
     RPC_URL_5042: 'https://rpc.test',
     RPC_URL_99901: 'https://rpc.test',
+    RPC_URL_999: 'https://rpc.test',
+    RPC_URL_43114: 'https://rpc.test',
+    RPC_URL_10: 'https://rpc.test',
+    RPC_URL_480: 'https://rpc.test',
+    RPC_URL_3338: 'https://rpc.test',
   }
 }
 
@@ -367,7 +372,7 @@ describe('GET /token/:chainId/:address', () => {
 
   it('rejects a bad chain or address and a non-GET method, and honours the rate limit', async () => {
     install({ goplus: clean })
-    expect((await get(env(), `/token/10/${TOKEN}`)).status).toBe(400)
+    expect((await get(env(), `/token/11/${TOKEN}`)).status).toBe(400)
     for (const chainId of [1, 42161, 137]) {
       const ok = await get(env(), `/token/${chainId}/${TOKEN}`)
       expect(ok.status, String(chainId)).toBe(200)
@@ -569,5 +574,47 @@ describe('token scan on Elysium (99901)', () => {
     const report = await scanToken(env(), 99901, TOKEN)
     expect(report.verdict).not.toBe('safe')
     expect(report.reasons.map((r) => r.code)).toContain('TOKEN_DATA_PARTIAL')
+  })
+})
+
+describe('token scan on HyperEVM, Avalanche, Optimism and World Chain', () => {
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://custos.test${path}`), e)
+  const hex = { 999: '0x3e7', 43114: '0xa86a', 10: '0xa', 480: '0x1e0' } as const
+
+  for (const chainId of [43114, 10, 480] as const) {
+    it(`uses GoPlus token security on ${chainId}, never calls Honeypot.is, and flags a honeypot`, async () => {
+      install({ goplus: clean, chainHex: hex[chainId] })
+      const res = await get(env(), `/token/${chainId}/${TOKEN}`)
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as TokenReport
+      expect(body.chainId).toBe(chainId)
+      expect(body.sources.goplus).toBe('ok')
+      expect(body.reasons.map((r) => r.code)).not.toContain('TOKEN_DATA_PARTIAL')
+      expect(calls.some((url) => url.includes(`/token_security/${chainId}?`))).toBe(true)
+      expect(calls.some((url) => url.includes('honeypot.is') || url.includes('address_security'))).toBe(false)
+      install({ goplus: { ...clean, is_honeypot: '1' }, chainHex: hex[chainId] })
+      const flagged = await scanToken(env(), chainId, TOKEN)
+      expect(flagged.verdict).toBe('danger')
+      expect(flagged.reasons.map((r) => r.code)).toContain('TOKEN_HONEYPOT')
+    })
+
+    it(`is never safe on ${chainId} when GoPlus is down`, async () => {
+      install({ goplus: 'down', chainHex: hex[chainId] })
+      const report = await scanToken(env(), chainId, TOKEN)
+      expect(report.verdict).not.toBe('safe')
+      expect(report.sources.goplus).toBe('unavailable')
+    })
+  }
+
+  it('never calls GoPlus or Honeypot.is on HyperEVM and never returns safe, even for USDC', async () => {
+    install({ goplus: clean, chainHex: hex[999] })
+    const res = await get(env(), '/token/999/0xb88339CB7199b77E23DB6E890353E22632Ba630f')
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as TokenReport
+    expect(body.chainId).toBe(999)
+    expect(body.verdict).not.toBe('safe')
+    expect(body.sources.goplus).toBe('unavailable')
+    expect(body.reasons.find((r) => r.code === 'TOKEN_DATA_PARTIAL')?.message).toContain('do not cover HyperEVM')
+    expect(calls.some((url) => url.includes('gopluslabs') || url.includes('honeypot.is'))).toBe(false)
   })
 })

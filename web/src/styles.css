@@ -384,6 +384,13 @@ a:hover { color: #ffe4dc; }
   object-fit: cover;
 }
 
+.chain-logo-light {
+  box-sizing: border-box;
+  padding: 0.1rem;
+  border-radius: 50%;
+  background: #fff;
+}
+
 .chain-picker {
   display: flex;
   flex-wrap: wrap;
