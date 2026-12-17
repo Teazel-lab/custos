@@ -75,7 +75,7 @@ describe('modal decision', () => {
   })
 
   it('shows on every other page until accepted', () => {
-    for (const path of ['/', '/activate', '/report', '/scanner', '/dashboard', '/policies', '/revoke', '/docs', '/wallet/0xabc']) {
+    for (const path of ['/', '/activate', '/report', '/scanner', '/dashboard', '/stats', '/policies', '/revoke', '/docs', '/wallet/0xabc']) {
       expect(termsModalNeeded(path, false)).toBe(true)
       expect(termsModalNeeded(path, true)).toBe(false)
     }

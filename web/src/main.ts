@@ -5,6 +5,7 @@ import '@fontsource/plus-jakarta-sans/latin-700.css'
 import { agentFromPath, chainFromSearch, renderAgentReputation } from './agent'
 import { renderWalletAudit, walletFromPath } from './audit'
 import { renderDashboard } from './dashboard'
+import { renderStatsPage } from './statspage'
 import { renderPolicies } from './policies'
 import { renderRevoke } from './revoke'
 import { el, shortAddress } from './dom'
@@ -24,6 +25,7 @@ const pages: Record<string, (root: HTMLElement) => () => void> = {
   '/scanner': renderScanner,
   '/report': renderReport,
   '/dashboard': (root) => renderDashboard(root),
+  '/stats': (root) => renderStatsPage(root),
   '/policies': renderPolicies,
   '/revoke': renderRevoke,
   '/docs': renderDocs,
@@ -55,6 +57,7 @@ function boot(): void {
       routeLink('/scanner', 'Check'),
       routeLink('/activate', 'Agents'),
       routeLink('/dashboard', 'Dashboard'),
+      routeLink('/stats', 'Stats'),
       routeLink('/policies', 'Policies'),
       routeLink('/revoke', 'Revoke'),
       routeLink('/docs', 'Docs'),

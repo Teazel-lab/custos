@@ -40,6 +40,11 @@ export interface StatsResponse {
     uniqueAgents: number
     uniqueAgentsCapped: boolean
     verdicts: { safe: number; warn: number; danger: number }
+    /**
+     * Checks per chain ID. Only when the API sent them; null when they were sent malformed (unknown, not zero).
+     * The API keeps 56, 97 and 8453 today. Other IDs are kept so a new chain needs no change here.
+     */
+    chains?: Record<string, number> | null
   } | null
   /** Null when the API could not read the client list. It is not an empty list. */
   agents: {
@@ -74,6 +79,8 @@ export function parseStats(value: unknown): StatsResponse {
       uniqueAgents: count(raw.uniqueAgents),
       uniqueAgentsCapped: raw.uniqueAgentsCapped === true,
       verdicts: { safe: count(verdicts.safe), warn: count(verdicts.warn), danger: count(verdicts.danger) },
+      // Only when the API sent them, so usage from an older API keeps its shape.
+      ...('chains' in raw ? { chains: chains(raw.chains) } : {}),
     }
   }
   return {
@@ -87,6 +94,17 @@ export function parseStats(value: unknown): StatsResponse {
     degraded: body.degraded,
     updatedAt: date(body.updatedAt),
   }
+}
+
+/** Null for a malformed chain list: unknown, not zero. It never takes the other counts down with it. */
+function chains(value: unknown): Record<string, number> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const out: Record<string, number> = {}
+  for (const [id, n] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^[1-9][0-9]{0,9}$/.test(id) || !natural(n)) return null
+    out[id] = Number(n)
+  }
+  return out
 }
 
 /**

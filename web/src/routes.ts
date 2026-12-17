@@ -32,6 +32,10 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
     title: 'Dashboard — Custos',
     description: 'Live Custos activity: Agent ID wallets that activated on CustosHub, other agents that use Custos, and the checks they ran before signing.',
   },
+  '/stats': {
+    title: 'Stats — Custos',
+    description: 'Live Custos numbers: how many pre-sign checks agents ran, how many came back safe, warn, or danger, the catch rate, and the checks per chain.',
+  },
   '/policies': {
     title: 'Policies — Custos',
     description: 'Set spending limits for an agent wallet. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy in your own wallet.',
