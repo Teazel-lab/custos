@@ -110,6 +110,8 @@ interface World {
   /** GoPlus token_security record by mint. Absent mints return an empty result. */
   tokens?: Record<string, unknown>
   goplusDown?: boolean
+  /** Only the token_security endpoint fails. */
+  tokenDown?: boolean
 }
 
 let calls: { method: string; params: unknown[] }[] = []
@@ -161,7 +163,7 @@ function install(world: World): void {
     }
     if (url.startsWith('https://api.gopluslabs.io/api/v1/solana/token_security')) {
       goplusCalls.push(url)
-      if (world.goplusDown) return new Response('no', { status: 503 })
+      if (world.goplusDown || world.tokenDown) return new Response('no', { status: 503 })
       return Response.json({ code: 1, message: 'OK', result: world.tokens ?? {} })
     }
     throw new Error(`unexpected fetch ${url}`)
@@ -486,9 +488,38 @@ describe('POST /check, Solana verdicts', () => {
       expect(codes(json)).toContain('balance_drain')
     })
 
-    it('still calls it a drain when a large amount of an unknown mint comes back', async () => {
-      const { json } = await drain(received('1000000000'), { [MINT]: goodToken })
+    it('still calls it a drain when a large amount of a mint with no GoPlus record comes back', async () => {
+      const { json } = await drain(received('1000000000'), {})
+      expect(json.verdict).toBe('danger')
       expect(codes(json)).toContain('balance_drain')
+    })
+
+    it('still calls it a drain when a large amount of a risky mint comes back', async () => {
+      const risky = { ...goodToken, mintable: { status: '1', authority: [{ address: FOREIGN, malicious_address: 0 }] } }
+      const { json } = await drain(received('1000000000'), { [MINT]: risky })
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('balance_drain')
+    })
+
+    it('only warns when a large amount of a clean but untrusted mint comes back', async () => {
+      const { json } = await drain(received('1000000000'), { [MINT]: goodToken })
+      expect(json.verdict).toBe('warn')
+      expect(codes(json)).not.toContain('balance_drain')
+      expect(codes(json)).toContain('large_outflow')
+      expect(json.reasons.find((r) => r.code === 'large_outflow')?.explanation).toContain('does not recognise as trusted')
+    })
+
+    it('warns and is incomplete when GoPlus fails for the received mint', async () => {
+      install({
+        tokenDown: true,
+        pre: [wallet(Number(10n * LAMPORTS)), null],
+        sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(LAMPORTS / 100n) - 5000, Number(99n * LAMPORTS / 10n), 1], accounts: [wallet(1), wallet(1)], ...received('1000000000') },
+      })
+      const { json } = await check(body(solTransfer(99n * LAMPORTS / 10n)))
+      expect(json.verdict).toBe('warn')
+      expect(json.complete).toBe(false)
+      expect(codes(json)).not.toContain('balance_drain')
+      expect(codes(json)).toContain('large_outflow')
     })
 
     it('does not call it a drain when a trusted mint comes back', async () => {

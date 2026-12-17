@@ -35,6 +35,10 @@ export interface AnalyzeInput {
   post: (RpcAccount | null)[] | null
   /** Mints GoPlus returned a complete record for and marks trusted. Only these count as value coming back. */
   trustedMints?: Set<string>
+  /** Received mints with a complete, clean GoPlus record that is not marked trusted. */
+  cleanMints?: Set<string>
+  /** Received mints whose GoPlus lookup failed outright. */
+  failedMints?: Set<string>
 }
 
 export interface Analysis {
@@ -92,6 +96,8 @@ function pct(part: bigint, whole: bigint): bigint {
 export function analyze(input: AnalyzeInput): Analysis {
   const { tx, accounts, signer, sim, stateAddresses, pre, post } = input
   const trustedMints = input.trustedMints ?? new Set<string>()
+  const cleanMints = input.cleanMints ?? new Set<string>()
+  const failedMints = input.failedMints ?? new Set<string>()
   const reasons: Reason[] = []
   const gaps: string[] = []
   const seen = new Set<string>()
@@ -287,18 +293,29 @@ export function analyze(input: AnalyzeInput): Analysis {
     sum.post += bal.post
     perMint.set(bal.mint, sum)
   }
-  // Only a meaningful return cancels a drain: SOL/wSOL above dust, or a mint GoPlus lists as trusted. Junk mints and dust do not.
+  // Only a meaningful return cancels a drain: SOL/wSOL above dust, or a mint GoPlus lists as trusted.
+  // A real amount of a clean but untrusted mint, or of a mint GoPlus could not answer about, only downgrades the drain to a warning.
+  // Junk mints, dust, mints with no record and mints GoPlus flags as risky still count as nothing coming back.
   let gotSomething = solIn >= MIN_SOL_RETURN
+  let gotUntrusted = false
+  let gotUnchecked = false
   for (const [mint, sum] of perMint) {
     if (sum.post > sum.pre) {
       const got = sum.post - sum.pre
-      if (mint === NATIVE_MINT ? got >= MIN_SOL_RETURN : trustedMints.has(mint) && got >= 10n ** BigInt(Math.max(sum.decimals - 3, 0))) gotSomething = true
+      if (mint === NATIVE_MINT) {
+        if (got >= MIN_SOL_RETURN) gotSomething = true
+      } else if (got >= 10n ** BigInt(Math.max(sum.decimals - 3, 0))) {
+        if (trustedMints.has(mint)) gotSomething = true
+        else if (cleanMints.has(mint)) gotUntrusted = true
+        else if (failedMints.has(mint)) gotUnchecked = true
+      }
       if (mint !== NATIVE_MINT) receivedMints.push(mint)
     } else if (sum.pre > sum.post) {
       outs.push({ asset: mint, out: sum.pre - sum.post, pre: sum.pre, decimals: sum.decimals })
       if (mint !== NATIVE_MINT) sentMints.push(mint)
     }
   }
+  if (gotUnchecked && !gotSomething && !gotUntrusted) gaps.push('received_token_unchecked')
   const recipients = new Set<string>()
   for (const bal of bals.values()) {
     if (bal.owner && bal.owner !== signer && bal.post > bal.pre) recipients.add(bal.owner)
@@ -313,12 +330,19 @@ export function analyze(input: AnalyzeInput): Analysis {
     const large = out.pre > 0n && pct(out.out, out.pre) >= LARGE_PERCENT && (out.asset !== 'SOL' || out.pre >= SOL_DRAIN_FLOOR)
     const amount = out.asset === 'SOL' ? solText(out.out) : tokenText(out.asset, out.out, out.decimals)
     const share = out.pre > 0n ? `${pct(out.out, out.pre)}%` : 'most'
-    if (nearAll && !gotSomething) {
+    if (nearAll && !gotSomething && !gotUntrusted && !gotUnchecked) {
       add(`drain:${out.asset}`, {
         code: 'balance_drain',
         severity: 'danger',
         message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet and nothing comes back.`,
         explanation: `This sends out ${amount}, ${share} of what you hold, and you get nothing back. That looks like a drain.`,
+      })
+    } else if (nearAll && !gotSomething) {
+      add(`large:${out.asset}`, {
+        code: 'large_outflow',
+        severity: 'warn',
+        message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet for a token Custos does not recognise as trusted.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold, and what you get back is a token Custos does not recognise as trusted${gotUntrusted ? '' : ' (its security record could not be checked)'}. Make sure that is what you intend.`,
       })
     } else if (large) {
       add(`large:${out.asset}`, {

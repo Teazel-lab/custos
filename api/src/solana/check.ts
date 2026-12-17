@@ -82,6 +82,7 @@ const GAP_TEXT: Record<string, string> = {
   inner_unavailable: 'The RPC did not return inner (CPI) instructions for an unrecognised program.',
   balances_unavailable: 'Balances before and after were not available, so outflows could not be measured.',
   token_data_missing: 'GoPlus has no usable security record for a token in this transaction.',
+  received_token_unchecked: 'GoPlus gave no answer for a token that comes back, so it could not be judged.',
   token_cap: 'More tokens are involved than Custos checks at once.',
   address_data_missing: 'GoPlus has no answer for an address that receives rights or funds.',
   address_cap: 'More addresses are involved than Custos checks at once.',
@@ -149,17 +150,26 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
   const first = analyze(base)
   const tokens = first.mints.slice(0, TOKEN_CAP)
   if (first.mints.length > tokens.length) gaps.add('token_cap')
-  const tokenRead = await loadSolanaTokens(env, tokens, deadline)
+  // Token and address lookups do not depend on each other (the second pass only changes the drain judgement), so run them together.
+  const addressPool = [...first.sensitive, ...first.optional.filter((address) => !first.sensitive.includes(address))]
+  const addresses = addressPool.slice(0, ADDRESS_CAP)
+  if (first.sensitive.some((address) => !addresses.includes(address))) gaps.add('address_cap')
+  const [tokenRead, addressRead] = await Promise.all([
+    loadSolanaTokens(env, tokens, deadline),
+    checkSolanaAddresses(env, addresses, deadline),
+  ])
   const trustedMints = new Set(tokens.filter((mint) => isTrusted(tokenRead.records.get(mint))))
-  const analysis = analyze({ ...base, trustedMints })
+  const cleanMints = new Set(
+    tokens.filter((mint) => {
+      const record = tokenRead.records.get(mint)
+      return !!record && !isTrusted(record) && !solanaTokenReasons(mint, record).some((reason) => reason.severity === 'danger' || reason.severity === 'warn')
+    }),
+  )
+  const failedMints = tokenRead.failed
+  const analysis = analyze({ ...base, trustedMints, cleanMints, failedMints })
   analysis.gaps.forEach((gap) => gaps.add(gap))
   reasons.push(...analysis.reasons)
 
-  // Reputation: GoPlus tokens and addresses.
-  const addressPool = [...analysis.sensitive, ...analysis.optional.filter((address) => !analysis.sensitive.includes(address))]
-  const addresses = addressPool.slice(0, ADDRESS_CAP)
-  if (analysis.sensitive.some((address) => !addresses.includes(address))) gaps.add('address_cap')
-  const addressRead = await checkSolanaAddresses(env, addresses, deadline)
   for (const mint of tokens) {
     const record = tokenRead.records.get(mint)
     if (record) reasons.push(...solanaTokenReasons(mint, record))
@@ -204,6 +214,7 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
   return withSolanaPlainEnglish(signer, result)
 }
 
+/** Only reads the trusted_token flag. Callers pass records from loadSolanaTokens, which are already filtered for completeness (tokenRecordComplete). */
 function isTrusted(record: Record<string, unknown> | undefined): boolean {
   return !!record && (record.trusted_token === 1 || record.trusted_token === '1')
 }
