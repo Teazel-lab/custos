@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { CHAINS } from '../src/config'
+import { CHAINS, CHAIN_IDS } from '../src/config'
 import { FAQ } from '../src/faq'
 import { PRIVACY, TERMS, LEGAL_UPDATED } from '../src/legal'
 import { parseStats } from '../src/stats'
@@ -50,7 +50,13 @@ describe('Solana on the site', () => {
     expect(FAQ.map((item) => item.answer).join('\n')).toContain('Solana mainnet')
     expect(read('src', 'pages.ts')).toContain('chain "solana"')
     expect(read('src', 'prerender.ts')).toContain('chain "solana"')
-    expect(read('index.html')).toContain("When money is involved, trust isn't optional. Custos reviews a transaction on BNB Chain, Base and 12 more chains")
+    // Mainnets: every EVM chain but BSC testnet (97), plus Solana. The description names three of them.
+    const mainnets = CHAIN_IDS.filter((id) => id !== 97).length + 1
+    const description = `When money is involved, trust isn't optional. Custos reviews a transaction on BNB Chain, Base, Solana and ${mainnets - 3} more chains before an AI agent signs it.`
+    expect(description).toMatch(/Solana/)
+    expect(description.length).toBeLessThanOrEqual(200)
+    expect(read('index.html')).toContain(description)
+    expect(read('src', 'routes.ts')).toContain(description)
     expect(flat(TERMS)).toContain('Solana mainnet')
     expect(flat(PRIVACY)).not.toMatch(/Solana/)
     expect(LEGAL_UPDATED).toBe('16 December 2026')

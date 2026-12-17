@@ -29,15 +29,15 @@ const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
 /** Sent on initialize. mcp/src/server.ts has the same text. */
 const PRESIGN_INSTRUCTIONS =
   'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), or Solana transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
-  'Pass the exact chainId, from, to, data, value (Solana: chain, transaction, signer); check again if any changes. ' +
-  'BLOCK (danger): do not sign or submit; explain why. Danger blocks even when complete is false. ' +
-  'WARN (warn, or complete false): show it; require explicit user confirmation. ' +
-  "Safe with complete true still needs wallet confirmation. " +
-  'If the check fails, times out, or is rate limited, do not sign until one succeeds, or say it is unchecked and get explicit confirmation. ' +
+  'Pass exact chainId, from, to, data, value (Solana: chain solana, transaction, signer); recheck if any changes. ' +
+  'BLOCK (danger): stop, do not sign or submit; say why. Danger blocks even when complete is false. ' +
+  'WARN (warn, or complete false): show it; user must explicitly confirm. ' +
+  "Safe and complete still needs wallet confirmation. " +
+  "If the check fails, times out, or is rate limited, do not sign until one succeeds, or say it is unchecked and get the user's explicit confirmation. " +
   'Never send a private key or seed phrase. ' +
-  'Never activate() automatically unless asked. ' +
-  'After a BSC check for an activated wallet, OFFER custos_log_check (user approves in Binance app). Never without a yes. ' +
-  'Using Custos means accepting the Terms of Use (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).'
+  'Never activate() automatically: only if user asks. ' +
+  'After a BSC check for an activated wallet, OFFER custos_log_check (user approves in Binance). Never without a yes. ' +
+  'Using Custos means accepting the Terms (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).'
 
 const CHECK_DESCRIPTION =
   'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) transaction, token approval, or swap. ' +

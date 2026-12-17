@@ -268,6 +268,15 @@ test("chain detection", () => {
   assert.equal(detectChain({ rpcUrl: "https://api.avax.network/ext/bc/C/rpc" }), 43114);
   assert.equal(detectChain({ rpcUrl: "https://avax-mainnet.g.alchemy.com/v2/abc" }), 43114);
   assert.equal(detectChain({ rpcUrl: "https://api.avax-test.network/ext/bc/C/rpc" }), null);
+  assert.equal(detectChain({ rpcUrl: "https://avalanche-c-chain-rpc.publicnode.com" }), 43114);
+  assert.equal(detectChain({ rpcUrl: "https://api.avax.network/ext/bc/C/rpc/" }), 43114);
+  // Other Avalanche networks are not C-Chain: DFK, Beam, other subnets and L1s stay uncovered.
+  for (const rpcUrl of [
+    "https://subnets.avax.network/dfk/mainnet/rpc",
+    "https://subnets.avax.network/beam/mainnet/rpc",
+    "https://avax-dfk.gateway.pokt.network/v1/lb/abc",
+    "https://api.avax.network/ext/bc/2Z36RnQuk1hvsnFeGWzfZUfXNr7w1SjzmDQ2Lhs6ESMxPTsmDV/rpc",
+  ]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
   for (const chain of ["10", "optimism", "OP", "Optimism-Mainnet", "0xa"]) assert.equal(detectChain({ chain }), 10, chain);
   for (const chain of ["11155420", "optimism-sepolia", "op-sepolia"]) assert.equal(detectChain({ chain }), null, chain);
   assert.equal(detectChain({ rpcUrl: "https://mainnet.optimism.io" }), 10);

@@ -329,6 +329,22 @@ const WORLD_TOKENS = ["worldchain"];
 const PEAQ_TOKENS = ["peaq"];
 /** Networks that share a name with a covered one: Arbitrum Nova, Polygon zkEVM. */
 const SIBLING_TOKENS = ["nova", "zkevm"];
+/** Avalanche subnets and L1s that are not C-Chain (DFK, Beam and others). */
+const AVAX_OTHER_TOKENS = ["subnet", "subnets", "l1", "l1s", "dfk", "beam", "dexalot", "lamina1", "henesys", "shrapnel", "gunzilla", "uptn", "numbers", "kopi", "domain", "mapo"];
+/** Words that may follow avax- or avalanche- in a host label of the C-Chain itself. */
+const AVAX_PLAIN_WORDS = new Set(["mainnet", "c", "chain", "cchain", "rpc", "api", "archive", "full", "node", "public", "evm", "ws", "http", "https"]);
+/** True for C-Chain; false for another Avalanche network that only shares the name. */
+function isAvaxCChain(name, tokens) {
+  if (tokens.some((token) => AVAX_OTHER_TOKENS.includes(token))) return false;
+  const bc = /\/ext\/bc\/([^/]+)/.exec(name);
+  if (bc && bc[1] !== "c") return false;
+  const host = name.split("/")[0];
+  for (const label of host.split(".")) {
+    const m = /^(?:avax|avalanche)-(.+)$/.exec(label);
+    if (m && !m[1].split("-").every((word) => AVAX_PLAIN_WORDS.has(word))) return false;
+  }
+  return true;
+}
 const isUnexpanded = (text) => /[$`]/.test(text);
 
 /** `base` is an everyday word (BASE_URL), so it names the chain only right before one of these. */
@@ -384,7 +400,7 @@ function chainFromLiteral(raw) {
   if (tokens.some((token) => ELYSIUM_TOKENS.includes(token))) return 99901;
   if (tokens.some((token) => ROBINHOOD_TOKENS.includes(token))) return 4663;
   if (tokens.some((token) => HYPEREVM_TOKENS.includes(token))) return 999;
-  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return 43114;
+  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : null;
   if (tokens.some((token) => OPTIMISM_TOKENS.includes(token))) return 10;
   if (tokens.some((token, i) => WORLD_TOKENS.includes(token) || (token === "world" && tokens[i + 1] === "chain"))) return 480;
   if (tokens.some((token) => PEAQ_TOKENS.includes(token))) return 3338;
