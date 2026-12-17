@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Teazel-lab/custos",
   "title": "Custos",
-  "description": "Pre-sign transaction check for AI agents on BNB Chain and Base: safe, warn, or danger verdicts.",
+  "description": "Pre-sign transaction check for AI agents on multiple EVM chains: safe, warn, or danger verdicts.",
   "repository": {
     "url": "https://github.com/Teazel-lab/custos",
     "source": "github",
