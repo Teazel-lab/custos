@@ -157,16 +157,20 @@ const fingerprint = (to: string, value: string | bigint) => `${to.toLowerCase()}
  * unless `confirm` resolves to exactly true. ALLOW calls the original method, so the provider behaves as before.
  *
  * It patches the instance in place (providers keep their clients in private fields, so a Proxy would break them)
- * and returns the same object. It does not intercept signMessage, signTypedData, sign(hash), toSigner(), or anything
- * an action does through another SDK or API (for example server-side swaps or x402 payments).
+ * and returns the same object. It does not intercept anything else: not signMessage, signTypedData, or sign(hash);
+ * not toSigner(), which can sign and send onchain transactions (Clanker deploys through it); not the legacy CDP
+ * createTrade, deployToken, deployContract, deployNFT, or sendUserOperation; and not anything an action does through
+ * another SDK or API (for example CDP SDK swaps and spend permissions, or x402 payments).
  */
 export function withCustosGuard<W extends GuardableEvmWalletProvider>(wallet: W, options: WalletGuardOptions = {}): W {
   const target = wallet as W & { [GUARDED]?: true };
   if (target[GUARDED]) return wallet;
   const client = createClient(options);
   const guard = (tx: TransactionRequestLike) => guardTransaction(client, checkInput(target, tx), { confirm: options.confirm, onOutcome: options.onOutcome });
-  // A nativeTransfer that was just checked and then sends through sendTransaction is not asked about twice.
-  const approvedTransfers = new Map<string, number>();
+  // The send that a just-checked nativeTransfer makes itself is not asked about twice. The skip is a one-shot token
+  // that exists only while the original nativeTransfer runs synchronously (viem and CDP providers call
+  // this.sendTransaction before their first await), so no other caller's sendTransaction can use it.
+  let transferToken: string | undefined;
 
   const send = target.sendTransaction.bind(target) as (tx: TransactionRequestLike) => Promise<`0x${string}`>;
   const sign = target.signTransaction.bind(target) as (tx: TransactionRequestLike) => Promise<`0x${string}`>;
@@ -176,10 +180,8 @@ export function withCustosGuard<W extends GuardableEvmWalletProvider>(wallet: W,
 
   patch("sendTransaction", async (tx: TransactionRequestLike) => {
     const key = tx.to && (tx.data === undefined || tx.data === "0x") ? fingerprint(tx.to, tx.value ?? 0n) : "";
-    const pending = key ? approvedTransfers.get(key) ?? 0 : 0;
-    if (pending > 0) {
-      if (pending === 1) approvedTransfers.delete(key);
-      else approvedTransfers.set(key, pending - 1);
+    if (key && transferToken === key) {
+      transferToken = undefined;
     } else {
       await guard(tx);
     }
@@ -197,15 +199,15 @@ export function withCustosGuard<W extends GuardableEvmWalletProvider>(wallet: W,
       amount = -1n;
     }
     await guard(amount < 0n ? { to: null } : { to, value: amount });
-    const key = fingerprint(to, amount);
-    approvedTransfers.set(key, (approvedTransfers.get(key) ?? 0) + 1);
+    let pending: Promise<string>;
+    transferToken = fingerprint(to, amount);
     try {
-      return await transfer(to, value);
+      pending = transfer(to, value);
     } finally {
-      const left = (approvedTransfers.get(key) ?? 0) - 1;
-      if (left > 0) approvedTransfers.set(key, left);
-      else approvedTransfers.delete(key);
+      // Cleared before anything else can run: a provider that awaits before sending is simply checked again.
+      transferToken = undefined;
     }
+    return pending;
   });
   Object.defineProperty(target, GUARDED, { value: true });
   return wallet;

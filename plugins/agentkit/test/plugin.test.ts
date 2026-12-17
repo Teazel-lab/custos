@@ -195,6 +195,41 @@ describe("guard mode (withCustosGuard on the wallet provider)", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("does not let a concurrent identical sendTransaction ride on a nativeTransfer's check", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    // A provider that awaits before it sends, so other calls can run in between.
+    class SlowProvider extends FakeProvider {
+      override async nativeTransfer(to: string, value: string) {
+        await gate;
+        return this.sendTransaction({ to: to as `0x${string}`, value: BigInt(value) });
+      }
+    }
+    const fetch = fetchOf(WARN);
+    const answers = [true, false];
+    const confirm = vi.fn(async () => answers.shift() ?? true);
+    const p = withCustosGuard(new SlowProvider(), { fetch, confirm });
+    const transfer = p.nativeTransfer(TO, "5");
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    // Same to, value, and empty data while the transfer is still running: checked on its own, and the "no" holds it.
+    await expect(p.sendTransaction({ to: TO, value: 5n })).rejects.toMatchObject({ outcome: { status: "warn" } });
+    expect(p.sent).toHaveLength(0);
+    release();
+    await transfer;
+    // The transfer's own send came after an await, so it was checked again rather than skipped.
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(p.sent).toHaveLength(1);
+  });
+
+  it("skips only the send made by the checked nativeTransfer itself", async () => {
+    const fetch = fetchOf(WARN);
+    const confirm = vi.fn(async () => true);
+    const p = withCustosGuard(new FakeProvider(), { fetch, confirm });
+    await Promise.all([p.nativeTransfer(TO, "9"), p.sendTransaction({ to: TO, value: 9n })]);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(p.sent).toHaveLength(2);
+  });
+
   it("guards nativeTransfer on providers that do not route it through sendTransaction", async () => {
     const fetch = fetchOf(SAFE);
     const p = withCustosGuard(new FakeProvider("8453", false), { fetch });

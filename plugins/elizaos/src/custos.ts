@@ -259,6 +259,12 @@ export function statusForToken(body: unknown): GuardStatus | "malformed" {
   return b.verdict === "safe" ? "allow" : "warn";
 }
 
+/** Collapses control characters (including newlines) so an API error string stays one plain line. */
+function oneLine(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
 type Fetched = { body: unknown } | { failure: UncheckedReason; error: string };
 
 export class CustosClient {
@@ -306,7 +312,7 @@ export class CustosClient {
         : { failure: "api_error", error: `Custos answered HTTP ${response.status}.` };
     }
     if (!response.ok) {
-      const message = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string" ? (body as { error: string }).error.slice(0, 200) : "";
+      const message = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string" ? oneLine((body as { error: string }).error).slice(0, 200) : "";
       return { failure: "api_error", error: `Custos answered HTTP ${response.status}.${message ? ` ${message}` : ""}` };
     }
     return { body };

@@ -6,7 +6,7 @@ By using this package you agree to the Custos [Terms of Use](https://custosproto
 
 - `custos_check_transaction` tool: checks a transaction (`chainId`, `from`, `to`, `data`, `value`) with `POST /check` and returns `status` (`allow`, `warn`, `block`, `unchecked`), the API `verdict` (`safe`, `warn`, `danger`), the plain-English `summary`, every reason with its `explanation`, and a ready-to-show `text`. `chainId` and `from` default to the wallet's chain and address.
 - `custos_scan_token` tool: read-only token risk scan with `GET /token/{chainId}/{address}`.
-- Optional guard mode: `withCustosGuard(wallet)` checks every transaction the EVM wallet client sends.
+- Optional guard mode: `withCustosGuard(wallet)` checks calls to the EVM wallet's `sendTransaction` (and `sendBatchOfTransactions` on smart wallet clients). Message and typed-data signing, and plugins that send another way, are not checked: see below.
 
 Custos never signs, sends, or broadcasts anything, and needs no key. This package has no runtime dependencies of its own and only calls the Custos API.
 
@@ -87,7 +87,7 @@ UNCHECKED covers: network error, timeout (`timeoutMs`, default 20 s), HTTP 429 r
 What guard mode intercepts, and what it does not:
 
 - It patches the one wallet instance you pass, in place, and returns it. GOAT's viem wallet keeps its client in private fields, so a Proxy would break it. Other wallet instances, and the underlying viem `walletClient` used directly, are not guarded.
-- It does not intercept `signMessage` or `signTypedData`, so permits, x402 payment authorizations, and other off-chain signatures are not checked.
+- It does not intercept `signMessage` or `signTypedData`, so permits, x402 payment authorizations, and other signed messages are not checked, even when they authorize spending.
 - A plugin that signs with its own client or calls a third-party API that executes a trade server-side is not seen.
 - It never answers a confirmation itself, never turns a wallet confirmation off, never signs, and never sends anything on its own: it only decides whether the original `sendTransaction` is called.
 
@@ -98,6 +98,8 @@ What guard mode intercepts, and what it does not:
 | `CUSTOS_API_URL` env, or `apiUrl` option | `https://api.custosprotocol.com` |
 | `timeoutMs` option | `20000` |
 
+`CUSTOS_API_URL` must be a trusted HTTPS endpoint. Its answers decide what is blocked or allowed, and its error text is shown to the agent (shortened, on one line, with control characters removed).
+
 Requests send `User-Agent: custosprotocol-goat-plugin/<version>` and `X-Custos-Client: custosprotocol-goat-plugin`. No address or user text is put in a header.
 
 ## Safety rules
@@ -106,7 +108,7 @@ Requests send `User-Agent: custosprotocol-goat-plugin/<version>` and `X-Custos-C
 2. BLOCK stops. `danger` means nothing is sent, even when `complete` is false.
 3. WARN asks. `warn`, `complete: false`, or an unknown verdict needs the user's explicit yes.
 4. ALLOW still goes through the wallet's own confirmation. Nothing here bypasses or turns off a confirmation.
-5. No keys, ever. Any input with a field that looks like a private key, seed phrase, mnemonic, passphrase, keystore, or pairing code, a string that looks like a seed phrase, or a bare 32-byte hex value as `data` or `value`, is refused before any request, and never echoed.
+5. No keys, ever. Any input with a field that looks like a private key, seed phrase, mnemonic, passphrase, keystore, or pairing code, a string that looks like a seed phrase, or a bare 32-byte hex value as `data` or `value`, is refused before any request, and never echoed. This means real calldata of exactly 32 bytes is also refused and reported as UNCHECKED: it fails closed.
 6. Unchecked is not safe.
 
 ## Development

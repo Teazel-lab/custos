@@ -115,6 +115,8 @@ What guard mode intercepts, and what it does not:
 | `CUSTOS_API_URL` env, or `apiUrl` option | `https://api.custosprotocol.com` |
 | `timeoutMs` option | `20000` |
 
+`CUSTOS_API_URL` must be a trusted HTTPS endpoint. Its answers decide what is blocked or allowed, and its error text is shown to the agent (shortened, on one line, with control characters removed).
+
 Requests send `User-Agent: custosprotocol-elizaos-plugin/<version>` and `X-Custos-Client: custosprotocol-elizaos-plugin`. No address or user text is put in a header.
 
 ## Safety rules
@@ -123,7 +125,7 @@ Requests send `User-Agent: custosprotocol-elizaos-plugin/<version>` and `X-Custo
 2. BLOCK stops. `danger` means the action is not started, even when `complete` is false.
 3. WARN asks. `warn`, `complete: false`, or an unknown verdict needs the user's explicit yes.
 4. ALLOW still goes through the wallet's own confirmation. Nothing here bypasses or turns off a confirmation.
-5. No keys, ever. Any input with a field that looks like a private key, seed phrase, mnemonic, passphrase, keystore, or pairing code, a string that looks like a seed phrase, or a bare 32-byte hex value as `data` or `value`, is refused before any request, and never echoed.
+5. No keys, ever. Any input with a field that looks like a private key, seed phrase, mnemonic, passphrase, keystore, or pairing code, a string that looks like a seed phrase, or a bare 32-byte hex value as `data` or `value`, is refused before any request, and never echoed. This means real calldata of exactly 32 bytes is also refused and reported as UNCHECKED: it fails closed.
 6. Unchecked is not safe.
 
 ## Development
