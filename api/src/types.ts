@@ -64,6 +64,8 @@ export interface AppEnv {
   RPC_URL_4663?: string
   /** debug_traceCall for Robinhood Chain. Empty skips the trace tier. */
   TRACE_RPC_URL_4663?: string
+  /** Solana mainnet JSON-RPC (simulateTransaction, getMultipleAccounts). Empty falls back to https://api.mainnet-beta.solana.com. */
+  RPC_URL_SOLANA?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -78,6 +80,9 @@ export interface AppEnv {
 }
 
 export type ChainId = 1 | 56 | 97 | 137 | 4663 | 5042 | 8453 | 42161 | 99901
+
+/** Counter and stats key: an EVM chain id, or `solana`. Solana is not EVM and never enters ChainId. */
+export type ChainKey = ChainId | 'solana'
 
 /** Whether a reputation source returned a body we could use. */
 export type ProviderState = 'answered' | 'failed' | 'skipped'
@@ -154,6 +159,16 @@ export interface TokenReportSummary {
   verdict: Verdict
   reasons: string[]
   sources: { goplus: string; rpc: string; registry: string }
+}
+
+/**
+ * A Solana check request. `transaction` is the base64 wire transaction (legacy or v0, signed or unsigned) and
+ * `signer` the base58 fee payer or agent key that must be one of the message's signers.
+ */
+export interface SolanaTx {
+  chain: 'solana'
+  signer: string
+  transaction: string
 }
 
 export interface Tx {

@@ -210,6 +210,33 @@ Browser calls are allowed from `https://custosprotocol.com` and `https://www.cus
 
 ### Token scanner
 
+### Solana (API and MCP only)
+
+`POST /check` also takes a Solana mainnet transaction. It is a different body, not a chain id, and Solana is not in the EVM `chainId` list:
+
+```json
+{
+  "chain": "solana",
+  "transaction": "<base64 serialized transaction, legacy or v0, signed or unsigned, at most 1232 bytes>",
+  "signer": "<base58 public key of the fee payer or agent that signs>"
+}
+```
+
+Unknown fields are rejected (so are `chainId`, `from`, `to`, `data` and `value`, and any key or seed). `transaction` must be standard base64 (at most 1644 characters, the limit `simulateTransaction` accepts for a 1232-byte packet) and `signer` a base58 32-byte key that is one of the message's signer keys. Custos parses the wire message itself (legacy and v0, including address lookup tables). The response is the same `CheckResponse` as for EVM chains, with these Solana meanings:
+
+| Field | On Solana |
+| --- | --- |
+| `simulation.mode` | `simulate` (Solana JSON-RPC `simulateTransaction`, `replaceRecentBlockhash`, no signature check, inner instructions on) |
+| `simulation.success` / `revertReason` | `false` with the transaction error text when the simulation fails (a `reverted` warn), or when it did not run |
+| `simulation.assetChanges` | `asset` is `SOL` or a base58 mint, `from` / `to` are base58 addresses (`unknown` when the counterparty is not visible), `amount` is in lamports or base units |
+| `simulation.approvals` | SPL Token and Token-2022 delegates: `token` is the mint (or the token account when the mint is unknown), `spender` the delegate, `unlimited` true from 2^63 base units |
+| `providers` | `goplus` answered / failed / skipped; `honeypot`, `scamSniffer` and `registry` are always `skipped` |
+| `summary`, `reasons[].explanation` | plain-English templates, no model |
+
+What it flags, from top-level and inner (CPI) instructions plus the account state diff: SPL Token / Token-2022 `Approve` and `ApproveChecked` (unlimited delegate to an unknown address is `danger`, to a recognised program `warn`, a limited amount `warn`), `SetAuthority` of an account owner or close authority to another key (`danger`; mint, freeze or permanent-delegate authority is `warn`), an owner or close authority changed in the post-state (`danger`), `CloseAccount` whose destination is not the signer (`danger`), a System Program `Assign` of the signer account (`danger`), and outflows of SOL or tokens (90% or more of a balance with nothing coming back is `danger`, 50% or more is `warn`). An unrecognised top-level program is only a `warn` when value also leaves.
+
+GoPlus covers Solana for tokens (`/api/v1/solana/token_security`: mintable, freezable, closable, balance-mutable authority, transfer hook, transfer fee, non-transferable, default frozen, malicious authorities) and for addresses (`/api/v1/address_security/{address}?chain_id=solana`). It runs on the minted or received tokens (at most 5) and on delegates, new owners, close destinations and recipients (at most 8). ScamSniffer's list holds only 0x addresses, Honeypot.is does not cover Solana, and the Custos registry is on BNB Chain, so all three are `skipped` and do not make a check incomplete by themselves. `complete` is false, and the verdict never better than `warn`, when the simulation or the pre-state read fails, an address lookup table cannot be resolved, the node returns no inner instructions for an unrecognised program, a token has no GoPlus record, or an address that receives funds or rights has no GoPlus answer. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `solana` beside the chain ids). Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation and `log-check` are EVM only. On the hosted and stdio MCP servers `custos_check` accepts the Solana shape and every other tool rejects Solana with a plain message. Set `RPC_URL_SOLANA` for production: the fallback `https://api.mainnet-beta.solana.com` is rate limited.
+
 `GET /token/:chainId/:address` (chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663) scans one token and returns `{ chainId, address, score, verdict, reasons, signals, sources, updatedAt }`. `score` is 0 to 100, higher is riskier. `verdict` is `safe`, `warn`, or `danger`. Each reason is `{ code, severity, message }`. It is read-only, has its own smaller `TOKEN_LIMIT` (20 per minute per IP, because a new address costs a GoPlus call), skips GoPlus while its rate-limit breaker is open, and a repeat scan is served from KV for 10 minutes (60 seconds when a source was down).
 
 `sources` is `{ goplus: ok | unavailable | rate_limited, rpc: ok | partial, registry: ok | unavailable }`. A source that failed is named there and nothing is guessed from it. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no registry, so their `registry` is always `unavailable` and is not a gap. On Arc the scan uses GoPlus token security, and a GoPlus miss there is a gap like on other GoPlus chains (`TOKEN_DATA_PARTIAL`, never `safe`). On Elysium (99901) no token source covers the chain, so every scan there is `TOKEN_DATA_PARTIAL` and never `safe`.
@@ -554,7 +581,7 @@ The positive points add up to exactly 50, so a perfect record is 100. Tiers: `tr
 ```json
 {
   "verified": { "count": 0, "users": [], "indexing": false },
-  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0 } },
+  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "solana": 0 } },
   "agents": { "clients": [], "clientsCapped": false, "uniqueWallets": 0, "uniqueWalletsCapped": false, "updatedAt": null },
   "degraded": false,
   "updatedAt": null
@@ -636,6 +663,7 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `TRACE_RPC_URL_99901` | No | `debug_traceCall` for Elysium (the public RPC needs an API key for it). If empty, the check uses `eth_simulateV1` on `RPC_URL_99901`, then `eth_call`. |
 | `RPC_URL_4663` | Recommended for Robinhood Chain | Plain JSON-RPC for Robinhood Chain mainnet (chain 4663). Alchemy looks like `https://robinhood-mainnet.g.alchemy.com/v2/<key>`. If empty, Robinhood Chain uses the rate-limited public `https://rpc.mainnet.chain.robinhood.com`. Never the testnet (46630). |
 | `TRACE_RPC_URL_4663` | No | `debug_traceCall` for Robinhood Chain (the public RPC does not offer it). If empty, the check uses `eth_simulateV1` on `RPC_URL_4663`, then `eth_call`. |
+| `RPC_URL_SOLANA` | Recommended for Solana | Solana mainnet JSON-RPC (`simulateTransaction`, `getMultipleAccounts`). If empty, Solana uses `https://api.mainnet-beta.solana.com` (rate limited, not for production). |
 | `STATS_RPC_URL_56` | No | `eth_getLogs` endpoint for `GET /stats`. If empty, it uses `RPC_URL_56`. Set it when that plan limits log ranges to a few blocks. |
 | `STATS_LOG_CHUNK` | No | Largest log range in blocks, 10 to 50000. Default 2000. |
 | `LLM_API_KEY` | No | Explanation rewrite only. |

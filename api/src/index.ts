@@ -17,7 +17,8 @@ import { allRevokes, buildRevokeTx, killSwitch, parseRevokeItems } from './revok
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
-import { trackCheck, type Background } from './telemetry'
+import { trackCheck, trackSolanaCheck, type Background } from './telemetry'
+import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
 import { CHAIN_ERROR, CHAIN_LIST, chainFromString, isChainId } from './chains'
 import type { AppEnv, ChainId } from './types'
 import { leaderboard, LEADERBOARD_MAX, trackVerdict, walletVerdicts } from './verdicts'
@@ -160,6 +161,7 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (secretField(body)) {
     throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   }
+  if (isSolanaBody(body)) return solanaCheck(env, ctx, access.plan, request, body)
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
   // The cache holds the threat check only. The owner's policy is read fresh, so a change applies at once.
@@ -172,6 +174,16 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   trackVerdict(ctx, env, tx, result.verdict)
   trackAudit(ctx, env, tx, result, 'api')
   return new Response(encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
+}
+
+/** POST /check with { chain: 'solana', transaction, signer }. No policy, audit trail or on-chain verdict store: those are EVM only. */
+async function solanaCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
+  const input = parseSolanaTx(body)
+  const cached = await cachedSolanaCheck(env, input)
+  if (!cached.hit) logSolanaCheck('check', plan, cached.result)
+  trackSolanaCheck(ctx, env.CACHE, input.request.signer, cached.result.verdict)
+  trackClient(ctx, env.CACHE, request, 'api', 'use')
+  return new Response(cached.encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 
 async function report(request: Request, env: AppEnv, url: URL): Promise<Response> {

@@ -1,0 +1,448 @@
+import type { Approval, AssetChange, Reason } from '../types'
+import { decodeIx, innerInstructions, topLevel, type Ix, type Op } from './instructions'
+import { knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, SYSTEM_PROGRAM } from './programs'
+import { shortKey, solText, tokenText } from './plain'
+import type { RpcAccount, SimulationValue } from './rpc'
+import type { ParsedTransaction } from './tx'
+
+/** An approval of at least this many base units is "unlimited" (half the u64 range, like the EVM 2^128 rule). */
+const UNLIMITED_AT = 1n << 63n
+/** A balance is only called drained above this many lamports; below it the account is dust. 0.01 SOL. */
+const SOL_DRAIN_FLOOR = 10_000_000n
+const DRAIN_PERCENT = 90n
+const LARGE_PERCENT = 50n
+/** Lamports per signature, the fee when the node does not report one. */
+const BASE_FEE = 5_000n
+const CHANGE_CAP = 20
+
+export interface AnalyzeInput {
+  tx: ParsedTransaction
+  /** Full account list as instructions index it. Entries past the static keys are undefined when lookups are unresolved. */
+  accounts: (string | undefined)[]
+  signer: string
+  /** Null when the simulation did not run. */
+  sim: SimulationValue | null
+  /** The addresses whose state was read, in order. `pre` and `post` are aligned with them. */
+  stateAddresses: string[]
+  pre: (RpcAccount | null)[] | null
+  post: (RpcAccount | null)[] | null
+}
+
+export interface Analysis {
+  reasons: Reason[]
+  assetChanges: AssetChange[]
+  approvals: Approval[]
+  /** Mints worth a token check, most important first. */
+  mints: string[]
+  /** Addresses that must have a GoPlus answer for the check to be complete. */
+  sensitive: string[]
+  /** Addresses worth a GoPlus look, but whose miss is not a gap. */
+  optional: string[]
+  /** Why the analysis could not see everything. Any entry makes the check incomplete. */
+  gaps: string[]
+}
+
+interface Bal {
+  mint: string
+  owner: string | null
+  decimals: number
+  pre: bigint
+  post: bigint
+}
+
+interface Pending {
+  source: string
+  delegate: string
+  amount: bigint
+  mint: string | null
+}
+
+type Parsed = Record<string, unknown>
+
+function parsedInfo(account: RpcAccount | null | undefined, type: string): Parsed | null {
+  const data = account?.data as { parsed?: { type?: unknown; info?: unknown } } | undefined
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  if (data.parsed?.type !== type || !data.parsed.info || typeof data.parsed.info !== 'object') return null
+  return data.parsed.info as Parsed
+}
+
+function str(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function big(value: unknown): bigint {
+  if (typeof value === 'string' && /^\d+$/.test(value)) return BigInt(value)
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value)
+  return 0n
+}
+
+function pct(part: bigint, whole: bigint): bigint {
+  return whole === 0n ? 0n : (part * 100n) / whole
+}
+
+export function analyze(input: AnalyzeInput): Analysis {
+  const { tx, accounts, signer, sim, stateAddresses, pre, post } = input
+  const reasons: Reason[] = []
+  const gaps: string[] = []
+  const seen = new Set<string>()
+  const add = (key: string, reason: Reason) => {
+    if (seen.has(key)) return
+    seen.add(key)
+    reasons.push(reason)
+  }
+  const index = new Map<string, number>()
+  accounts.forEach((key, i) => {
+    if (key !== undefined && !index.has(key)) index.set(key, i)
+  })
+  const preBy = new Map<string, RpcAccount | null>()
+  const postBy = new Map<string, RpcAccount | null>()
+  stateAddresses.forEach((address, i) => {
+    if (pre) preBy.set(address, pre[i] ?? null)
+    if (post) postBy.set(address, post[i] ?? null)
+  })
+
+  // ---- instructions: top level and inner (CPI)
+  const top = topLevel(tx.instructions, accounts)
+  const inner = innerInstructions(sim?.innerInstructions, accounts)
+  if (sim && sim.err === null && (sim.innerInstructions === null || sim.innerInstructions === undefined)) {
+    if (top.some((ix) => !knownProgram(ix.programId))) gaps.push('inner_unavailable')
+  }
+  const ixs: Ix[] = [...top, ...inner]
+  const ops: Op[] = []
+  for (const ix of ixs) {
+    const op = decodeIx(ix)
+    if (op) ops.push(op)
+  }
+
+  // ---- balances
+  const bals = tokenBalances(sim, accounts, preBy, postBy, index, gaps)
+  const ownerOf = (account: string): string | null => {
+    const at = index.get(account)
+    const fromBal = at === undefined ? undefined : bals.get(at)?.owner
+    return fromBal ?? str(parsedInfo(preBy.get(account), 'account')?.owner) ?? str(parsedInfo(postBy.get(account), 'account')?.owner)
+  }
+  const mintOf = (account: string): string | null => {
+    const at = index.get(account)
+    return (at === undefined ? undefined : bals.get(at)?.mint) ?? str(parsedInfo(preBy.get(account), 'account')?.mint) ?? str(parsedInfo(postBy.get(account), 'account')?.mint)
+  }
+  const mine = (authority: string, account: string) => authority === signer || ownerOf(account) === signer
+
+  // ---- danger and warn from instructions
+  const approvals = new Map<string, Pending>()
+  const sensitive: string[] = []
+  const optional: string[] = []
+  const flagAddress = (list: string[], address: string | null | undefined) => {
+    if (!address || address === signer || knownProgram(address) || list.includes(address)) return
+    list.push(address)
+  }
+  for (const op of ops) {
+    if (op.kind === 'approve') {
+      if (op.delegate === signer || op.amount === 0n || !mine(op.authority, op.source)) continue
+      approvals.set(`${op.source}|${op.delegate}`, { source: op.source, delegate: op.delegate, amount: op.amount, mint: op.mint ?? mintOf(op.source) })
+    } else if (op.kind === 'setAuthority') {
+      authorityChange(op, signer, mine, add, sensitive, flagAddress)
+    } else if (op.kind === 'closeAccount') {
+      if (!mine(op.authority, op.account) || op.destination === signer) continue
+      add(`close:${op.account}`, {
+        code: 'close_account_to_other',
+        severity: 'danger',
+        message: `Closing token account ${op.account} sends its remaining balance and rent to ${op.destination}, not to you.`,
+        explanation: `This closes your token account ${shortKey(op.account)} and sends what is left in it to ${shortKey(op.destination)} instead of back to you.`,
+      })
+      flagAddress(sensitive, op.destination)
+    } else if (op.kind === 'assign') {
+      if (op.account !== signer || op.owner === SYSTEM_PROGRAM) continue
+      add(`assign:${signer}`, assignedReason(signer, op.owner))
+      flagAddress(sensitive, op.owner)
+    }
+  }
+
+  // ---- danger and warn from the account state diff
+  stateAddresses.forEach((address) => {
+    const before = preBy.get(address)
+    const after = postBy.get(address)
+    if (address === signer && after && after.owner !== SYSTEM_PROGRAM && (before?.owner ?? SYSTEM_PROGRAM) === SYSTEM_PROGRAM) {
+      add(`assign:${signer}`, assignedReason(signer, after.owner))
+      flagAddress(sensitive, after.owner)
+    }
+    const was = parsedInfo(before, 'account')
+    const now = parsedInfo(after, 'account')
+    if (!now) return
+    const wasOwner = str(was?.owner)
+    const nowOwner = str(now.owner)
+    const wasMine = wasOwner === signer
+    if (wasMine && nowOwner && nowOwner !== signer) {
+      add(`owner:${address}`, ownerReason(address, nowOwner))
+      flagAddress(sensitive, nowOwner)
+    }
+    if (wasMine || nowOwner === signer) {
+      const closeAuthority = str(now.closeAuthority)
+      if (closeAuthority && closeAuthority !== signer && closeAuthority !== str(was?.closeAuthority)) {
+        add(`closeauth:${address}`, {
+          code: 'authority_transfer',
+          severity: 'danger',
+          message: `Token account ${address} gets a close authority, ${closeAuthority}, that is not you.`,
+          explanation: `This lets ${shortKey(closeAuthority)} close your token account ${shortKey(address)} and take what is in it.`,
+        })
+        flagAddress(sensitive, closeAuthority)
+      }
+      const delegate = str(now.delegate)
+      const amount = big((now.delegatedAmount as { amount?: unknown } | undefined)?.amount)
+      if (delegate && delegate !== signer && amount > 0n && (delegate !== str(was?.delegate) || amount !== big((was?.delegatedAmount as { amount?: unknown } | undefined)?.amount))) {
+        approvals.set(`${address}|${delegate}`, { source: address, delegate, amount, mint: str(now.mint) })
+      }
+    }
+  })
+
+  // ---- approvals
+  const approvalList: Approval[] = []
+  for (const approval of approvals.values()) {
+    const unlimited = approval.amount >= UNLIMITED_AT
+    const mint = approval.mint ?? approval.source
+    approvalList.push({ token: mint, owner: signer, spender: approval.delegate, amount: approval.amount.toString(), operator: false, unlimited })
+    flagAddress(sensitive, approval.delegate)
+    const program = knownProgram(approval.delegate)
+    const who = shortKey(approval.delegate)
+    const what = approval.mint ? `your token ${shortKey(approval.mint)}` : `your token account ${shortKey(approval.source)}`
+    if (unlimited && program) {
+      add(`approval:${approval.source}|${approval.delegate}`, {
+        code: 'unlimited_approval_known',
+        severity: 'warn',
+        message: `Unlimited token delegate for ${approval.source} granted to ${approval.delegate} (${program}).`,
+        explanation: `This lets ${program} (${who}) spend any amount of ${what}. Prefer approving only the amount you need.`,
+      })
+    } else if (unlimited) {
+      add(`approval:${approval.source}|${approval.delegate}`, {
+        code: 'unlimited_approval',
+        severity: 'danger',
+        message: `Unlimited token delegate for ${approval.source} granted to ${approval.delegate}.`,
+        explanation: `This lets ${who} spend any amount of ${what}, now or later, until you revoke it. It could empty the account.`,
+      })
+    } else {
+      add(`approval:${approval.source}|${approval.delegate}`, {
+        code: 'approval',
+        severity: 'warn',
+        message: `Token delegate for ${approval.source} granted to ${approval.delegate} (up to ${approval.amount} base units).`,
+        explanation: `This lets ${who} spend up to ${approval.amount} base units of ${what}. Check that you trust it and that the amount is what you expect.`,
+      })
+    }
+  }
+
+  // ---- value leaving the signer
+  const assetChanges: AssetChange[] = []
+  const mints: string[] = []
+  const receivedMints: string[] = []
+  const sentMints: string[] = []
+  const signerIndex = index.get(signer)
+  let solOut = 0n
+  let solPre = 0n
+  let solIn = 0n
+  let solSeen = false
+  if (signerIndex !== undefined) {
+    const before = sim?.preBalances?.[signerIndex] ?? lamportsOf(preBy.get(signer))
+    const after = sim?.postBalances?.[signerIndex] ?? lamportsOf(postBy.get(signer))
+    if (before !== null && after !== null && sim && sim.err === null) {
+      solSeen = true
+      solPre = BigInt(before)
+      const fee = signerIndex === 0 ? BigInt(sim.fee ?? Number(BASE_FEE) * tx.signatureCount) : 0n
+      const delta = BigInt(after) - BigInt(before)
+      const net = delta + fee
+      if (net < 0n) solOut = -net
+      else solIn = net
+    } else if (sim && sim.err === null) {
+      gaps.push('balances_unavailable')
+    }
+  }
+  const outs: { asset: string; out: bigint; pre: bigint; decimals: number }[] = []
+  if (solOut > 0n) outs.push({ asset: 'SOL', out: solOut, pre: solPre, decimals: 9 })
+  const perMint = new Map<string, { pre: bigint; post: bigint; decimals: number }>()
+  for (const bal of bals.values()) {
+    if (bal.owner !== signer) continue
+    const sum = perMint.get(bal.mint) ?? { pre: 0n, post: 0n, decimals: bal.decimals }
+    sum.pre += bal.pre
+    sum.post += bal.post
+    perMint.set(bal.mint, sum)
+  }
+  let gotSomething = solIn > 0n
+  for (const [mint, sum] of perMint) {
+    if (sum.post > sum.pre) {
+      gotSomething = true
+      if (mint !== NATIVE_MINT) receivedMints.push(mint)
+    } else if (sum.pre > sum.post) {
+      outs.push({ asset: mint, out: sum.pre - sum.post, pre: sum.pre, decimals: sum.decimals })
+      if (mint !== NATIVE_MINT) sentMints.push(mint)
+    }
+  }
+  const recipients = new Set<string>()
+  for (const bal of bals.values()) {
+    if (bal.owner && bal.owner !== signer && bal.post > bal.pre) recipients.add(bal.owner)
+  }
+  for (const op of ops) if (op.kind === 'sysTransfer' && op.source === signer) recipients.add(op.destination)
+  const recipientList = [...recipients].filter((address) => address !== signer && !knownProgram(address))
+  for (const out of outs) {
+    if (assetChanges.length < CHANGE_CAP) {
+      assetChanges.push({ asset: out.asset, from: signer, to: recipientList[0] ?? 'unknown', amount: out.out.toString() })
+    }
+    const nearAll = out.asset === 'SOL' ? out.pre >= SOL_DRAIN_FLOOR && pct(out.out, out.pre) >= DRAIN_PERCENT : out.pre > 0n && pct(out.out, out.pre) >= DRAIN_PERCENT
+    const large = out.pre > 0n && pct(out.out, out.pre) >= LARGE_PERCENT && (out.asset !== 'SOL' || out.pre >= SOL_DRAIN_FLOOR)
+    const amount = out.asset === 'SOL' ? solText(out.out) : tokenText(out.asset, out.out, out.decimals)
+    const share = out.pre > 0n ? `${pct(out.out, out.pre)}%` : 'most'
+    if (nearAll && !gotSomething) {
+      add(`drain:${out.asset}`, {
+        code: 'balance_drain',
+        severity: 'danger',
+        message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet and nothing comes back.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold, and you get nothing back. That looks like a drain.`,
+      })
+    } else if (large) {
+      add(`large:${out.asset}`, {
+        code: 'large_outflow',
+        severity: 'warn',
+        message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold${gotSomething ? ' in exchange for something else' : ''}. Make sure that is what you intend.`,
+      })
+    }
+  }
+  if (sim && sim.err === null) {
+    for (const [mint, sum] of perMint) {
+      if (sum.post > sum.pre && assetChanges.length < CHANGE_CAP) {
+        assetChanges.push({ asset: mint, from: 'unknown', to: signer, amount: (sum.post - sum.pre).toString() })
+      }
+    }
+    if (solIn > 0n && assetChanges.length < CHANGE_CAP) assetChanges.push({ asset: 'SOL', from: 'unknown', to: signer, amount: solIn.toString() })
+  }
+
+  // ---- unknown programs, only when value leaves
+  const unknown = [...new Set(top.map((ix) => ix.programId).filter((program) => !knownProgram(program)))]
+  const valueMoves = outs.length > 0 || approvalList.length > 0
+  if (unknown.length > 0 && valueMoves) {
+    add('unknown_program', {
+      code: 'unknown_program',
+      severity: 'warn',
+      message: `The transaction calls ${unknown.length === 1 ? 'a program' : 'programs'} Custos does not recognise (${unknown.slice(0, 3).join(', ')}) while funds leave the wallet.`,
+      explanation: `This calls ${unknown.length === 1 ? `a program (${shortKey(unknown[0])})` : `${unknown.length} programs`} that Custos has no verified name for while your funds move. That is common for swaps and apps, but make sure you trust it.`,
+    })
+  }
+
+  // ---- who needs a reputation answer
+  // A plain transfer names its recipient. Through a router (Jupiter or an unknown program) the vaults and pools
+  // that receive funds are not the user's choice, so a missing answer for them is not a gap.
+  const direct = unknown.length === 0 && !top.some((ix) => ix.programId === JUPITER_V6_PROGRAM)
+  for (const address of recipientList) flagAddress(direct ? sensitive : optional, address)
+
+  // ---- tokens worth a check
+  const approvedMints = [...approvals.values()].map((approval) => approval.mint)
+  for (const mint of [...receivedMints, ...approvedMints, ...sentMints]) {
+    if (mint && mint !== NATIVE_MINT && !mints.includes(mint)) mints.push(mint)
+  }
+
+  if (sim && sim.err === null && solSeen === false && signerIndex === undefined) gaps.push('balances_unavailable')
+  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, optional, gaps: [...new Set(gaps)] }
+}
+
+function lamportsOf(account: RpcAccount | null | undefined): number | null {
+  return account && typeof account.lamports === 'number' ? account.lamports : null
+}
+
+function assignedReason(signer: string, owner: string): Reason {
+  return {
+    code: 'account_assigned',
+    severity: 'danger',
+    message: `The wallet account ${signer} would be assigned to program ${owner}, which takes control of it from you.`,
+    explanation: `This hands your wallet account ${shortKey(signer)} to program ${shortKey(owner)}. After that you may no longer be able to move your SOL.`,
+  }
+}
+
+function ownerReason(account: string, owner: string): Reason {
+  return {
+    code: 'authority_transfer',
+    severity: 'danger',
+    message: `Ownership of token account ${account} is handed to ${owner}.`,
+    explanation: `This hands control of your token account ${shortKey(account)} to ${shortKey(owner)}. They could then take everything in it.`,
+  }
+}
+
+function authorityChange(
+  op: Extract<Op, { kind: 'setAuthority' }>,
+  signer: string,
+  mine: (authority: string, account: string) => boolean,
+  add: (key: string, reason: Reason) => void,
+  sensitive: string[],
+  flagAddress: (list: string[], address: string | null | undefined) => void,
+): void {
+  if (op.authority !== signer && !mine(op.authority, op.target)) return
+  if (op.newAuthority === null || op.newAuthority === signer) return
+  flagAddress(sensitive, op.newAuthority)
+  if (op.authorityKind === 'accountOwner') {
+    add(`owner:${op.target}`, ownerReason(op.target, op.newAuthority))
+  } else if (op.authorityKind === 'closeAccount') {
+    add(`closeauth:${op.target}`, {
+      code: 'authority_transfer',
+      severity: 'danger',
+      message: `Token account ${op.target} gets a close authority, ${op.newAuthority}, that is not you.`,
+      explanation: `This lets ${shortKey(op.newAuthority)} close your token account ${shortKey(op.target)} and take what is in it.`,
+    })
+  } else {
+    const what = op.authorityKind === 'mint' ? 'mint' : op.authorityKind === 'freeze' ? 'freeze' : op.authorityKind === 'permanentDelegate' ? 'permanent delegate' : 'token'
+    add(`authority:${op.target}:${op.authorityKind}`, {
+      code: 'authority_change',
+      severity: 'warn',
+      message: `The ${what} authority of ${op.target} is being handed to ${op.newAuthority}.`,
+      explanation: `This gives ${shortKey(op.newAuthority)} the ${what} authority over ${shortKey(op.target)}. Only do this if you mean to hand over control of it.`,
+    })
+  }
+}
+
+/**
+ * Per-token-account balances before and after, keyed by account index. From the simulation's
+ * preTokenBalances/postTokenBalances when present; otherwise rebuilt from the jsonParsed account states.
+ */
+function tokenBalances(
+  sim: SimulationValue | null,
+  accounts: (string | undefined)[],
+  preBy: Map<string, RpcAccount | null>,
+  postBy: Map<string, RpcAccount | null>,
+  index: Map<string, number>,
+  gaps: string[],
+): Map<number, Bal> {
+  const out = new Map<number, Bal>()
+  if (!sim || sim.err !== null) return out
+  const pre = sim.preTokenBalances
+  const post = sim.postTokenBalances
+  if (Array.isArray(pre) && Array.isArray(post)) {
+    for (const balance of pre) {
+      out.set(balance.accountIndex, { mint: balance.mint, owner: balance.owner ?? null, decimals: balance.uiTokenAmount.decimals, pre: big(balance.uiTokenAmount.amount), post: 0n })
+    }
+    for (const balance of post) {
+      const existing = out.get(balance.accountIndex)
+      if (existing) {
+        existing.post = big(balance.uiTokenAmount.amount)
+        existing.owner ??= balance.owner ?? null
+      } else {
+        out.set(balance.accountIndex, { mint: balance.mint, owner: balance.owner ?? null, decimals: balance.uiTokenAmount.decimals, pre: 0n, post: big(balance.uiTokenAmount.amount) })
+      }
+    }
+    return out
+  }
+  // Fallback: token accounts we read directly (static writable accounts only).
+  const addresses = new Set([...preBy.keys(), ...postBy.keys()])
+  for (const address of addresses) {
+    const at = index.get(address)
+    if (at === undefined) continue
+    const before = parsedInfo(preBy.get(address), 'account')
+    const after = parsedInfo(postBy.get(address), 'account')
+    const info = after ?? before
+    if (!info) continue
+    const tokenAmount = (side: Parsed | null) => side?.tokenAmount as { amount?: unknown; decimals?: unknown } | undefined
+    out.set(at, {
+      mint: str(info.mint) ?? '',
+      owner: str(info.owner),
+      decimals: Number(tokenAmount(info)?.decimals ?? 0),
+      pre: big(tokenAmount(before)?.amount),
+      post: big(tokenAmount(after)?.amount),
+    })
+  }
+  // Token accounts behind a lookup table or never read cannot be seen this way.
+  if (accounts.some((key) => key === undefined)) gaps.push('balances_unavailable')
+  return out
+}

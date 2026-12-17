@@ -8,6 +8,8 @@ By using this package you agree to the [Terms of Use](https://custosprotocol.com
 
 The server sends `instructions` on `initialize` telling the model to call `custos_check` before it prepares, signs, or broadcasts a BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663) transaction, approval, or swap. Models usually comply, but that is not guaranteed. `custosprotocol-mcp` sends them starting with 0.2.1 (0.2.0 does not). For enforcement in Claude Code, see Automatic Pre-Sign Protection in the repository README.
 
+`custos_check` also accepts Solana mainnet: send `{ chain: "solana", transaction, signer }` (base64 serialized transaction, base58 signer key) instead of the EVM fields. Custos simulates it and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Every other tool is EVM only and rejects Solana with a plain message.
+
 `custos_report` reads `GET /report/<address>?chainId=`. `chainId` defaults to `97`. Only BSC (`56` and `97`) has the registry; Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, and Robinhood Chain do not.
 
 `custos_scan_token` reads `GET /token/<chainId>/<address>` and returns `score` (0 to 100, higher is riskier), `verdict`, `reasons`, `signals`, and `sources`. It is read-only. A source that was down is named in `sources`.

@@ -6,18 +6,26 @@ import { checkTransaction, listApprovals, lookupPolicy, lookupReputation, lookup
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
-const chainId = z.union([z.literal(56), z.literal(97), z.literal(8453), z.literal(1), z.literal(42161), z.literal(137), z.literal(5042), z.literal(99901), z.literal(4663)]);
+const SOLANA_EVM_ONLY = "Solana is only supported by custos_check. This tool works on EVM chains only.";
+const chainId = z.union([z.literal(56), z.literal(97), z.literal(8453), z.literal(1), z.literal(42161), z.literal(137), z.literal(5042), z.literal(99901), z.literal(4663)], {
+  errorMap: (_issue, ctx) => ({ message: ctx.data === "solana" ? SOLANA_EVM_ONLY : ctx.defaultError }),
+});
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a 20-byte hex address");
 
+// One object with every field optional: the EVM shape (chainId, from, to, data, value) or the Solana shape
+// (chain, transaction, signer). checkTransaction() in api.ts requires a complete shape and rejects a mix.
 const checkInput = z.object({
-  chainId: chainId.describe("56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, or 4663 Robinhood Chain."),
-  from: address.describe("Simulated sender. Not a private key."),
-  to: address.describe("Transaction target."),
-  data: z.string().regex(/^0x(?:[0-9a-fA-F]{2})*$/, "even-length hex").describe("Calldata, or 0x when empty."),
+  chainId: chainId.optional().describe("EVM: 56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, or 4663 Robinhood Chain."),
+  from: address.optional().describe("EVM: simulated sender. Not a private key."),
+  to: address.optional().describe("EVM: transaction target."),
+  data: z.string().regex(/^0x(?:[0-9a-fA-F]{2})*$/, "even-length hex").optional().describe("EVM: calldata, or 0x when empty."),
   value: z.union([
     z.string().regex(/^(?:0x[0-9a-fA-F]+|\d+)$/, "decimal or hex amount"),
     z.number().int().nonnegative(),
-  ]).describe("Native value in wei, as a decimal string, hex string, or safe integer."),
+  ]).optional().describe("EVM: native value in wei, as a decimal string, hex string, or safe integer."),
+  chain: z.literal("solana").optional().describe("Solana mainnet. Send with transaction and signer instead of chainId, from, to, data and value."),
+  transaction: z.string().max(1644).optional().describe("Solana: the base64 serialized transaction (legacy or v0, signed or unsigned, at most 1232 bytes)."),
+  signer: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, "must be a base58 Solana public key").optional().describe("Solana: the base58 public key of the fee payer or agent that signs. Must be one of the transaction signers. Not a private key."),
 }).strict();
 
 const reportInput = z.object({
@@ -224,15 +232,15 @@ const HINT_MAX = 1_000;
 
 /** Sent on initialize. api/src/mcp.ts has the same text. */
 const INSTRUCTIONS =
-  "ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663) transaction, token approval (approve, permit, setApprovalForAll), or swap. " +
-  "Pass chainId, from, to, data, value of that exact transaction, and check again if any changes. " +
-  "BLOCK (verdict danger): stop, do not sign or submit; explain why. Danger blocks even when complete is false. " +
-  "WARN (verdict warn, or complete false): show the warning; require the user's explicit confirmation. " +
+  "ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), or Solana transaction, token approval (approve, permit, setApprovalForAll), or swap. " +
+  "Pass chainId, from, to, data, value of that exact transaction (Solana: chain solana, transaction, signer), and check again if any changes. " +
+  "BLOCK (danger): stop, do not sign or submit; explain why. Danger blocks even when complete is false. " +
+  "WARN (warn, or complete false): show it; require the user's explicit confirmation. " +
   "Safe with complete true still needs wallet confirmation. " +
   "If the check fails, times out, or is rate limited, do not sign until one succeeds, or tell the user it is unchecked and ask for explicit confirmation. " +
   "Never send a private key or seed phrase. " +
-  "Never activate() automatically: only on the user's explicit request. " +
-  "After a BSC check for an activated wallet, OFFER custos_log_check (records it on-chain; user approves in the Binance app). Never without a yes. " +
+  "Never activate() automatically: only if the user asks. " +
+  "After a BSC check for an activated wallet, OFFER custos_log_check (user approves in the Binance app). Never without a yes. " +
   "Using Custos means accepting the Terms of Use (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).";
 
 const READ_ONLY = {
@@ -251,10 +259,11 @@ export function createServer(options: RequestOptions = {}): McpServer {
     {
       title: "Check a transaction",
       description:
-        "MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663) transaction, token approval, or swap. " +
+        "MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), or Solana transaction, token approval, or swap. " +
         "On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. " +
         "Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663). Arc has no spender reputation source and Elysium has no token or spender reputation source, so a check there with a token, spender or contract is incomplete. " +
         "Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. " +
+        "Solana mainnet is also supported with a different shape: send only chain solana, transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not mix it with chainId, from, to, data or value. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Every other tool is EVM only. " +
         "Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. " +
         "Danger blocks even when complete is false: do not sign, and tell the owner. " +
         "warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. " +
@@ -270,7 +279,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
       try {
         const result = await checkTransaction(args, options);
         // The verdict is final here. The hint is one more field or nothing.
-        const activationHint = await hint(args);
+        const activationHint = args.chain === undefined ? await hint({ chainId: args.chainId ?? 0, from: args.from ?? "", to: args.to ?? "", data: args.data ?? "" }) : undefined;
         return jsonResult(activationHint ? { ...result, activationHint } : result);
       } catch (err) {
         return toolError(err);

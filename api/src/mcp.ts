@@ -13,7 +13,8 @@ import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { reportFor } from './registry'
 import { statusAddress, statusFor } from './status'
-import { trackCheck, type Background } from './telemetry'
+import { trackCheck, trackSolanaCheck, type Background } from './telemetry'
+import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
 import { CHAIN_ERROR, isChainId } from './chains'
 import type { AppEnv, ChainId, CheckResponse } from './types'
 import { trackVerdict } from './verdicts'
@@ -27,15 +28,15 @@ const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
 
 /** Sent on initialize. mcp/src/server.ts has the same text. */
 const PRESIGN_INSTRUCTIONS =
-  'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663) transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
-  'Pass chainId, from, to, data, value of that exact transaction, and check again if any changes. ' +
-  'BLOCK (verdict danger): stop, do not sign or submit; explain why. Danger blocks even when complete is false. ' +
-  "WARN (verdict warn, or complete false): show the warning; require the user's explicit confirmation. " +
+  'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), or Solana transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
+  'Pass chainId, from, to, data, value of that exact transaction (Solana: chain solana, transaction, signer), and check again if any changes. ' +
+  'BLOCK (danger): stop, do not sign or submit; explain why. Danger blocks even when complete is false. ' +
+  "WARN (warn, or complete false): show it; require the user's explicit confirmation. " +
   "Safe with complete true still needs wallet confirmation. " +
   'If the check fails, times out, or is rate limited, do not sign until one succeeds, or tell the user it is unchecked and ask for explicit confirmation. ' +
   'Never send a private key or seed phrase. ' +
-  "Never activate() automatically: only on the user's explicit request. " +
-  'After a BSC check for an activated wallet, OFFER custos_log_check (records it on-chain; user approves in the Binance app). Never without a yes. ' +
+  "Never activate() automatically: only if the user asks. " +
+  'After a BSC check for an activated wallet, OFFER custos_log_check (user approves in the Binance app). Never without a yes. ' +
   'Using Custos means accepting the Terms of Use (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).'
 
 const CHECK_DESCRIPTION =
@@ -43,6 +44,7 @@ const CHECK_DESCRIPTION =
   'On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. ' +
   'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663). Arc has no spender reputation source and Elysium has no token or spender reputation source, so a check there with a token, spender or contract is incomplete. ' +
   'Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. ' +
+  'Solana mainnet is also supported with a different shape: send only chain "solana", transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not send chainId, from, to, data or value with it. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Every other tool is EVM only. ' +
   'Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. ' +
   'Danger blocks even when complete is false: do not sign, and tell the owner. ' +
   'warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. ' +
@@ -319,8 +321,15 @@ const TOOLS = [
           ],
           description: 'Native value in wei, as a decimal string, hex string, or a safe integer.',
         },
+        chain: { type: 'string', enum: ['solana'], description: 'Solana mainnet. Use with transaction and signer, not with chainId, from, to, data or value.' },
+        transaction: { type: 'string', maxLength: 1644, description: 'Solana: the base64 serialized transaction (legacy or v0, signed or unsigned, at most 1232 bytes).' },
+        signer: { type: 'string', pattern: '^[1-9A-HJ-NP-Za-km-z]{32,44}$', description: 'Solana: the base58 public key of the fee payer or agent that signs. Must be one of the transaction signers. Not a private key.' },
       },
-      required: ['chainId', 'from', 'to', 'data', 'value'],
+      required: [],
+      oneOf: [
+        { required: ['chainId', 'from', 'to', 'data', 'value'] },
+        { required: ['chain', 'transaction', 'signer'] },
+      ],
       additionalProperties: false,
     },
     outputSchema: CHECK_OUTPUT,
@@ -569,8 +578,16 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
   }
 }
 
+const SOLANA_EVM_ONLY = 'Solana is only supported by custos_check. This tool works on EVM chains only.'
+
+function rejectSolana(args: object): void {
+  const record = args as Record<string, unknown>
+  if (record.chain === 'solana' || record.chainId === 'solana') throw new HttpError(400, SOLANA_EVM_ONLY)
+}
+
 async function runTool(name: string, env: AppEnv, args: object, request: Request, ctx?: Background): Promise<unknown> {
   if (name === 'custos_check') return checkTool(env, args, ctx)
+  rejectSolana(args)
   if (name === 'custos_report') return reportTool(env, args)
   if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
   if (name === 'custos_log_check') return logCheckPayload(env, parseLogCheck(args))
@@ -587,7 +604,16 @@ function onlyFields(args: object, allowed: string[]): Record<string, unknown> {
   return args as Record<string, unknown>
 }
 
+async function solanaCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
+  const input = parseSolanaTx(args)
+  const cached = await cachedSolanaCheck(env, input)
+  if (!cached.hit) logSolanaCheck('mcp', 'free', cached.result)
+  trackSolanaCheck(ctx, env.CACHE, input.request.signer, cached.result.verdict)
+  return checkView(cached.result)
+}
+
 async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
+  if (isSolanaBody(args)) return solanaCheckTool(env, args, ctx)
   const tx = parseTx(args)
   const cached = await cachedCheck(env, tx)
   // Same enforcement as POST /check. The hosted connector cannot sign, so it never adds to a daily cap.

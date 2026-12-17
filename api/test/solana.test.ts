@@ -1,0 +1,724 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { clearGoPlusRateLimitForTests } from '../src/goplus'
+import { handle } from '../src/index'
+import { base58Decode, base58Encode, base64Encode, readCompactU16, writeCompactU16 } from '../src/solana/bytes'
+import { parseSolanaTx, runSolanaCheck } from '../src/solana/check'
+import { JUPITER_V6_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from '../src/solana/programs'
+import { parseTransaction } from '../src/solana/tx'
+import { counterKey, normalizeChains, readUsage, recordCheck } from '../src/telemetry'
+import type { AppEnv, CheckResponse } from '../src/types'
+
+const RPC = 'https://solana-rpc.test'
+const LAMPORTS = 1_000_000_000n
+
+/** A deterministic 32-byte key, as base58. */
+function key(n: number): string {
+  return base58Encode(new Uint8Array(32).fill(n))
+}
+const SIGNER = key(1)
+const DEST = key(2)
+const TOKEN_ACCOUNT = key(3)
+const DELEGATE = key(4)
+const MINT = key(5)
+const FOREIGN = key(6)
+const TABLE = key(7)
+const OTHER_PROGRAM = key(8)
+
+interface Ix {
+  program: number
+  accounts: number[]
+  data: number[]
+}
+
+interface TxSpec {
+  keys: string[]
+  signers?: number
+  readonlySigned?: number
+  readonlyUnsigned: number
+  ixs: Ix[]
+  lookups?: { table: string; writable: number[]; readonly: number[] }[]
+}
+
+function u64(value: bigint): number[] {
+  const out: number[] = []
+  for (let i = 0n; i < 8n; i++) out.push(Number((value >> (8n * i)) & 0xffn))
+  return out
+}
+
+/** An unsigned (zero signature) transaction, legacy or v0. */
+function buildTx(spec: TxSpec): string {
+  const signers = spec.signers ?? 1
+  const v0 = spec.lookups !== undefined
+  const out: number[] = [...writeCompactU16(signers), ...new Array(64 * signers).fill(0)]
+  if (v0) out.push(0x80)
+  out.push(signers, spec.readonlySigned ?? 0, spec.readonlyUnsigned)
+  out.push(...writeCompactU16(spec.keys.length))
+  for (const k of spec.keys) out.push(...(base58Decode(k) as Uint8Array))
+  out.push(...new Array(32).fill(9))
+  out.push(...writeCompactU16(spec.ixs.length))
+  for (const ix of spec.ixs) {
+    out.push(ix.program, ...writeCompactU16(ix.accounts.length), ...ix.accounts, ...writeCompactU16(ix.data.length), ...ix.data)
+  }
+  if (v0) {
+    out.push(...writeCompactU16(spec.lookups?.length ?? 0))
+    for (const lookup of spec.lookups ?? []) {
+      out.push(...(base58Decode(lookup.table) as Uint8Array))
+      out.push(...writeCompactU16(lookup.writable.length), ...lookup.writable)
+      out.push(...writeCompactU16(lookup.readonly.length), ...lookup.readonly)
+    }
+  }
+  return base64Encode(new Uint8Array(out))
+}
+
+const transfer = (from: number, to: number, lamports: bigint): Ix => ({ program: 2, accounts: [from, to], data: [2, 0, 0, 0, ...u64(lamports)] })
+
+/** [signer, destination, System Program]: a plain SOL transfer. */
+function solTransfer(lamports: bigint): string {
+  return buildTx({ keys: [SIGNER, DEST, SYSTEM_PROGRAM], readonlyUnsigned: 1, ixs: [transfer(0, 1, lamports)] })
+}
+
+function tokenAccount(owner: string, amount = '1000', extra: Record<string, unknown> = {}) {
+  return {
+    lamports: 2_039_280,
+    owner: TOKEN_PROGRAM,
+    data: { program: 'spl-token', parsed: { type: 'account', info: { mint: MINT, owner, state: 'initialized', tokenAmount: { amount, decimals: 6 }, ...extra } } },
+  }
+}
+
+const wallet = (lamports: number) => ({ lamports, owner: SYSTEM_PROGRAM, data: ['', 'base64'] })
+
+interface Sim {
+  err?: unknown
+  pre?: number[]
+  post?: number[]
+  accounts?: unknown[]
+  inner?: unknown[]
+  loaded?: unknown
+  preTokens?: unknown[]
+  postTokens?: unknown[]
+}
+
+interface World {
+  /** getMultipleAccounts answer, aligned with the requested addresses. */
+  pre?: unknown[]
+  sim?: Sim
+  simStatus?: number
+  rpcStatus?: number
+  /** GoPlus address_security flags by address. Absent addresses are clean. */
+  flagged?: Set<string>
+  /** GoPlus token_security record by mint. Absent mints return an empty result. */
+  tokens?: Record<string, unknown>
+  goplusDown?: boolean
+}
+
+let calls: { method: string; params: unknown[] }[] = []
+let goplusCalls: string[] = []
+const original = globalThis.fetch
+
+function install(world: World): void {
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (url.startsWith(RPC)) {
+      const body = JSON.parse(String(init?.body)) as { method: string; params: unknown[] }
+      calls.push(body)
+      if (world.rpcStatus) return new Response('down', { status: world.rpcStatus })
+      if (body.method === 'simulateTransaction') {
+        if (world.simStatus) return new Response('down', { status: world.simStatus })
+        const sim = world.sim ?? {}
+        return Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            context: { slot: 1 },
+            value: {
+              err: sim.err ?? null,
+              logs: [],
+              accounts: sim.err ? null : sim.accounts ?? null,
+              fee: 5000,
+              innerInstructions: sim.inner ?? [],
+              preBalances: sim.pre,
+              postBalances: sim.post,
+              preTokenBalances: sim.preTokens ?? [],
+              postTokenBalances: sim.postTokens ?? [],
+              loadedAddresses: sim.loaded,
+            },
+          },
+        })
+      }
+      if (body.method === 'getMultipleAccounts') {
+        return Response.json({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value: world.pre ?? (body.params[0] as string[]).map(() => null) } })
+      }
+      return Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'no' } })
+    }
+    if (url.startsWith('https://api.gopluslabs.io/api/v1/address_security/')) {
+      goplusCalls.push(url)
+      if (world.goplusDown) return new Response('no', { status: 503 })
+      const address = decodeURIComponent(url.split('/address_security/')[1]?.split('?')[0] ?? '')
+      expect(url).toContain('chain_id=solana')
+      const bad = world.flagged?.has(address) ? '1' : '0'
+      return Response.json({ code: 1, message: 'OK', result: { honeypot_related_address: '0', phishing_activities: bad, cybercrime: '0', money_laundering: '0', stealing_attack: '0', blackmail_activities: '0', financial_crime: '0', sanctioned: '0', data_source: 'GoPlus' } })
+    }
+    if (url.startsWith('https://api.gopluslabs.io/api/v1/solana/token_security')) {
+      goplusCalls.push(url)
+      if (world.goplusDown) return new Response('no', { status: 503 })
+      return Response.json({ code: 1, message: 'OK', result: world.tokens ?? {} })
+    }
+    throw new Error(`unexpected fetch ${url}`)
+  }
+}
+
+class Kv {
+  store = new Map<string, string>()
+  async get(k: string) { return this.store.get(k) ?? null }
+  async put(k: string, v: string) { this.store.set(k, v) }
+  async delete(k: string) { this.store.delete(k) }
+}
+
+function env(kv: Kv = new Kv(), extra: Partial<AppEnv> = {}): AppEnv {
+  const limiter = { async limit() { return { success: true } } }
+  return { CACHE: kv, CHECK_LIMIT: limiter, MCP_LIMIT: limiter, LLM_BASE_URL: 'https://llm.test', LLM_MODEL: 'm', RPC_URL_SOLANA: RPC, ...extra }
+}
+
+const goodToken = {
+  mintable: { status: '0', authority: [] },
+  freezable: { status: '0', authority: [] },
+  closable: { status: '0', authority: [] },
+  balance_mutable_authority: { status: '0', authority: [] },
+  metadata: { symbol: 'GOOD' },
+  trusted_token: 0,
+}
+
+function body(transaction: string, signer = SIGNER): Record<string, unknown> {
+  return { chain: 'solana', transaction, signer }
+}
+
+function checkRequest(payload: unknown): Request {
+  return new Request('https://custos.test/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+}
+
+async function check(payload: unknown, e = env()): Promise<{ status: number; json: CheckResponse & { error?: string } }> {
+  const response = await handle(checkRequest(payload), e)
+  return { status: response.status, json: (await response.json()) as CheckResponse & { error?: string } }
+}
+
+const codes = (result: CheckResponse): string[] => result.reasons.map((reason) => reason.code)
+
+beforeEach(() => {
+  calls = []
+  goplusCalls = []
+  clearGoPlusRateLimitForTests()
+})
+afterEach(() => {
+  globalThis.fetch = original
+})
+
+describe('Solana helpers', () => {
+  it('round-trips base58 including leading zero bytes', () => {
+    const bytes = new Uint8Array([0, 0, 1, 2, 255, 254])
+    expect(base58Decode(base58Encode(bytes))).toEqual(bytes)
+    expect(base58Encode(new Uint8Array(32))).toBe(SYSTEM_PROGRAM)
+    expect(base58Decode('0OIl')).toBeNull()
+  })
+
+  it('reads and writes compact-u16', () => {
+    for (const value of [0, 1, 127, 128, 16383, 16384, 65535]) {
+      const bytes = Uint8Array.from(writeCompactU16(value))
+      expect(readCompactU16(bytes, 0)).toEqual({ value, next: bytes.length })
+    }
+    expect(readCompactU16(Uint8Array.from([0x80, 0x00]), 0)).toBeNull()
+  })
+
+  it('parses legacy and v0 messages', () => {
+    const legacy = parseTransaction(Uint8Array.from(atob(solTransfer(5n)), (c) => c.charCodeAt(0)))
+    expect(legacy.version).toBe('legacy')
+    expect(legacy.staticKeys).toEqual([SIGNER, DEST, SYSTEM_PROGRAM])
+    const v0 = parseTransaction(Uint8Array.from(atob(buildTx({ keys: [SIGNER, SYSTEM_PROGRAM], readonlyUnsigned: 1, ixs: [transfer(0, 2, 5n)], lookups: [{ table: TABLE, writable: [3], readonly: [] }] })), (c) => c.charCodeAt(0)))
+    expect(v0.version).toBe(0)
+    expect(v0.lookups).toEqual([{ table: TABLE, writableIndexes: [3], readonlyIndexes: [] }])
+  })
+})
+
+describe('POST /check, Solana input', () => {
+  const bad = async (payload: unknown): Promise<string> => {
+    const result = await check(payload)
+    expect(result.status).toBe(400)
+    return result.json.error ?? ''
+  }
+
+  it('rejects bad input with 400', async () => {
+    const tx = solTransfer(1n)
+    expect(await bad({ ...body(tx), extra: 1 })).toBe('Unknown field extra.')
+    expect(await bad({ ...body(tx), chainId: 56 })).toBe('Unknown field chainId.')
+    expect(await bad({ ...body(tx), chain: 'sol' })).toContain('chain must be "solana"')
+    expect(await bad(body(tx, 'not-a-key'))).toContain('signer')
+    expect(await bad(body(tx, DEST))).toBe('signer must be one of the transaction signers.')
+    expect(await bad(body('###'))).toContain('base64')
+    expect(await bad(body(tx.replaceAll('=', '').slice(0, 19)))).toContain('base64')
+    expect(await bad(body(base64Encode(new Uint8Array([1, 0, 0])), SIGNER))).toContain('Transaction')
+    expect(await bad(body('A'.repeat(1648)))).toContain('too large')
+    expect(await bad(body(base64Encode(new Uint8Array(1300).fill(1))))).toContain('too large')
+    expect(await bad(body(tx, SIGNER.slice(1)))).toContain('signer')
+  })
+
+  it('rejects a private key or seed field', async () => {
+    const result = await check({ ...body(solTransfer(1n)), privateKey: 'x' })
+    expect(result.status).toBe(400)
+    expect(result.json.error).toContain('does not accept keys')
+  })
+
+  it('leaves EVM bodies on the EVM path', async () => {
+    const result = await check({ chainId: 56, from: 'x' })
+    expect(result.status).toBe(400)
+    expect(result.json.error).toBe('from must be a 20-byte hex address.')
+  })
+
+  it('parses and returns the request', () => {
+    const parsed = parseSolanaTx(body(solTransfer(1n)))
+    expect(parsed.request.signer).toBe(SIGNER)
+    expect(parsed.parsed.numRequiredSignatures).toBe(1)
+  })
+})
+
+describe('POST /check, Solana verdicts', () => {
+  it('passes a plain SOL transfer to a clean address as safe and complete', async () => {
+    install({
+      pre: [wallet(Number(10n * LAMPORTS)), null],
+      sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS - LAMPORTS / 10n - 5000n), Number(LAMPORTS / 10n), 1], accounts: [wallet(1), wallet(1)] },
+    })
+    const { status, json } = await check(body(solTransfer(LAMPORTS / 10n)))
+    expect(status).toBe(200)
+    expect(json.verdict).toBe('safe')
+    expect(json.complete).toBe(true)
+    expect(json.providers).toEqual({ goplus: 'answered', honeypot: 'skipped', scamSniffer: 'skipped', registry: 'skipped' })
+    expect(json.simulation.mode).toBe('simulate')
+    expect(json.simulation.success).toBe(true)
+    expect(json.simulation.assetChanges).toEqual([{ asset: 'SOL', from: SIGNER, to: DEST, amount: (LAMPORTS / 10n).toString() }])
+    expect(json.summary).toContain('0.1 SOL')
+    expect(json.reasons.every((reason) => typeof reason.explanation === 'string')).toBe(true)
+    expect(codes(json)).toContain('solana_coverage')
+    const sent = calls.find((call) => call.method === 'simulateTransaction')?.params[1] as Record<string, unknown>
+    expect(sent).toMatchObject({ encoding: 'base64', replaceRecentBlockhash: true, sigVerify: false, innerInstructions: true, accounts: { encoding: 'jsonParsed', addresses: [SIGNER, DEST] } })
+  })
+
+  it('blocks an unlimited Approve to an unknown delegate', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, TOKEN_ACCOUNT, DELEGATE, TOKEN_PROGRAM],
+      readonlyUnsigned: 2,
+      ixs: [{ program: 3, accounts: [1, 2, 0], data: [4, ...u64((1n << 64n) - 1n)] }],
+    })
+    // writable: signer, token account. The delegate is read-only.
+    install({
+      pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER)],
+      sim: { pre: [Number(LAMPORTS), 1, 1, 1], post: [Number(LAMPORTS) - 5000, 1, 1, 1], accounts: [wallet(1), tokenAccount(SIGNER, '1000', { delegate: DELEGATE, delegatedAmount: { amount: '18446744073709551615', decimals: 6 } })] },
+    })
+    const { json } = await check(body(tx))
+    expect(json.verdict).toBe('danger')
+    expect(codes(json)).toContain('unlimited_approval')
+    expect(json.simulation.approvals[0]).toMatchObject({ spender: DELEGATE, unlimited: true, owner: SIGNER })
+  })
+
+  it('warns, not danger, for a limited approval', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, TOKEN_ACCOUNT, DELEGATE, TOKEN_PROGRAM],
+      readonlyUnsigned: 2,
+      ixs: [{ program: 3, accounts: [1, 2, 0], data: [4, ...u64(1000n)] }],
+    })
+    install({ pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER)], sim: { pre: [1, 1, 1, 1], post: [1, 1, 1, 1], accounts: [wallet(1), tokenAccount(SIGNER)] } })
+    const { json } = await check(body(tx))
+    expect(json.verdict).toBe('warn')
+    expect(codes(json)).toContain('approval')
+  })
+
+  it('blocks SetAuthority AccountOwner to a foreign key', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, TOKEN_ACCOUNT, TOKEN_PROGRAM],
+      readonlyUnsigned: 1,
+      ixs: [{ program: 2, accounts: [1, 0], data: [6, 2, 1, ...(base58Decode(FOREIGN) as Uint8Array)] }],
+    })
+    install({ pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER)], sim: { pre: [1, 1, 1], post: [1, 1, 1], accounts: [wallet(1), tokenAccount(FOREIGN)] } })
+    const { json } = await check(body(tx))
+    expect(json.verdict).toBe('danger')
+    expect(codes(json)).toContain('authority_transfer')
+    expect(json.reasons.find((reason) => reason.code === 'authority_transfer')?.message).toContain(FOREIGN)
+  })
+
+  it('warns, not danger, when only a mint authority moves', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, MINT, TOKEN_PROGRAM],
+      readonlyUnsigned: 1,
+      ixs: [{ program: 2, accounts: [1, 0], data: [6, 0, 1, ...(base58Decode(FOREIGN) as Uint8Array)] }],
+    })
+    install({ pre: [wallet(Number(LAMPORTS)), null], sim: { pre: [1, 1, 1], post: [1, 1, 1], accounts: [wallet(1), null] } })
+    const { json } = await check(body(tx))
+    expect(codes(json)).toContain('authority_change')
+    expect(json.verdict).toBe('warn')
+  })
+
+  it('blocks CloseAccount with a foreign destination', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, TOKEN_ACCOUNT, DEST, TOKEN_PROGRAM],
+      readonlyUnsigned: 1,
+      ixs: [{ program: 3, accounts: [1, 2, 0], data: [9] }],
+    })
+    install({ pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER, '0'), null], sim: { pre: [1, 1, 1, 1], post: [1, 0, 1, 1], accounts: [wallet(1), null, wallet(1)] } })
+    const { json } = await check(body(tx))
+    expect(json.verdict).toBe('danger')
+    expect(codes(json)).toContain('close_account_to_other')
+  })
+
+  it('does not flag CloseAccount back to the signer', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, TOKEN_ACCOUNT, TOKEN_PROGRAM],
+      readonlyUnsigned: 1,
+      ixs: [{ program: 2, accounts: [1, 0, 0], data: [9] }],
+    })
+    install({ pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER, '0')], sim: { pre: [Number(LAMPORTS), 1, 1], post: [Number(LAMPORTS) + 2_039_280 - 5000, 0, 1], accounts: [wallet(1), null] } })
+    const { json } = await check(body(tx))
+    expect(codes(json)).not.toContain('close_account_to_other')
+  })
+
+  it('blocks a System Program Assign of the signer account', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, SYSTEM_PROGRAM],
+      readonlyUnsigned: 1,
+      ixs: [{ program: 1, accounts: [0], data: [1, 0, 0, 0, ...(base58Decode(OTHER_PROGRAM) as Uint8Array)] }],
+    })
+    install({ pre: [wallet(Number(LAMPORTS))], sim: { pre: [Number(LAMPORTS), 1], post: [Number(LAMPORTS) - 5000, 1], accounts: [{ lamports: 1, owner: OTHER_PROGRAM, data: ['', 'base64'] }] } })
+    const { json } = await check(body(tx))
+    expect(json.verdict).toBe('danger')
+    expect(codes(json)).toContain('account_assigned')
+  })
+
+  it('sees a delegate set by an inner (CPI) instruction', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, TOKEN_ACCOUNT, OTHER_PROGRAM, TOKEN_PROGRAM],
+      readonlyUnsigned: 2,
+      ixs: [{ program: 2, accounts: [0, 1, 3], data: [1] }],
+    })
+    install({
+      pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER)],
+      sim: {
+        pre: [1, 1, 1, 1],
+        post: [1, 1, 1, 1],
+        accounts: [wallet(1), tokenAccount(SIGNER)],
+        inner: [{ index: 0, instructions: [{ programId: TOKEN_PROGRAM, parsed: { type: 'approve', info: { source: TOKEN_ACCOUNT, delegate: FOREIGN, owner: SIGNER, amount: '18446744073709551615' } } }] }],
+      },
+    })
+    const { json } = await check(body(tx))
+    expect(json.verdict).toBe('danger')
+    expect(codes(json)).toContain('unlimited_approval')
+  })
+
+  it('blocks a near-full drain with nothing coming back', async () => {
+    install({
+      pre: [wallet(Number(10n * LAMPORTS)), null],
+      sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(LAMPORTS / 2n) - 5000, Number(95n * LAMPORTS / 10n), 1], accounts: [wallet(1), wallet(1)] },
+    })
+    const { json } = await check(body(solTransfer(95n * LAMPORTS / 10n)))
+    expect(json.verdict).toBe('danger')
+    expect(codes(json)).toContain('balance_drain')
+  })
+
+  it('warns on a large but partial outflow', async () => {
+    install({
+      pre: [wallet(Number(10n * LAMPORTS)), null],
+      sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(4n * LAMPORTS) - 5000, Number(6n * LAMPORTS), 1], accounts: [wallet(1), wallet(1)] },
+    })
+    const { json } = await check(body(solTransfer(6n * LAMPORTS)))
+    expect(json.verdict).toBe('warn')
+    expect(codes(json)).toContain('large_outflow')
+  })
+
+  it('blocks a recipient flagged by GoPlus address security', async () => {
+    install({
+      flagged: new Set([DEST]),
+      pre: [wallet(Number(10n * LAMPORTS)), null],
+      sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS) - 1005000, 1_000_000, 1], accounts: [wallet(1), wallet(1)] },
+    })
+    const { json } = await check(body(solTransfer(1_000_000n)))
+    expect(json.verdict).toBe('danger')
+    expect(codes(json)).toContain('address_malicious')
+  })
+
+  it('treats a failed simulation as a warning with a plain reason', async () => {
+    install({ pre: [wallet(Number(LAMPORTS)), null], sim: { err: { InstructionError: [0, { Custom: 1 }] } } })
+    const { json } = await check(body(solTransfer(5n)))
+    expect(json.verdict).toBe('warn')
+    expect(json.simulation.success).toBe(false)
+    expect(json.simulation.revertReason).toContain('InstructionError')
+    expect(codes(json)).toContain('reverted')
+  })
+
+  it('is incomplete and never safe when the RPC fails', async () => {
+    install({ rpcStatus: 503 })
+    const { status, json } = await check(body(solTransfer(5n)))
+    expect(status).toBe(200)
+    expect(json.complete).toBe(false)
+    expect(json.verdict).not.toBe('safe')
+    expect(json.simulation.success).toBe(false)
+    expect(codes(json)).toContain('provider_failed')
+  })
+
+  it('is incomplete when only the simulation fails', async () => {
+    install({ simStatus: 500, pre: [wallet(Number(LAMPORTS)), null] })
+    const { json } = await check(body(solTransfer(5n)))
+    expect(json.complete).toBe(false)
+    expect(json.verdict).not.toBe('safe')
+  })
+
+  it('still blocks a dangerous instruction when the RPC is down', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, TOKEN_ACCOUNT, TOKEN_PROGRAM],
+      readonlyUnsigned: 1,
+      ixs: [{ program: 2, accounts: [1, 0], data: [6, 2, 1, ...(base58Decode(FOREIGN) as Uint8Array)] }],
+    })
+    install({ rpcStatus: 503 })
+    const { json } = await check(body(tx))
+    expect(json.verdict).toBe('danger')
+    expect(json.complete).toBe(false)
+  })
+
+  it('is incomplete when GoPlus has no answer for the recipient', async () => {
+    install({
+      goplusDown: true,
+      pre: [wallet(Number(10n * LAMPORTS)), null],
+      sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS) - 1005000, 1_000_000, 1], accounts: [wallet(1), wallet(1)] },
+    })
+    const { json } = await check(body(solTransfer(1_000_000n)))
+    expect(json.complete).toBe(false)
+    expect(json.verdict).toBe('warn')
+    expect(json.providers.goplus).toBe('failed')
+  })
+
+  describe('token security', () => {
+    const swap = () =>
+      buildTx({ keys: [SIGNER, TOKEN_ACCOUNT, OTHER_PROGRAM], readonlyUnsigned: 1, ixs: [{ program: 2, accounts: [0, 1], data: [1] }] })
+    const swapSim = {
+      pre: [Number(LAMPORTS), 1, 1],
+      post: [Number(LAMPORTS) - 5000, 1, 1],
+      accounts: [wallet(1), tokenAccount(SIGNER, '500')],
+      preTokens: [{ accountIndex: 1, mint: MINT, owner: SIGNER, uiTokenAmount: { amount: '0', decimals: 6 } }],
+      postTokens: [{ accountIndex: 1, mint: MINT, owner: SIGNER, uiTokenAmount: { amount: '500', decimals: 6 } }],
+    }
+
+    it('flags risky GoPlus fields on a received token', async () => {
+      install({
+        pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER, '0')],
+        sim: swapSim,
+        tokens: {
+          [MINT]: {
+            ...goodToken,
+            mintable: { status: '1', authority: [{ address: FOREIGN, malicious_address: 0 }] },
+            balance_mutable_authority: { status: '1', authority: [{ address: FOREIGN, malicious_address: 0 }] },
+            transfer_hook: [{ address: OTHER_PROGRAM, malicious_address: 0 }],
+            transfer_fee: { current_fee_rate: { fee_rate: '0.25' } },
+          },
+        },
+      })
+      const { json } = await check(body(swap()))
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toEqual(expect.arrayContaining(['token_balance_mutable', 'token_mintable', 'token_transfer_hook', 'token_transfer_fee']))
+      expect(json.simulation.assetChanges).toContainEqual({ asset: MINT, from: 'unknown', to: SIGNER, amount: '500' })
+      expect(goplusCalls.some((url) => url.includes(`solana/token_security?contract_addresses=${MINT}`))).toBe(true)
+    })
+
+    it('is incomplete when GoPlus has no record for the token', async () => {
+      install({ pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER, '0')], sim: swapSim, tokens: {} })
+      const { json } = await check(body(swap()))
+      expect(json.complete).toBe(false)
+      expect(json.verdict).not.toBe('safe')
+    })
+
+    it('does not warn about mintable on a trusted token', async () => {
+      install({
+        pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER, '0')],
+        sim: swapSim,
+        tokens: { [MINT]: { ...goodToken, mintable: { status: '1', authority: [] }, trusted_token: 1 } },
+      })
+      const { json } = await check(body(swap()))
+      expect(codes(json)).not.toContain('token_mintable')
+    })
+  })
+
+  describe('versioned transactions', () => {
+    const v0 = () =>
+      buildTx({ keys: [SIGNER, SYSTEM_PROGRAM], readonlyUnsigned: 1, ixs: [{ ...transfer(0, 2, LAMPORTS / 10n), program: 1 }], lookups: [{ table: TABLE, writable: [3], readonly: [] }] })
+    const sim = {
+      pre: [Number(10n * LAMPORTS), 1, 0],
+      post: [Number(10n * LAMPORTS - LAMPORTS / 10n - 5000n), 1, Number(LAMPORTS / 10n)],
+      accounts: [wallet(1)],
+    }
+
+    it('resolves a lookup table through loadedAddresses', async () => {
+      install({ pre: [wallet(Number(10n * LAMPORTS))], sim: { ...sim, loaded: { writable: [DEST], readonly: [] } } })
+      const { json } = await check(body(v0()))
+      expect(json.verdict).toBe('safe')
+      expect(json.complete).toBe(true)
+      expect(json.simulation.assetChanges[0]).toMatchObject({ asset: 'SOL', to: DEST })
+    })
+
+    it('is incomplete when the lookup table cannot be resolved', async () => {
+      install({ pre: [wallet(Number(10n * LAMPORTS))], sim })
+      const { json } = await check(body(v0()))
+      expect(json.complete).toBe(false)
+      expect(json.verdict).not.toBe('safe')
+      expect(json.reasons.some((reason) => reason.message.includes('lookup table'))).toBe(true)
+    })
+
+    it('is incomplete when loadedAddresses does not match the lookups', async () => {
+      install({ pre: [wallet(Number(10n * LAMPORTS))], sim: { ...sim, loaded: { writable: [], readonly: [] } } })
+      const { json } = await check(body(v0()))
+      expect(json.complete).toBe(false)
+    })
+  })
+
+  it('names Jupiter and does not warn about it', async () => {
+    const tx = buildTx({ keys: [SIGNER, DEST, JUPITER_V6_PROGRAM], readonlyUnsigned: 1, ixs: [{ program: 2, accounts: [0, 1], data: [1] }] })
+    install({ pre: [wallet(Number(10n * LAMPORTS)), null], sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS) - 1005000, 1_000_000, 1], accounts: [wallet(1), wallet(1)] } })
+    const { json } = await check(body(tx))
+    expect(codes(json)).not.toContain('unknown_program')
+  })
+
+  it('warns about an unknown program only when funds leave', async () => {
+    const tx = buildTx({ keys: [SIGNER, DEST, OTHER_PROGRAM], readonlyUnsigned: 1, ixs: [{ program: 2, accounts: [0, 1], data: [1] }] })
+    install({ pre: [wallet(Number(10n * LAMPORTS)), null], sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS), 0, 1], accounts: [wallet(1), wallet(1)] } })
+    expect(codes((await check(body(tx))).json)).not.toContain('unknown_program')
+    install({ pre: [wallet(Number(10n * LAMPORTS)), null], sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS) - 1005000, 1_000_000, 1], accounts: [wallet(1), wallet(1)] } })
+    const moved = (await check(body(tx))).json
+    expect(codes(moved)).toContain('unknown_program')
+    expect(moved.verdict).toBe('warn')
+  })
+
+  it('serves an identical complete request from the cache', async () => {
+    install({
+      pre: [wallet(Number(10n * LAMPORTS)), null],
+      sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS) - 1005000, 1_000_000, 1], accounts: [wallet(1), wallet(1)] },
+    })
+    const e = env()
+    const first = await check(body(solTransfer(1_000_000n)), e)
+    const rpcCalls = calls.length
+    const second = await check(body(solTransfer(1_000_000n)), e)
+    expect(first.json.verdict).toBe('safe')
+    expect(second.json).toEqual(first.json)
+    expect(calls.length).toBe(rpcCalls)
+  })
+
+  it('does not cache an incomplete check', async () => {
+    install({ rpcStatus: 503 })
+    const e = env()
+    await check(body(solTransfer(5n)), e)
+    const before = calls.length
+    await check(body(solTransfer(5n)), e)
+    expect(calls.length).toBeGreaterThan(before)
+  })
+
+  it('honours the shared rate limit', async () => {
+    install({})
+    const response = await handle(checkRequest(body(solTransfer(5n))), env(new Kv(), { CHECK_LIMIT: { async limit() { return { success: false } } } }))
+    expect(response.status).toBe(429)
+  })
+
+  it('falls back to the public RPC when RPC_URL_SOLANA is empty', async () => {
+    const urls: string[] = []
+    globalThis.fetch = async (input: RequestInfo | URL) => {
+      urls.push(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url)
+      return new Response('down', { status: 503 })
+    }
+    await runSolanaCheck(env(new Kv(), { RPC_URL_SOLANA: '' }), parseSolanaTx(body(solTransfer(5n))))
+    expect(urls.some((url) => url === 'https://api.mainnet-beta.solana.com')).toBe(true)
+  })
+})
+
+describe('telemetry and stats', () => {
+  it('counts solana checks beside EVM chains', async () => {
+    const kv = new Kv()
+    await recordCheck(kv, { chainId: 'solana', from: `solana:${SIGNER}` }, 'danger')
+    await recordCheck(kv, { chainId: 56, from: '0x0000000000000000000000000000000000000002' }, 'safe')
+    const usage = await readUsage(kv)
+    expect(usage?.chains.solana).toBe(1)
+    expect(usage?.chains[56]).toBe(1)
+    expect(usage?.totalChecks).toBe(2)
+  })
+
+  it('loads counters written before solana existed', async () => {
+    const kv = new Kv()
+    kv.store.set(counterKey(0), JSON.stringify({ total: 3, verdicts: { safe: 1, warn: 1, danger: 1 }, chains: { 56: 1, 97: 1, 8453: 1 } }))
+    const usage = await readUsage(kv)
+    expect(usage?.chains.solana).toBe(0)
+    expect(usage?.totalChecks).toBe(3)
+    expect(normalizeChains({ 56: 0, 97: 0, 8453: 0 }).solana).toBe(0)
+    expect(() => normalizeChains({ 56: 0, 97: 0, 8453: 0, solana: -1 })).toThrow()
+  })
+
+  it('counts a /check call and exposes it in /stats', async () => {
+    install({ rpcStatus: 503 })
+    const kv = new Kv()
+    const work: Promise<unknown>[] = []
+    await handle(checkRequest(body(solTransfer(5n))), env(kv), { waitUntil: (promise) => { work.push(promise) } })
+    await Promise.all(work)
+    expect((await readUsage(kv))?.chains.solana).toBe(1)
+  })
+})
+
+describe('hosted MCP', () => {
+  const rpc = (method: string, params: unknown, e = env()) =>
+    handle(
+      new Request('https://custos.test/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      }),
+      e,
+    )
+
+  it('lists the Solana shape in the custos_check schema', async () => {
+    const response = await rpc('tools/list', {})
+    const list = (await response.json()) as { result: { tools: { name: string; description: string; inputSchema: { properties: Record<string, unknown>; oneOf: { required: string[] }[]; additionalProperties: boolean } }[] } }
+    const tool = list.result.tools.find((item) => item.name === 'custos_check')
+    expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(expect.arrayContaining(['chainId', 'chain', 'transaction', 'signer']))
+    expect(tool?.inputSchema.oneOf).toContainEqual({ required: ['chain', 'transaction', 'signer'] })
+    expect(tool?.inputSchema.additionalProperties).toBe(false)
+    expect(tool?.description).toContain('Solana')
+  })
+
+  it('checks a Solana transaction', async () => {
+    install({
+      pre: [wallet(Number(10n * LAMPORTS)), null],
+      sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS) - 1005000, 1_000_000, 1], accounts: [wallet(1), wallet(1)] },
+    })
+    const response = await rpc('tools/call', { name: 'custos_check', arguments: body(solTransfer(1_000_000n)) })
+    const result = (await response.json()) as { result: { isError?: boolean; structuredContent: { verdict: string; complete: boolean; providers: Record<string, string> } } }
+    expect(result.result.isError).toBeUndefined()
+    expect(result.result.structuredContent.verdict).toBe('safe')
+    expect(result.result.structuredContent.providers.scamSniffer).toBe('skipped')
+  })
+
+  it('rejects a bad Solana call with a plain message', async () => {
+    const response = await rpc('tools/call', { name: 'custos_check', arguments: { ...body(solTransfer(1n)), from: SIGNER } })
+    const result = (await response.json()) as { result: { isError: boolean; content: { text: string }[] } }
+    expect(result.result.isError).toBe(true)
+    expect(result.result.content[0]?.text).toBe('Unknown field from.')
+  })
+
+  it('refuses chain solana on EVM-only tools', async () => {
+    const calls: [string, Record<string, unknown>][] = [
+      ['custos_list_approvals', { owner: SIGNER, chainId: 'solana' }],
+      ['custos_get_reputation', { address: SIGNER, chain: 'solana' }],
+      ['custos_report', { address: SIGNER, chainId: 'solana' }],
+      ['custos_log_check', { chain: 'solana' }],
+    ]
+    for (const [name, args] of calls) {
+      const response = await rpc('tools/call', { name, arguments: args })
+      const result = (await response.json()) as { result: { isError: boolean; content: { text: string }[] } }
+      expect(result.result.isError).toBe(true)
+      expect(result.result.content[0]?.text).toBe('Solana is only supported by custos_check. This tool works on EVM chains only.')
+    }
+  })
+})
+
+describe('GET /token stays EVM only', () => {
+  it('does not accept a Solana mint', async () => {
+    const response = await handle(new Request(`https://custos.test/token/solana/${MINT}`), env())
+    expect(response.status).toBe(400)
+  })
+})
