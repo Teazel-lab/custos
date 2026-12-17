@@ -1,7 +1,7 @@
 # Copy to api/.dev.vars. Wrangler loads it for `wrangler dev`. Never commit .dev.vars.
 # Production values go in with `wrangler secret put`. Do not paste them into chat.
 #
-# One URL is one network. Chain 56 never reads the chain 97 URL, and the reverse.
+# One URL is one network. Chain 56 never reads the chain 97 URL, and the reverse. Every chain has its own pair.
 
 # Plain JSON-RPC for chain 56 (eth_simulateV1, eth_call, eth_estimateGas, eth_getCode, registry).
 # Alchemy BSC mainnet: https://bnb-mainnet.g.alchemy.com/v2/<key>
@@ -27,6 +27,34 @@ RPC_URL_8453=
 
 # debug_traceCall for Base. Empty skips the trace tier and uses eth_simulateV1 on RPC_URL_8453, then eth_call.
 TRACE_RPC_URL_8453=
+
+# Plain JSON-RPC for Ethereum (chain 1). Alchemy looks like https://eth-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://ethereum-rpc.publicnode.com. Never used for another chain.
+RPC_URL_1=
+
+# debug_traceCall for Ethereum. Empty skips the trace tier and uses eth_simulateV1 on RPC_URL_1, then eth_call.
+TRACE_RPC_URL_1=
+
+# Plain JSON-RPC for Arbitrum One (chain 42161). Alchemy looks like https://arb-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://arbitrum-one-rpc.publicnode.com. Never used for another chain.
+RPC_URL_42161=
+
+# debug_traceCall for Arbitrum One. Empty skips the trace tier and uses eth_simulateV1 on RPC_URL_42161, then eth_call.
+TRACE_RPC_URL_42161=
+
+# Plain JSON-RPC for Polygon PoS (chain 137). Alchemy looks like https://polygon-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://polygon-bor-rpc.publicnode.com. Never used for another chain.
+RPC_URL_137=
+
+# debug_traceCall for Polygon PoS. Empty skips the trace tier and uses eth_simulateV1 on RPC_URL_137, then eth_call.
+TRACE_RPC_URL_137=
+
+# Plain JSON-RPC for Circle's Arc mainnet (chain 5042). Empty falls back to https://rpc.mainnet.arc.io.
+# Never used for another chain. Not the Arc testnet (5042002).
+RPC_URL_5042=
+
+# debug_traceCall for Arc. Empty skips the trace tier and uses eth_simulateV1 on RPC_URL_5042, then eth_call.
+TRACE_RPC_URL_5042=
 
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=

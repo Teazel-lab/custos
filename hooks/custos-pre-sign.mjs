@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Claude Code PreToolUse hook: ask Custos about a BSC (56) or Base (8453) wallet command
+ * Claude Code PreToolUse hook: ask Custos about a BSC (56), Base (8453), Ethereum (1),
+ * Arbitrum One (42161), Polygon (137), or Arc (5042) wallet command
  * before Bash runs it. No dependencies. Node 18 or newer.
  *
  * It only reads the command text and calls POST /check. It never runs the command, never
@@ -285,9 +286,20 @@ function flag(flags, ...names) {
 
 const BSC_NAMES = new Set(["56", "0x38", "bsc", "bnb", "binance", "bnb-chain", "bnb-smart-chain", "binance-smart-chain", "bsc-mainnet", "bsc_mainnet"]);
 const BASE_NAMES = new Set(["8453", "0x2105", "base", "base-mainnet", "base_mainnet"]);
-const TESTNET = /testnet|sepolia|goerli|holesky|chapel|prebsc|fuji|amoy/;
-const OTHER_NETWORK = /(?:^|[^a-z])(?:eth|ethereum|arb|arbitrum|polygon|matic|optimism|opt|avax|avalanche|solana|linea|scroll|zksync)(?:[^a-z]|$)|mainnet\.infura/;
+const ETH_NAMES = new Set(["1", "0x1", "eth", "ethereum", "mainnet", "eth-mainnet", "eth_mainnet", "ethereum-mainnet"]);
+const ARB_NAMES = new Set(["42161", "0xa4b1", "arb", "arb1", "arbitrum", "arbitrum-one", "arbitrum_one", "arb-mainnet", "arbitrum-mainnet"]);
+const POLYGON_NAMES = new Set(["137", "0x89", "polygon", "matic", "polygon-pos", "polygon-mainnet", "polygon_mainnet", "matic-mainnet"]);
+const ARC_NAMES = new Set(["5042", "0x13b2", "arc", "arc-mainnet", "arc_mainnet", "circle-arc"]);
+const TESTNET = /testnet|sepolia|goerli|holesky|chapel|prebsc|fuji|amoy|mumbai/;
+const OTHER_NETWORK = /(?:^|[^a-z])(?:optimism|opt|avax|avalanche|solana|linea|scroll|zksync)(?:[^a-z]|$)/;
 const BSC_TOKENS = ["bsc", "bnb", "binance", "bnbchain"];
+const ARB_TOKENS = ["arb", "arb1", "arbitrum"];
+const POLYGON_TOKENS = ["polygon", "matic"];
+const ETH_TOKENS = ["eth", "ethereum"];
+/** Circle's Arc mainnet RPC is rpc.mainnet.arc.io. Its testnet names itself testnet and is caught above. */
+const ARC_TOKENS = ["arc"];
+/** Networks that share a name with a covered one: Arbitrum Nova, Polygon zkEVM. */
+const SIBLING_TOKENS = ["nova", "zkevm"];
 const isUnexpanded = (text) => /[$`]/.test(text);
 
 /** `base` is an everyday word (BASE_URL), so it names the chain only right before one of these. */
@@ -336,12 +348,18 @@ function chainFromLiteral(raw) {
   if (tokens.includes("opbnb")) return null;
   if (tokens.includes("base")) return 8453;
   if (tokens.some((token) => BSC_TOKENS.includes(token))) return 56;
+  if (tokens.some((token) => SIBLING_TOKENS.includes(token))) return null;
+  if (tokens.some((token) => ARB_TOKENS.includes(token))) return 42161;
+  if (tokens.some((token) => POLYGON_TOKENS.includes(token))) return 137;
+  if (tokens.some((token) => ARC_TOKENS.includes(token))) return 5042;
   if (OTHER_NETWORK.test(name)) return null;
+  // Infura's Ethereum host is mainnet.infura.io; other Infura networks name themselves first.
+  if (tokens.some((token) => ETH_TOKENS.includes(token)) || name.startsWith("mainnet.infura.io")) return 1;
   return UNRESOLVED;
 }
 
 /**
- * 56, 8453, null for a chain Custos does not cover, or UNRESOLVED. Nothing said means 56.
+ * 56, 8453, 1, 42161, 137, 5042, null for a chain Custos does not cover, or UNRESOLVED. Nothing said means 56.
  * An explicit chain wins over the RPC URL. An unexpanded variable is judged by its name.
  */
 export function detectChain({ chain, rpcUrl } = {}) {
@@ -354,6 +372,10 @@ export function detectChain({ chain, rpcUrl } = {}) {
     const name = chain.trim().toLowerCase();
     if (BSC_NAMES.has(name)) return 56;
     if (BASE_NAMES.has(name)) return 8453;
+    if (ETH_NAMES.has(name)) return 1;
+    if (ARB_NAMES.has(name)) return 42161;
+    if (POLYGON_NAMES.has(name)) return 137;
+    if (ARC_NAMES.has(name)) return 5042;
     return null;
   }
   return hasRpc ? chainFromRpc(rpcUrl) : 56;
@@ -707,7 +729,7 @@ function readBaw(args) {
 // ---------------------------------------------------------------- command
 
 /**
- * Every wallet action in the command that is on BSC or Base:
+ * Every wallet action in the command that is on BSC, Base, Ethereum, Arbitrum One, or Polygon:
  * { label, chainId, txs: [{ to, from, data, value, partial? }], unchecked, unresolvedChain? }.
  * An empty list means the hook has nothing to do. `ambient` is the hook's own environment,
  * of which only CHAIN, ETH_RPC_URL, ETH_RPC, and ETH_FROM are read here.

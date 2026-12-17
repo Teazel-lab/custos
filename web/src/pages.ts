@@ -16,6 +16,7 @@ import {
   AGENT_ID_URL,
   bscscanAddress,
   bscscanTx,
+  CHAIN_IDS,
   CHAINS,
   contractsReady,
   GITHUB_URL,
@@ -87,7 +88,7 @@ export function renderLanding(root: HTMLElement): () => void {
                 el('p', { class: 'hero-trust', text: "When money is involved, trust isn't optional." }),
                 el('p', {
                   class: 'lede',
-                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain or Base and flags drainers, unlimited approvals and scam addresses before any funds move.',
+                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon or Arc and flags drainers, unlimited approvals and scam addresses before any funds move.',
                 }),
                 el('div', { class: 'hero-actions', children: [primary, secondary] }),
                 featureRow(),
@@ -146,7 +147,7 @@ export function renderLanding(root: HTMLElement): () => void {
           attrs: { id: 'docs' },
           children: [
             el('h2', { text: 'Docs' }),
-            el('p', { text: 'POST /check with chainId 56, 97, or 8453, plus from, to, data, and value. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base has no registry. The docs page has the skill, the MCP config, and the verdict rules.' }),
+            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, or 5042, plus from, to, data, and value. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon and Arc have no registry. Arc has no GoPlus or Honeypot.is coverage, so an Arc check with a token or spender is incomplete. The docs page has the skill, the MCP config, and the verdict rules.' }),
             el('pre', { text: CHECK_CURL }),
             el('div', { class: 'row', children: [routeLink('/docs', 'Open the docs', 'button ghost'), externalLink(GITHUB_URL, 'GitHub', 'button ghost')] }),
           ],
@@ -157,7 +158,7 @@ export function renderLanding(root: HTMLElement): () => void {
       class: 'panel',
       children: [
         el('h2', { text: 'Contracts' }),
-        el('p', { text: 'BNB Chain and BSC testnet are live. Base has no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
+        el('p', { text: 'BNB Chain and BSC testnet are live. Base, Ethereum, Arbitrum One, Polygon and Arc have no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
         contracts,
       ],
     }),
@@ -245,7 +246,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'skill' },
       children: [
         el('h2', { text: 'Skill' }),
-        el('p', { text: 'The skill tells an agent to POST the transaction to /check before it signs on chain 56, 97, or 8453, then obey block, warn, or allow.' }),
+        el('p', { text: 'The skill tells an agent to POST the transaction to /check before it signs on chain 56, 97, 8453, 1, 42161, 137, or 5042, then obey block, warn, or allow.' }),
         el('pre', { text: SKILL_INSTALL }),
         externalLink(`${GITHUB_URL}/tree/main/skill/custos`, 'skill/custos on GitHub', 'button ghost'),
       ],
@@ -255,7 +256,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'auto' },
       children: [
         el('h2', { text: 'Automatic pre-sign protection' }),
-        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC or Base transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
+        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, or Arc transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
         el('h3', { text: 'Claude Code hook' }),
         el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, blocks on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.' }),
         el('pre', { text: HOOK_SETTINGS }),
@@ -302,7 +303,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'api' },
       children: [
         el('h2', { text: 'API' }),
-        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, or 8453. The report route defaults to 97. Base has no registry.' }),
+        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, or 5042. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon and Arc have no registry.' }),
         el('h3', { text: 'curl' }),
         el('pre', { text: CHECK_CURL }),
         el('h3', { text: 'fetch' }),
@@ -644,10 +645,10 @@ async function loadStatus(chainId: ChainId, onError: (message: string) => void, 
   const session = walletState()
   const nodes: HTMLElement[] = []
   const ready = contractsReady(chainId)
-  if (chainId === 8453) {
+  if (chain.hub === null) {
     nodes.push(el('div', {
       class: 'callout',
-      children: [el('p', { text: 'Agent ID and the Custos registry are on BNB Chain. A Base check does not use them, and activate and report stay on BSC.' })],
+      children: [el('p', { text: `Agent ID and the Custos registry are on BNB Chain. A ${chain.name} check does not use them, and activate and report stay on BSC.` })],
     }))
   } else if (!ready) {
     nodes.push(el('div', {
@@ -751,11 +752,11 @@ export function connectButton(
 
 export function chainButtons(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
   const group = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Network' } })
-  const buttons = ([56, 97, 8453] as const).map((chainId) => {
+  const buttons = CHAIN_IDS.map((chainId) => {
     const button = el('button', {
       class: chainId === initial ? 'button chain-choice' : 'button ghost chain-choice',
       attrs: { type: 'button' },
-      children: [chainLogo(chainId), el('span', { text: CHAINS[chainId].short })],
+      children: [...chainLogo(chainId), el('span', { text: CHAINS[chainId].short })],
     })
     button.addEventListener('click', () => {
       for (const other of buttons) other.className = 'button ghost chain-choice'
@@ -920,16 +921,20 @@ const CHAIN_LABELS: Record<ChainId, string> = {
   97: 'BSC Testnet (97)',
   56: 'BNB Smart Chain (56)',
   8453: 'Base (8453)',
+  1: 'Ethereum (1)',
+  42161: 'Arbitrum One (42161)',
+  137: 'Polygon (137)',
+  5042: 'Arc (5042)',
 }
 
 function chainPicker(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
   const group = el('div', { class: 'chain-picker', attrs: { role: 'radiogroup', 'aria-label': 'Chain' } })
-  const buttons = ([97, 56, 8453] as const).map((chainId) => {
+  const buttons = ([97, 56, 8453, 1, 42161, 137, 5042] as const).map((chainId) => {
     const selected = chainId === initial
     const button = el('button', {
       class: selected ? 'chain-option is-selected' : 'chain-option',
       attrs: { type: 'button', role: 'radio', 'aria-checked': selected ? 'true' : 'false' },
-      children: [chainLogo(chainId), el('span', { text: CHAIN_LABELS[chainId] })],
+      children: [...chainLogo(chainId), el('span', { text: CHAIN_LABELS[chainId] })],
     })
     button.addEventListener('click', () => {
       for (const other of buttons) {
@@ -952,22 +957,30 @@ function networksStrip(): HTMLElement {
       el('span', { class: 'networks-label', text: 'Works on' }),
       chainName(56, 'BNB Chain'),
       chainName(8453, 'Base'),
+      chainName(1, 'Ethereum'),
+      chainName(42161, 'Arbitrum'),
+      chainName(137, 'Polygon'),
+      chainName(5042, 'Arc'),
     ],
   })
 }
 
 type MarkShape = [string, Record<string, string>]
 
-/** Planned networks, shown as marks only. Not live: no chain ids, no API support. */
-const COMING_SOON: Array<[string, MarkShape[]]> = [
-  ['Ethereum', [
+/** Simple marks for live chains with no bundled logo file. Polygon and Arc have none, so they are text only. */
+const LIVE_MARKS: Partial<Record<ChainId, MarkShape[]>> = {
+  1: [
     ['path', { d: 'M12 2 5.6 12.3 12 16l6.4-3.7L12 2Z' }],
     ['path', { d: 'M5.6 13.7 12 22l6.4-8.3L12 17.4l-6.4-3.7Z', opacity: '0.7' }],
-  ]],
-  ['Arbitrum', [
+  ],
+  42161: [
     ['path', { d: 'M12 2.6 20.2 7.3v9.4L12 21.4l-8.2-4.7V7.3L12 2.6Z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linejoin': 'round' }],
     ['path', { d: 'M8.4 16.4 12 7.6l3.6 8.8', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
-  ]],
+  ],
+}
+
+/** Planned networks, shown as marks only. Not live: no chain ids, no API support. */
+const COMING_SOON: Array<[string, MarkShape[]]> = [
   ['Solana', [
     ['path', { d: 'M7 4.5h13l-3 3.2H4l3-3.2Z' }],
     ['path', { d: 'M4 10.4h13l3 3.2H7l-3-3.2Z' }],
@@ -1006,11 +1019,21 @@ function chainMark(shapes: MarkShape[]): SVGSVGElement {
 }
 
 function chainName(chainId: ChainId, label = CHAINS[chainId].name): HTMLElement {
-  return el('span', { class: 'chain-label', children: [chainLogo(chainId), el('span', { text: label })] })
+  return el('span', { class: 'chain-label', children: [...chainLogo(chainId), el('span', { text: label })] })
 }
 
-/** Official mark beside a text label, so the image is not announced twice. */
-function chainLogo(chainId: ChainId): HTMLImageElement {
+/**
+ * Mark beside a text label, hidden from assistive tech so the name is not announced twice. BNB Chain and Base use
+ * their official logo files, Ethereum and Arbitrum a simple mark. Polygon and Arc have no mark: an empty list.
+ */
+function chainLogo(chainId: ChainId): Element[] {
+  const shapes = LIVE_MARKS[chainId]
+  if (shapes) {
+    const svg = chainMark(shapes)
+    svg.setAttribute('class', 'chain-logo')
+    return [svg]
+  }
+  if (chainId !== 56 && chainId !== 97 && chainId !== 8453) return []
   const bnb = chainId !== 8453
   const image = el('img', {
     class: 'chain-logo',
@@ -1022,7 +1045,7 @@ function chainLogo(chainId: ChainId): HTMLImageElement {
       'aria-hidden': 'true',
     },
   })
-  return image
+  return [image]
 }
 
 function featureRow(): HTMLElement {
@@ -1099,7 +1122,7 @@ function useCases(): HTMLElement {
   const cards: Array<{ title: string; body: string; href: string; link: string; code?: string }> = [
     {
       title: 'Add the skill',
-      body: 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, or Base, it POSTs the transaction and follows the verdict.',
+      body: 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, or Arc, it POSTs the transaction and follows the verdict.',
       href: '/docs#skill',
       link: 'Skill install',
     },

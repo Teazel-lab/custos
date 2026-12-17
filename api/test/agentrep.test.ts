@@ -68,6 +68,10 @@ function env(change: Partial<AppEnv> = {}): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_56: 'https://rpc56.test',
     RPC_URL_97: 'https://rpc97.test',
     RPC_URL_8453: 'https://rpc8453.test',
+    RPC_URL_1: 'https://rpc1.test',
+    RPC_URL_42161: 'https://rpc42161.test',
+    RPC_URL_137: 'https://rpc137.test',
+    RPC_URL_5042: 'https://rpc5042.test',
     ...change,
   } as AppEnv & { CACHE: MemoryCache }
 }
@@ -94,7 +98,7 @@ function install(chain: Chain): void {
     const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: 1, result })
     const fail = () => Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'boom' } })
     const pick = (value: bigint | 'fail' | undefined, fallback: bigint) => (value === 'fail' ? fail() : ok(word(value ?? fallback)))
-    if (body.method === 'eth_chainId') return ok(url.startsWith('https://rpc56') ? '0x38' : url.startsWith('https://rpc97') ? '0x61' : '0x2105')
+    if (body.method === 'eth_chainId') return ok('0x' + Number(/^https:\/\/rpc(\d+)\./.exec(url)?.[1] ?? 8453).toString(16))
     if (body.method === 'eth_getTransactionCount') {
       return chain.nonce === 'fail' ? fail() : ok('0x' + (chain.nonce ?? 0).toString(16))
     }
@@ -356,6 +360,19 @@ describe('agentReputation', () => {
     expect(e.CACHE.puts).toEqual([])
   })
 
+  for (const chainId of [1, 42161, 137] as const) {
+    it(`reads chain ${chainId} from its own RPC, with the registry and audit trail not applicable`, async () => {
+      install({ nonce: 1 })
+      const rep = await agentReputation(env(), chainId, WALLET, NOW)
+      expect(rep).toMatchObject({ chainId, score: null, tier: 'unknown' })
+      expect(rep.sources.registry).toBe('not_applicable')
+      expect(rpcCalls.some((call) => call.startsWith(`https://rpc${chainId}.test`) && call.endsWith('eth_getTransactionCount'))).toBe(true)
+      expect(rpcCalls.some((call) => call.startsWith(`https://rpc${chainId}.test`) && call.endsWith('eth_call'))).toBe(false)
+      const res = await handle(new Request(`https://custos.test/reputation/${chainId}/${WALLET}`), env())
+      expect(res.status).toBe(200)
+    })
+  }
+
   it('writes no KV under address enumeration, and works with no Workers Cache at all', async () => {
     install({ nonce: 1 })
     const e = env()
@@ -519,7 +536,7 @@ describe('GET /reputation/:chainId/:address', () => {
 
   it('rejects a bad chain, a bad or zero address, extra path, and a non-GET method', async () => {
     install({})
-    for (const path of [`/reputation/1/${WALLET}`, '/reputation/56/0x123', `/reputation/56/${WALLET}/extra`, `/reputation/56/${'0x' + '0'.repeat(40)}`, '/reputation/56']) {
+    for (const path of [`/reputation/10/${WALLET}`, '/reputation/56/0x123', `/reputation/56/${WALLET}/extra`, `/reputation/56/${'0x' + '0'.repeat(40)}`, '/reputation/56']) {
       const res = await get(env(), path)
       expect(res.status, path).toBe(400)
       expect(((await res.json()) as { error: string }).error).toMatch(/chainId|address/i)
@@ -532,7 +549,7 @@ describe('GET /reputation/:chainId/:address', () => {
   it('makes every error readable cross-origin, and echoes the site origin with Vary', async () => {
     install({})
     const cases: Array<[string, Partial<AppEnv>, RequestInit | undefined, number]> = [
-      [`/reputation/1/${WALLET}`, {}, undefined, 400],
+      [`/reputation/10/${WALLET}`, {}, undefined, 400],
       [`/reputation/56/${'0x' + '0'.repeat(40)}`, {}, undefined, 400],
       [`/reputation/56/${WALLET}`, { REPUTATION_LIMIT: no }, undefined, 429],
       [`/reputation/56/${WALLET}`, {}, { method: 'POST' }, 404],
@@ -583,7 +600,7 @@ describe('GET /reputation/:chainId/:address', () => {
   it('answers badge errors with a static "unavailable" SVG, not JSON, so an <img> never breaks', async () => {
     install({})
     for (const [path, change, status] of [
-      [`/reputation/1/${WALLET}/badge.svg`, {}, 400],
+      [`/reputation/10/${WALLET}/badge.svg`, {}, 400],
       ['/reputation/56/0x123/badge.svg', {}, 400],
       [`/reputation/56/${WALLET}/badge.svg`, { REPUTATION_LIMIT: no }, 429],
     ] as Array<[string, Partial<AppEnv>, number]>) {

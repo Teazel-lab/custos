@@ -7,6 +7,9 @@ import type { Background } from './telemetry'
 import { withTimeout } from './time'
 import type { AppEnv, ChainId, KvStore, Tx, Verdict } from './types'
 
+/** Mainnets whose warn and block verdicts are recorded. The testnet (97) is not. */
+const PUBLIC_CHAINS: ReadonlySet<ChainId> = new Set([56, 8453, 1, 42161, 137, 5042])
+
 /**
  * Unique WARN and BLOCK targets per activated wallet, for GET /v1/wallets/:address/verdicts and
  * GET /v1/leaderboard.
@@ -156,7 +159,7 @@ export function trackVerdict(
     if (verdict !== 'warn' && verdict !== 'danger') return
     // Without a context nothing keeps the work alive after the response.
     if (!ctx || !env.CACHE) return
-    if (tx.chainId !== 56 && tx.chainId !== 8453) return
+    if (!PUBLIC_CHAINS.has(tx.chainId)) return
     if (typeof tx.from !== 'string' || typeof tx.to !== 'string' || !isAddress(tx.from) || !isAddress(tx.to)) return
     const wallet = tx.from.toLowerCase()
     const target = tx.to.toLowerCase()
@@ -360,7 +363,7 @@ async function readVerdicts(kv: KvStore): Promise<StoredVerdicts> {
 }
 
 const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
-const LINE = /^(?:56|8453) 0x[0-9a-f]{40} (?:WARN|BLOCK) \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
+const LINE = /^(?:56|8453|1|42161|137|5042) 0x[0-9a-f]{40} (?:WARN|BLOCK) \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
 const ISO_LENGTH = 24
 
 /** A missing key is empty. A corrupt one throws, so it is neither reported nor overwritten. */

@@ -1,5 +1,6 @@
 import { isAddress } from './abi'
 import { EXAMPLE_SENDER, type Background } from './telemetry'
+import { isChainId } from './chains'
 import type { AppEnv, ChainId, CheckResponse, KvStore, Severity, Tx, Verdict } from './types'
 import { cachedActivations } from './stats'
 
@@ -172,7 +173,7 @@ export function trackAudit(
     // A loaded list makes most checks free: no I/O and no background work.
     if (activations && Date.now() < activations.until && activations.known && !activations.known.has(wallet)) return
     const verdict = VERDICT_NAMES[result.verdict]
-    if (!verdict || ![56, 97, 8453].includes(tx.chainId)) return
+    if (!verdict || !isChainId(tx.chainId)) return
     const check: StoredCheck = {
       n: crypto.randomUUID().slice(0, 8),
       t: new Date().toISOString(),
@@ -359,7 +360,7 @@ export function parseAudit(raw: string | null): StoredAudit {
 }
 
 function validCheck(check: StoredCheck): boolean {
-  return plain(check) && typeof check.n === 'string' && /^[0-9a-f]{8}$/.test(check.n) && ISO.test(check.t) && [56, 97, 8453].includes(check.c) && /^0x[0-9a-f]{40}$/.test(check.to) &&
+  return plain(check) && typeof check.n === 'string' && /^[0-9a-f]{8}$/.test(check.n) && ISO.test(check.t) && isChainId(check.c) && /^0x[0-9a-f]{40}$/.test(check.to) &&
     ['SAFE', 'WARN', 'BLOCK'].includes(check.v) && Number.isSafeInteger(check.s) && typeof check.k === 'boolean' &&
     (check.via === 'api' || check.via === 'mcp') && Array.isArray(check.r) &&
     check.r.every((reason) => Array.isArray(reason) && reason.length === 3 && typeof reason[0] === 'string' &&

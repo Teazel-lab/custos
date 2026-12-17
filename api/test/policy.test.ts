@@ -147,7 +147,8 @@ describe('PUT /policy', () => {
     const body = (await (await call('GET', `/policy/8453/${A}`)).json()) as { policy: null; nonce: number }
     expect(body.policy).toBeNull()
     expect(body.nonce).toBe(0)
-    expect((await call('GET', `/policy/1/${A}`)).status).toBe(400)
+    expect((await call('GET', `/policy/10/${A}`)).status).toBe(400)
+    for (const chainId of [1, 42161, 137]) expect((await call('GET', `/policy/${chainId}/${A}`)).status).toBe(200)
   })
 
   it('rejects a signature from another wallet', async () => {

@@ -42,7 +42,7 @@ export interface StatsResponse {
     verdicts: { safe: number; warn: number; danger: number }
     /**
      * Checks per chain ID. Only when the API sent them; null when they were sent malformed (unknown, not zero).
-     * The API keeps 56, 97 and 8453 today. Other IDs are kept so a new chain needs no change here.
+     * The API keeps 56, 97, 8453, 1, 42161, 137 and 5042 today. Other IDs are kept so a new chain needs no change here.
      */
     chains?: Record<string, number> | null
   } | null

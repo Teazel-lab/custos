@@ -195,7 +195,7 @@ describe('what is recorded', () => {
     resetAuditCaches()
     kv.store.set(STATS_BODY_KEY, statsBody([EXAMPLE_SENDER]))
     await record({ from: EXAMPLE_SENDER })
-    for (const bad of [{ from: 'abc' }, { to: '0x12' }, { chainId: 1 }]) await record(bad)
+    for (const bad of [{ from: 'abc' }, { to: '0x12' }, { chainId: 10 }]) await record(bad)
     expect(kv.auditPuts()).toEqual([])
   })
 

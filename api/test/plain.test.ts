@@ -7,13 +7,14 @@ import {
   formatUnits,
   shortAddress,
   summarizeCheck,
+  tokenMeta,
   tokenName,
   withPlainEnglish,
   withTokenPlainEnglish,
 } from '../src/plain'
 import { decodeCalldata } from '../src/calldata'
 import { approvalToEoa, eoaDelegated, providerReason, unlimitedApproval, valueToContract, valueToEoa } from '../src/messages'
-import type { Approval, AssetChange, CheckResponse, Reason, Tx } from '../src/types'
+import type { Approval, AssetChange, ChainId, CheckResponse, Reason, Tx } from '../src/types'
 
 const USER = '0x1111111111111111111111111111111111111111'
 const SPENDER = '0x12345678901234567890123456789012345678ab'
@@ -242,7 +243,13 @@ describe('simulation, coverage and providers', () => {
 
   it('covers registry and testnet info codes', () => {
     expect(explain({ code: 'unsupported_on_testnet', severity: 'info', message: '' })).toContain('testnet')
-    expect(explain({ code: 'registry_unsupported', severity: 'info', message: '' })).toContain('not used for Base')
+    const unsupported: Reason = { code: 'registry_unsupported', severity: 'info', message: '' }
+    expect(explain(unsupported, tx({ chainId: 8453 }))).toContain('not used for Base')
+    expect(explain(unsupported, tx({ chainId: 1 }))).toContain('not used for Ethereum')
+    expect(explain(unsupported, tx({ chainId: 42161 }))).toContain('not used for Arbitrum One')
+    expect(explain(unsupported, tx({ chainId: 137 }))).toContain('not used for Polygon')
+    expect(explain(unsupported, tx({ chainId: 5042 }))).toContain('not used for Arc')
+    expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 5042 }))).toContain('do not cover Arc yet')
     expect(explain({ code: 'registry_unconfigured', severity: 'warn', message: '' })).toContain('not set up')
     expect(explain({ code: 'registry_reports', severity: 'warn', message: `Custos registry has 1 report(s) on ${SPENDER}: unspecified.` })).toBe(
       'Custos users have filed 1 report against 0x1234…78ab.',
@@ -500,7 +507,7 @@ describe('coverage', () => {
   const CODES = [
     'unlimited_approval', 'unlimited_approval_known', 'approval', 'permit', 'permit2', 'approval_for_all', 'transfer_from',
     'value_to_eoa', 'value_to_unverified', 'eoa_delegated', 'approval_to_eoa', 'trace_unavailable', 'value_unsimulated',
-    'unknown_calldata', 'reverted', 'nested_revert', 'provider_failed', 'unsupported_on_testnet', 'registry_unsupported',
+    'unknown_calldata', 'reverted', 'nested_revert', 'provider_failed', 'unsupported_on_testnet', 'token_data_unavailable', 'registry_unsupported',
     'registry_unconfigured', 'registry_reports', 'honeypot', 'cannot_sell', 'high_tax', 'unknown_token', 'address_malicious',
     'scam_blacklist', 'NOT_A_CONTRACT', 'TOKEN_HONEYPOT', 'TOKEN_REGISTRY_REPORTED', 'TOKEN_HIGH_SELL_TAX', 'TOKEN_HIGH_BUY_TAX',
     'TOKEN_OWNER_CHANGE_BALANCE', 'TOKEN_TAKE_BACK_OWNERSHIP', 'TOKEN_HIDDEN_OWNER', 'TOKEN_MINTABLE', 'TOKEN_PAUSABLE',
@@ -523,3 +530,44 @@ describe('coverage', () => {
     expect(out.reasons[0]!.explanation).toBe('Raw message.')
   })
 })
+
+describe('token metadata on Ethereum, Arbitrum One and Polygon', () => {
+  it('names the blue chips with their real decimals', () => {
+    const cases: Array<[ChainId, string, string, number]> = [
+      [1, '0xdAC17F958D2ee523a2206206994597C13D831ec7', 'USDT', 6],
+      [1, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 'USDC', 6],
+      [1, '0x6B175474E89094C44Da98b954EedeAC495271d0F', 'DAI', 18],
+      [1, '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', 'WETH', 18],
+      [42161, '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9', 'USDT', 6],
+      [42161, '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', 'USDC', 6],
+      [42161, '0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8', 'USDC.e', 6],
+      [42161, '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', 'WETH', 18],
+      [137, '0xc2132D05D31c914a87C6611C10748AEb04B58e8F', 'USDT', 6],
+      [137, '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', 'USDC', 6],
+      [137, '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', 'USDC.e', 6],
+      [137, '0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619', 'WETH', 18],
+      [137, '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270', 'WPOL', 18],
+      [5042, '0x3600000000000000000000000000000000000000', 'USDC', 6],
+      [5042, '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1', 'EURC', 6],
+      [5042, '0x171A4217b86A807A64eB94757Db6849fb4bDbAA0', 'cirBTC', 8],
+      [5042, '0x128cC466B61f542da60c70e3aA11c10e19B84EDB', 'WETH', 18],
+    ]
+    for (const [chainId, address, symbol, decimals] of cases) {
+      expect(tokenMeta(chainId, address), `${chainId} ${symbol}`).toEqual({ symbol, decimals })
+    }
+    expect(formatTokenAmount(1, '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', 2_500_000n)).toBe('2.5 USDC')
+    // The BSC USDT address means nothing on Ethereum.
+    expect(tokenMeta(1, '0x55d398326f99059ff775485246999027b3197955')).toBeNull()
+    // Arc: native USDC is 18 decimals natively, but its ERC-20 interface uses 6. Testnet EURC/cirBTC are unknown.
+    expect(formatNative(5042, 10n ** 18n)).toBe('1 USDC')
+    expect(formatTokenAmount(5042, '0x3600000000000000000000000000000000000000', 1_000_000n)).toBe('1 USDC')
+    expect(tokenMeta(5042, '0x89b50855aa3be2f677cd6303cec089b5f319d72a')).toBeNull()
+  })
+
+  it('names the native coin ETH on 1 and 42161 and POL on 137', () => {
+    expect(formatNative(1, 10n ** 18n)).toBe('1 ETH')
+    expect(formatNative(42161, 10n ** 18n)).toBe('1 ETH')
+    expect(formatNative(137, 10n ** 18n)).toBe('1 POL')
+  })
+})
+

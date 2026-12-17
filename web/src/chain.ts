@@ -1,5 +1,5 @@
 import { createPublicClient, encodeFunctionData, getAddress, http, isAddress, type Address } from 'viem'
-import { base, bsc, bscTestnet } from 'viem/chains'
+import { arbitrum, arc, base, bsc, bscTestnet, mainnet, polygon } from 'viem/chains'
 import { agentIdAbi, hubAbi, registryAbi } from './abi'
 import { CHAINS, type ChainId, type ReportReason } from './config'
 import { sendTransaction, walletError, type Eip1193Provider } from './wallet'
@@ -10,10 +10,12 @@ export interface AgentRead {
   holds: boolean
 }
 
+const VIEM_CHAINS = { 56: bsc, 97: bscTestnet, 8453: base, 1: mainnet, 42161: arbitrum, 137: polygon, 5042: arc } as const
+
 export function publicClient(chainId: ChainId) {
   const chain = CHAINS[chainId]
   return createPublicClient({
-    chain: chainId === 56 ? bsc : chainId === 8453 ? base : bscTestnet,
+    chain: VIEM_CHAINS[chainId],
     transport: http(chain.rpc),
   })
 }

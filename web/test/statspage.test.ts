@@ -112,7 +112,11 @@ describe('catch-rate math', () => {
     expect(chainName('56')).toBe('BNB Smart Chain')
     expect(chainName('97')).toBe('BNB testnet')
     expect(chainName('8453')).toBe('Base')
-    expect(chainName('1')).toBe('Chain 1')
+    expect(chainName('1')).toBe('Ethereum')
+    expect(chainName('42161')).toBe('Arbitrum One')
+    expect(chainName('137')).toBe('Polygon')
+    expect(chainName('5042')).toBe('Arc')
+    expect(chainName('10')).toBe('Chain 10')
   })
 })
 

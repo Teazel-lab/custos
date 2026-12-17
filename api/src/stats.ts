@@ -15,7 +15,7 @@ import {
   type Activation,
 } from './hub'
 import { plainRpc, rpcMatchesChain } from './rpc'
-import { readChecks, type ApiChecks, type Background, type Checks, type Usage } from './telemetry'
+import { normalizeChains, readChecks, type ApiChecks, type Background, type Checks, type Usage } from './telemetry'
 import type { AppEnv, KvStore } from './types'
 
 export const STATS_BODY_KEY = 'stats:body'
@@ -583,9 +583,12 @@ function validApiChecks(user: StatsUser): boolean {
 /** The caller catches the throw from a missing group. */
 function validUsage(usage: Usage | null): boolean {
   if (usage === null) return true
-  const { totalChecks, uniqueAgents, uniqueAgentsCapped, verdicts, chains } = usage
-  return typeof uniqueAgentsCapped === 'boolean' &&
-    [totalChecks, uniqueAgents, verdicts.safe, verdicts.warn, verdicts.danger, chains[56], chains[97], chains[8453]].every(natural)
+  const { totalChecks, uniqueAgents, uniqueAgentsCapped, verdicts } = usage
+  if (typeof uniqueAgentsCapped !== 'boolean' ||
+    ![totalChecks, uniqueAgents, verdicts.safe, verdicts.warn, verdicts.danger].every(natural)) return false
+  // A body cached before chains 1, 42161, 137 and 5042 were added has no count for them: those read as zero.
+  usage.chains = normalizeChains(usage.chains)
+  return true
 }
 
 function natural(value: unknown): boolean {

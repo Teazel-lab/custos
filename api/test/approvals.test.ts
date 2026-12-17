@@ -36,6 +36,10 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_56: 'https://rpc.test',
     RPC_URL_97: 'https://rpc.test',
     RPC_URL_8453: 'https://rpc.test',
+    RPC_URL_1: 'https://rpc.test',
+    RPC_URL_42161: 'https://rpc.test',
+    RPC_URL_137: 'https://rpc.test',
+    RPC_URL_5042: 'https://rpc.test',
   }
 }
 
@@ -496,7 +500,7 @@ describe('GET /approvals', () => {
 
   it('validates chain, owner, and method', async () => {
     install({})
-    expect((await get(env(), `/approvals/1/${OWNER}`)).status).toBe(400)
+    expect((await get(env(), `/approvals/10/${OWNER}`)).status).toBe(400)
     expect((await get(env(), '/approvals/56/0x123')).status).toBe(400)
     expect((await get(env(), `/approvals/56/0x${'0'.repeat(40)}`)).status).toBe(400)
     expect((await get(env(), '/approvals/56')).status).toBe(400)
@@ -570,7 +574,7 @@ describe('POST /approvals/revoke', () => {
     install({})
     expect((await post(env(), { chainId: 56, owner: OWNER, items: 'all', privateKey: '0x1' })).status).toBe(400)
     expect((await post(env(), { chainId: 56, owner: '0x12', items: 'all' })).status).toBe(400)
-    expect((await post(env(), { chainId: 1, owner: OWNER, items: 'all' })).status).toBe(400)
+    expect((await post(env(), { chainId: 10, owner: OWNER, items: 'all' })).status).toBe(400)
     const no = { limit: async () => ({ success: false }) }
     expect((await post({ ...env(), APPROVALS_LIMIT: no }, { chainId: 56, owner: OWNER, items: 'all' })).status).toBe(429)
   })
@@ -597,7 +601,7 @@ describe('POST /approvals/revoke', () => {
   it('rejects bad bodies with 400, keys with 400, and honours the limit', async () => {
     install({})
     expect((await post(env(), null, 'not json')).status).toBe(400)
-    expect((await post(env(), { chainId: 1, owner: OWNER, items: [] })).status).toBe(400)
+    expect((await post(env(), { chainId: 10, owner: OWNER, items: [] })).status).toBe(400)
     expect((await post(env(), { chainId: 56, owner: '0x12', items: [] })).status).toBe(400)
     expect((await post(env(), { chainId: 56, owner: OWNER, items: [] })).status).toBe(400)
     expect((await post(env(), { chainId: 56, owner: OWNER, items: [{ kind: 'erc20', token: '0x1', spender: SPENDER }] })).status).toBe(400)
@@ -625,5 +629,55 @@ describe('cleanText', () => {
     const report = await listApprovals(env(), 56, OWNER)
     expect(report.approvals[0]?.spenderName).toBe('Uniswap')
     expect(report.approvals[0]?.tokenSymbol).toBe('USDT')
+  })
+})
+
+describe('approvals on Ethereum, Arbitrum One and Polygon', () => {
+  const ROUTERS = { 1: '0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45', 42161: '0x4752ba5dbc23f44d87826276bf6fd6b1c372ad24', 137: '0xf5b509bb0909a69b1c207e495f687a596c168e12' } as const
+  const get = (e: AppEnv, path: string, init?: RequestInit) => handle(new Request(`https://api.test${path}`, init), e)
+
+  for (const chainId of [1, 42161, 137] as const) {
+    it(`chain ${chainId}: a limited approval to a known router is low, a GoPlus-flagged spender is high`, async () => {
+      clearGoPlusRateLimitForTests()
+      const router = ROUTERS[chainId]
+      install({
+        erc20: [erc20Row(router), erc20Row(SPENDER, { ...goodInfo, malicious_behavior: ['phishing_activities'] })],
+        allowance: { [`${TOKEN}:${router}`]: 5n, [`${TOKEN}:${SPENDER}`]: 5n },
+      })
+      const response = await get(env(), `/approvals/${chainId}/${OWNER}`)
+      expect(response.status).toBe(200)
+      const report = (await response.json()) as ApprovalsReport
+      expect(report.chainId).toBe(chainId)
+      expect(calls.some((c) => c.url.includes(`/token_approval_security/${chainId}?`))).toBe(true)
+      const known = report.approvals.find((a) => a.spender === router)!
+      const bad = report.approvals.find((a) => a.spender === SPENDER)!
+      expect(known.risk).toBe('low')
+      expect(known.revokeTx.chainId).toBe(chainId)
+      expect(bad.risk).toBe('high')
+      expect(bad.reasons.map((r) => r.code)).toContain('APPROVAL_SPENDER_MALICIOUS')
+      const revoke = await get(env(), '/approvals/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ chainId, owner: OWNER, items: [{ kind: 'erc20', token: TOKEN, spender: SPENDER }] }),
+      })
+      expect(revoke.status).toBe(200)
+    })
+  }
+})
+
+
+describe('approvals on Arc (5042)', () => {
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://api.test${path}`), e)
+
+  it('answers without GoPlus, which does not cover Arc, and marks the list partial', async () => {
+    clearGoPlusRateLimitForTests()
+    install({ erc20: [], allowance: {} })
+    const response = await get(env(), `/approvals/5042/${OWNER}`)
+    expect(response.status).toBe(200)
+    const report = (await response.json()) as ApprovalsReport
+    expect(report.chainId).toBe(5042)
+    expect(report.sources.goplus).toBe('unavailable')
+    expect(report.partial).toBe(true)
+    expect(calls.some((c) => c.url.includes('gopluslabs'))).toBe(false)
   })
 })

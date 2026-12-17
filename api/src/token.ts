@@ -1,6 +1,6 @@
 import { isAddress, selectorOf, strip0x, wordAt } from './abi'
 import { cacheGet, cachePut } from './cache'
-import { chainProfile, knownToken } from './chains'
+import { chainProfile, knownToken, tokenDataMissing } from './chains'
 import { goplusCoolingDown, isCode, ProviderError } from './goplus'
 import { keccak256 } from './keccak'
 import { readRegistry, type RegistryView } from './registry'
@@ -132,11 +132,15 @@ export async function scanToken(env: AppEnv, chainId: ChainId, rawAddress: strin
   return report
 }
 
-/** A source that should have answered did not. Base has no registry, so its absence is not a gap. */
+/**
+ * A source that should have answered did not. Base, Ethereum, Arbitrum One, Polygon and Arc have no registry,
+ * so its absence is not a gap. On Arc no token source covers the chain at all, which is always a gap.
+ */
 function degraded(report: TokenReport): boolean {
   const { chainId, sources } = report
   return (
     sources.rpc === 'partial' ||
+    tokenDataMissing(chainId) ||
     (chainProfile(chainId).tokenReputation && sources.goplus !== 'ok') ||
     (chainProfile(chainId).registry !== 'unsupported' && sources.registry !== 'ok')
   )
@@ -420,7 +424,7 @@ function build(
   const danger = reasons.some((reason) => reason.severity === 'danger')
   let verdict: Verdict = danger ? 'danger' : score >= WARN_SCORE ? 'warn' : 'safe'
   if (gap && code !== 'none') {
-    const parts = [gapGoPlus ? (sources.goplus === 'rate_limited' ? 'GoPlus is rate limited' : 'GoPlus has no data') : '', sources.rpc === 'partial' ? 'some RPC reads failed' : '', registryFailed ? 'the registry is unreachable' : ''].filter(Boolean)
+    const parts = [tokenDataMissing(chainId) ? `GoPlus and Honeypot.is do not cover ${chainProfile(chainId).name}` : '', gapGoPlus ? (sources.goplus === 'rate_limited' ? 'GoPlus is rate limited' : 'GoPlus has no data') : '', sources.rpc === 'partial' ? 'some RPC reads failed' : '', registryFailed ? 'the registry is unreachable' : ''].filter(Boolean)
     const alone = verdict === 'safe'
     reasons.push({ code: 'TOKEN_DATA_PARTIAL', severity: alone ? 'warn' : 'info', message: `Scan is incomplete: ${parts.join(', ')}.` })
     if (alone) {

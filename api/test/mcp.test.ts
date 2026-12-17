@@ -391,6 +391,29 @@ describe('hosted MCP', () => {
     }
   })
 
+  it('accepts chains 1, 42161 and 137 in every chain schema and in custos_report', async () => {
+    const listed = await handle(post('tools/list', {}), env())
+    const tools = (await listed.json() as { result: { tools: { name: string; description: string; inputSchema: { properties: Record<string, { enum?: number[] }> } }[] } }).result.tools
+    for (const tool of tools) {
+      const chain = tool.inputSchema.properties.chainId
+      // custos_log_check records on CustosHub, which is on BSC only.
+      if (chain?.enum && tool.name !== 'custos_log_check') expect(chain.enum, tool.name).toEqual(expect.arrayContaining([56, 97, 8453, 1, 42161, 137]))
+    }
+    expect(tools[0]?.description).toContain('Ethereum (1), Arbitrum One (42161), Polygon (137), or Arc (5042)')
+    const calls = installFetch()
+    try {
+      for (const chainId of [1, 42161, 137]) {
+        const response = await handle(post('tools/call', { name: 'custos_report', arguments: { address: TO, chainId } }), env())
+        const body = await response.json() as { result: { isError?: boolean; structuredContent: { chainId: number; configured: boolean; message?: string } } }
+        expect(body.result.isError).toBeUndefined()
+        expect(body.result.structuredContent).toMatchObject({ chainId, configured: false })
+        expect(body.result.structuredContent.message).toMatch(/BNB Chain\. (Ethereum|Arbitrum One|Polygon) has no registry\./)
+      }
+    } finally {
+      calls.restore()
+    }
+  })
+
   it('calls custos_report for a mainnet address', async () => {
     const calls = installFetch()
     try {
@@ -423,7 +446,7 @@ describe('hosted MCP', () => {
       expect(body.result.structuredContent).toMatchObject({ chainId: 56, address: TO, formula: 'agent-rep-v1' })
       // The reputation tool writes no KV.
       expect([...store.keys()].filter((key) => key.startsWith('reputation:'))).toEqual([])
-      for (const args of [{ address: 'nope', chainId: 56 }, { address: TO, chainId: 1 }, { address: TO }, { address: TO, chainId: 56, extra: 1 }]) {
+      for (const args of [{ address: 'nope', chainId: 56 }, { address: TO, chainId: 10 }, { address: TO }, { address: TO, chainId: 56, extra: 1 }]) {
         const bad = await handle(post('tools/call', { name: 'custos_get_reputation', arguments: args }), env())
         expect((await bad.json() as { result: { isError: boolean } }).result.isError).toBe(true)
       }
@@ -492,7 +515,7 @@ describe('hosted MCP', () => {
       expect(secretBody.result.content[0]?.text).toContain('does not accept keys')
       const bad = await handle(post('tools/call', {
         name: 'custos_check',
-        arguments: { chainId: 1, from: FROM, to: TO, data: '0x', value: '0' },
+        arguments: { chainId: 10, from: FROM, to: TO, data: '0x', value: '0' },
       }), env())
       const badBody = await bad.json() as { result: { isError: boolean; content: { text: string }[] } }
       expect(badBody.result.isError).toBe(true)

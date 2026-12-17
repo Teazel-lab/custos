@@ -18,6 +18,7 @@ import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
 import { trackCheck, type Background } from './telemetry'
+import { CHAIN_ERROR, CHAIN_LIST, chainFromString, isChainId } from './chains'
 import type { AppEnv, ChainId } from './types'
 import { leaderboard, LEADERBOARD_MAX, trackVerdict, walletVerdicts } from './verdicts'
 
@@ -191,9 +192,9 @@ async function tokenScan(request: Request, env: AppEnv, url: URL): Promise<Respo
   if (request.method !== 'GET') return json({ error: 'Not found.' }, 404)
   authorize(request)
   const match = /^\/token\/(\d+)\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname)
-  const chainId = match?.[1] === undefined ? null : Number(match[1])
-  if (!match?.[2] || (chainId !== 56 && chainId !== 97 && chainId !== 8453)) {
-    return json({ error: 'Use /token/{chainId}/{address} with chainId 56, 97, or 8453 and a 20-byte hex address.' }, 400)
+  const chainId = chainFromString(match?.[1])
+  if (!match?.[2] || chainId === null) {
+    return json({ error: `Use /token/{chainId}/{address} with chainId ${CHAIN_LIST} and a 20-byte hex address.` }, 400)
   }
   if (!(await allowRequest(env.TOKEN_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
   const response = json(withTokenPlainEnglish(await scanToken(env, chainId, match[2].toLowerCase())))
@@ -253,13 +254,13 @@ async function readVerdictStore(request: Request, env: AppEnv, read: () => Promi
 
 function chainParam(url: URL): ChainId {
   const raw = url.searchParams.get('chainId')
-  if (raw === null || raw === '97') return 97
-  if (raw === '56') return 56
-  if (raw === '8453') return 8453
-  throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+  if (raw === null) return 97
+  const chainId = chainFromString(raw)
+  if (chainId === null) throw new HttpError(400, CHAIN_ERROR)
+  return chainId
 }
 
-const APPROVALS_USAGE = 'Use /approvals/{chainId}/{owner} with chainId 56, 97, or 8453 and a 20-byte hex owner address.'
+const APPROVALS_USAGE = `Use /approvals/{chainId}/{owner} with chainId ${CHAIN_LIST} and a 20-byte hex owner address.`
 
 /**
  * GET /approvals/:chainId/:owner lists approvals with an unsigned revoke tx each, plus the kill switch.
@@ -276,8 +277,8 @@ async function approvals(request: Request, env: AppEnv, url: URL): Promise<Respo
     return revokeRoute(env, await readJsonBody(request))
   }
   const match = /^\/approvals\/(\d+)\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname)
-  const chainId = match?.[1] === undefined ? null : Number(match[1])
-  if (!match?.[2] || (chainId !== 56 && chainId !== 97 && chainId !== 8453) || /^0x0{40}$/.test(match[2])) {
+  const chainId = chainFromString(match?.[1])
+  if (!match?.[2] || chainId === null || /^0x0{40}$/.test(match[2])) {
     return json({ error: APPROVALS_USAGE }, 400)
   }
   if (!(await allowRequest(limiter, request))) return json({ error: 'Rate limit exceeded.' }, 429)
@@ -291,7 +292,7 @@ async function revokeRoute(env: AppEnv, body: unknown): Promise<Response> {
   if (secretField(body)) throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object.')
   const { chainId, owner, items } = body as Record<string, unknown>
-  if (chainId !== 56 && chainId !== 97 && chainId !== 8453) throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+  if (!isChainId(chainId)) throw new HttpError(400, CHAIN_ERROR)
   if (typeof owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(owner) || /^0x0{40}$/.test(owner)) {
     throw new HttpError(400, 'owner must be a 20-byte hex address.')
   }

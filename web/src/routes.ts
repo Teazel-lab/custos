@@ -14,7 +14,7 @@ export interface RouteMeta {
 export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
   '/': {
     title: 'Custos — pre-sign check for agents',
-    description: "When money is involved, trust isn't optional. Custos reviews a BNB Chain or Base transaction before an AI agent signs it. Verdicts are safe, warn, or danger.",
+    description: "When money is involved, trust isn't optional. Custos reviews a BNB Chain, Base, Ethereum, Arbitrum, Polygon or Arc transaction before an AI agent signs it. Verdicts are safe, warn, or danger.",
   },
   '/activate': {
     title: 'Activate — Custos',

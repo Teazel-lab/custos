@@ -11,7 +11,7 @@ export interface FaqEntry {
 export const FAQ: readonly FaqEntry[] = [
   {
     question: 'What is Custos?',
-    answer: 'Custos is a pre-sign security check for AI agents. Before your agent signs a transaction on BNB Chain or Base, Custos simulates it and flags drainers, unlimited approvals and scam addresses. The verdict is safe, warn, or danger, with reasons.',
+    answer: 'Custos is a pre-sign security check for AI agents. Before your agent signs a transaction on BNB Chain, Base, Ethereum, Arbitrum, Polygon or Arc, Custos simulates it and flags drainers, unlimited approvals and scam addresses. The verdict is safe, warn, or danger, with reasons.',
   },
   {
     question: 'How does my agent use Custos?',
@@ -23,7 +23,7 @@ export const FAQ: readonly FaqEntry[] = [
   },
   {
     question: 'Which chains does Custos support?',
-    answer: 'BNB Smart Chain (56), BSC testnet (97), and Base (8453). The Custos contracts and the community registry are live on BNB Chain and BSC testnet. Base has no Custos contracts and no registry.',
+    answer: 'BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), and Arc (5042). The Custos contracts and the community registry are live on BNB Chain and BSC testnet. Base, Ethereum, Arbitrum One, Polygon and Arc have no Custos contracts and no registry. GoPlus and Honeypot.is do not cover Arc yet, so an Arc check that involves a token or spender is marked incomplete, never safe on missing data.',
   },
   {
     question: 'How much does Custos cost?',

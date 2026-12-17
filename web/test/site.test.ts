@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { ANALYTICS_PLACEHOLDER, cfAnalyticsSnippet, DEFAULT_CF_ANALYTICS_TOKEN } from '../src/analytics'
 import { applyAddressPaste, buildCheckRequest, EXAMPLE_SENDER, parseCheckResponse, parseReportResponse, parseTokenResponse, reportUrl, tokenUrl, severityClass } from '../src/api'
 import { validateReportTarget } from '../src/chain'
-import { API_BASE, CHAINS, contractsReady } from '../src/config'
+import { API_BASE, CHAIN_IDS, CHAINS, chainHex, contractsReady, isChainId } from '../src/config'
 import { CHECK_CURL, CHECK_FETCH, HOOK_SETTINGS, MCP_CURSOR, MCP_REMOTE_URL, VERDICT_RULES } from '../src/snippets'
 import { shouldAddChain, transactionCall } from '../src/wallet'
 
@@ -185,9 +185,38 @@ describe('site copy and chain marks', () => {
   it('shows planned chains as coming-soon marks without adding them to CHAINS', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("text: 'Coming soon'")
-    for (const name of ['Ethereum', 'Arbitrum', 'Solana', 'Monad']) expect(pages).toContain(`['${name}', [`)
+    for (const name of ['Solana', 'Monad']) expect(pages).toContain(`['${name}', [`)
+    // Ethereum and Arbitrum are live now: their marks moved out of the coming-soon strip.
+    for (const name of ['Ethereum', 'Arbitrum']) expect(pages).not.toContain(`['${name}', [`)
     expect(pages).toContain("'aria-label': `${name} (coming soon)`")
-    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([56, 97, 8453])
+    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 56, 97, 137, 5042, 8453, 42161])
+  })
+
+  it('lists Ethereum, Arbitrum One, Polygon and Arc as live chains with no Custos contracts', () => {
+    const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
+    for (const label of ["chainName(1, 'Ethereum')", "chainName(42161, 'Arbitrum')", "chainName(137, 'Polygon')", "chainName(5042, 'Arc')"]) {
+      expect(pages).toContain(label)
+    }
+    for (const label of ["1: 'Ethereum (1)'", "42161: 'Arbitrum One (42161)'", "137: 'Polygon (137)'", "5042: 'Arc (5042)'"]) expect(pages).toContain(label)
+    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042])
+    for (const id of [1, 42161, 137, 5042] as const) {
+      expect(CHAINS[id].hub, String(id)).toBeNull()
+      expect(CHAINS[id].registry, String(id)).toBeNull()
+      expect(CHAINS[id].agentId, String(id)).toBeNull()
+      expect(contractsReady(id)).toBe(false)
+      expect(isChainId(id)).toBe(true)
+      expect(buildCheckRequest({ chainId: id, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(id)
+    }
+    expect(CHAINS[1].native.symbol).toBe('ETH')
+    expect(CHAINS[42161].native.symbol).toBe('ETH')
+    expect(CHAINS[137].native.symbol).toBe('POL')
+    expect(CHAINS[5042].native.symbol).toBe('USDC')
+    expect(CHAINS[5042].rpc).toBe('https://rpc.mainnet.arc.io')
+    expect([1, 42161, 137, 5042].map((id) => chainHex(id as 1))).toEqual(['0x1', '0xa4b1', '0x89', '0x13b2'])
+    expect(chainHex(56)).toBe('0x38')
+    expect(chainHex(97)).toBe('0x61')
+    expect(chainHex(8453)).toBe('0x2105')
+    expect(isChainId(5042002)).toBe(false)
   })
 
   it('keeps the official BNB yellow and Base blue marks unchanged', () => {

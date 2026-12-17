@@ -40,6 +40,22 @@ export interface AppEnv {
   RPC_URL_8453?: string
   /** debug_traceCall for Base. Empty skips the trace tier and uses simulate, then call. */
   TRACE_RPC_URL_8453?: string
+  /** Plain JSON-RPC for Ethereum (chain 1). Empty falls back to the public Ethereum endpoint. */
+  RPC_URL_1?: string
+  /** debug_traceCall for Ethereum. Empty skips the trace tier and uses simulate, then call. */
+  TRACE_RPC_URL_1?: string
+  /** Plain JSON-RPC for Arbitrum One (chain 42161). Empty falls back to the public Arbitrum endpoint. */
+  RPC_URL_42161?: string
+  /** debug_traceCall for Arbitrum One. Empty skips the trace tier. */
+  TRACE_RPC_URL_42161?: string
+  /** Plain JSON-RPC for Polygon PoS (chain 137). Empty falls back to the public Polygon endpoint. */
+  RPC_URL_137?: string
+  /** debug_traceCall for Polygon PoS. Empty skips the trace tier. */
+  TRACE_RPC_URL_137?: string
+  /** Plain JSON-RPC for Arc (chain 5042). Empty falls back to https://rpc.mainnet.arc.io. */
+  RPC_URL_5042?: string
+  /** debug_traceCall for Arc. Empty skips the trace tier. */
+  TRACE_RPC_URL_5042?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -53,7 +69,7 @@ export interface AppEnv {
   GOPLUS_APP_SECRET?: string
 }
 
-export type ChainId = 56 | 97 | 8453
+export type ChainId = 1 | 56 | 97 | 137 | 5042 | 8453 | 42161
 
 /** Whether a reputation source returned a body we could use. */
 export type ProviderState = 'answered' | 'failed' | 'skipped'
@@ -62,7 +78,7 @@ export interface Providers {
   goplus: ProviderState
   honeypot: ProviderState
   scamSniffer: ProviderState
-  /** Base is `skipped`. `unconfigured` is reserved for a chain whose address is empty. */
+  /** Base, Ethereum, Arbitrum One, Polygon and Arc are `skipped`. `unconfigured` is reserved for a chain whose address is empty. */
   registry: ProviderState | 'unconfigured'
 }
 export type Verdict = 'safe' | 'warn' | 'danger'

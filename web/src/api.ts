@@ -1,5 +1,5 @@
 import { getAddress, isAddress } from 'viem'
-import { API_BASE, type ChainId } from './config'
+import { API_BASE, isChainId, type ChainId } from './config'
 
 /** Simulated sender used only when a pasted address has no from filled in. Shown in the form before submit. */
 export const EXAMPLE_SENDER = '0x0000000000000000000000000000000000000001'
@@ -96,8 +96,8 @@ export function applyAddressPaste(fields: ScannerFields, pasted: string): Scanne
 }
 
 export function buildCheckRequest(input: ScannerFields): CheckRequest {
-  if (input.chainId !== 56 && input.chainId !== 97 && input.chainId !== 8453) {
-    throw new Error('Chain must be BNB Chain, BSC testnet, or Base.')
+  if (!isChainId(input.chainId)) {
+    throw new Error('Chain must be BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, or Arc.')
   }
   const from = addressField(input.from, 'From')
   const to = addressField(input.to, 'To')
@@ -125,7 +125,7 @@ export function parseTokenResponse(value: unknown): TokenScanResponse {
   const bad = () => new Error('The token scan response was not in the expected shape.')
   if (!value || typeof value !== 'object') throw bad()
   const body = value as Partial<TokenScanResponse>
-  if (body.chainId !== 56 && body.chainId !== 97 && body.chainId !== 8453) throw bad()
+  if (!isChainId(body.chainId)) throw bad()
   if (typeof body.address !== 'string' || typeof body.score !== 'number') throw bad()
   if (body.verdict !== 'safe' && body.verdict !== 'warn' && body.verdict !== 'danger') throw bad()
   if (!Array.isArray(body.reasons) || !body.signals || typeof body.signals !== 'object' || !body.sources) throw bad()
@@ -215,7 +215,7 @@ export function parseCheckResponse(value: unknown): CheckResponse {
 export function parseReportResponse(value: unknown): ReportResponse {
   if (!value || typeof value !== 'object') throw new Error('The registry response was not in the expected shape.')
   const body = value as Partial<ReportResponse>
-  if (typeof body.address !== 'string' || (body.chainId !== 56 && body.chainId !== 97 && body.chainId !== 8453)) {
+  if (typeof body.address !== 'string' || (!isChainId(body.chainId))) {
     throw new Error('The registry response was not in the expected shape.')
   }
   if (typeof body.configured !== 'boolean' || typeof body.reportCount !== 'string' || !body.reasons) {

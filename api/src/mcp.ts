@@ -14,6 +14,7 @@ import { allowRequest } from './ratelimit'
 import { reportFor } from './registry'
 import { statusAddress, statusFor } from './status'
 import { trackCheck, type Background } from './telemetry'
+import { CHAIN_ERROR, isChainId } from './chains'
 import type { AppEnv, ChainId, CheckResponse } from './types'
 import { trackVerdict } from './verdicts'
 import { trackAudit } from './audit'
@@ -26,7 +27,7 @@ const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
 
 /** Sent on initialize. mcp/src/server.ts has the same text. */
 const PRESIGN_INSTRUCTIONS =
-  'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56) or Base (8453) transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
+  'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), or Arc (5042) transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
   'Pass chainId, from, to, data, and value of that exact transaction, and check again if any of them changes. ' +
   'BLOCK (verdict danger): stop, do not sign or submit, and explain why. Danger blocks even when complete is false. ' +
   "WARN (verdict warn, or complete false): show the warning and require the user's explicit confirmation. " +
@@ -38,9 +39,9 @@ const PRESIGN_INSTRUCTIONS =
   'Using Custos means accepting the Terms of Use (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).'
 
 const CHECK_DESCRIPTION =
-  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56) or Base (8453) transaction, token approval, or swap. ' +
+  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), or Arc (5042) transaction, token approval, or swap. ' +
   'On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. ' +
-  'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), or Base (8453). ' +
+  'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), or Arc (5042). Arc has no token reputation source, so an Arc check with a token or spender is incomplete. ' +
   'Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. ' +
   'Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. ' +
   'Danger blocks even when complete is false: do not sign, and tell the owner. ' +
@@ -52,7 +53,7 @@ const CHECK_DESCRIPTION =
 
 const REPORT_DESCRIPTION =
   'Read Custos community-report counts for an address from GET /report/:address. ' +
-  'chainId is 56, 97, or 8453 and defaults to 97. Base has no registry. ' +
+  'chainId is 56, 97, 8453, 1, 42161, 137, or 5042 and defaults to 97. Base, Ethereum, Arbitrum One, Polygon, and Arc have no registry. ' +
   'A report is a statement by an Agent ID holder, not proof that an address is safe or unsafe. ' +
   'This does not send a transaction and is not a substitute for custos_check.'
 
@@ -64,7 +65,7 @@ const STATUS_DESCRIPTION =
   'This does not send a transaction and is not a substitute for custos_check.'
 
 const APPROVALS_DESCRIPTION =
-  'List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), or Base (8453), ' +
+  'List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), or Arc (5042), ' +
   'with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, killSwitch.txs for every risky one, and allTxs for every listed approval. ' +
   'Owners can revoke any approval, not only risky ones. Token and spender names are unverified claims unless spenderNameVerified is true. ' +
   'Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. ' +
@@ -87,7 +88,9 @@ const READ_ONLY = {
 const ADDRESS = '^0x[0-9a-fA-F]{40}$'
 const HEX_DATA = '^0x(?:[0-9a-fA-F]{2})*$'
 const VALUE = '^(?:0x[0-9a-fA-F]+|\\d+)$'
-const CHAIN = { type: 'number', enum: [56, 97, 8453] }
+const CHAIN_ENUM = [56, 97, 8453, 1, 42161, 137, 5042]
+const CHAIN = { type: 'number', enum: CHAIN_ENUM }
+const CHAIN_NAMES = '56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, or 5042 Arc.'
 const STRING = { type: 'string' }
 const BOOLEAN_OR_NULL = { type: ['boolean', 'null'] }
 
@@ -305,7 +308,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        chainId: { type: 'number', enum: [56, 97, 8453], description: '56 BSC, 97 BSC testnet, or 8453 Base.' },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: CHAIN_NAMES },
         from: { type: 'string', pattern: ADDRESS, description: 'Simulated sender. Not a private key.' },
         to: { type: 'string', pattern: ADDRESS, description: 'Transaction target.' },
         data: { type: 'string', pattern: HEX_DATA, description: 'Calldata, or 0x when empty.' },
@@ -331,7 +334,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         address: { type: 'string', pattern: ADDRESS, description: 'Address to look up in the Custos registry.' },
-        chainId: { type: 'number', enum: [56, 97, 8453], description: '56, 97, or 8453. Defaults to 97, matching the API.' },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: '56, 97, 8453, 1, 42161, 137, or 5042. Defaults to 97, matching the API.' },
       },
       required: ['address'],
       additionalProperties: false,
@@ -399,7 +402,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         owner: { type: 'string', pattern: ADDRESS, description: 'Wallet address whose approvals to list. Not a private key.' },
-        chainId: { type: 'number', enum: [56, 97, 8453], description: '56 BSC, 97 BSC testnet, or 8453 Base.' },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: CHAIN_NAMES },
       },
       required: ['owner', 'chainId'],
       additionalProperties: false,
@@ -415,7 +418,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         address: { type: 'string', pattern: ADDRESS, description: 'Agent wallet address. Not a private key, and not an Agent ID name.' },
-        chainId: { type: 'number', enum: [56, 97, 8453], description: '56 BSC, 97 BSC testnet, or 8453 Base.' },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: CHAIN_NAMES },
       },
       required: ['address', 'chainId'],
       additionalProperties: false,
@@ -628,7 +631,7 @@ async function reputationTool(env: AppEnv, args: object, request: Request): Prom
     throw new HttpError(400, 'Address must be a 20-byte hex string.')
   }
   if (/^0x0{40}$/.test(record.address)) throw new HttpError(400, 'Address is the zero address.')
-  if (record.chainId !== 56 && record.chainId !== 97 && record.chainId !== 8453) throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+  if (!isChainId(record.chainId)) throw new HttpError(400, CHAIN_ERROR)
   // Same limit as GET /reputation (REPUTATION_LIMIT, then STATS_LIMIT, then CHECK_LIMIT), on top of MCP_LIMIT.
   const found = await lookupReputation(request, env, record.chainId, record.address.toLowerCase())
   if (!found.ok) throw new ReputationLimited()
@@ -652,8 +655,8 @@ function checkView(result: CheckResponse): object {
 
 function chainOf(value: unknown): ChainId {
   if (value === undefined) return 97
-  if (value === 56 || value === 97 || value === 8453) return value
-  throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+  if (isChainId(value)) return value
+  throw new HttpError(400, CHAIN_ERROR)
 }
 
 function toolError(message: string): unknown {

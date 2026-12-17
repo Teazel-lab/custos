@@ -32,6 +32,10 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_56: 'https://rpc.test',
     RPC_URL_97: 'https://rpc.test',
     RPC_URL_8453: 'https://rpc.test',
+    RPC_URL_1: 'https://rpc.test',
+    RPC_URL_42161: 'https://rpc.test',
+    RPC_URL_137: 'https://rpc.test',
+    RPC_URL_5042: 'https://rpc.test',
   }
 }
 
@@ -362,7 +366,12 @@ describe('GET /token/:chainId/:address', () => {
 
   it('rejects a bad chain or address and a non-GET method, and honours the rate limit', async () => {
     install({ goplus: clean })
-    expect((await get(env(), `/token/1/${TOKEN}`)).status).toBe(400)
+    expect((await get(env(), `/token/10/${TOKEN}`)).status).toBe(400)
+    for (const chainId of [1, 42161, 137]) {
+      const ok = await get(env(), `/token/${chainId}/${TOKEN}`)
+      expect(ok.status, String(chainId)).toBe(200)
+      expect(((await ok.json()) as { chainId: number }).chainId).toBe(chainId)
+    }
     expect((await get(env(), '/token/56/0x123')).status).toBe(400)
     expect((await get(env(), `/token/56/${TOKEN}`, { method: 'POST' })).status).toBe(404)
     const limited = { ...env(), CHECK_LIMIT: { limit: async () => ({ success: false }) } }
@@ -505,5 +514,23 @@ describe('POST /check token scan', () => {
     install({})
     const result = await runCheck(env(), { chainId: 56, from: USER, to: SPENDER, data: '0x', value: 0n })
     expect(result.tokenReports).toBeUndefined()
+  })
+})
+
+describe('token scan on Arc (5042)', () => {
+  const ARC_USDC = '0x3600000000000000000000000000000000000000'
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://custos.test${path}`), e)
+
+  it('never calls GoPlus and never returns safe on missing token data, even for USDC', async () => {
+    install({ goplus: clean })
+    const res = await get(env(), `/token/5042/${ARC_USDC}`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as TokenReport
+    expect(body.chainId).toBe(5042)
+    expect(body.verdict).not.toBe('safe')
+    expect(body.sources.goplus).toBe('unavailable')
+    expect(body.reasons.map((r) => r.code)).toContain('TOKEN_DATA_PARTIAL')
+    expect(body.reasons.find((r) => r.code === 'TOKEN_DATA_PARTIAL')?.message).toContain('do not cover Arc')
+    expect(calls.some((url) => url.includes('gopluslabs') || url.includes('honeypot.is'))).toBe(false)
   })
 })
