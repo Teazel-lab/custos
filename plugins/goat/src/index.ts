@@ -1,0 +1,214 @@
+import { PluginBase, createTool, type Chain, type ToolBase, type WalletClientBase } from "@goat-sdk/core";
+import { z } from "zod";
+import {
+  CustosClient,
+  formatOutcome,
+  guardTransaction,
+  type CheckOutcome,
+  type ConfirmFn,
+  type CustosClientOptions,
+  type Outcome,
+} from "./custos.js";
+import { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
+
+export * from "./custos.js";
+export { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
+
+export const CHECK_TOOL = "custos_check_transaction";
+export const SCAN_TOKEN_TOOL = "custos_scan_token";
+
+export type CustosPluginOptions = CustosClientOptions;
+
+export function createClient(options: CustosClientOptions = {}): CustosClient {
+  return new CustosClient({ name: PACKAGE_NAME, version: PACKAGE_VERSION }, options);
+}
+
+const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "a 20-byte 0x address");
+
+/** Exactly the POST /check fields. `.strict()` rejects any other field, so nothing else (and no key) can be passed. */
+export const checkParameters = z
+  .object({
+    chainId: z.number().int().positive().optional().describe("Chain id: 56 (BNB Smart Chain), 97 (BSC testnet), or 8453 (Base). Defaults to the wallet's chain."),
+    from: address.optional().describe("Sender address. Defaults to the wallet's address."),
+    to: address.describe("Recipient or contract address."),
+    data: z.string().regex(/^0x([0-9a-fA-F]{2})*$/, "even-length 0x hex").optional().describe("Calldata as 0x hex. 0x for a plain transfer."),
+    value: z.string().regex(/^[0-9]+$/, "a decimal integer").optional().describe("Native amount in wei, as a decimal string. Default 0."),
+  })
+  .strict();
+
+export const scanTokenParameters = z
+  .object({
+    chainId: z.number().int().positive().describe("Chain id: 56, 97, or 8453."),
+    address: address.describe("Token contract address."),
+  })
+  .strict();
+
+/** What the tools return to the model: the outcome plus ready-to-show text. */
+export type ToolOutput = Outcome & { text: string };
+
+const withText = (outcome: Outcome): ToolOutput => ({ ...outcome, text: formatOutcome(outcome) });
+
+function walletDefaults(wallet: WalletClientBase | undefined): { chainId?: number; from?: string } {
+  if (!wallet) return {};
+  const out: { chainId?: number; from?: string } = {};
+  try {
+    const chain = wallet.getChain();
+    if (chain.type === "evm") out.chainId = chain.id;
+  } catch {
+    // No chain: the model must pass chainId.
+  }
+  try {
+    const from = wallet.getAddress();
+    if (/^0x[0-9a-fA-F]{40}$/.test(from)) out.from = from;
+  } catch {
+    // No address: the model must pass from.
+  }
+  return out;
+}
+
+const CHECK_DESCRIPTION =
+  "Pre-sign transaction check for onchain AI agents, by Custos. Call it before preparing, signing, or sending any transaction, token approval, or swap, with that exact transaction. " +
+  "Returns status allow, warn, block, or unchecked, the API verdict (safe, warn, danger), a plain-English summary, and reasons with explanations. " +
+  "block: do not send. warn or unchecked: show the reasons and wait for the user's explicit yes. allow: the wallet's own confirmation still applies. " +
+  "It never signs or sends anything and never takes a key. Custos covers BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.";
+
+/** Build the two Custos tools. Exported for use without the plugin class. */
+export function custosTools(client: CustosClient, wallet?: WalletClientBase): ToolBase[] {
+  return [
+    createTool({ name: CHECK_TOOL, description: CHECK_DESCRIPTION, parameters: checkParameters }, async (params) => {
+      const defaults = walletDefaults(wallet);
+      return withText(await client.check({ ...params, chainId: params.chainId ?? defaults.chainId, from: params.from ?? defaults.from }));
+    }),
+    createTool(
+      {
+        name: SCAN_TOKEN_TOOL,
+        description:
+          "Read-only token risk scan by Custos (honeypot, mint, tax, and registry signals) with a plain-English summary and a 0 to 100 risk score (higher is riskier). It never signs or sends. BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.",
+        parameters: scanTokenParameters,
+      },
+      async (params) => withText(await client.scanToken(params.chainId, params.address)),
+    ),
+  ];
+}
+
+/** GOAT plugin with the Custos check and token scan tools. Works with any wallet; the tools take chainId explicitly. */
+export class CustosPlugin extends PluginBase<WalletClientBase> {
+  readonly client: CustosClient;
+
+  constructor(options: CustosPluginOptions = {}) {
+    super("custos", []);
+    this.client = createClient(options);
+  }
+
+  // The tools take chainId as a parameter, so they are offered whatever chain the wallet is on.
+  supportsChain(_chain: Chain): boolean {
+    return true;
+  }
+
+  override getTools(walletClient: WalletClientBase): ToolBase[] {
+    return custosTools(this.client, walletClient);
+  }
+}
+
+/** `getOnChainTools({ wallet, plugins: [custos()] })` */
+export function custos(options: CustosPluginOptions = {}): CustosPlugin {
+  return new CustosPlugin(options);
+}
+
+// ---------------------------------------------------------------- guard mode
+
+/** The parts of @goat-sdk/wallet-evm's EVMTransaction the guard reads. */
+export interface EVMTransactionLike {
+  to: string;
+  data?: `0x${string}`;
+  value?: bigint;
+  functionName?: string;
+  args?: unknown[];
+  abi?: unknown;
+  options?: unknown;
+}
+
+/** Structural type of an EVM wallet client (EVMWalletClient, ViemEVMWalletClient, smart wallet clients). */
+export interface GuardableEVMWallet {
+  getAddress(): string;
+  getChain(): { type: string; id?: number };
+  sendTransaction(transaction: never): Promise<{ hash: string }>;
+}
+
+export interface WalletGuardOptions extends CustosClientOptions {
+  /** Must ask a human. Without it, WARN and UNCHECKED are held: the transaction is not sent. */
+  confirm?: ConfirmFn;
+  onOutcome?: (outcome: CheckOutcome) => void;
+}
+
+const GUARDED = Symbol.for("custosprotocol.goat.guarded");
+
+async function calldata(tx: EVMTransactionLike): Promise<string | null> {
+  if (tx.abi === undefined && tx.functionName === undefined) return tx.data ?? "0x";
+  if (!tx.abi || !tx.functionName) return null;
+  try {
+    // viem is already installed with every GOAT EVM wallet. It is only loaded here.
+    const viem = (await import("viem")) as { encodeFunctionData: (p: { abi: unknown; functionName: string; args?: unknown[] }) => string };
+    return viem.encodeFunctionData({ abi: tx.abi, functionName: tx.functionName, args: tx.args ?? [] });
+  } catch {
+    return null;
+  }
+}
+
+async function toCheckInput(wallet: GuardableEVMWallet, tx: EVMTransactionLike): Promise<unknown> {
+  let chainId: number | undefined;
+  let from: string | undefined;
+  try {
+    const chain = wallet.getChain();
+    chainId = chain.type === "evm" ? chain.id : undefined;
+    from = wallet.getAddress();
+  } catch {
+    return { unreadable: true };
+  }
+  const data = await calldata(tx);
+  if (data === null || chainId === undefined) return { unreadable: true };
+  return { chainId, from, to: tx.to, data, value: tx.value ?? 0n };
+}
+
+async function guardOne(client: CustosClient, wallet: GuardableEVMWallet, tx: EVMTransactionLike, options: WalletGuardOptions): Promise<CheckOutcome> {
+  return guardTransaction(client, await toCheckInput(wallet, tx), { confirm: options.confirm, onOutcome: options.onOutcome });
+}
+
+/**
+ * Guard mode: every `sendTransaction` (and `sendBatchOfTransactions` on smart wallets) on this wallet instance is
+ * checked by Custos first. BLOCK throws CustosGuardError and nothing is sent. WARN and UNCHECKED throw unless
+ * `confirm` resolves to exactly true. ALLOW calls the original method, so the wallet behaves as before.
+ *
+ * It patches the instance in place (the GOAT viem wallet keeps its client in #private fields, so a Proxy would break
+ * it) and returns the same object. It does not intercept signMessage or signTypedData (permits, x402 authorizations),
+ * or anything signed outside this wallet instance.
+ */
+export function withCustosGuard<W extends GuardableEVMWallet>(wallet: W, options: WalletGuardOptions = {}): W {
+  const target = wallet as W & { [GUARDED]?: true; sendBatchOfTransactions?: (txs: never[]) => Promise<{ hash: string }> };
+  if (target[GUARDED]) return wallet;
+  const client = createClient(options);
+  const send = target.sendTransaction.bind(target) as (tx: EVMTransactionLike) => Promise<{ hash: string }>;
+  Object.defineProperty(target, "sendTransaction", {
+    configurable: true,
+    writable: true,
+    value: async (tx: EVMTransactionLike) => {
+      await guardOne(client, target, tx, options);
+      return send(tx);
+    },
+  });
+  if (typeof target.sendBatchOfTransactions === "function") {
+    const batch = target.sendBatchOfTransactions.bind(target) as (txs: EVMTransactionLike[]) => Promise<{ hash: string }>;
+    Object.defineProperty(target, "sendBatchOfTransactions", {
+      configurable: true,
+      writable: true,
+      value: async (txs: EVMTransactionLike[]) => {
+        // Check every call first: one BLOCK, or one unconfirmed WARN/UNCHECKED, stops the whole batch.
+        for (const tx of txs) await guardOne(client, target, tx, options);
+        return batch(txs);
+      },
+    });
+  }
+  Object.defineProperty(target, GUARDED, { value: true });
+  return wallet;
+}
+

@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "paths": { "@elizaos/core": ["./node_modules/elizaos-core-v1/dist/index.d.ts"] }
+  },
+  "include": ["src"]
+}
