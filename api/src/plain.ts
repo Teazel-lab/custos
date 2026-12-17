@@ -1,6 +1,9 @@
 import { addressAt, isAddress, selectorOf, wordAt } from './abi'
 import { decodeCalldata } from './calldata'
-import { CHAINS } from './chains'
+import {
+  ARB_DAI, ARB_USDC, ARB_USDCE, ARB_USDT, ARB_WETH, CHAINS, ETH_DAI, ETH_USDC, ETH_USDT, ETH_WETH,
+  ARC_CIRBTC, ARC_EURC, ARC_USDC, ARC_WETH, ELYSIUM_USDC, ELYSIUM_WHYPE, ROBINHOOD_USDG, ROBINHOOD_WETH, POLYGON_DAI, POLYGON_USDC, POLYGON_USDCE, POLYGON_USDT, POLYGON_WETH, POLYGON_WPOL,
+} from './chains'
 import { isPermit2, knownSpender } from './spenders'
 import type { TokenReport } from './token'
 import type { Approval, AssetChange, ChainId, CheckResponse, Reason, Tx, Verdict } from './types'
@@ -36,11 +39,52 @@ const DECIMALS: Record<ChainId, Record<string, number>> = {
     '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': 6, // USDC
     '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2': 6, // USDT
   },
+  1: {
+    [ETH_USDT]: 6,
+    [ETH_USDC]: 6,
+    [ETH_DAI]: 18,
+    [ETH_WETH]: 18,
+  },
+  42161: {
+    [ARB_USDT]: 6,
+    [ARB_USDC]: 6,
+    [ARB_USDCE]: 6,
+    [ARB_DAI]: 18,
+    [ARB_WETH]: 18,
+  },
+  137: {
+    [POLYGON_USDT]: 6,
+    [POLYGON_USDC]: 6,
+    [POLYGON_USDCE]: 6,
+    [POLYGON_DAI]: 18,
+    [POLYGON_WETH]: 18,
+    [POLYGON_WPOL]: 18,
+  },
+  5042: {
+    [ARC_USDC]: 6, // ERC-20 interface of native USDC; native balances use 18
+    [ARC_EURC]: 6,
+    [ARC_CIRBTC]: 8,
+    [ARC_WETH]: 18,
+  },
+  99901: {
+    [ELYSIUM_WHYPE]: 18,
+    [ELYSIUM_USDC]: 6,
+  },
+  4663: {
+    [ROBINHOOD_WETH]: 18,
+    [ROBINHOOD_USDG]: 6,
+  },
 }
 const EXTRA_TOKENS: Record<ChainId, Record<string, TokenMeta>> = {
   56: { '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c': { symbol: 'WBNB', decimals: 18 } },
   97: {},
   8453: { '0x4200000000000000000000000000000000000006': { symbol: 'WETH', decimals: 18 } },
+  1: {},
+  42161: {},
+  137: {},
+  5042: {},
+  99901: {},
+  4663: {},
 }
 
 export function tokenMeta(chainId: ChainId, address: string): TokenMeta | null {
@@ -414,8 +458,12 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
     }
     case 'unsupported_on_testnet':
       return 'Token safety databases do not cover this testnet, so those checks were skipped.'
+    case 'token_data_unavailable':
+      return CHAINS[ctx.chainId]?.tokenReputation
+        ? `Spender safety databases do not cover ${CHAINS[ctx.chainId]?.name ?? 'this chain'} yet. Token risk was checked, but spender and contract risk could not be, so a result that depends on them is incomplete.`
+        : `Token safety databases do not cover ${CHAINS[ctx.chainId]?.name ?? 'this chain'} yet, so token and spender risk could not be checked and the result is incomplete.`
     case 'registry_unsupported':
-      return 'The Custos community report registry is on BNB Chain, so it is not used for Base.'
+      return `The Custos community report registry is on BNB Chain, so it is not used for ${CHAINS[ctx.chainId]?.name ?? 'this chain'}.`
     case 'registry_unconfigured':
       return 'The Custos community report registry is not set up on this chain yet.'
     case 'registry_reports': {

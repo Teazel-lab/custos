@@ -33,7 +33,7 @@ export class RpcError extends Error {
 
 export type RpcFailure = 'revert' | 'rejected' | 'transport'
 
-/** Plain JSON-RPC for this chain only. A chain 56 URL is never used for chain 97 or Base. */
+/** Plain JSON-RPC for this chain only. A chain 56 URL is never used for chain 97, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium or Robinhood Chain. */
 export function plainRpc(env: AppEnv, chainId: ChainId): string {
   const configured = rpcUrl(env, chainId)?.trim()
   if (configured) return configured
@@ -47,15 +47,31 @@ export function traceRpc(env: AppEnv, chainId: ChainId): string | undefined {
 }
 
 function rpcUrl(env: AppEnv, chainId: ChainId): string | undefined {
-  if (chainId === 56) return env.RPC_URL_56
-  if (chainId === 97) return env.RPC_URL_97
-  return env.RPC_URL_8453
+  switch (chainId) {
+    case 56: return env.RPC_URL_56
+    case 97: return env.RPC_URL_97
+    case 8453: return env.RPC_URL_8453
+    case 1: return env.RPC_URL_1
+    case 42161: return env.RPC_URL_42161
+    case 137: return env.RPC_URL_137
+    case 5042: return env.RPC_URL_5042
+    case 99901: return env.RPC_URL_99901
+    case 4663: return env.RPC_URL_4663
+  }
 }
 
 function traceUrl(env: AppEnv, chainId: ChainId): string | undefined {
-  if (chainId === 56) return env.TRACE_RPC_URL_56
-  if (chainId === 97) return env.TRACE_RPC_URL_97
-  return env.TRACE_RPC_URL_8453
+  switch (chainId) {
+    case 56: return env.TRACE_RPC_URL_56
+    case 97: return env.TRACE_RPC_URL_97
+    case 8453: return env.TRACE_RPC_URL_8453
+    case 1: return env.TRACE_RPC_URL_1
+    case 42161: return env.TRACE_RPC_URL_42161
+    case 137: return env.TRACE_RPC_URL_137
+    case 5042: return env.TRACE_RPC_URL_5042
+    case 99901: return env.TRACE_RPC_URL_99901
+    case 4663: return env.TRACE_RPC_URL_4663
+  }
 }
 
 export function txCall(tx: { from: string; to: string; data: string; value: bigint }): {

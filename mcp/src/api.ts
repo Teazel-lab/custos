@@ -25,7 +25,10 @@ const SECRET_FIELDS = new Set([
 const HANDLE = /^(?!0x[0-9a-f]{40}\.ai$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ai$/;
 const NEXT_STEP_MAX = 300;
 
-export type ChainId = 56 | 97 | 8453;
+export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663;
+
+/** Chains the API accepts. Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901) and Robinhood Chain (4663) work like Base: no Custos registry. */
+export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663];
 
 export interface CheckInput {
   chainId: ChainId;
@@ -560,8 +563,8 @@ function parseStatusResult(value: unknown, target: string): StatusResult {
 }
 
 function chainField(value: unknown): ChainId {
-  if (value === 56 || value === 97 || value === 8453) return value;
-  throw new Error("chainId must be 56, 97, or 8453.");
+  if (typeof value === "number" && (CHAIN_IDS as readonly number[]).includes(value)) return value as ChainId;
+  throw new Error("chainId must be 56, 97, 8453, 1, 42161, 137, 5042, 99901, or 4663.");
 }
 
 function addressField(value: unknown, name: string): string {

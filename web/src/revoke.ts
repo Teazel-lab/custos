@@ -9,8 +9,11 @@ import {
   walletError, walletState, type Eip1193Provider,
 } from './wallet'
 
-/** Chains the revoke page covers. BSC testnet has no GoPlus data, so it is left out of the page (the API still serves it). */
-const REVOKE_CHAINS = [56, 8453] as const
+/**
+ * Chains the revoke page covers. BSC testnet, Arc, Elysium and Robinhood Chain have no GoPlus approval data (GoPlus does not list them for approval security), so they are left out of the page
+ * (the API still serves them from recent logs only).
+ */
+const REVOKE_CHAINS = [56, 8453, 1, 42161, 137] as const
 const abi = parseAbi(['function approve(address spender, uint256 amount)', 'function setApprovalForAll(address operator, bool approved)'])
 const ZERO_ADDRESS: Address = '0x0000000000000000000000000000000000000000'
 const RECEIPT_POLL_MS = 2_500
@@ -119,7 +122,7 @@ export async function waitForReceipt(provider: Eip1193Provider, hash: string): P
   return 'unknown'
 }
 
-/** Two buttons, BSC and Base. The shared chainButtons also offers the testnet, which GoPlus does not cover. */
+/** One button per REVOKE_CHAINS entry. The shared chainButtons also offers the testnet, Arc, Elysium and Robinhood Chain, which GoPlus approval security does not cover. */
 function networkButtons(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
   const group = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Network' } })
   const buttons = REVOKE_CHAINS.map((chainId) => {

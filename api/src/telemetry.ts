@@ -1,3 +1,4 @@
+import { CHAIN_IDS } from './chains'
 import type { ChainId, KvStore, Tx, Verdict } from './types'
 
 /**
@@ -113,9 +114,7 @@ export async function readChecks(kv: KvStore | undefined): Promise<Checks | null
       sum.verdicts.safe += item.verdicts.safe
       sum.verdicts.warn += item.verdicts.warn
       sum.verdicts.danger += item.verdicts.danger
-      sum.chains[56] += item.chains[56]
-      sum.chains[97] += item.chains[97]
-      sum.chains[8453] += item.chains[8453]
+      for (const id of CHAIN_IDS) sum.chains[id] += item.chains[id]
     }
     const usage: Usage = {
       totalChecks: sum.total,
@@ -176,18 +175,40 @@ export function agentKey(shard: string): string {
 }
 
 function emptyCounters(): Counters {
-  return { total: 0, verdicts: { safe: 0, warn: 0, danger: 0 }, chains: { 56: 0, 97: 0, 8453: 0 } }
+  return { total: 0, verdicts: { safe: 0, warn: 0, danger: 0 }, chains: zeroChains() }
 }
+
+/** Every supported chain at zero. */
+export function zeroChains(): Record<ChainId, number> {
+  return Object.fromEntries(CHAIN_IDS.map((id) => [id, 0])) as Record<ChainId, number>
+}
+
+/**
+ * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663) is missing from a
+ * value written before it was supported, and counts as zero. Throws on anything else.
+ */
+export function normalizeChains(raw: unknown): Record<ChainId, number> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('chain shape')
+  const body = raw as Record<string, unknown>
+  const chains = zeroChains()
+  for (const id of CHAIN_IDS) {
+    const value = body[id]
+    if (value === undefined && !LEGACY_CHAINS.has(id)) continue
+    if (!natural(value)) throw new Error('chain shape')
+    chains[id] = value as number
+  }
+  return chains
+}
+
+const LEGACY_CHAINS: ReadonlySet<ChainId> = new Set([56, 97, 8453])
 
 /** A missing key is zero. A corrupt one throws, so it is neither reported nor overwritten. */
 function parseCounters(raw: string | null): Counters {
   if (raw === null) return emptyCounters()
   const body = JSON.parse(raw) as Counters
-  const values = [
-    body.total, body.verdicts.safe, body.verdicts.warn, body.verdicts.danger,
-    body.chains[56], body.chains[97], body.chains[8453],
-  ]
+  const values = [body.total, body.verdicts.safe, body.verdicts.warn, body.verdicts.danger]
   if (!values.every(natural) || (body.wallets !== undefined && !validWallets(body.wallets))) throw new Error('counter shape')
+  body.chains = normalizeChains(body.chains)
   return body
 }
 

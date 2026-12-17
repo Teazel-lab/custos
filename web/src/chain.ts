@@ -1,5 +1,5 @@
-import { createPublicClient, encodeFunctionData, getAddress, http, isAddress, type Address } from 'viem'
-import { base, bsc, bscTestnet } from 'viem/chains'
+import { createPublicClient, defineChain, encodeFunctionData, getAddress, http, isAddress, type Address } from 'viem'
+import { arbitrum, arc, base, bsc, bscTestnet, mainnet, polygon } from 'viem/chains'
 import { agentIdAbi, hubAbi, registryAbi } from './abi'
 import { CHAINS, type ChainId, type ReportReason } from './config'
 import { sendTransaction, walletError, type Eip1193Provider } from './wallet'
@@ -10,10 +10,30 @@ export interface AgentRead {
   holds: boolean
 }
 
+/** Kinetiq's Elysium (Hyperliquid L2). viem has no definition for it. */
+const elysium = defineChain({
+  id: 99901,
+  name: 'Elysium',
+  nativeCurrency: { name: 'HYPE', symbol: 'HYPE', decimals: 18 },
+  rpcUrls: { default: { http: [CHAINS[99901].rpc] } },
+  blockExplorers: { default: { name: CHAINS[99901].explorerName, url: CHAINS[99901].explorer } },
+})
+
+/** Robinhood Chain (Arbitrum Orbit L2 on Ethereum). Defined here so it does not depend on the viem version. */
+const robinhoodChain = defineChain({
+  id: 4663,
+  name: 'Robinhood Chain',
+  nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  rpcUrls: { default: { http: [CHAINS[4663].rpc] } },
+  blockExplorers: { default: { name: CHAINS[4663].explorerName, url: CHAINS[4663].explorer } },
+})
+
+const VIEM_CHAINS = { 56: bsc, 97: bscTestnet, 8453: base, 1: mainnet, 42161: arbitrum, 137: polygon, 5042: arc, 99901: elysium, 4663: robinhoodChain } as const
+
 export function publicClient(chainId: ChainId) {
   const chain = CHAINS[chainId]
   return createPublicClient({
-    chain: chainId === 56 ? bsc : chainId === 8453 ? base : bscTestnet,
+    chain: VIEM_CHAINS[chainId],
     transport: http(chain.rpc),
   })
 }

@@ -1,6 +1,13 @@
 import { getAddress, type Address } from 'viem'
 
-export type ChainId = 56 | 97 | 8453
+export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663
+
+/** Every chain the API accepts, in display order. Only 56 and 97 have Custos contracts. */
+export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663]
+
+export function isChainId(value: unknown): value is ChainId {
+  return typeof value === 'number' && (CHAIN_IDS as readonly number[]).includes(value)
+}
 
 export interface ChainConfig {
   id: ChainId
@@ -10,11 +17,11 @@ export interface ChainConfig {
   explorer: string
   explorerName: string
   native: { name: string; symbol: string }
-  /** Agent ID token. Mainnet is the soulbound registry. Testnet is MockAgentID. Null on Base. */
+  /** Agent ID token. Mainnet is the soulbound registry. Testnet is MockAgentID. Null on every chain but 56 and 97. */
   agentId: Address | null
   /** False on the testnet mock, which only implements balanceOf. */
   agentIdHasHandle: boolean
-  /** Null on Base, which has no Custos contracts. */
+  /** Null on Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain, which have no Custos contracts. */
   hub: Address | null
   registry: Address | null
 }
@@ -59,6 +66,93 @@ export const CHAINS: Record<ChainId, ChainConfig> = {
     hub: null,
     registry: null,
   },
+  1: {
+    id: 1,
+    name: 'Ethereum',
+    short: 'Ethereum',
+    rpc: 'https://ethereum-rpc.publicnode.com',
+    explorer: 'https://etherscan.io',
+    explorerName: 'Etherscan',
+    native: { name: 'Ether', symbol: 'ETH' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  42161: {
+    id: 42161,
+    name: 'Arbitrum One',
+    short: 'Arbitrum',
+    rpc: 'https://arbitrum-one-rpc.publicnode.com',
+    explorer: 'https://arbiscan.io',
+    explorerName: 'Arbiscan',
+    native: { name: 'Ether', symbol: 'ETH' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  137: {
+    id: 137,
+    name: 'Polygon',
+    short: 'Polygon',
+    rpc: 'https://polygon-bor-rpc.publicnode.com',
+    explorer: 'https://polygonscan.com',
+    explorerName: 'Polygonscan',
+    native: { name: 'POL', symbol: 'POL' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /** Circle's Arc mainnet. USDC is the native gas token (18 decimals natively). Not the Arc testnet (5042002). */
+  5042: {
+    id: 5042,
+    name: 'Arc',
+    short: 'Arc',
+    rpc: 'https://rpc.mainnet.arc.io',
+    explorer: 'https://explorer.arc.io',
+    explorerName: 'Arc Explorer',
+    native: { name: 'USDC', symbol: 'USDC' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /**
+   * Kinetiq's Elysium, the Hyperliquid L2. HYPE is the native gas token (18 decimals). Not its testnet (99801) and
+   * not Vulcan Forged's Elysium (1339).
+   */
+  99901: {
+    id: 99901,
+    name: 'Elysium',
+    short: 'Elysium',
+    rpc: 'https://rpc.elysium.kinetiq.xyz',
+    explorer: 'https://elysium.kinetiq.xyz/explorer',
+    explorerName: 'Elysium Explorer',
+    native: { name: 'HYPE', symbol: 'HYPE' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /**
+   * Robinhood Chain, an Arbitrum Orbit L2 on Ethereum. ETH is the native gas token (18 decimals). Not its testnet
+   * (46630). The public RPC is rate limited and not meant for production.
+   */
+  4663: {
+    id: 4663,
+    name: 'Robinhood Chain',
+    short: 'Robinhood Chain',
+    rpc: 'https://rpc.mainnet.chain.robinhood.com',
+    explorer: 'https://robinhoodchain.blockscout.com',
+    explorerName: 'Blockscout',
+    native: { name: 'Ether', symbol: 'ETH' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
 }
 
 export const API_BASE = 'https://api.custosprotocol.com'
@@ -82,9 +176,7 @@ export function contractsReady(chainId: ChainId): boolean {
 }
 
 export function chainHex(chainId: ChainId): string {
-  if (chainId === 56) return '0x38'
-  if (chainId === 8453) return '0x2105'
-  return '0x61'
+  return `0x${chainId.toString(16)}`
 }
 
 export function addChainParams(chainId: ChainId): {

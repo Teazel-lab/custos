@@ -32,6 +32,11 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_56: 'https://rpc.test',
     RPC_URL_97: 'https://rpc.test',
     RPC_URL_8453: 'https://rpc.test',
+    RPC_URL_1: 'https://rpc.test',
+    RPC_URL_42161: 'https://rpc.test',
+    RPC_URL_137: 'https://rpc.test',
+    RPC_URL_5042: 'https://rpc.test',
+    RPC_URL_99901: 'https://rpc.test',
   }
 }
 
@@ -362,7 +367,12 @@ describe('GET /token/:chainId/:address', () => {
 
   it('rejects a bad chain or address and a non-GET method, and honours the rate limit', async () => {
     install({ goplus: clean })
-    expect((await get(env(), `/token/1/${TOKEN}`)).status).toBe(400)
+    expect((await get(env(), `/token/10/${TOKEN}`)).status).toBe(400)
+    for (const chainId of [1, 42161, 137]) {
+      const ok = await get(env(), `/token/${chainId}/${TOKEN}`)
+      expect(ok.status, String(chainId)).toBe(200)
+      expect(((await ok.json()) as { chainId: number }).chainId).toBe(chainId)
+    }
     expect((await get(env(), '/token/56/0x123')).status).toBe(400)
     expect((await get(env(), `/token/56/${TOKEN}`, { method: 'POST' })).status).toBe(404)
     const limited = { ...env(), CHECK_LIMIT: { limit: async () => ({ success: false }) } }
@@ -505,5 +515,59 @@ describe('POST /check token scan', () => {
     install({})
     const result = await runCheck(env(), { chainId: 56, from: USER, to: SPENDER, data: '0x', value: 0n })
     expect(result.tokenReports).toBeUndefined()
+  })
+})
+
+describe('token scan on Arc (5042)', () => {
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://custos.test${path}`), e)
+
+  it('uses GoPlus token security on Arc and never calls Honeypot.is', async () => {
+    install({ goplus: clean, chainHex: '0x13b2' })
+    const res = await get(env(), `/token/5042/${TOKEN}`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as TokenReport
+    expect(body.chainId).toBe(5042)
+    expect(body.sources.goplus).toBe('ok')
+    expect(body.reasons.map((r) => r.code)).not.toContain('TOKEN_DATA_PARTIAL')
+    expect(calls.some((url) => url.includes('/token_security/5042?'))).toBe(true)
+    expect(calls.some((url) => url.includes('honeypot.is') || url.includes('address_security'))).toBe(false)
+  })
+
+  it('marks a token GoPlus flags as a honeypot on Arc as danger', async () => {
+    install({ goplus: { ...clean, is_honeypot: '1' }, chainHex: '0x13b2' })
+    const report = await scanToken(env(), 5042, TOKEN)
+    expect(report.verdict).toBe('danger')
+    expect(report.reasons.map((r) => r.code)).toContain('TOKEN_HONEYPOT')
+  })
+
+  it('is never safe on Arc when GoPlus is down', async () => {
+    install({ goplus: 'down', chainHex: '0x13b2' })
+    const report = await scanToken(env(), 5042, TOKEN)
+    expect(report.verdict).not.toBe('safe')
+    expect(report.sources.goplus).toBe('unavailable')
+    expect(report.reasons.find((r) => r.code === 'TOKEN_DATA_PARTIAL')?.message).toContain('GoPlus has no data')
+  })
+})
+
+describe('token scan on Elysium (99901)', () => {
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://custos.test${path}`), e)
+
+  it('never calls GoPlus or Honeypot.is and never returns safe on missing token data, even for USDC', async () => {
+    install({ goplus: clean, chainHex: '0x1863d' })
+    const res = await get(env(), '/token/99901/0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65')
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as TokenReport
+    expect(body.chainId).toBe(99901)
+    expect(body.verdict).not.toBe('safe')
+    expect(body.sources.goplus).toBe('unavailable')
+    expect(body.reasons.find((r) => r.code === 'TOKEN_DATA_PARTIAL')?.message).toContain('do not cover Elysium')
+    expect(calls.some((url) => url.includes('gopluslabs') || url.includes('honeypot.is'))).toBe(false)
+  })
+
+  it('is never safe for an unknown token on Elysium', async () => {
+    install({ goplus: clean, chainHex: '0x1863d' })
+    const report = await scanToken(env(), 99901, TOKEN)
+    expect(report.verdict).not.toBe('safe')
+    expect(report.reasons.map((r) => r.code)).toContain('TOKEN_DATA_PARTIAL')
   })
 })

@@ -11,6 +11,12 @@ export const CHAIN_NAMES: Readonly<Record<string, string>> = {
   '56': 'BNB Smart Chain',
   '97': 'BNB testnet',
   '8453': 'Base',
+  '1': 'Ethereum',
+  '42161': 'Arbitrum One',
+  '137': 'Polygon',
+  '5042': 'Arc',
+  '99901': 'Elysium',
+  '4663': 'Robinhood Chain',
 }
 
 export function chainName(id: string): string {

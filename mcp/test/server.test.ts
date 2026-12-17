@@ -38,7 +38,7 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const instructions = session.client.getInstructions() ?? "";
-      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically", "OFFER custos_log_check"]) {
+      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically", "OFFER custos_log_check"]) {
         expect(instructions).toContain(phrase);
       }
       expect(instructions.length).toBeLessThanOrEqual(1200);
@@ -248,7 +248,7 @@ describe("stdio tools", () => {
       expect(tool?.description).toContain("any approval, not only risky ones");
       const bad = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: "nope", chainId: 56 } }) as ToolResult;
       expect(bad.isError).toBe(true);
-      const unsupported = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 1 } }) as ToolResult;
+      const unsupported = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 10 } }) as ToolResult;
       expect(unsupported.isError).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {

@@ -1,7 +1,7 @@
 import { walletChecks, type WalletChecks } from './audit'
 import { authorize } from './auth'
 import { readOnly } from './cache'
-import { chainProfile } from './chains'
+import { CHAIN_LIST, chainFromString, chainProfile } from './chains'
 import { HttpError, json } from './http'
 import { readPolicy } from './policy'
 import { allowRequest } from './ratelimit'
@@ -597,9 +597,9 @@ async function reputationResponse(request: Request, env: AppEnv, url: URL, badge
   if (request.method !== 'GET') throw new HttpError(404, 'Not found.')
   authorize(request)
   const match = PATH.exec(url.pathname)
-  const chainId = match?.[1] === undefined ? null : Number(match[1])
-  if (!match?.[2] || (chainId !== 56 && chainId !== 97 && chainId !== 8453)) {
-    throw new HttpError(400, 'Use /reputation/{chainId}/{address} with chainId 56, 97, or 8453 and a 20-byte hex address.')
+  const chainId = chainFromString(match?.[1])
+  if (!match?.[2] || chainId === null) {
+    throw new HttpError(400, `Use /reputation/{chainId}/{address} with chainId ${CHAIN_LIST} and a 20-byte hex address.`)
   }
   if (/^0x0{40}$/.test(match[2])) throw new HttpError(400, 'Address is the zero address.')
   const found = await lookupReputation(request, env, chainId, match[2])

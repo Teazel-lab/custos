@@ -3,10 +3,10 @@ import { cacheGet, cachePut } from './cache'
 import { decodeCalldata, type DecodedCall } from './calldata'
 import { explain, stateCompleteness } from './explain'
 import { HttpError } from './http'
-import { providerReason, UNSUPPORTED_TESTNET } from './messages'
+import { providerReason, tokenDataUnavailable, UNSUPPORTED_TESTNET } from './messages'
 import { REGISTRIES, registrySignal, type RegistryState } from './registry'
 import { checkAddresses, checkTokens, type AddressReputation, type TokenReputation } from './reputation'
-import { chainProfile } from './chains'
+import { addressDataMissing, CHAIN_ERROR, chainProfile, isChainId, tokenDataMissing } from './chains'
 import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
 import { isErc721, scanTargets, scanToken } from './token'
@@ -68,6 +68,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     ...extraRegistry.reasons,
     ...scan.reasons,
     ...(tx.chainId === 97 ? [unsupportedTestnet()] : []),
+    ...(tokenDataMissing(tx.chainId) || addressDataMissing(tx.chainId) ? [tokenDataUnavailableReason(tx.chainId)] : []),
   ])
   const providers: Providers = {
     goplus: worse(tokenRep.goplus, extraTokens.goplus, addressRep.goplus, extraAddresses.goplus),
@@ -256,6 +257,10 @@ function failedRegistry(): { reasons: Reason[]; state: RegistryState } {
   return { reasons: [providerReason('Registry')], state: 'failed' }
 }
 
+function tokenDataUnavailableReason(chainId: ChainId): Reason {
+  return { code: 'token_data_unavailable', severity: 'info', message: tokenDataUnavailable(chainId) }
+}
+
 function unsupportedTestnet(): Reason {
   return { code: 'unsupported_on_testnet', severity: 'info', message: UNSUPPORTED_TESTNET }
 }
@@ -266,8 +271,8 @@ export function parseTx(body: unknown): Tx {
   for (const key of Object.keys(record)) {
     if (!ALLOWED_FIELDS.has(key)) throw new HttpError(400, `Unknown field ${key}.`)
   }
-  if (record.chainId !== 56 && record.chainId !== 97 && record.chainId !== 8453) {
-    throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
+  if (!isChainId(record.chainId)) {
+    throw new HttpError(400, CHAIN_ERROR)
   }
   const from = addressField(record.from, 'from')
   const to = addressField(record.to, 'to')

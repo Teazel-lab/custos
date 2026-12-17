@@ -6,6 +6,7 @@ import { decodeCalldata, isKnownCalldata } from './calldata'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
 import { WALLET_SENTENCE } from './messages'
+import { CHAIN_ERROR, isChainId } from './chains'
 import type { AppEnv, ChainId, CheckResponse, KvStore, Reason, Tx } from './types'
 
 /** Owner-set spending policy for one agent wallet on one chain. Enforced by POST /check. */
@@ -21,7 +22,6 @@ const BUCKETS = 25
 export const DEDUPE_SECONDS = 60
 const MAX_RECENT_IDS = 100
 export const SPEND_AUTH_HEADER = 'X-Custos-Agent-Auth'
-const CHAIN_IDS = new Set([56, 97, 8453])
 const ZERO = '0x' + '0'.repeat(40)
 
 export interface Policy {
@@ -67,8 +67,8 @@ function spendKey(chainId: number, agent: string): string {
 
 export function parseChainId(value: unknown): ChainId {
   const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
-  if (typeof n !== 'number' || !CHAIN_IDS.has(n)) throw new HttpError(400, 'chainId must be 56, 97, or 8453.')
-  return n as ChainId
+  if (!isChainId(n)) throw new HttpError(400, CHAIN_ERROR)
+  return n
 }
 
 export function parseAgent(value: unknown): string {

@@ -1,5 +1,6 @@
 import { isPermit2, knownSpender } from './spenders'
-import type { Reason } from './types'
+import { chainProfile } from './chains'
+import type { ChainId, Reason } from './types'
 
 export const WALLET_SENTENCE =
   'This check does not sign or send the transaction. Confirm it in your own wallet.'
@@ -26,8 +27,21 @@ export const UNKNOWN_CALLDATA =
 export const VALUE_UNSIMULATED = 'Native value was not simulated. Call mode cannot see where it goes.'
 export const UNSUPPORTED_TESTNET =
   'Honeypot.is and GoPlus do not cover this testnet. Those checks were skipped.'
+/** A mainnet GoPlus and Honeypot.is do not fully cover (Arc: address security; Elysium: everything). */
+export function tokenDataUnavailable(chainId: ChainId): string {
+  const profile = chainProfile(chainId)
+  if (!profile.tokenReputation) {
+    return `GoPlus and Honeypot.is do not cover ${profile.name}. Token and spender reputation could not be checked, so this result is incomplete.`
+  }
+  return `GoPlus address security and Honeypot.is do not cover ${profile.name}. Token risk was checked with GoPlus, but spender and contract reputation could not be checked, so a result that depends on them is incomplete.`
+}
 export const REGISTRY_BASE =
   'The Custos registry and Agent ID are on BNB Chain. This Base check does not use them.'
+
+/** The registry_unsupported message for a chain with no Custos registry (Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain). */
+export function registryElsewhere(chainId: ChainId): string {
+  return `The Custos registry and Agent ID are on BNB Chain. This ${chainProfile(chainId).name} check does not use them.`
+}
 
 /** Added to the explanation only when the check's `complete` field is false. */
 export const INCOMPLETE_NOTE = 'This check is incomplete.'

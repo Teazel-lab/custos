@@ -153,7 +153,7 @@ const line = (to: string, at = ISO_START, verdict = 'WARN', chainId = 56) => `${
 describe('what is recorded', () => {
   it('ignores safe, testnet, self, and invalid addresses without any I/O', async () => {
     const ignored: Change[] = [
-      { verdict: 'safe' }, { chainId: 97 }, { chainId: 1 }, { to: wallet }, { to: null },
+      { verdict: 'safe' }, { chainId: 97 }, { chainId: 10 }, { to: wallet }, { to: null },
       { to: '0x12' }, { from: 'nope' }, { from: WALLET + '00' }, { to: '0x' + 'zz'.repeat(20) },
     ]
     for (const change of ignored) track(change)

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -6,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { ANALYTICS_PLACEHOLDER, cfAnalyticsSnippet, DEFAULT_CF_ANALYTICS_TOKEN } from '../src/analytics'
 import { applyAddressPaste, buildCheckRequest, EXAMPLE_SENDER, parseCheckResponse, parseReportResponse, parseTokenResponse, reportUrl, tokenUrl, severityClass } from '../src/api'
 import { validateReportTarget } from '../src/chain'
-import { API_BASE, CHAINS, contractsReady } from '../src/config'
+import { API_BASE, CHAIN_IDS, CHAINS, chainHex, contractsReady, isChainId } from '../src/config'
 import { CHECK_CURL, CHECK_FETCH, HOOK_SETTINGS, MCP_CURSOR, MCP_REMOTE_URL, VERDICT_RULES } from '../src/snippets'
 import { shouldAddChain, transactionCall } from '../src/wallet'
 
@@ -185,9 +186,100 @@ describe('site copy and chain marks', () => {
   it('shows planned chains as coming-soon marks without adding them to CHAINS', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("text: 'Coming soon'")
-    for (const name of ['Ethereum', 'Arbitrum', 'Solana', 'Monad']) expect(pages).toContain(`['${name}', [`)
+    for (const name of ['Solana', 'Monad']) expect(pages).toContain(`['${name}', [`)
+    // Ethereum and Arbitrum are live now: their marks moved out of the coming-soon strip.
+    for (const name of ['Ethereum', 'Arbitrum']) expect(pages).not.toContain(`['${name}', [`)
     expect(pages).toContain("'aria-label': `${name} (coming soon)`")
-    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([56, 97, 8453])
+    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 56, 97, 137, 4663, 5042, 8453, 42161, 99901])
+  })
+
+  it('lists Ethereum, Arbitrum One, Polygon and Arc as live chains with no Custos contracts', () => {
+    const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
+    for (const label of ["chainName(1, 'Ethereum')", "chainName(42161, 'Arbitrum')", "chainName(137, 'Polygon')", "chainName(5042, 'Arc')"]) {
+      expect(pages).toContain(label)
+    }
+    for (const label of ["1: 'Ethereum (1)'", "42161: 'Arbitrum One (42161)'", "137: 'Polygon (137)'", "5042: 'Arc (5042)'"]) expect(pages).toContain(label)
+    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663])
+    for (const id of [1, 42161, 137, 5042] as const) {
+      expect(CHAINS[id].hub, String(id)).toBeNull()
+      expect(CHAINS[id].registry, String(id)).toBeNull()
+      expect(CHAINS[id].agentId, String(id)).toBeNull()
+      expect(contractsReady(id)).toBe(false)
+      expect(isChainId(id)).toBe(true)
+      expect(buildCheckRequest({ chainId: id, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(id)
+    }
+    expect(CHAINS[1].native.symbol).toBe('ETH')
+    expect(CHAINS[42161].native.symbol).toBe('ETH')
+    expect(CHAINS[137].native.symbol).toBe('POL')
+    expect(CHAINS[5042].native.symbol).toBe('USDC')
+    expect(CHAINS[5042].rpc).toBe('https://rpc.mainnet.arc.io')
+    expect([1, 42161, 137, 5042].map((id) => chainHex(id as 1))).toEqual(['0x1', '0xa4b1', '0x89', '0x13b2'])
+    expect(chainHex(56)).toBe('0x38')
+    expect(chainHex(97)).toBe('0x61')
+    expect(chainHex(8453)).toBe('0x2105')
+    expect(isChainId(5042002)).toBe(false)
+  })
+
+  it('lists Elysium (99901) as a live chain with HYPE, no Custos contracts and the official logo', () => {
+    const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
+    expect(pages).toContain("chainName(99901, 'Elysium')")
+    expect(pages).toContain("99901: 'Elysium (99901)'")
+    expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901, 4663\] as const/)
+    expect(pages).toMatch(/^\s*99901: \[elysiumMark, 400, 400, 'chain-logo-round'\]/m)
+    expect(CHAINS[99901].name).toBe('Elysium')
+    expect(CHAINS[99901].native.symbol).toBe('HYPE')
+    expect(CHAINS[99901].rpc).toBe('https://rpc.elysium.kinetiq.xyz')
+    expect(CHAINS[99901].explorer).toBe('https://elysium.kinetiq.xyz/explorer')
+    expect(CHAINS[99901].hub).toBeNull()
+    expect(CHAINS[99901].registry).toBeNull()
+    expect(CHAINS[99901].agentId).toBeNull()
+    expect(contractsReady(99901)).toBe(false)
+    expect(isChainId(99901)).toBe(true)
+    expect(chainHex(99901)).toBe('0x1863d')
+    expect(buildCheckRequest({ chainId: 99901, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(99901)
+    for (const id of [99801, 1339]) expect(isChainId(id)).toBe(false)
+  })
+
+  it('lists Robinhood Chain (4663) by its full name, with ETH, no Custos contracts and the official logo', () => {
+    const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
+    expect(pages).toContain("chainName(4663, 'Robinhood Chain')")
+    expect(pages).toContain("4663: 'Robinhood Chain (4663)'")
+    expect(pages).toContain("import robinhoodMark from './assets/robinhood.jpg'")
+    expect(pages).toMatch(/^\s*4663: \[robinhoodMark, 1000, 1000\],/m)
+    // Robinhood's brand guidelines rule out the short form.
+    expect(pages).not.toMatch(/(?<!Robin)Hood Chain/i)
+    expect(CHAINS[4663].name).toBe('Robinhood Chain')
+    expect(CHAINS[4663].short).toBe('Robinhood Chain')
+    expect(CHAINS[4663].native.symbol).toBe('ETH')
+    expect(CHAINS[4663].rpc).toBe('https://rpc.mainnet.chain.robinhood.com')
+    expect(CHAINS[4663].explorer).toBe('https://robinhoodchain.blockscout.com')
+    expect(CHAINS[4663].hub).toBeNull()
+    expect(CHAINS[4663].registry).toBeNull()
+    expect(CHAINS[4663].agentId).toBeNull()
+    expect(contractsReady(4663)).toBe(false)
+    expect(isChainId(4663)).toBe(true)
+    expect(isChainId(46630)).toBe(false)
+    expect(chainHex(4663)).toBe('0x1237')
+    expect(buildCheckRequest({ chainId: 4663, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(4663)
+    const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'assets')
+    expect(createHash('sha256').update(readFileSync(join(assets, 'robinhood.jpg'))).digest('hex')).toBe('d480c7cbcfa79f017a6bff8d6482cd1e85c98e5fe70dc5491588e3153274a4c5')
+  })
+
+  it('uses the official logo files for every live chain', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const pages = readFileSync(join(here, '..', 'src', 'pages.ts'), 'utf8')
+    for (const file of ['bnb-chain.svg', 'base-square.svg', 'ethereum.svg', 'arbitrum.svg', 'polygon.svg', 'arc.png', 'elysium.jpg', 'robinhood.jpg']) {
+      expect(pages).toContain(`from './assets/${file}'`)
+    }
+    expect(pages).not.toContain('LIVE_MARKS')
+    const assets = join(here, '..', 'src', 'assets')
+    expect(readFileSync(join(assets, 'ethereum.svg'), 'utf8')).toContain('#8a92b2')
+    expect(readFileSync(join(assets, 'arbitrum.svg'), 'utf8')).toContain('#12AAFF')
+    expect(readFileSync(join(assets, 'polygon.svg'), 'utf8')).toContain('#670de5')
+    expect(readFileSync(join(assets, 'arc.png')).subarray(1, 4).toString()).toBe('PNG')
+    expect(createHash('sha256').update(readFileSync(join(assets, 'elysium.jpg'))).digest('hex')).toBe('9f8613c92098650e7a4641c672b4916b0a34b893caac10c65b403ec2af40fc20')
+    const css = readFileSync(join(here, '..', 'src', 'styles.css'), 'utf8')
+    expect(css).toMatch(/\.chain-logo-round \{[^}]*border-radius: 50%;[^}]*object-fit: cover;/)
   })
 
   it('keeps the official BNB yellow and Base blue marks unchanged', () => {

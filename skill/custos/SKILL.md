@@ -3,7 +3,8 @@ name: custos
 description: >-
   MANDATORY pre-sign security check. Load this skill BEFORE preparing, signing, or
   broadcasting anything on BNB Smart Chain (BSC, BNB Chain, chain 56), BSC testnet
-  (chain 97), or Base (chain 8453): any send, transfer, payment, token approval
+  (chain 97), Base (chain 8453), Ethereum (chain 1), Arbitrum One (chain 42161),
+  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), or Robinhood Chain (chain 4663): any send, transfer, payment, token approval
   (approve, permit, setApprovalForAll), revoke, swap, trade, contract call, deploy,
   bridge, stake, or mint, including through a wallet CLI such as baw or cast.
   Check the transaction with Custos (custos_check or POST /check) and obey the verdict.
@@ -16,7 +17,7 @@ description: >-
 
 ## MANDATORY pre-sign check
 
-Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, or `8453`:
+Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, or `4663`:
 
 1. Run the check **before preparing or signing**: `custos_check` if the MCP tool is there, otherwise `POST /check` (below), on the exact `chainId`, `from`, `to`, `data`, and `value`. Check again if any of them changes.
 2. **Block** (`danger`): abort. Do not sign or submit. Tell the owner why.
@@ -35,8 +36,20 @@ Check before you sign or send any transaction on:
 - BNB Smart Chain, chain id `56`
 - BSC testnet, chain id `97`
 - Base, chain id `8453`
+- Ethereum, chain id `1`
+- Arbitrum One, chain id `42161`
+- Polygon PoS, chain id `137`
+- Arc (Circle's mainnet), chain id `5042`. Not the Arc testnet (`5042002`).
+- Elysium (Kinetiq's Hyperliquid L2), chain id `99901`. Not its testnet (`99801`) and not Vulcan Forged's Elysium (`1339`).
+- Robinhood Chain (Arbitrum Orbit L2 on Ethereum), chain id `4663`. Not its testnet (`46630`).
 
-If the chain is not one of those three, this skill does not apply. Do not invent another Custos URL.
+On Arc, GoPlus and Honeypot.is have no data, so a check that involves a token or a spender comes back with `complete: false` (reason `token_data_unavailable`). Treat it like any incomplete result: warn and ask the owner. `danger` still blocks.
+
+On Elysium, GoPlus and Honeypot.is have no data at all, so a check that involves a token (other than WHYPE or USDC), a spender, or a contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it the same way. The native coin is `HYPE`.
+
+On Robinhood Chain, GoPlus checks tokens and spenders like on Ethereum; Honeypot.is does not cover it. If GoPlus fails the check comes back with `complete: false`: treat it like any incomplete result. The native coin is `ETH`.
+
+If the chain is not one of those eight, this skill does not apply. Do not invent another Custos URL.
 
 ## Request
 
@@ -56,7 +69,7 @@ Body, and only these fields:
 }
 ```
 
-- `chainId` is the number `56`, `97`, or `8453`.
+- `chainId` is the number `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, or `4663`.
 - `from` and `to` are 20-byte hex addresses. The zero address is rejected.
 - `data` is even-length hex, including `0x` when the calldata is empty.
 - `value` is a decimal string, a hex string, or a safe integer. It is the native amount in wei.
@@ -195,8 +208,8 @@ baw contract-call preview --binanceChainId 56 --from <agentic-wallet-address> --
 baw contract-call execute --requestId <requestId from preview> --json
 ```
 
-After the yes: call `custos_log_check` (or `node scripts/check.mjs log ...`, or `POST /log-check`) with the same `chainId`, `from`, `to`, `data`, `value` you checked and the `verdict` and `complete` it returned. Run `baw` from the result with `--from` the Agentic Wallet address, show the preview, ask for an explicit yes to that preview, and only then run `bawExecute` with its `requestId`. If `activated` is `false`, tell the user to activate first (`custos_activate`) and stop. Do not do this for chain `97` or `8453`. Never bundle `logCheck()` with another transaction.
+After the yes: call `custos_log_check` (or `node scripts/check.mjs log ...`, or `POST /log-check`) with the same `chainId`, `from`, `to`, `data`, `value` you checked and the `verdict` and `complete` it returned. Run `baw` from the result with `--from` the Agentic Wallet address, show the preview, ask for an explicit yes to that preview, and only then run `bawExecute` with its `requestId`. If `activated` is `false`, tell the user to activate first (`custos_activate`) and stop. Do not do this for any chain other than `56`. Never bundle `logCheck()` with another transaction.
 
 ## Registry lookup
 
-`GET https://api.custosprotocol.com/report/<address>?chainId=56` returns community report counts. `chainId` may be `56`, `97`, or `8453` and defaults to `97`. Base has no Custos registry. A report is a statement by an Agent ID holder. It is not proof that an address is safe or unsafe. This lookup is not a substitute for `/check`.
+`GET https://api.custosprotocol.com/report/<address>?chainId=56` returns community report counts. `chainId` may be `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, or `4663` and defaults to `97`. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no Custos registry. A report is a statement by an Agent ID holder. It is not proof that an address is safe or unsafe. This lookup is not a substitute for `/check`.

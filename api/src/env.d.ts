@@ -12,6 +12,30 @@ declare global {
     RPC_URL_8453?: string
     /** debug_traceCall for Base. Empty skips the trace tier. */
     TRACE_RPC_URL_8453?: string
+    /** Plain JSON-RPC for Ethereum (chain 1). Empty falls back to https://ethereum-rpc.publicnode.com. */
+    RPC_URL_1?: string
+    /** debug_traceCall for Ethereum. Empty skips the trace tier. */
+    TRACE_RPC_URL_1?: string
+    /** Plain JSON-RPC for Arbitrum One (chain 42161). Empty falls back to https://arbitrum-one-rpc.publicnode.com. */
+    RPC_URL_42161?: string
+    /** debug_traceCall for Arbitrum One. Empty skips the trace tier. */
+    TRACE_RPC_URL_42161?: string
+    /** Plain JSON-RPC for Polygon PoS (chain 137). Empty falls back to https://polygon-bor-rpc.publicnode.com. */
+    RPC_URL_137?: string
+    /** debug_traceCall for Polygon PoS. Empty skips the trace tier. */
+    TRACE_RPC_URL_137?: string
+    /** Plain JSON-RPC for Arc (chain 5042). Empty falls back to https://rpc.mainnet.arc.io. */
+    RPC_URL_5042?: string
+    /** debug_traceCall for Arc. Empty skips the trace tier. */
+    TRACE_RPC_URL_5042?: string
+    /** Plain JSON-RPC for Elysium (chain 99901). Empty falls back to https://rpc.elysium.kinetiq.xyz. */
+    RPC_URL_99901?: string
+    /** debug_traceCall for Elysium. Empty skips the trace tier. */
+    TRACE_RPC_URL_99901?: string
+    /** Plain JSON-RPC for Robinhood Chain (chain 4663). Empty falls back to https://rpc.mainnet.chain.robinhood.com. */
+    RPC_URL_4663?: string
+    /** debug_traceCall for Robinhood Chain. Empty skips the trace tier. */
+    TRACE_RPC_URL_4663?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
