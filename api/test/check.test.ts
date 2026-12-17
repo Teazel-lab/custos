@@ -2878,9 +2878,9 @@ describe('Ethereum, Arbitrum One and Polygon', () => {
       expect(isChainId(chainId)).toBe(true)
       expect(parseTx(tx('0x', chainId)).chainId).toBe(chainId)
     }
-    expect(CHAIN_IDS).toEqual([1, 56, 97, 137, 5042, 8453, 42161, 99901])
+    expect(CHAIN_IDS).toEqual([1, 56, 97, 137, 4663, 5042, 8453, 42161, 99901])
     expect(isChainId(10)).toBe(false)
-    expect(() => parseTx(tx('0x', 97, { chainId: 10 }))).toThrow('chainId must be 1, 56, 97, 137, 5042, 8453, 42161, or 99901.')
+    expect(() => parseTx(tx('0x', 97, { chainId: 10 }))).toThrow('chainId must be 1, 56, 97, 137, 4663, 5042, 8453, 42161, or 99901.')
   })
 
   for (const { chainId, usdc, router, name, honeypotIs } of CASES) {
@@ -3252,6 +3252,184 @@ describe('Elysium (99901)', () => {
     try {
       const body = await (await post({ ...env(), TRACE_RPC_URL_99901: 'https://trace.test' }, tx('0x', 99901, { to: SPENDER, value: '16' }))).json() as CheckBody
       expect(body.simulation.assetChanges[0]?.asset).toBe('HYPE')
+    } finally {
+      calls.restore()
+    }
+  })
+})
+
+describe('Robinhood Chain (4663)', () => {
+  const codes = (body: CheckBody) => body.reasons.map((reason) => reason.code)
+  const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168'
+  const WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73'
+  const BAD = '0x00000000000000000000000000000000000000bd'
+  const env = () => ({ ...testEnv(), RPC_URL_4663: 'https://rpc.test' })
+  /** GoPlus answers with a complete, clean token row for `token`, and clean address rows unless flagged. */
+  const providers = (token: string, change: { honeypot?: boolean; flagged?: string } = {}) => (url: string) => {
+    if (url.includes('/token_security/')) {
+      return { code: 1, result: { [token]: { is_honeypot: change.honeypot ? '1' : '0', cannot_sell_all: '0' } } }
+    }
+    if (url.includes('/address_security/')) {
+      const flagged = change.flagged !== undefined && url.includes(`/address_security/${change.flagged}`)
+      return { code: 1, result: { phishing_activities: flagged ? '1' : '0', cybercrime: '0' } }
+    }
+    return undefined
+  }
+
+  it('accepts chain 4663 and rejects the testnet 46630, with ETH and the official tokens', () => {
+    expect(isChainId(4663)).toBe(true)
+    expect(isChainId(46630)).toBe(false)
+    expect(parseTx(tx('0x', 4663)).chainId).toBe(4663)
+    expect(() => parseTx(tx('0x', 97, { chainId: 46630 }))).toThrow('chainId must be')
+    const profile = chainProfile(4663)
+    expect(profile.name).toBe('Robinhood Chain')
+    expect(profile.publicRpc).toBe('https://rpc.mainnet.chain.robinhood.com')
+    expect(profile.native.symbol).toBe('ETH')
+    expect(profile.knownTokens).toEqual([
+      { symbol: 'WETH', address: WETH },
+      { symbol: 'USDG', address: USDG },
+    ])
+    expect(profile.tokenReputation).toBe(true)
+    expect(profile.addressReputation).toBe(true)
+    expect(profile.approvalReputation).toBe(false)
+    expect(profile.honeypot).toBe(false)
+    expect(profile.registry).toBe('unsupported')
+    expect(tokenDataMissing(4663)).toBe(false)
+    expect(addressDataMissing(4663)).toBe(false)
+  })
+
+  it('returns non-danger for a limited USDG approval, with GoPlus, no Honeypot.is and no registry', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, providers(USDG))
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1_000_000n]), 4663, { to: USDG }))).json() as CheckBody
+      expect(body.verdict).not.toBe('danger')
+      expect(body.reasons.some((reason) => reason.severity === 'danger')).toBe(false)
+      expect(codes(body)).toContain('registry_unsupported')
+      expect(codes(body)).not.toContain('token_data_unavailable')
+      expect(body.providers?.goplus).toBe('answered')
+      expect(body.providers?.honeypot).toBe('skipped')
+      expect(body.providers?.registry).toBe('skipped')
+      expect(calls.some((url) => url.includes('/token_security/4663?'))).toBe(true)
+      expect(calls.some((url) => url.includes(`/address_security/${SPENDER}?chain_id=4663`))).toBe(true)
+      expect(calls.some((url) => url.startsWith('https://api.honeypot.is/'))).toBe(false)
+      expect(calls.some((url) => url.includes('robinhood.com'))).toBe(false)
+    } finally {
+      clearGoPlusRateLimitForTests()
+      calls.restore()
+    }
+  })
+
+  it('returns BLOCK for an unlimited approval to an unknown spender', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, providers(USDG))
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), MAX]), 4663, { to: USDG }))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('unlimited_approval')
+    } finally {
+      clearGoPlusRateLimitForTests()
+      calls.restore()
+    }
+  })
+
+  it('treats Permit2 as a known spender: an unlimited approval to it is WARN, not BLOCK', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, providers(USDG))
+    try {
+      const permit2 = '0x000000000022d473030f116ddee9f6b43ac78ba3'
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(permit2), MAX]), 4663, { to: USDG }))).json() as CheckBody
+      expect(body.verdict).toBe('warn')
+      expect(codes(body)).toContain('unlimited_approval_known')
+    } finally {
+      clearGoPlusRateLimitForTests()
+      calls.restore()
+    }
+  })
+
+  it('returns BLOCK for a limited approval to a GoPlus-flagged spender', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, providers(USDG, { flagged: BAD }))
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(BAD), 1_000_000n]), 4663, { to: USDG }))).json() as CheckBody
+      expect(calls.some((url) => url.includes(`/address_security/${BAD}?chain_id=4663`))).toBe(true)
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('address_malicious')
+    } finally {
+      clearGoPlusRateLimitForTests()
+      calls.restore()
+    }
+  })
+
+  it('returns BLOCK for an approval on a token GoPlus flags as a honeypot', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, providers(TOKEN, { honeypot: true }))
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1n]), 4663))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('honeypot')
+    } finally {
+      clearGoPlusRateLimitForTests()
+      calls.restore()
+    }
+  })
+
+  it('is incomplete and never safe when GoPlus fails', async () => {
+    clearGoPlusRateLimitForTests()
+    const calls = installFetch(undefined, (url) => (url.startsWith('https://api.gopluslabs.io/') ? { code: 5000, message: 'error' } : undefined))
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1n]), 4663, { to: TOKEN }))).json() as CheckBody
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
+    } finally {
+      clearGoPlusRateLimitForTests()
+      calls.restore()
+    }
+  })
+
+  it('falls back to eth_simulateV1 when debug_traceCall does not exist, and is never safe on an incomplete simulation', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      if (body.method === 'debug_traceCall') return { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'the method debug_traceCall does not exist/is not available' } }
+      return undefined
+    })
+    try {
+      const body = await (await post({ ...env(), TRACE_RPC_URL_4663: 'https://trace.test' }, tx('0x', 4663, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods).toContain('debug_traceCall')
+      expect(methods.indexOf('eth_simulateV1')).toBeGreaterThan(methods.indexOf('debug_traceCall'))
+      expect(body.verdict === 'safe' && body.complete === false).toBe(false)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('skips debug_traceCall without TRACE_RPC_URL_4663 and never reports safe on an incomplete simulation', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      if (body.method === 'eth_simulateV1') return { jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'execution timeout' } }
+      return undefined
+    })
+    try {
+      const body = await (await post(env(), tx('0x', 4663, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods).not.toContain('debug_traceCall')
+      expect(methods).toContain('eth_simulateV1')
+      expect(calls.some((url) => url.includes('robinhood.com') || url.includes('alchemy'))).toBe(false)
+      expect(body.verdict === 'safe' && body.complete === false).toBe(false)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('labels the native coin ETH', async () => {
+    const calls = installFetch((body) => {
+      if (body.method !== 'debug_traceCall') return undefined
+      return rpcOk({ from: USER, to: SPENDER, value: '0x10', type: 'CALL' })
+    })
+    try {
+      const body = await (await post({ ...env(), TRACE_RPC_URL_4663: 'https://trace.test' }, tx('0x', 4663, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(body.simulation.assetChanges[0]?.asset).toBe('ETH')
     } finally {
       calls.restore()
     }

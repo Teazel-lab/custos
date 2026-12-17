@@ -97,7 +97,7 @@ export function applyAddressPaste(fields: ScannerFields, pasted: string): Scanne
 
 export function buildCheckRequest(input: ScannerFields): CheckRequest {
   if (!isChainId(input.chainId)) {
-    throw new Error('Chain must be BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, or Elysium.')
+    throw new Error('Chain must be BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, or Robinhood Chain.')
   }
   const from = addressField(input.from, 'From')
   const to = addressField(input.to, 'To')

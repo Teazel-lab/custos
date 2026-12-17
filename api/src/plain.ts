@@ -2,7 +2,7 @@ import { addressAt, isAddress, selectorOf, wordAt } from './abi'
 import { decodeCalldata } from './calldata'
 import {
   ARB_DAI, ARB_USDC, ARB_USDCE, ARB_USDT, ARB_WETH, CHAINS, ETH_DAI, ETH_USDC, ETH_USDT, ETH_WETH,
-  ARC_CIRBTC, ARC_EURC, ARC_USDC, ARC_WETH, ELYSIUM_USDC, ELYSIUM_WHYPE, POLYGON_DAI, POLYGON_USDC, POLYGON_USDCE, POLYGON_USDT, POLYGON_WETH, POLYGON_WPOL,
+  ARC_CIRBTC, ARC_EURC, ARC_USDC, ARC_WETH, ELYSIUM_USDC, ELYSIUM_WHYPE, ROBINHOOD_USDG, ROBINHOOD_WETH, POLYGON_DAI, POLYGON_USDC, POLYGON_USDCE, POLYGON_USDT, POLYGON_WETH, POLYGON_WPOL,
 } from './chains'
 import { isPermit2, knownSpender } from './spenders'
 import type { TokenReport } from './token'
@@ -70,6 +70,10 @@ const DECIMALS: Record<ChainId, Record<string, number>> = {
     [ELYSIUM_WHYPE]: 18,
     [ELYSIUM_USDC]: 6,
   },
+  4663: {
+    [ROBINHOOD_WETH]: 18,
+    [ROBINHOOD_USDG]: 6,
+  },
 }
 const EXTRA_TOKENS: Record<ChainId, Record<string, TokenMeta>> = {
   56: { '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c': { symbol: 'WBNB', decimals: 18 } },
@@ -80,6 +84,7 @@ const EXTRA_TOKENS: Record<ChainId, Record<string, TokenMeta>> = {
   137: {},
   5042: {},
   99901: {},
+  4663: {},
 }
 
 export function tokenMeta(chainId: ChainId, address: string): TokenMeta | null {

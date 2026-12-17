@@ -19,7 +19,16 @@ const elysium = defineChain({
   blockExplorers: { default: { name: CHAINS[99901].explorerName, url: CHAINS[99901].explorer } },
 })
 
-const VIEM_CHAINS = { 56: bsc, 97: bscTestnet, 8453: base, 1: mainnet, 42161: arbitrum, 137: polygon, 5042: arc, 99901: elysium } as const
+/** Robinhood Chain (Arbitrum Orbit L2 on Ethereum). Defined here so it does not depend on the viem version. */
+const robinhoodChain = defineChain({
+  id: 4663,
+  name: 'Robinhood Chain',
+  nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  rpcUrls: { default: { http: [CHAINS[4663].rpc] } },
+  blockExplorers: { default: { name: CHAINS[4663].explorerName, url: CHAINS[4663].explorer } },
+})
+
+const VIEM_CHAINS = { 56: bsc, 97: bscTestnet, 8453: base, 1: mainnet, 42161: arbitrum, 137: polygon, 5042: arc, 99901: elysium, 4663: robinhoodChain } as const
 
 export function publicClient(chainId: ChainId) {
   const chain = CHAINS[chainId]

@@ -252,6 +252,11 @@ test("chain detection", () => {
   assert.equal(detectChain({ rpcUrl: "https://rpc.elysium.kinetiq.xyz" }), 99901);
   assert.equal(detectChain({ rpcUrl: "https://elysium-mainnet.g.alchemy.com/v2/abc" }), 99901);
   assert.equal(detectChain({ rpcUrl: "https://elysium-testnet.g.alchemy.com/v2/abc" }), null);
+  for (const chain of ["4663", "robinhood", "Robinhood-Chain", "0x1237"]) assert.equal(detectChain({ chain }), 4663, chain);
+  for (const chain of ["46630", "robinhood-testnet", "robinhood-chain-testnet"]) assert.equal(detectChain({ chain }), null, chain);
+  assert.equal(detectChain({ rpcUrl: "https://rpc.mainnet.chain.robinhood.com" }), 4663);
+  assert.equal(detectChain({ rpcUrl: "https://robinhood-mainnet.g.alchemy.com/v2/abc" }), 4663);
+  assert.equal(detectChain({ rpcUrl: "https://rpc.testnet.chain.robinhood.com" }), null);
   assert.equal(detectChain({ rpcUrl: "https://rpc.testnet.arc.network" }), null);
   assert.equal(detectChain({ rpcUrl: "https://search.example.com" }), UNRESOLVED);
   for (const chain of ["97", "bsc-testnet", "base-sepolia", "CT_501", "10", "optimism", "arbitrum-nova", "polygon-zkevm", "sepolia"]) assert.equal(detectChain({ chain }), null, chain);

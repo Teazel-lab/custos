@@ -41,6 +41,7 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_137: 'https://rpc.test',
     RPC_URL_5042: 'https://rpc.test',
     RPC_URL_99901: 'https://rpc.test',
+    RPC_URL_4663: 'https://rpc.test',
   }
 }
 
@@ -693,6 +694,22 @@ describe('approvals on Elysium (99901)', () => {
     expect(response.status).toBe(200)
     const report = (await response.json()) as ApprovalsReport
     expect(report.chainId).toBe(99901)
+    expect(report.sources.goplus).toBe('unavailable')
+    expect(report.partial).toBe(true)
+    expect(calls.some((c) => c.url.includes('gopluslabs'))).toBe(false)
+  })
+})
+
+describe('approvals on Robinhood Chain (4663)', () => {
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://api.test${path}`), e)
+
+  it('answers without GoPlus approval security, which does not list Robinhood Chain, and marks the list partial', async () => {
+    clearGoPlusRateLimitForTests()
+    install({ erc20: [], allowance: {} })
+    const response = await get(env(), `/approvals/4663/${OWNER}`)
+    expect(response.status).toBe(200)
+    const report = (await response.json()) as ApprovalsReport
+    expect(report.chainId).toBe(4663)
     expect(report.sources.goplus).toBe('unavailable')
     expect(report.partial).toBe(true)
     expect(calls.some((c) => c.url.includes('gopluslabs'))).toBe(false)

@@ -184,7 +184,7 @@ export function zeroChains(): Record<ChainId, number> {
 }
 
 /**
- * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901) is missing from a
+ * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663) is missing from a
  * value written before it was supported, and counts as zero. Throws on anything else.
  */
 export function normalizeChains(raw: unknown): Record<ChainId, number> {

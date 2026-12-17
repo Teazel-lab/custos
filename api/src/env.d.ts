@@ -32,6 +32,10 @@ declare global {
     RPC_URL_99901?: string
     /** debug_traceCall for Elysium. Empty skips the trace tier. */
     TRACE_RPC_URL_99901?: string
+    /** Plain JSON-RPC for Robinhood Chain (chain 4663). Empty falls back to https://rpc.mainnet.chain.robinhood.com. */
+    RPC_URL_4663?: string
+    /** debug_traceCall for Robinhood Chain. Empty skips the trace tier. */
+    TRACE_RPC_URL_4663?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */

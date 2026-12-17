@@ -60,6 +60,10 @@ export interface AppEnv {
   RPC_URL_99901?: string
   /** debug_traceCall for Elysium. Empty skips the trace tier. */
   TRACE_RPC_URL_99901?: string
+  /** Plain JSON-RPC for Robinhood Chain (chain 4663). Empty falls back to https://rpc.mainnet.chain.robinhood.com. */
+  RPC_URL_4663?: string
+  /** debug_traceCall for Robinhood Chain. Empty skips the trace tier. */
+  TRACE_RPC_URL_4663?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -73,7 +77,7 @@ export interface AppEnv {
   GOPLUS_APP_SECRET?: string
 }
 
-export type ChainId = 1 | 56 | 97 | 137 | 5042 | 8453 | 42161 | 99901
+export type ChainId = 1 | 56 | 97 | 137 | 4663 | 5042 | 8453 | 42161 | 99901
 
 /** Whether a reputation source returned a body we could use. */
 export type ProviderState = 'answered' | 'failed' | 'skipped'
@@ -82,7 +86,7 @@ export interface Providers {
   goplus: ProviderState
   honeypot: ProviderState
   scamSniffer: ProviderState
-  /** Base, Ethereum, Arbitrum One, Polygon, Arc and Elysium are `skipped`. `unconfigured` is reserved for a chain whose address is empty. */
+  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain are `skipped`. `unconfigured` is reserved for a chain whose address is empty. */
   registry: ProviderState | 'unconfigured'
 }
 export type Verdict = 'safe' | 'warn' | 'danger'

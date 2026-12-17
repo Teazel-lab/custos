@@ -23,10 +23,15 @@ export interface ChainProfile {
   /** GoPlus token_security covers this chain. Chain 97 is not covered. */
   tokenReputation: boolean
   /**
-   * GoPlus address_security and the approval security endpoints cover this chain. Where they do not on a
-   * mainnet (Arc), spender and contract reputation is a coverage gap and approvals come from recent logs only.
+   * GoPlus address_security covers this chain. Where it does not on a mainnet (Arc, Elysium), spender and
+   * contract reputation is a coverage gap.
    */
   addressReputation: boolean
+  /**
+   * GoPlus token_approval_security, nft721_approval_security and nft1155_approval_security cover this chain.
+   * Where they do not (97, Arc, Elysium, Robinhood Chain), approvals come from recent logs only.
+   */
+  approvalReputation: boolean
   /** Honeypot.is IsHoneypot covers this chain. Where it does not, GoPlus alone covers tokens. */
   honeypot: boolean
   /**
@@ -34,7 +39,7 @@ export interface ChainProfile {
    * GoPlus address coverage (Arc) it is a gap: the check is incomplete and never `safe` on spender data alone.
    */
   testnet: boolean
-  /** Base, Ethereum, Arbitrum One, Polygon, Arc and Elysium have no Custos registry. Chain 56 and chain 97 are live. */
+  /** Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no Custos registry. Chain 56 and chain 97 are live. */
   registry: 'live' | 'unconfigured' | 'unsupported'
   knownTokens: KnownToken[]
 }
@@ -71,6 +76,9 @@ export const ARC_WETH = '0x128cc466b61f542da60c70e3aa11c10e19b84edb'
 /** Kinetiq's Elysium (Hyperliquid L2). WHYPE and USDC from elysium.kinetiq.xyz/docs/contract-addresses. */
 export const ELYSIUM_WHYPE = '0xba876237b0f021a6c6d852d6c26e107997cc5e81'
 export const ELYSIUM_USDC = '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65'
+/** Robinhood Chain. WETH and USDG from docs.robinhood.com/chain/contracts (symbols and decimals read on-chain). */
+export const ROBINHOOD_WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73'
+export const ROBINHOOD_USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168'
 
 export const CHAINS: Record<ChainId, ChainProfile> = {
   56: {
@@ -80,6 +88,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     publicRpc: 'https://bsc.publicnode.com',
     tokenReputation: true,
     addressReputation: true,
+    approvalReputation: true,
     honeypot: true,
     registry: 'live',
     testnet: false,
@@ -95,6 +104,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     publicRpc: 'https://bsc-testnet.publicnode.com',
     tokenReputation: false,
     addressReputation: false,
+    approvalReputation: false,
     honeypot: false,
     registry: 'live',
     testnet: true,
@@ -107,6 +117,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     publicRpc: 'https://mainnet.base.org',
     tokenReputation: true,
     addressReputation: true,
+    approvalReputation: true,
     honeypot: true,
     registry: 'unsupported',
     testnet: false,
@@ -122,6 +133,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     publicRpc: 'https://ethereum-rpc.publicnode.com',
     tokenReputation: true,
     addressReputation: true,
+    approvalReputation: true,
     honeypot: true,
     registry: 'unsupported',
     testnet: false,
@@ -139,6 +151,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     publicRpc: 'https://arbitrum-one-rpc.publicnode.com',
     tokenReputation: true,
     addressReputation: true,
+    approvalReputation: true,
     // Honeypot.is supports Ethereum, BSC and Base only (docs.honeypot.is/chains). GoPlus covers tokens here.
     honeypot: false,
     registry: 'unsupported',
@@ -158,6 +171,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     publicRpc: 'https://polygon-bor-rpc.publicnode.com',
     tokenReputation: true,
     addressReputation: true,
+    approvalReputation: true,
     honeypot: false,
     registry: 'unsupported',
     testnet: false,
@@ -180,6 +194,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     // addressDataMissing() marks spender and contract reputation as a gap instead of passing it.
     tokenReputation: true,
     addressReputation: false,
+    approvalReputation: false,
     honeypot: false,
     registry: 'unsupported',
     testnet: false,
@@ -203,6 +218,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     // tokenDataMissing() and addressDataMissing() mark token, spender and contract reputation as gaps.
     tokenReputation: false,
     addressReputation: false,
+    approvalReputation: false,
     honeypot: false,
     registry: 'unsupported',
     testnet: false,
@@ -211,12 +227,34 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
       { symbol: 'USDC', address: ELYSIUM_USDC },
     ],
   },
+  /**
+   * Robinhood Chain, an Arbitrum Orbit L2 settling to Ethereum. Mainnet 4663, not the testnet (46630). ETH is the
+   * native gas token (18 decimals). The public RPC is rate limited and not meant for production.
+   */
+  4663: {
+    id: 4663,
+    name: 'Robinhood Chain',
+    native: { name: 'Ether', symbol: 'ETH' },
+    publicRpc: 'https://rpc.mainnet.chain.robinhood.com',
+    // GoPlus supported_chains (checked 17 Dec 2026) lists 4663 for token_security and address_security, not for
+    // token_approval_security or the NFT approval feeds. Honeypot.is answers "Invalid chain".
+    tokenReputation: true,
+    addressReputation: true,
+    approvalReputation: false,
+    honeypot: false,
+    registry: 'unsupported',
+    testnet: false,
+    knownTokens: [
+      { symbol: 'WETH', address: ROBINHOOD_WETH },
+      { symbol: 'USDG', address: ROBINHOOD_USDG },
+    ],
+  },
 }
 
 /** Every chain the API accepts, in numeric order. */
-export const CHAIN_IDS: readonly ChainId[] = [1, 56, 97, 137, 5042, 8453, 42161, 99901]
+export const CHAIN_IDS: readonly ChainId[] = [1, 56, 97, 137, 4663, 5042, 8453, 42161, 99901]
 
-/** "1, 56, 97, 137, 5042, 8453, 42161, or 99901", for error messages. */
+/** "1, 56, 97, 137, 4663, 5042, 8453, 42161, or 99901", for error messages. */
 export const CHAIN_LIST = `${CHAIN_IDS.slice(0, -1).join(', ')}, or ${CHAIN_IDS[CHAIN_IDS.length - 1]}`
 
 export const CHAIN_ERROR = `chainId must be ${CHAIN_LIST}.`
@@ -256,7 +294,7 @@ export function tokenDataMissing(chainId: ChainId): boolean {
 }
 
 /**
- * A mainnet where GoPlus address and approval security are unavailable (Arc, Elysium). An allowance spender or a contract
+ * A mainnet where GoPlus address security is unavailable (Arc, Elysium). An allowance spender or a contract
  * `to` there is a coverage gap: the result is incomplete and never `safe` on that basis.
  */
 export function addressDataMissing(chainId: ChainId): boolean {

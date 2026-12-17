@@ -554,6 +554,8 @@ describe('token metadata on Ethereum, Arbitrum One and Polygon', () => {
       [5042, '0x128cC466B61f542da60c70e3aA11c10e19B84EDB', 'WETH', 18],
       [99901, '0xbA876237B0F021A6c6D852d6c26E107997cC5E81', 'WHYPE', 18],
       [99901, '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65', 'USDC', 6],
+      [4663, '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73', 'WETH', 18],
+      [4663, '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', 'USDG', 6],
     ]
     for (const [chainId, address, symbol, decimals] of cases) {
       expect(tokenMeta(chainId, address), `${chainId} ${symbol}`).toEqual({ symbol, decimals })
@@ -567,6 +569,8 @@ describe('token metadata on Ethereum, Arbitrum One and Polygon', () => {
     expect(tokenMeta(5042, '0x89b50855aa3be2f677cd6303cec089b5f319d72a')).toBeNull()
     expect(formatNative(99901, 10n ** 18n)).toBe('1 HYPE')
     expect(formatTokenAmount(99901, '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65', 2_500_000n)).toBe('2.5 USDC')
+    expect(formatNative(4663, 10n ** 18n)).toBe('1 ETH')
+    expect(formatTokenAmount(4663, '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', 2_500_000n)).toBe('2.5 USDG')
   })
 
   it('names the native coin ETH on 1 and 42161 and POL on 137', () => {

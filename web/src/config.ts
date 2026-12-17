@@ -1,9 +1,9 @@
 import { getAddress, type Address } from 'viem'
 
-export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901
+export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663
 
 /** Every chain the API accepts, in display order. Only 56 and 97 have Custos contracts. */
-export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901]
+export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663]
 
 export function isChainId(value: unknown): value is ChainId {
   return typeof value === 'number' && (CHAIN_IDS as readonly number[]).includes(value)
@@ -21,7 +21,7 @@ export interface ChainConfig {
   agentId: Address | null
   /** False on the testnet mock, which only implements balanceOf. */
   agentIdHasHandle: boolean
-  /** Null on Base, Ethereum, Arbitrum One, Polygon, Arc and Elysium, which have no Custos contracts. */
+  /** Null on Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain, which have no Custos contracts. */
   hub: Address | null
   registry: Address | null
 }
@@ -131,6 +131,23 @@ export const CHAINS: Record<ChainId, ChainConfig> = {
     explorer: 'https://elysium.kinetiq.xyz/explorer',
     explorerName: 'Elysium Explorer',
     native: { name: 'HYPE', symbol: 'HYPE' },
+    agentId: null,
+    agentIdHasHandle: false,
+    hub: null,
+    registry: null,
+  },
+  /**
+   * Robinhood Chain, an Arbitrum Orbit L2 on Ethereum. ETH is the native gas token (18 decimals). Not its testnet
+   * (46630). The public RPC is rate limited and not meant for production.
+   */
+  4663: {
+    id: 4663,
+    name: 'Robinhood Chain',
+    short: 'Robinhood Chain',
+    rpc: 'https://rpc.mainnet.chain.robinhood.com',
+    explorer: 'https://robinhoodchain.blockscout.com',
+    explorerName: 'Blockscout',
+    native: { name: 'Ether', symbol: 'ETH' },
     agentId: null,
     agentIdHasHandle: false,
     hub: null,

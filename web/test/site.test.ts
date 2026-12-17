@@ -190,7 +190,7 @@ describe('site copy and chain marks', () => {
     // Ethereum and Arbitrum are live now: their marks moved out of the coming-soon strip.
     for (const name of ['Ethereum', 'Arbitrum']) expect(pages).not.toContain(`['${name}', [`)
     expect(pages).toContain("'aria-label': `${name} (coming soon)`")
-    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 56, 97, 137, 5042, 8453, 42161, 99901])
+    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 56, 97, 137, 4663, 5042, 8453, 42161, 99901])
   })
 
   it('lists Ethereum, Arbitrum One, Polygon and Arc as live chains with no Custos contracts', () => {
@@ -199,7 +199,7 @@ describe('site copy and chain marks', () => {
       expect(pages).toContain(label)
     }
     for (const label of ["1: 'Ethereum (1)'", "42161: 'Arbitrum One (42161)'", "137: 'Polygon (137)'", "5042: 'Arc (5042)'"]) expect(pages).toContain(label)
-    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042, 99901])
+    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663])
     for (const id of [1, 42161, 137, 5042] as const) {
       expect(CHAINS[id].hub, String(id)).toBeNull()
       expect(CHAINS[id].registry, String(id)).toBeNull()
@@ -224,7 +224,7 @@ describe('site copy and chain marks', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("chainName(99901, 'Elysium')")
     expect(pages).toContain("99901: 'Elysium (99901)'")
-    expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901\] as const/)
+    expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901, 4663\] as const/)
     expect(pages).toMatch(/^\s*99901: \[elysiumMark, 400, 400, 'chain-logo-round'\]/m)
     expect(CHAINS[99901].name).toBe('Elysium')
     expect(CHAINS[99901].native.symbol).toBe('HYPE')
@@ -240,10 +240,35 @@ describe('site copy and chain marks', () => {
     for (const id of [99801, 1339]) expect(isChainId(id)).toBe(false)
   })
 
+  it('lists Robinhood Chain (4663) by its full name, with ETH, no Custos contracts and the official logo', () => {
+    const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
+    expect(pages).toContain("chainName(4663, 'Robinhood Chain')")
+    expect(pages).toContain("4663: 'Robinhood Chain (4663)'")
+    expect(pages).toContain("import robinhoodMark from './assets/robinhood.jpg'")
+    expect(pages).toMatch(/^\s*4663: \[robinhoodMark, 1000, 1000\],/m)
+    // Robinhood's brand guidelines rule out the short form.
+    expect(pages).not.toMatch(/(?<!Robin)Hood Chain/i)
+    expect(CHAINS[4663].name).toBe('Robinhood Chain')
+    expect(CHAINS[4663].short).toBe('Robinhood Chain')
+    expect(CHAINS[4663].native.symbol).toBe('ETH')
+    expect(CHAINS[4663].rpc).toBe('https://rpc.mainnet.chain.robinhood.com')
+    expect(CHAINS[4663].explorer).toBe('https://robinhoodchain.blockscout.com')
+    expect(CHAINS[4663].hub).toBeNull()
+    expect(CHAINS[4663].registry).toBeNull()
+    expect(CHAINS[4663].agentId).toBeNull()
+    expect(contractsReady(4663)).toBe(false)
+    expect(isChainId(4663)).toBe(true)
+    expect(isChainId(46630)).toBe(false)
+    expect(chainHex(4663)).toBe('0x1237')
+    expect(buildCheckRequest({ chainId: 4663, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(4663)
+    const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'assets')
+    expect(createHash('sha256').update(readFileSync(join(assets, 'robinhood.jpg'))).digest('hex')).toBe('d480c7cbcfa79f017a6bff8d6482cd1e85c98e5fe70dc5491588e3153274a4c5')
+  })
+
   it('uses the official logo files for every live chain', () => {
     const here = dirname(fileURLToPath(import.meta.url))
     const pages = readFileSync(join(here, '..', 'src', 'pages.ts'), 'utf8')
-    for (const file of ['bnb-chain.svg', 'base-square.svg', 'ethereum.svg', 'arbitrum.svg', 'polygon.svg', 'arc.png', 'elysium.jpg']) {
+    for (const file of ['bnb-chain.svg', 'base-square.svg', 'ethereum.svg', 'arbitrum.svg', 'polygon.svg', 'arc.png', 'elysium.jpg', 'robinhood.jpg']) {
       expect(pages).toContain(`from './assets/${file}'`)
     }
     expect(pages).not.toContain('LIVE_MARKS')

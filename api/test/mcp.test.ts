@@ -399,7 +399,7 @@ describe('hosted MCP', () => {
       // custos_log_check records on CustosHub, which is on BSC only.
       if (chain?.enum && tool.name !== 'custos_log_check') expect(chain.enum, tool.name).toEqual(expect.arrayContaining([56, 97, 8453, 1, 42161, 137]))
     }
-    expect(tools[0]?.description).toContain('Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), or Elysium (99901)')
+    expect(tools[0]?.description).toContain('Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), or Robinhood Chain (4663)')
     const calls = installFetch()
     try {
       for (const chainId of [1, 42161, 137]) {

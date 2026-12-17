@@ -33,7 +33,7 @@ export class RpcError extends Error {
 
 export type RpcFailure = 'revert' | 'rejected' | 'transport'
 
-/** Plain JSON-RPC for this chain only. A chain 56 URL is never used for chain 97, Base, Ethereum, Arbitrum, Polygon, Arc or Elysium. */
+/** Plain JSON-RPC for this chain only. A chain 56 URL is never used for chain 97, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium or Robinhood Chain. */
 export function plainRpc(env: AppEnv, chainId: ChainId): string {
   const configured = rpcUrl(env, chainId)?.trim()
   if (configured) return configured
@@ -56,6 +56,7 @@ function rpcUrl(env: AppEnv, chainId: ChainId): string | undefined {
     case 137: return env.RPC_URL_137
     case 5042: return env.RPC_URL_5042
     case 99901: return env.RPC_URL_99901
+    case 4663: return env.RPC_URL_4663
   }
 }
 
@@ -69,6 +70,7 @@ function traceUrl(env: AppEnv, chainId: ChainId): string | undefined {
     case 137: return env.TRACE_RPC_URL_137
     case 5042: return env.TRACE_RPC_URL_5042
     case 99901: return env.TRACE_RPC_URL_99901
+    case 4663: return env.TRACE_RPC_URL_4663
   }
 }
 

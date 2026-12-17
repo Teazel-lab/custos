@@ -64,6 +64,14 @@ RPC_URL_99901=
 # eth_simulateV1 on RPC_URL_99901, then eth_call.
 TRACE_RPC_URL_99901=
 
+# Plain JSON-RPC for Robinhood Chain mainnet (chain 4663). Alchemy looks like https://robinhood-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://rpc.mainnet.chain.robinhood.com (rate limited, not for production). Not the testnet (46630).
+RPC_URL_4663=
+
+# debug_traceCall for Robinhood Chain. The public RPC does not offer it. Empty skips the trace tier and uses
+# eth_simulateV1 on RPC_URL_4663, then eth_call.
+TRACE_RPC_URL_4663=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 

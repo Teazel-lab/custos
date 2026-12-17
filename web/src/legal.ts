@@ -19,7 +19,7 @@ export const TERMS: LegalSection[] = [
   {
     title: 'What Custos does',
     blocks: [
-      'Custos gives automated, best-effort risk verdicts (safe, warn or danger) for transactions before they are signed on BNB Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042) and Elysium (99901), and risk scores for tokens. To do this it uses transaction simulation, GoPlus, Honeypot.is, the public ScamSniffer scam-address list hosted on GitHub, public RPC nodes, and reports filed in the CustosRegistry contract.',
+      'Custos gives automated, best-effort risk verdicts (safe, warn or danger) for transactions before they are signed on BNB Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901) and Robinhood Chain (4663), and risk scores for tokens. To do this it uses transaction simulation, GoPlus, Honeypot.is, the public ScamSniffer scam-address list hosted on GitHub, public RPC nodes, and reports filed in the CustosRegistry contract.',
     ],
   },
   {

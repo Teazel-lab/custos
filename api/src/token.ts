@@ -133,7 +133,7 @@ export async function scanToken(env: AppEnv, chainId: ChainId, rawAddress: strin
 }
 
 /**
- * A source that should have answered did not. Base, Ethereum, Arbitrum One, Polygon, Arc and Elysium have no registry,
+ * A source that should have answered did not. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium and Robinhood Chain have no registry,
  * so its absence is not a gap. On Elysium no token source covers the chain at all, which is always a gap.
  */
 function degraded(report: TokenReport): boolean {
