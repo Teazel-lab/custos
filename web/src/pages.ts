@@ -46,6 +46,7 @@ import {
 } from './snippets'
 import arbitrumMark from './assets/arbitrum.svg'
 import arcMark from './assets/arc.png'
+import elysiumMark from './assets/elysium.jpg'
 import baseMark from './assets/base-square.svg'
 import bnbMark from './assets/bnb-chain.svg'
 import ethereumMark from './assets/ethereum.svg'
@@ -1016,8 +1017,8 @@ function chainName(chainId: ChainId, label = CHAINS[chainId].name): HTMLElement 
   return el('span', { class: 'chain-label', children: [...chainLogo(chainId), el('span', { text: label })] })
 }
 
-/** Official logo files for live chains: [src, intrinsic width, intrinsic height]. Elysium has none yet: text only. */
-const CHAIN_LOGOS: Partial<Record<ChainId, [string, number, number]>> = {
+/** Official logo files for live chains: [src, intrinsic width, intrinsic height, extra class]. */
+const CHAIN_LOGOS: Record<ChainId, [string, number, number, string?]> = {
   56: [bnbMark, 96, 96],
   97: [bnbMark, 96, 96],
   8453: [baseMark, 1280, 1280],
@@ -1025,15 +1026,17 @@ const CHAIN_LOGOS: Partial<Record<ChainId, [string, number, number]>> = {
   42161: [arbitrumMark, 1080, 1219],
   137: [polygonMark, 32, 32],
   5042: [arcMark, 256, 256],
+  // Square JPEG with dark corners: CSS crops it to the round badge.
+  99901: [elysiumMark, 400, 400, 'chain-logo-round'],
 }
 
 /** Official logo beside a text label, hidden from assistive tech so the name is not announced twice. */
 function chainLogo(chainId: ChainId): Element[] {
   const logo = CHAIN_LOGOS[chainId]
   if (!logo) return []
-  const [src, width, height] = logo
+  const [src, width, height, extra] = logo
   return [el('img', {
-    class: 'chain-logo',
+    class: extra ? `chain-logo ${extra}` : 'chain-logo',
     attrs: { src, alt: '', width: String(width), height: String(height), 'aria-hidden': 'true' },
   })]
 }

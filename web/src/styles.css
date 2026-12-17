@@ -379,6 +379,11 @@ a:hover { color: #ffe4dc; }
   object-fit: contain;
 }
 
+.chain-logo-round {
+  border-radius: 50%;
+  object-fit: cover;
+}
+
 .chain-picker {
   display: flex;
   flex-wrap: wrap;

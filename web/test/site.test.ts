@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -219,12 +220,12 @@ describe('site copy and chain marks', () => {
     expect(isChainId(5042002)).toBe(false)
   })
 
-  it('lists Elysium (99901) as a live chain with HYPE, no Custos contracts and no logo', () => {
+  it('lists Elysium (99901) as a live chain with HYPE, no Custos contracts and the official logo', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("chainName(99901, 'Elysium')")
     expect(pages).toContain("99901: 'Elysium (99901)'")
     expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901\] as const/)
-    expect(pages).not.toMatch(/^\s*99901: \[/m)
+    expect(pages).toMatch(/^\s*99901: \[elysiumMark, 400, 400, 'chain-logo-round'\]/m)
     expect(CHAINS[99901].name).toBe('Elysium')
     expect(CHAINS[99901].native.symbol).toBe('HYPE')
     expect(CHAINS[99901].rpc).toBe('https://rpc.elysium.kinetiq.xyz')
@@ -242,7 +243,7 @@ describe('site copy and chain marks', () => {
   it('uses the official logo files for every live chain', () => {
     const here = dirname(fileURLToPath(import.meta.url))
     const pages = readFileSync(join(here, '..', 'src', 'pages.ts'), 'utf8')
-    for (const file of ['bnb-chain.svg', 'base-square.svg', 'ethereum.svg', 'arbitrum.svg', 'polygon.svg', 'arc.png']) {
+    for (const file of ['bnb-chain.svg', 'base-square.svg', 'ethereum.svg', 'arbitrum.svg', 'polygon.svg', 'arc.png', 'elysium.jpg']) {
       expect(pages).toContain(`from './assets/${file}'`)
     }
     expect(pages).not.toContain('LIVE_MARKS')
@@ -251,6 +252,9 @@ describe('site copy and chain marks', () => {
     expect(readFileSync(join(assets, 'arbitrum.svg'), 'utf8')).toContain('#12AAFF')
     expect(readFileSync(join(assets, 'polygon.svg'), 'utf8')).toContain('#670de5')
     expect(readFileSync(join(assets, 'arc.png')).subarray(1, 4).toString()).toBe('PNG')
+    expect(createHash('sha256').update(readFileSync(join(assets, 'elysium.jpg'))).digest('hex')).toBe('9f8613c92098650e7a4641c672b4916b0a34b893caac10c65b403ec2af40fc20')
+    const css = readFileSync(join(here, '..', 'src', 'styles.css'), 'utf8')
+    expect(css).toMatch(/\.chain-logo-round \{[^}]*border-radius: 50%;[^}]*object-fit: cover;/)
   })
 
   it('keeps the official BNB yellow and Base blue marks unchanged', () => {
