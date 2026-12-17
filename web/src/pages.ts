@@ -44,8 +44,12 @@ import {
   SKILL_INSTALL,
   VERDICT_RULES,
 } from './snippets'
+import arbitrumMark from './assets/arbitrum.svg'
+import arcMark from './assets/arc.png'
 import baseMark from './assets/base-square.svg'
 import bnbMark from './assets/bnb-chain.svg'
+import ethereumMark from './assets/ethereum.svg'
+import polygonMark from './assets/polygon.svg'
 import owlJpg from './assets/owl-hero.jpg'
 import owlWebp from './assets/owl-hero.webp'
 import {
@@ -967,18 +971,6 @@ function networksStrip(): HTMLElement {
 
 type MarkShape = [string, Record<string, string>]
 
-/** Simple marks for live chains with no bundled logo file. Polygon and Arc have none, so they are text only. */
-const LIVE_MARKS: Partial<Record<ChainId, MarkShape[]>> = {
-  1: [
-    ['path', { d: 'M12 2 5.6 12.3 12 16l6.4-3.7L12 2Z' }],
-    ['path', { d: 'M5.6 13.7 12 22l6.4-8.3L12 17.4l-6.4-3.7Z', opacity: '0.7' }],
-  ],
-  42161: [
-    ['path', { d: 'M12 2.6 20.2 7.3v9.4L12 21.4l-8.2-4.7V7.3L12 2.6Z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linejoin': 'round' }],
-    ['path', { d: 'M8.4 16.4 12 7.6l3.6 8.8', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }],
-  ],
-}
-
 /** Planned networks, shown as marks only. Not live: no chain ids, no API support. */
 const COMING_SOON: Array<[string, MarkShape[]]> = [
   ['Solana', [
@@ -1022,30 +1014,26 @@ function chainName(chainId: ChainId, label = CHAINS[chainId].name): HTMLElement 
   return el('span', { class: 'chain-label', children: [...chainLogo(chainId), el('span', { text: label })] })
 }
 
-/**
- * Mark beside a text label, hidden from assistive tech so the name is not announced twice. BNB Chain and Base use
- * their official logo files, Ethereum and Arbitrum a simple mark. Polygon and Arc have no mark: an empty list.
- */
+/** Official logo files for live chains: [src, intrinsic width, intrinsic height]. */
+const CHAIN_LOGOS: Record<ChainId, [string, number, number]> = {
+  56: [bnbMark, 96, 96],
+  97: [bnbMark, 96, 96],
+  8453: [baseMark, 1280, 1280],
+  1: [ethereumMark, 1920, 1920],
+  42161: [arbitrumMark, 1080, 1219],
+  137: [polygonMark, 32, 32],
+  5042: [arcMark, 256, 256],
+}
+
+/** Official logo beside a text label, hidden from assistive tech so the name is not announced twice. */
 function chainLogo(chainId: ChainId): Element[] {
-  const shapes = LIVE_MARKS[chainId]
-  if (shapes) {
-    const svg = chainMark(shapes)
-    svg.setAttribute('class', 'chain-logo')
-    return [svg]
-  }
-  if (chainId !== 56 && chainId !== 97 && chainId !== 8453) return []
-  const bnb = chainId !== 8453
-  const image = el('img', {
+  const logo = CHAIN_LOGOS[chainId]
+  if (!logo) return []
+  const [src, width, height] = logo
+  return [el('img', {
     class: 'chain-logo',
-    attrs: {
-      src: bnb ? bnbMark : baseMark,
-      alt: '',
-      width: bnb ? '96' : '1280',
-      height: bnb ? '96' : '1280',
-      'aria-hidden': 'true',
-    },
-  })
-  return [image]
+    attrs: { src, alt: '', width: String(width), height: String(height), 'aria-hidden': 'true' },
+  })]
 }
 
 function featureRow(): HTMLElement {

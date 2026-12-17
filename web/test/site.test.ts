@@ -219,6 +219,20 @@ describe('site copy and chain marks', () => {
     expect(isChainId(5042002)).toBe(false)
   })
 
+  it('uses the official logo files for every live chain', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const pages = readFileSync(join(here, '..', 'src', 'pages.ts'), 'utf8')
+    for (const file of ['bnb-chain.svg', 'base-square.svg', 'ethereum.svg', 'arbitrum.svg', 'polygon.svg', 'arc.png']) {
+      expect(pages).toContain(`from './assets/${file}'`)
+    }
+    expect(pages).not.toContain('LIVE_MARKS')
+    const assets = join(here, '..', 'src', 'assets')
+    expect(readFileSync(join(assets, 'ethereum.svg'), 'utf8')).toContain('#8a92b2')
+    expect(readFileSync(join(assets, 'arbitrum.svg'), 'utf8')).toContain('#12AAFF')
+    expect(readFileSync(join(assets, 'polygon.svg'), 'utf8')).toContain('#670de5')
+    expect(readFileSync(join(assets, 'arc.png')).subarray(1, 4).toString()).toBe('PNG')
+  })
+
   it('keeps the official BNB yellow and Base blue marks unchanged', () => {
     const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'assets')
     const bnb = readFileSync(join(root, 'bnb-chain.svg'), 'utf8')
