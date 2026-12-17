@@ -95,6 +95,7 @@ interface Sim {
   inner?: unknown[]
   loaded?: unknown
   preTokens?: unknown[]
+  noTokens?: boolean
   postTokens?: unknown[]
 }
 
@@ -138,8 +139,8 @@ function install(world: World): void {
               innerInstructions: sim.inner ?? [],
               preBalances: sim.pre,
               postBalances: sim.post,
-              preTokenBalances: sim.preTokens ?? [],
-              postTokenBalances: sim.postTokens ?? [],
+              preTokenBalances: sim.noTokens ? null : sim.preTokens ?? [],
+              postTokenBalances: sim.noTokens ? null : sim.postTokens ?? [],
               loadedAddresses: sim.loaded,
             },
           },
@@ -248,6 +249,8 @@ describe('POST /check, Solana input', () => {
   it('rejects bad input with 400', async () => {
     const tx = solTransfer(1n)
     expect(await bad({ ...body(tx), extra: 1 })).toBe('Unknown field extra.')
+    expect(await bad({ chain: 'solana', transaction: tx })).toContain('signer')
+    expect(await bad({ chain: 'solana', signer: SIGNER })).toContain('transaction')
     expect(await bad({ ...body(tx), chainId: 56 })).toBe('Unknown field chainId.')
     expect(await bad({ ...body(tx), chain: 'sol' })).toContain('chain must be "solana"')
     expect(await bad(body(tx, 'not-a-key'))).toContain('signer')
@@ -317,11 +320,55 @@ describe('POST /check, Solana verdicts', () => {
     expect(json.simulation.approvals[0]).toMatchObject({ spender: DELEGATE, unlimited: true, owner: SIGNER })
   })
 
+  describe('approval size', () => {
+    const approveTx = (amount: bigint, delegate = DELEGATE) =>
+      buildTx({ keys: [SIGNER, TOKEN_ACCOUNT, delegate, TOKEN_PROGRAM], readonlyUnsigned: 2, ixs: [{ program: 3, accounts: [1, 2, 0], data: [4, ...u64(amount)] }] })
+    const world = (balance: string) => ({
+      pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER, balance)],
+      sim: { pre: [1, 1, 1, 1], post: [1, 1, 1, 1], accounts: [wallet(1), tokenAccount(SIGNER, balance)] },
+    })
+
+    it('blocks 2^63-1 to an unknown delegate', async () => {
+      install(world('1000'))
+      const { json } = await check(body(approveTx((1n << 63n) - 1n)))
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('unlimited_approval')
+    })
+
+    it('blocks 10^18 to an unknown delegate', async () => {
+      install(world('1000'))
+      const { json } = await check(body(approveTx(10n ** 18n)))
+      expect(json.verdict).toBe('danger')
+    })
+
+    it('blocks an approval that covers the whole balance', async () => {
+      install(world('1000'))
+      const { json } = await check(body(approveTx(1000n)))
+      expect(json.verdict).toBe('danger')
+      expect(json.simulation.approvals[0]?.unlimited).toBe(true)
+    })
+
+    it('only warns for an approval below the balance', async () => {
+      install(world('1000'))
+      const { json } = await check(body(approveTx(999n)))
+      expect(json.verdict).toBe('warn')
+      expect(codes(json)).toContain('approval')
+      expect(codes(json)).not.toContain('unlimited_approval')
+    })
+
+    it('keeps a known-program delegate at warn even for the whole balance', async () => {
+      install(world('1000'))
+      const { json } = await check(body(approveTx(1000n, JUPITER_V6_PROGRAM)))
+      expect(codes(json)).not.toContain('unlimited_approval')
+      expect(json.verdict).not.toBe('danger')
+    })
+  })
+
   it('warns, not danger, for a limited approval', async () => {
     const tx = buildTx({
       keys: [SIGNER, TOKEN_ACCOUNT, DELEGATE, TOKEN_PROGRAM],
       readonlyUnsigned: 2,
-      ixs: [{ program: 3, accounts: [1, 2, 0], data: [4, ...u64(1000n)] }],
+      ixs: [{ program: 3, accounts: [1, 2, 0], data: [4, ...u64(100n)] }],
     })
     install({ pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER)], sim: { pre: [1, 1, 1, 1], post: [1, 1, 1, 1], accounts: [wallet(1), tokenAccount(SIGNER)] } })
     const { json } = await check(body(tx))
@@ -417,6 +464,43 @@ describe('POST /check, Solana verdicts', () => {
     const { json } = await check(body(solTransfer(95n * LAMPORTS / 10n)))
     expect(json.verdict).toBe('danger')
     expect(codes(json)).toContain('balance_drain')
+  })
+
+  describe('what comes back', () => {
+    const drain = (extra: Record<string, unknown>, tokens: Record<string, unknown> = {}) => {
+      install({
+        pre: [wallet(Number(10n * LAMPORTS)), null],
+        sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(LAMPORTS / 100n) - 5000, Number(99n * LAMPORTS / 10n), 1], accounts: [wallet(1), wallet(1)], ...extra },
+        tokens,
+      })
+      return check(body(solTransfer(99n * LAMPORTS / 10n)))
+    }
+    const received = (amount: string) => ({
+      preTokens: [],
+      postTokens: [{ accountIndex: 1, mint: MINT, owner: SIGNER, uiTokenAmount: { amount, decimals: 6 } }],
+    })
+
+    it('still calls it a drain when one base unit of a junk mint comes back', async () => {
+      const { json } = await drain(received('1'))
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('balance_drain')
+    })
+
+    it('still calls it a drain when a large amount of an unknown mint comes back', async () => {
+      const { json } = await drain(received('1000000000'), { [MINT]: goodToken })
+      expect(codes(json)).toContain('balance_drain')
+    })
+
+    it('does not call it a drain when a trusted mint comes back', async () => {
+      const { json } = await drain(received('1000000000'), { [MINT]: { ...goodToken, trusted_token: 1 } })
+      expect(codes(json)).not.toContain('balance_drain')
+      expect(codes(json)).toContain('large_outflow')
+    })
+
+    it('ignores dust of a trusted mint', async () => {
+      const { json } = await drain(received('5'), { [MINT]: { ...goodToken, trusted_token: 1 } })
+      expect(codes(json)).toContain('balance_drain')
+    })
   })
 
   it('warns on a large but partial outflow', async () => {
@@ -565,6 +649,14 @@ describe('POST /check, Solana verdicts', () => {
       expect(json.reasons.some((reason) => reason.message.includes('lookup table'))).toBe(true)
     })
 
+    it('is incomplete when lookup-table accounts are writable but token balances are missing', async () => {
+      install({ pre: [wallet(Number(10n * LAMPORTS))], sim: { ...sim, noTokens: true, loaded: { writable: [DEST], readonly: [] } } })
+      const { json } = await check(body(v0()))
+      expect(json.complete).toBe(false)
+      expect(json.verdict).not.toBe('safe')
+      expect(json.reasons.some((reason) => reason.message.includes('lookup tables could not be read'))).toBe(true)
+    })
+
     it('is incomplete when loadedAddresses does not match the lookups', async () => {
       install({ pre: [wallet(Number(10n * LAMPORTS))], sim: { ...sim, loaded: { writable: [], readonly: [] } } })
       const { json } = await check(body(v0()))
@@ -673,10 +765,10 @@ describe('hosted MCP', () => {
 
   it('lists the Solana shape in the custos_check schema', async () => {
     const response = await rpc('tools/list', {})
-    const list = (await response.json()) as { result: { tools: { name: string; description: string; inputSchema: { properties: Record<string, unknown>; oneOf: { required: string[] }[]; additionalProperties: boolean } }[] } }
+    const list = (await response.json()) as { result: { tools: { name: string; description: string; inputSchema: { properties: Record<string, unknown>; additionalProperties: boolean } }[] } }
     const tool = list.result.tools.find((item) => item.name === 'custos_check')
     expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(expect.arrayContaining(['chainId', 'chain', 'transaction', 'signer']))
-    expect(tool?.inputSchema.oneOf).toContainEqual({ required: ['chain', 'transaction', 'signer'] })
+    for (const combinator of ['oneOf', 'anyOf', 'allOf', 'not']) expect(tool?.inputSchema).not.toHaveProperty(combinator)
     expect(tool?.inputSchema.additionalProperties).toBe(false)
     expect(tool?.description).toContain('Solana')
   })

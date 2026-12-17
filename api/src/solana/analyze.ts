@@ -7,6 +7,13 @@ import type { ParsedTransaction } from './tx'
 
 /** An approval of at least this many base units is "unlimited" (half the u64 range, like the EVM 2^128 rule). */
 const UNLIMITED_AT = 1n << 63n
+/**
+ * Without a known balance, an approval this large is treated as effectively unlimited for an unknown delegate.
+ * 2^53 base units is more than any real spending allowance for a token with 9 or fewer decimals.
+ */
+const HUGE_APPROVAL = 1n << 53n
+/** A return of at least this many lamports (0.001 SOL) of SOL or wSOL counts as getting something back. */
+const MIN_SOL_RETURN = 1_000_000n
 /** A balance is only called drained above this many lamports; below it the account is dust. 0.01 SOL. */
 const SOL_DRAIN_FLOOR = 10_000_000n
 const DRAIN_PERCENT = 90n
@@ -26,6 +33,8 @@ export interface AnalyzeInput {
   stateAddresses: string[]
   pre: (RpcAccount | null)[] | null
   post: (RpcAccount | null)[] | null
+  /** Mints GoPlus returned a complete record for and marks trusted. Only these count as value coming back. */
+  trustedMints?: Set<string>
 }
 
 export interface Analysis {
@@ -82,6 +91,7 @@ function pct(part: bigint, whole: bigint): bigint {
 
 export function analyze(input: AnalyzeInput): Analysis {
   const { tx, accounts, signer, sim, stateAddresses, pre, post } = input
+  const trustedMints = input.trustedMints ?? new Set<string>()
   const reasons: Reason[] = []
   const gaps: string[] = []
   const seen = new Set<string>()
@@ -195,13 +205,26 @@ export function analyze(input: AnalyzeInput): Analysis {
   })
 
   // ---- approvals
+  const sourceBalance = (account: string): bigint | null => {
+    const at = index.get(account)
+    const bal = at === undefined ? undefined : bals.get(at)
+    if (bal) return bal.pre > bal.post ? bal.pre : bal.post
+    const amounts = [preBy.get(account), postBy.get(account)]
+      .map((item) => parsedInfo(item, 'account')?.tokenAmount as { amount?: unknown } | undefined)
+      .filter((item): item is { amount?: unknown } => !!item)
+      .map((item) => big(item.amount))
+    return amounts.length > 0 ? amounts.reduce((a, b) => (a > b ? a : b)) : null
+  }
   const approvalList: Approval[] = []
   for (const approval of approvals.values()) {
-    const unlimited = approval.amount >= UNLIMITED_AT
+    const program = knownProgram(approval.delegate)
+    const balance = sourceBalance(approval.source)
+    // An unknown delegate that can take everything in the account (or an absurd amount when the balance is unknown) is unlimited in effect.
+    const covers = !program && (balance === null ? approval.amount >= HUGE_APPROVAL : approval.amount >= balance)
+    const unlimited = approval.amount >= UNLIMITED_AT || covers
     const mint = approval.mint ?? approval.source
     approvalList.push({ token: mint, owner: signer, spender: approval.delegate, amount: approval.amount.toString(), operator: false, unlimited })
     flagAddress(sensitive, approval.delegate)
-    const program = knownProgram(approval.delegate)
     const who = shortKey(approval.delegate)
     const what = approval.mint ? `your token ${shortKey(approval.mint)}` : `your token account ${shortKey(approval.source)}`
     if (unlimited && program) {
@@ -212,11 +235,12 @@ export function analyze(input: AnalyzeInput): Analysis {
         explanation: `This lets ${program} (${who}) spend any amount of ${what}. Prefer approving only the amount you need.`,
       })
     } else if (unlimited) {
+      const all = approval.amount < UNLIMITED_AT
       add(`approval:${approval.source}|${approval.delegate}`, {
         code: 'unlimited_approval',
         severity: 'danger',
         message: `Unlimited token delegate for ${approval.source} granted to ${approval.delegate}.`,
-        explanation: `This lets ${who} spend any amount of ${what}, now or later, until you revoke it. It could empty the account.`,
+        explanation: `This lets ${who} spend ${all ? 'everything in' : 'any amount of'} ${what}, now or later, until you revoke it. It could empty the account.`,
       })
     } else {
       add(`approval:${approval.source}|${approval.delegate}`, {
@@ -263,10 +287,12 @@ export function analyze(input: AnalyzeInput): Analysis {
     sum.post += bal.post
     perMint.set(bal.mint, sum)
   }
-  let gotSomething = solIn > 0n
+  // Only a meaningful return cancels a drain: SOL/wSOL above dust, or a mint GoPlus lists as trusted. Junk mints and dust do not.
+  let gotSomething = solIn >= MIN_SOL_RETURN
   for (const [mint, sum] of perMint) {
     if (sum.post > sum.pre) {
-      gotSomething = true
+      const got = sum.post - sum.pre
+      if (mint === NATIVE_MINT ? got >= MIN_SOL_RETURN : trustedMints.has(mint) && got >= 10n ** BigInt(Math.max(sum.decimals - 3, 0))) gotSomething = true
       if (mint !== NATIVE_MINT) receivedMints.push(mint)
     } else if (sum.pre > sum.post) {
       outs.push({ asset: mint, out: sum.pre - sum.post, pre: sum.pre, decimals: sum.decimals })

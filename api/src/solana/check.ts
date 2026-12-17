@@ -78,6 +78,7 @@ const GAP_TEXT: Record<string, string> = {
   post_state_unavailable: 'Account state after the transaction was not returned, so ownership changes may be missed.',
   state_truncated: 'The transaction writes to more accounts than were read, so some changes may be missed.',
   lookups_unresolved: 'Address lookup table accounts could not be resolved, so part of the transaction cannot be read.',
+  lookup_state_unread: 'Accounts loaded through lookup tables could not be read, so changes to them may be missed.',
   inner_unavailable: 'The RPC did not return inner (CPI) instructions for an unrecognised program.',
   balances_unavailable: 'Balances before and after were not available, so outflows could not be measured.',
   token_data_missing: 'GoPlus has no usable security record for a token in this transaction.',
@@ -118,6 +119,12 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     else gaps.add('post_state_unavailable')
   }
 
+  // Writable accounts loaded through lookup tables are not in the state reads above. Their balances are only
+  // visible in the simulation's pre/postTokenBalances, so without those the check cannot see what happens to them.
+  if (sim && sim.err === null && Array.isArray(sim.loadedAddresses?.writable) && sim.loadedAddresses.writable.length > 0) {
+    if (!Array.isArray(sim.preTokenBalances) || !Array.isArray(sim.postTokenBalances)) gaps.add('lookup_state_unread')
+  }
+
   const resolved = resolveAccounts(parsed, sim?.loadedAddresses)
   let accounts: (string | undefined)[]
   if (resolved) accounts = resolved
@@ -136,20 +143,23 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     })
   }
 
-  const analysis = analyze({ tx: parsed, accounts, signer, sim, stateAddresses: wanted.addresses, pre, post })
+  const base = { tx: parsed, accounts, signer, sim, stateAddresses: wanted.addresses, pre, post }
+  // Two passes: the first finds the mints worth a GoPlus look, the second knows which of them are trusted,
+  // because only a trusted token coming back can offset a drain.
+  const first = analyze(base)
+  const tokens = first.mints.slice(0, TOKEN_CAP)
+  if (first.mints.length > tokens.length) gaps.add('token_cap')
+  const tokenRead = await loadSolanaTokens(env, tokens, deadline)
+  const trustedMints = new Set(tokens.filter((mint) => isTrusted(tokenRead.records.get(mint))))
+  const analysis = analyze({ ...base, trustedMints })
   analysis.gaps.forEach((gap) => gaps.add(gap))
   reasons.push(...analysis.reasons)
 
   // Reputation: GoPlus tokens and addresses.
-  const tokens = analysis.mints.slice(0, TOKEN_CAP)
-  if (analysis.mints.length > tokens.length) gaps.add('token_cap')
   const addressPool = [...analysis.sensitive, ...analysis.optional.filter((address) => !analysis.sensitive.includes(address))]
   const addresses = addressPool.slice(0, ADDRESS_CAP)
   if (analysis.sensitive.some((address) => !addresses.includes(address))) gaps.add('address_cap')
-  const [tokenRead, addressRead] = await Promise.all([
-    loadSolanaTokens(env, tokens, deadline),
-    checkSolanaAddresses(env, addresses, deadline),
-  ])
+  const addressRead = await checkSolanaAddresses(env, addresses, deadline)
   for (const mint of tokens) {
     const record = tokenRead.records.get(mint)
     if (record) reasons.push(...solanaTokenReasons(mint, record))
@@ -192,6 +202,10 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     checkedAt: new Date().toISOString(),
   }
   return withSolanaPlainEnglish(signer, result)
+}
+
+function isTrusted(record: Record<string, unknown> | undefined): boolean {
+  return !!record && (record.trusted_token === 1 || record.trusted_token === '1')
 }
 
 function worse(...states: ProviderState[]): ProviderState {

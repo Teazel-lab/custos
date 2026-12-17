@@ -310,26 +310,22 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        chainId: { type: 'number', enum: CHAIN_ENUM, description: CHAIN_NAMES },
-        from: { type: 'string', pattern: ADDRESS, description: 'Simulated sender. Not a private key.' },
-        to: { type: 'string', pattern: ADDRESS, description: 'Transaction target.' },
-        data: { type: 'string', pattern: HEX_DATA, description: 'Calldata, or 0x when empty.' },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: `EVM shape: ${CHAIN_NAMES} Send with from, to, data and value (all five required), and never with chain, transaction or signer.` },
+        from: { type: 'string', pattern: ADDRESS, description: 'EVM shape: simulated sender. Not a private key.' },
+        to: { type: 'string', pattern: ADDRESS, description: 'EVM shape: transaction target.' },
+        data: { type: 'string', pattern: HEX_DATA, description: 'EVM shape: calldata, or 0x when empty.' },
         value: {
           anyOf: [
             { type: 'string', pattern: VALUE },
             { type: 'integer', minimum: 0 },
           ],
-          description: 'Native value in wei, as a decimal string, hex string, or a safe integer.',
+          description: 'EVM shape: native value in wei, as a decimal string, hex string, or a safe integer.',
         },
-        chain: { type: 'string', enum: ['solana'], description: 'Solana mainnet. Use with transaction and signer, not with chainId, from, to, data or value.' },
+        chain: { type: 'string', enum: ['solana'], description: 'Solana shape: the string "solana". Send with transaction and signer (all three required), and never with chainId, from, to, data or value.' },
         transaction: { type: 'string', maxLength: 1644, description: 'Solana: the base64 serialized transaction (legacy or v0, signed or unsigned, at most 1232 bytes).' },
         signer: { type: 'string', pattern: '^[1-9A-HJ-NP-Za-km-z]{32,44}$', description: 'Solana: the base58 public key of the fee payer or agent that signs. Must be one of the transaction signers. Not a private key.' },
       },
       required: [],
-      oneOf: [
-        { required: ['chainId', 'from', 'to', 'data', 'value'] },
-        { required: ['chain', 'transaction', 'signer'] },
-      ],
       additionalProperties: false,
     },
     outputSchema: CHECK_OUTPUT,
