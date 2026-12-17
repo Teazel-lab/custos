@@ -1,6 +1,6 @@
 {
   "name": "custosprotocol-mcp",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "mcpName": "io.github.Teazel-lab/custos",
   "description": "MCP server for Custos: pre-sign transaction checks on BNB Chain and Base, community report lookups, and wallet activation status and instructions on BNB Chain.",
   "license": "MIT",
