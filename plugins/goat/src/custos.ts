@@ -1,0 +1,475 @@
+/**
+ * Custos core shared by custosprotocol-elizaos-plugin, custosprotocol-goat-plugin and custosprotocol-agentkit.
+ * The three copies must stay identical (plugins/agent-core.sync.test.mjs checks it).
+ *
+ * Zero dependencies. It only calls the Custos API (POST /check, GET /token/:chainId/:address).
+ * It never signs, never sends, never reads a key, and refuses any input that looks like a key, seed, or mnemonic.
+ *
+ *   verdict "danger" (even with complete false)          -> "block"      the action is not started
+ *   verdict "warn", complete false, or any other verdict -> "warn"       needs the user's explicit yes
+ *   verdict "safe" and complete true                     -> "allow"      the wallet still confirms as usual
+ *   error, timeout, rate limit, malformed answer,
+ *   input refused, or a chain Custos does not cover      -> "unchecked"  never safe; needs the user's explicit yes
+ *
+ * Using Custos means accepting the Terms of Use: https://custosprotocol.com/terms
+ */
+
+export const PRODUCTION_API_URL = "https://api.custosprotocol.com";
+export const TERMS_URL = "https://custosprotocol.com/terms";
+export const DEFAULT_TIMEOUT_MS = 20_000;
+/** BNB Smart Chain, BSC testnet, Base. */
+export const SUPPORTED_CHAINS = [56, 97, 8453] as const;
+export type ChainId = (typeof SUPPORTED_CHAINS)[number];
+
+export type Verdict = "safe" | "warn" | "danger";
+export type GuardStatus = "allow" | "warn" | "block" | "unchecked";
+export type UncheckedReason =
+  | "unsupported_chain"
+  | "invalid_input"
+  | "secret_refused"
+  | "network_error"
+  | "timeout"
+  | "rate_limited"
+  | "api_error"
+  | "malformed_response";
+
+export interface Reason {
+  code: string;
+  severity: string;
+  message: string;
+  /** One plain-English sentence from the API. Absent on older API responses. */
+  explanation?: string;
+}
+
+/** The transaction Custos checks. Exactly what POST /check takes. */
+export interface CheckInput {
+  chainId: ChainId;
+  from: string;
+  to: string;
+  data: string;
+  value: string;
+}
+
+/** Looser input: chainId may be a number, decimal string, or 0x hex; value may be a bigint or number. */
+export interface TransactionLike {
+  chainId: number | string | bigint;
+  from: string;
+  to: string;
+  data?: string;
+  value?: string | number | bigint;
+}
+
+export interface CheckOutcome {
+  kind: "transaction";
+  status: GuardStatus;
+  /** The API verdict as sent. Absent when unchecked. */
+  verdict?: string;
+  complete?: boolean;
+  /** One plain-English line for the whole result, from the API. */
+  summary?: string;
+  reasons: Reason[];
+  /** Only when status is "unchecked". */
+  uncheckedReason?: UncheckedReason;
+  /** A short, safe error description when unchecked. Never contains user input. */
+  error?: string;
+  /** The normalized request, when the input was valid. */
+  request?: CheckInput;
+  terms: string;
+}
+
+export interface TokenOutcome {
+  kind: "token";
+  status: GuardStatus;
+  verdict?: string;
+  /** 0 to 100, higher is riskier. */
+  score?: number;
+  summary?: string;
+  reasons: Reason[];
+  uncheckedReason?: UncheckedReason;
+  error?: string;
+  chainId?: number;
+  address?: string;
+  terms: string;
+}
+
+export type Outcome = CheckOutcome | TokenOutcome;
+
+export interface CustosClientOptions {
+  /** API base. Default: env CUSTOS_API_URL, then https://api.custosprotocol.com */
+  apiUrl?: string;
+  /** Request timeout in milliseconds. Default 20000. */
+  timeoutMs?: number;
+  fetch?: typeof fetch;
+  env?: Record<string, string | undefined>;
+}
+
+export interface ClientIdentity {
+  /** npm package name, sent as X-Custos-Client. */
+  name: string;
+  version: string;
+}
+
+const SECRET_KEY = /(private[-_ ]?key|^key$|^pk$|seed|mnemonic|secret|passphrase|password|pairing|keystore)/i;
+const ALLOWED_KEYS = new Set(["chainId", "from", "to", "data", "value"]);
+const ZERO = "0x" + "0".repeat(40);
+const MAX_UINT256 = (1n << 256n) - 1n;
+const MAX_DEPTH = 16;
+export const SECRET_MESSAGE =
+  "Custos never accepts a private key, seed phrase, mnemonic, or pairing code, and it never signs. The input was refused and nothing was sent.";
+
+export class CustosInputError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "invalid_input" | "secret_refused" = "invalid_input",
+  ) {
+    super(message);
+    this.name = "CustosInputError";
+  }
+}
+
+function envValue(env: Record<string, string | undefined> | undefined, key: string): string | undefined {
+  if (env) return env[key];
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  return proc?.env?.[key];
+}
+
+export function apiBase(options: CustosClientOptions = {}): string {
+  const configured = (options.apiUrl ?? envValue(options.env, "CUSTOS_API_URL"))?.trim();
+  return (configured ? configured : PRODUCTION_API_URL).replace(/\/+$/, "");
+}
+
+export function isSupportedChain(chainId: number): chainId is ChainId {
+  return (SUPPORTED_CHAINS as readonly number[]).includes(chainId);
+}
+
+/** True when a string looks like a BIP-39 style phrase: 12 to 24 lowercase words. */
+function looksLikeMnemonic(text: string): boolean {
+  const words = text.trim().split(/\s+/);
+  return words.length >= 12 && words.length <= 24 && words.every((w) => /^[a-z]{3,8}$/.test(w));
+}
+
+/** True when the value, at any depth, has a secret-looking key, or a string that looks like a seed phrase. */
+export function containsSecret(value: unknown, depth = 0): boolean {
+  if (depth > MAX_DEPTH) return true;
+  if (typeof value === "string") return looksLikeMnemonic(value);
+  if (Array.isArray(value)) return value.some((v) => containsSecret(v, depth + 1));
+  if (value && typeof value === "object") {
+    return Object.entries(value).some(([k, v]) => SECRET_KEY.test(k) || containsSecret(v, depth + 1));
+  }
+  return false;
+}
+
+export function parseChainId(raw: unknown): number {
+  if (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0) return raw;
+  if (typeof raw === "bigint" && raw > 0n && raw <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(raw);
+  if (typeof raw === "string") {
+    const text = raw.trim().toLowerCase().replace(/^eip155:/, "");
+    if (/^\d{1,15}$/.test(text) && Number(text) > 0) return Number(text);
+    if (/^0x[0-9a-f]{1,12}$/.test(text) && Number.parseInt(text.slice(2), 16) > 0) return Number.parseInt(text.slice(2), 16);
+  }
+  throw new CustosInputError("chainId must be a positive integer such as 56, 97, or 8453.");
+}
+
+function addressField(raw: unknown, name: string): string {
+  if (typeof raw !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(raw)) throw new CustosInputError(`${name} must be a 20-byte 0x address.`);
+  const address = raw.toLowerCase();
+  if (address === ZERO) throw new CustosInputError(`${name} is the zero address.`);
+  return address;
+}
+
+function dataField(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === "") return "0x";
+  if (typeof raw !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/.test(raw)) throw new CustosInputError("data must be even-length 0x hex.");
+  // Exactly 32 bytes with no function selector is the size of a private key, not calldata.
+  if (raw.length === 66) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
+  return raw.toLowerCase();
+}
+
+function valueField(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === "") return "0";
+  let n: bigint;
+  if (typeof raw === "bigint") n = raw;
+  else if (typeof raw === "number" && Number.isSafeInteger(raw)) n = BigInt(raw);
+  else if (typeof raw === "string" && /^\d{1,78}$/.test(raw)) n = BigInt(raw);
+  else if (typeof raw === "string" && /^0x[0-9a-fA-F]{1,64}$/.test(raw)) {
+    // A full 32-byte hex word as a value is the size of a private key.
+    if (raw.length === 66) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
+    n = BigInt(raw);
+  } else throw new CustosInputError("value must be a non-negative integer amount in wei (decimal or 0x hex).");
+  if (n < 0n || n > MAX_UINT256) throw new CustosInputError("value is out of range.");
+  return n.toString();
+}
+
+/**
+ * Validate a transaction before anything is sent. Throws CustosInputError for bad or secret-looking input.
+ * Returns { unsupported: chainId } for a chain Custos does not cover, without any request.
+ */
+export function normalizeTransaction(input: unknown): CheckInput | { unsupported: number } {
+  if (containsSecret(input)) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new CustosInputError("The transaction must be an object with chainId, from, to, data, and value.");
+  const record = input as Record<string, unknown>;
+  for (const [key, v] of Object.entries(record)) {
+    // Unknown keys are ignored only when empty; never echo them, they could hold a secret.
+    if (!ALLOWED_KEYS.has(key) && v !== undefined) throw new CustosInputError("Unknown transaction field. Allowed: chainId, from, to, data, value.");
+  }
+  const chainId = parseChainId(record.chainId);
+  if (!isSupportedChain(chainId)) return { unsupported: chainId };
+  return {
+    chainId,
+    from: addressField(record.from, "from"),
+    to: addressField(record.to, "to"),
+    data: dataField(record.data),
+    value: valueField(record.value),
+  };
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function parseReasons(raw: unknown): Reason[] {
+  if (!Array.isArray(raw)) return [];
+  const reasons: Reason[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Record<string, unknown>;
+    if (typeof r.code !== "string" || typeof r.message !== "string") continue;
+    const reason: Reason = { code: r.code, severity: typeof r.severity === "string" ? r.severity : "info", message: r.message };
+    const explanation = text(r.explanation);
+    if (explanation) reason.explanation = explanation;
+    reasons.push(reason);
+  }
+  return reasons;
+}
+
+/** Danger blocks first, even when the rest of the body is not in the expected shape. */
+export function statusForCheck(body: unknown): GuardStatus | "malformed" {
+  const b = body as Record<string, unknown> | null;
+  if (b && typeof b === "object" && b.verdict === "danger") return "block";
+  if (!b || typeof b !== "object" || typeof b.verdict !== "string" || typeof b.complete !== "boolean" || !Array.isArray(b.reasons)) return "malformed";
+  if (b.verdict === "safe" && b.complete === true) return "allow";
+  return "warn";
+}
+
+/** GET /token has no `complete`; the API already turns a partial safe scan into warn. */
+export function statusForToken(body: unknown): GuardStatus | "malformed" {
+  const b = body as Record<string, unknown> | null;
+  if (b && typeof b === "object" && b.verdict === "danger") return "block";
+  if (!b || typeof b !== "object" || typeof b.verdict !== "string" || !Array.isArray(b.reasons)) return "malformed";
+  return b.verdict === "safe" ? "allow" : "warn";
+}
+
+/** Collapses control characters (including newlines) so an API error string stays one plain line. */
+function oneLine(value: string): string {
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+type Fetched = { body: unknown } | { failure: UncheckedReason; error: string };
+
+export class CustosClient {
+  readonly timeoutMs: number;
+  private readonly options: CustosClientOptions;
+  private readonly fetchImpl: typeof fetch;
+  private readonly headers: Record<string, string>;
+
+  constructor(identity: ClientIdentity, options: CustosClientOptions = {}) {
+    this.options = options;
+    this.timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+    const f = options.fetch ?? (globalThis as { fetch?: typeof fetch }).fetch;
+    if (!f) throw new Error("No fetch implementation. Use Node 18 or newer, or pass options.fetch.");
+    this.fetchImpl = f;
+    // A fixed product name and version: no address or user text.
+    this.headers = { accept: "application/json", "user-agent": `${identity.name}/${identity.version}`, "X-Custos-Client": identity.name };
+  }
+
+  /** Read on every request, so a CUSTOS_API_URL set after start-up (for example by dotenv) is used. */
+  get baseUrl(): string {
+    return apiBase(this.options);
+  }
+
+  private async request(path: string, init: { method: "GET" | "POST"; body?: unknown }): Promise<Fetched> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: init.method,
+        headers: init.body === undefined ? this.headers : { ...this.headers, "content-type": "application/json" },
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : "";
+      if (name === "TimeoutError" || name === "AbortError") return { failure: "timeout", error: "Custos did not answer in time." };
+      return { failure: "network_error", error: "Custos could not be reached." };
+    }
+    if (response.status === 429) return { failure: "rate_limited", error: "Custos rate limited this request." };
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      return response.ok
+        ? { failure: "malformed_response", error: "Custos answered without valid JSON." }
+        : { failure: "api_error", error: `Custos answered HTTP ${response.status}.` };
+    }
+    if (!response.ok) {
+      const message = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string" ? oneLine((body as { error: string }).error).slice(0, 200) : "";
+      return { failure: "api_error", error: `Custos answered HTTP ${response.status}.${message ? ` ${message}` : ""}` };
+    }
+    return { body };
+  }
+
+  /** POST /check. Never throws: bad input, failures, and uncovered chains come back as status "unchecked". */
+  async check(input: unknown): Promise<CheckOutcome> {
+    const base = { kind: "transaction" as const, reasons: [] as Reason[], terms: TERMS_URL };
+    let tx: CheckInput | { unsupported: number };
+    try {
+      tx = normalizeTransaction(input);
+    } catch (err) {
+      const e = err instanceof CustosInputError ? err : new CustosInputError("The transaction could not be read.");
+      return { ...base, status: "unchecked", uncheckedReason: e.reason, error: e.message };
+    }
+    if ("unsupported" in tx) {
+      return {
+        ...base,
+        status: "unchecked",
+        uncheckedReason: "unsupported_chain",
+        error: `Custos does not cover chain ${tx.unsupported}. It checks BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.`,
+      };
+    }
+    const fetched = await this.request("/check", { method: "POST", body: tx });
+    if ("failure" in fetched) return { ...base, status: "unchecked", uncheckedReason: fetched.failure, error: fetched.error, request: tx };
+    const status = statusForCheck(fetched.body);
+    const body = fetched.body as Record<string, unknown>;
+    if (status === "malformed") {
+      return { ...base, status: "unchecked", uncheckedReason: "malformed_response", error: "The Custos response was not in the expected shape.", request: tx };
+    }
+    const outcome: CheckOutcome = { ...base, status, verdict: String(body.verdict), reasons: parseReasons(body.reasons), request: tx };
+    if (typeof body.complete === "boolean") outcome.complete = body.complete;
+    const summary = text(body.summary);
+    if (summary) outcome.summary = summary;
+    return outcome;
+  }
+
+  /** GET /token/:chainId/:address. Read-only. Never throws. */
+  async scanToken(chainIdRaw: unknown, addressRaw: unknown): Promise<TokenOutcome> {
+    const base = { kind: "token" as const, reasons: [] as Reason[], terms: TERMS_URL };
+    let chainId: number;
+    let address: string;
+    try {
+      if (containsSecret(addressRaw) || (typeof addressRaw === "string" && /^0x[0-9a-fA-F]{64}$/.test(addressRaw))) {
+        throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
+      }
+      chainId = parseChainId(chainIdRaw);
+      address = addressField(addressRaw, "address");
+    } catch (err) {
+      const e = err instanceof CustosInputError ? err : new CustosInputError("The token could not be read.");
+      return { ...base, status: "unchecked", uncheckedReason: e.reason, error: e.message };
+    }
+    if (!isSupportedChain(chainId)) {
+      return {
+        ...base,
+        status: "unchecked",
+        uncheckedReason: "unsupported_chain",
+        chainId,
+        address,
+        error: `Custos does not cover chain ${chainId}. It scans tokens on BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.`,
+      };
+    }
+    const fetched = await this.request(`/token/${chainId}/${address}`, { method: "GET" });
+    if ("failure" in fetched) return { ...base, status: "unchecked", uncheckedReason: fetched.failure, error: fetched.error, chainId, address };
+    const status = statusForToken(fetched.body);
+    if (status === "malformed") {
+      return { ...base, status: "unchecked", uncheckedReason: "malformed_response", error: "The Custos response was not in the expected shape.", chainId, address };
+    }
+    const body = fetched.body as Record<string, unknown>;
+    const outcome: TokenOutcome = { ...base, status, verdict: String(body.verdict), reasons: parseReasons(body.reasons), chainId, address };
+    if (typeof body.score === "number") outcome.score = body.score;
+    const summary = text(body.summary);
+    if (summary) outcome.summary = summary;
+    return outcome;
+  }
+}
+
+const LABEL: Record<GuardStatus, string> = { allow: "ALLOW", warn: "WARN", block: "BLOCK", unchecked: "UNCHECKED" };
+
+const ADVICE: Record<GuardStatus, string> = {
+  allow: "No risk signals. The wallet's own confirmation still applies: Custos does not sign or send anything.",
+  warn: "Show these reasons to the user and wait for their explicit yes before going on. Do not proceed on your own.",
+  block: "Do not sign or send this. Tell the user the reasons.",
+  unchecked: "This is UNCHECKED, which is not the same as safe. Tell the user and wait for their explicit yes before going on.",
+};
+
+/** Plain-English text for an agent or a user: label, summary, every reason with its explanation, and what to do. */
+export function formatOutcome(outcome: Outcome): string {
+  const lines = [`Custos: ${LABEL[outcome.status]}${outcome.verdict ? ` (verdict ${outcome.verdict}${outcome.kind === "transaction" && outcome.complete === false ? ", incomplete" : ""})` : ""}`];
+  if (outcome.summary) lines.push(outcome.summary);
+  if (outcome.error) lines.push(outcome.error);
+  if (outcome.kind === "token" && typeof outcome.score === "number") lines.push(`Risk score: ${outcome.score}/100 (higher is riskier).`);
+  for (const r of outcome.reasons) lines.push(`- [${r.severity}] ${r.message}${r.explanation ? ` ${r.explanation}` : ""}`);
+  lines.push(ADVICE[outcome.status]);
+  lines.push(`Custos Terms: ${TERMS_URL}`);
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------- guard
+
+export interface ConfirmationRequest {
+  /** "warn" or "unchecked". A "block" is never offered for confirmation. */
+  status: "warn" | "unchecked";
+  outcome: CheckOutcome;
+  /** Text to show the user. */
+  message: string;
+}
+
+/**
+ * Must ask a human and resolve to exactly `true` only on their explicit yes. Never answer it from code or a model.
+ * Anything other than `true` (false, "yes", 1, a throw, a timeout) holds the transaction.
+ */
+export type ConfirmFn = (request: ConfirmationRequest) => Promise<boolean> | boolean;
+
+export interface GuardOptions extends CustosClientOptions {
+  /** Optional human confirmation for warn and unchecked. Without it, those are held, never auto-approved. */
+  confirm?: ConfirmFn;
+  /** Called with every outcome, for logging or UI. Errors in it are ignored. */
+  onOutcome?: (outcome: CheckOutcome) => void;
+}
+
+export class CustosGuardError extends Error {
+  constructor(
+    readonly status: "block" | "needs_confirmation",
+    readonly outcome: CheckOutcome,
+  ) {
+    super(
+      status === "block"
+        ? `Custos blocked this transaction. Nothing was signed or sent.\n${formatOutcome(outcome)}`
+        : `Custos needs the user's explicit confirmation before this transaction goes on. Nothing was signed or sent.\n${formatOutcome(outcome)}`,
+    );
+    this.name = "CustosGuardError";
+  }
+}
+
+/**
+ * Check a transaction and decide whether the caller may go on to its wallet.
+ * Resolves with the outcome on ALLOW, or on WARN/UNCHECKED after the human said yes through `confirm`.
+ * Throws CustosGuardError on BLOCK, and on WARN/UNCHECKED without an explicit yes.
+ * It never signs or sends; going on still goes through the wallet's own confirmation.
+ */
+export async function guardTransaction(client: CustosClient, tx: unknown, options: Pick<GuardOptions, "confirm" | "onOutcome"> = {}): Promise<CheckOutcome> {
+  const outcome = await client.check(tx);
+  try {
+    options.onOutcome?.(outcome);
+  } catch {
+    // Logging must never change the decision.
+  }
+  if (outcome.status === "allow") return outcome;
+  if (outcome.status === "block") throw new CustosGuardError("block", outcome);
+  if (!options.confirm) throw new CustosGuardError("needs_confirmation", outcome);
+  let answer: unknown;
+  try {
+    answer = await options.confirm({ status: outcome.status, outcome, message: formatOutcome(outcome) });
+  } catch {
+    answer = false;
+  }
+  if (answer !== true) throw new CustosGuardError("needs_confirmation", outcome);
+  return outcome;
+}

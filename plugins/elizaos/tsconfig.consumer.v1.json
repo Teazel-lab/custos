@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.v1.json",
+  "compilerOptions": {
+    "noUnusedLocals": false
+  },
+  "include": [
+    "test/types/consumer.ts"
+  ],
+  "exclude": []
+}

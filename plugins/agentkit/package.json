@@ -1,0 +1,64 @@
+{
+  "name": "custosprotocol-agentkit",
+  "version": "0.1.0",
+  "description": "Coinbase AgentKit action provider for Custos: pre-sign transaction check for onchain AI agents, with an optional wallet guard that checks before a transaction is signed or sent.",
+  "license": "MIT",
+  "keywords": [
+    "custos",
+    "agentkit",
+    "coinbase-agentkit",
+    "action-provider",
+    "ai-agent",
+    "security",
+    "pre-sign",
+    "transaction-check"
+  ],
+  "homepage": "https://custosprotocol.com",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Teazel-lab/custos.git",
+    "directory": "plugins/agentkit"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@coinbase/agentkit": "^0.10.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@coinbase/agentkit": "0.10.4",
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3",
+    "viem": "2.38.3",
+    "vitest": "3.2.7",
+    "zod": "3.25.76"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "name": "custosprotocol-elizaos-plugin",
+  "version": "0.1.0",
+  "description": "ElizaOS plugin for Custos: pre-sign transaction check for onchain AI agents, with an optional guard that checks before a wallet action runs.",
+  "license": "MIT",
+  "keywords": [
+    "custos",
+    "elizaos",
+    "eliza",
+    "plugin",
+    "ai-agent",
+    "security",
+    "pre-sign",
+    "transaction-check"
+  ],
+  "homepage": "https://custosprotocol.com",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Teazel-lab/custos.git",
+    "directory": "plugins/elizaos"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.v1.json",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@elizaos/core": "^1.7.0 || ^2.0.0"
+  },
+  "devDependencies": {
+    "@elizaos/core": "2.0.5",
+    "@types/node": "22.20.7",
+    "elizaos-core-v1": "npm:@elizaos/core@1.7.2",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

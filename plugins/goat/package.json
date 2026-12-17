@@ -1,0 +1,72 @@
+{
+  "name": "custosprotocol-goat-plugin",
+  "version": "0.1.0",
+  "description": "GOAT SDK plugin for Custos: pre-sign transaction check for onchain AI agents, with an optional wallet guard that checks before a transaction is sent.",
+  "license": "MIT",
+  "keywords": [
+    "custos",
+    "goat",
+    "goat-sdk",
+    "plugin",
+    "ai-agent",
+    "security",
+    "pre-sign",
+    "transaction-check"
+  ],
+  "homepage": "https://custosprotocol.com",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Teazel-lab/custos.git",
+    "directory": "plugins/goat"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@goat-sdk/core": "^0.5.0",
+    "viem": "^2.0.0",
+    "zod": "^3.22.0"
+  },
+  "peerDependenciesMeta": {
+    "viem": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@goat-sdk/core": "0.5.0",
+    "@goat-sdk/wallet-evm": "0.3.0",
+    "@goat-sdk/wallet-viem": "0.3.0",
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3",
+    "viem": "2.23.4",
+    "vitest": "3.2.7",
+    "zod": "3.25.76"
+  }
+}
