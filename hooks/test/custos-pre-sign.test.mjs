@@ -276,7 +276,23 @@ test("chain detection", () => {
     "https://subnets.avax.network/beam/mainnet/rpc",
     "https://avax-dfk.gateway.pokt.network/v1/lb/abc",
     "https://api.avax.network/ext/bc/2Z36RnQuk1hvsnFeGWzfZUfXNr7w1SjzmDQ2Lhs6ESMxPTsmDV/rpc",
+    "https://api.avax.network/ext/bc/X/rpc",
+    "https://api.avax.network/ext/P",
+    "https://avax-pokt.nodies.app/ext/bc/2Z36RnQuk1hvsnFeGWzfZUfXNr7w1SjzmDQ2Lhs6ESMxPTsmDV/rpc",
+    "https://avax-pokt.nodies.app/ext/bc/Abc123/rpc",
+    "https://avax-fuji.nodies.app/ext/bc/C/rpc",
+    "https://avax-pokt.nodies.app/fuji/ext/bc/C/rpc",
+    "https://subnets.avax.network/dfk/ext/bc/C/rpc",
   ]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
+  // An explicit /ext/bc/C path names C-Chain whatever the host label is.
+  for (const rpcUrl of [
+    "https://avax-pokt.nodies.app/ext/bc/C/rpc",
+    "https://avax-pokt.nodies.app/ext/bc/c/ws",
+    "https://avalanche-foo.example.com/ext/bc/C/rpc",
+    "https://avax-bar-baz.example.com/EXT/BC/C/rpc",
+    "https://avax-something.example.com/ext/bc/C",
+  ]) assert.equal(detectChain({ rpcUrl }), 43114, rpcUrl);
+  assert.equal(detectChain({ rpcUrl: "https://avax-pokt.nodies.app/v1/abc" }), null);
   for (const chain of ["10", "optimism", "OP", "Optimism-Mainnet", "0xa"]) assert.equal(detectChain({ chain }), 10, chain);
   for (const chain of ["11155420", "optimism-sepolia", "op-sepolia"]) assert.equal(detectChain({ chain }), null, chain);
   assert.equal(detectChain({ rpcUrl: "https://mainnet.optimism.io" }), 10);

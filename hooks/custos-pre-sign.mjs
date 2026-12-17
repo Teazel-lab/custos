@@ -338,6 +338,10 @@ function isAvaxCChain(name, tokens) {
   if (tokens.some((token) => AVAX_OTHER_TOKENS.includes(token))) return false;
   const bc = /\/ext\/bc\/([^/]+)/.exec(name);
   if (bc && bc[1] !== "c") return false;
+  // An explicit C-Chain path names 43114 whatever the host label is. A testnet was rejected earlier.
+  if (/\/ext\/bc\/c(?:\/|$)/.test(name)) return true;
+  // Any other node API path (/ext/P, /ext/X, /ext/info) is not the C-Chain RPC.
+  if (/\/ext(?:\/|$)/.test(name)) return false;
   const host = name.split("/")[0];
   for (const label of host.split(".")) {
     const m = /^(?:avax|avalanche)-(.+)$/.exec(label);
