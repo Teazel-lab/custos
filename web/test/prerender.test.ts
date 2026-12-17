@@ -110,6 +110,7 @@ describe('prerendered noscript content', () => {
       '/scanner': 'POST a transaction to the live /check API',
       '/report': 'Agent ID holders can file one community report.',
       '/dashboard': 'Agent ID wallets that activated on CustosHub',
+      '/stats': 'how many Custos flagged',
       '/policies': 'Set spending limits for an agent wallet.',
       '/revoke': 'See which tokens and collections a wallet has approved',
       '/docs': 'Add the skill, paste the hosted connector URL',

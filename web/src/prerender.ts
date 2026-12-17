@@ -4,7 +4,7 @@
  * canonical, Open Graph, Twitter) and a <noscript> block in <body> holding the route's main content.
  *
  * Not part of the browser bundle. Every string below is quoted verbatim from the copy the client renders (pages.ts,
- * dashboard.ts, policies.ts, revoke.ts, main.ts) or comes from the shared data (faq.ts, legal.ts, snippets.ts,
+ * dashboard.ts, statspage.ts, policies.ts, revoke.ts, main.ts) or comes from the shared data (faq.ts, legal.ts, snippets.ts,
  * routes.ts); test/prerender.test.ts checks that against the sources, so nothing here is new copy. The block has no
  * scripts, no inline styles and no event handlers, so it needs nothing from the CSP.
  */
@@ -42,6 +42,7 @@ export const SITE_LINKS: ReadonlyArray<[string, string]> = [
   ['/scanner', 'Check'],
   ['/activate', 'Agents'],
   ['/dashboard', 'Dashboard'],
+  ['/stats', 'Stats'],
   ['/policies', 'Policies'],
   ['/revoke', 'Revoke'],
   ['/docs', 'Docs'],
@@ -147,6 +148,25 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     h1('Dashboard'),
     p('Agent ID wallets that activated on CustosHub, other agents that use Custos, and the checks they ran before signing. This page is read-only and does not connect a wallet.'),
   ],
+  '/stats': [
+    p('Live numbers'),
+    h1('Stats'),
+    p('How many transactions AI agents checked with Custos before signing, and how many Custos flagged. This page is read-only and does not connect a wallet.'),
+    p('Read live from the Custos API. This page refreshes every minute.'),
+    h2('What these numbers mean'),
+    {
+      ul: [
+        ['Safe: the checks finished and nothing risky was found.'],
+        ['Warn: something needs a look before signing, or a check did not finish.'],
+        ['Flagged danger: a strong risk signal, such as a honeypot, an unlimited allowance, or a flagged address. The agent should not sign.'],
+        ['Danger catch rate: the danger checks divided by all checks that got a verdict.'],
+        ['Flagged rate: the warn and danger checks together, divided by all checks that got a verdict.'],
+        ['A danger verdict means Custos flagged the transaction as risky. It is not proof of a scam, and a safe verdict is not a guarantee.'],
+        ['Counts are approximate and can be a little low: when many checks arrive at the same moment, a few are not counted. They are never inflated.'],
+        ['There is no trend over time yet. Custos keeps running totals, not daily counts.'],
+      ],
+    },
+  ],
   '/policies': [
     h1('Policies'),
     p('Set spending limits for an agent wallet. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy with personal_sign in your own wallet. Custos never asks for a key, a seed phrase, or a pairing code, and signing sends nothing on-chain.'),
@@ -214,8 +234,9 @@ function nav(label: string, links: ReadonlyArray<[string, string]>): string {
 }
 
 function noscriptBlock(header: Block[], content: Block[]): string {
-  const head = [`<p>${inline(a('/', 'Custos'))}</p>`, ...header.map(block), nav('Primary', SITE_LINKS.slice(0, 9))]
-  const footer = [block(p(FOOTER)), nav('Legal', SITE_LINKS.slice(9))]
+  const legalAt = SITE_LINKS.findIndex(([href]) => href === '/terms')
+  const head = [`<p>${inline(a('/', 'Custos'))}</p>`, ...header.map(block), nav('Primary', SITE_LINKS.slice(0, legalAt))]
+  const footer = [block(p(FOOTER)), nav('Legal', SITE_LINKS.slice(legalAt))]
   return [
     `<noscript id="${NOSCRIPT_ID}">`,
     `<header>${head.join('')}</header>`,

@@ -8,7 +8,7 @@ import { canonicalUrl, classifyPath, metaForPath, normalizePath, PUBLIC_ROUTES, 
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const ADDR = '0xB35D6f2Dcf3C193a575F77B10b2b75dAc342f516'
-const PAGES = ['/', '/activate', '/scanner', '/report', '/dashboard', '/policies', '/revoke', '/docs', '/terms', '/privacy']
+const PAGES = ['/', '/activate', '/scanner', '/report', '/dashboard', '/stats', '/policies', '/revoke', '/docs', '/terms', '/privacy']
 
 describe('route classification', () => {
   it('knows every client route, with and without a trailing slash', () => {
