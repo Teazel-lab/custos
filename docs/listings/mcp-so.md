@@ -5,7 +5,7 @@
 ## Prepared fields
 
 - **Name:** Custos
-- **Description:** Pre-sign transaction check for AI agents on BNB Chain and Base: safe, warn, or danger verdicts.
+- **Description:** Pre-sign transaction checks for AI agents on EVM chains and Solana: safe, warn, or danger verdicts.
 - **Category:** Security (alternative: Finance)
 - **Repository:** https://github.com/Teazel-lab/custos (server in `mcp/`)
 - **npm / stdio:** `custosprotocol-mcp`, `npx -y custosprotocol-mcp`

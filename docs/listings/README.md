@@ -6,14 +6,14 @@ Prepared listing materials for Custos. Status was researched on 16 Dec 2026.
 
 | Directory | Method | Status | What Harold must do |
 | --- | --- | --- | --- |
-| [Official MCP Registry](https://registry.modelcontextprotocol.io) | `mcp-publisher` CLI with `server.json`, GitHub login for the `io.github.Teazel-lab` namespace | Listed: 0.4.0, remote endpoint only (published 16 Dec 2026); a later 0.4.x release has since been published and is the latest (checked 17 Dec 2026). The full entry (npm package + remote) is ready as 0.5.0 once 0.5.0 is on npm; `mcpName` is already in `mcp/package.json`. | Publish `custosprotocol-mcp` 0.5.0, then run `mcp-publisher login github` and `mcp-publisher publish`. See [official-registry.md](official-registry.md). |
+| [Official MCP Registry](https://registry.modelcontextprotocol.io) | `mcp-publisher` CLI with `server.json`, GitHub login for the `io.github.Teazel-lab` namespace | Listed: 0.4.0, remote endpoint only (published 16 Dec 2026); 0.4.1 and 0.5.0 have since been published and 0.5.0 is the latest (checked 17 Dec 2026). The full entry (npm package + remote) is ready as 0.6.0 once 0.6.0 is on npm; `mcpName` is already in `mcp/package.json`. | Publish `custosprotocol-mcp` 0.6.0, then run `mcp-publisher login github` and `mcp-publisher publish`. See [official-registry.md](official-registry.md). |
 | [punkpeye/awesome-mcp-servers](https://github.com/punkpeye/awesome-mcp-servers) | Pull request adding one README line | Blocked on Glama: the PR must link to the Glama listing. | List on Glama first, then open the PR. See [awesome-mcp-servers.md](awesome-mcp-servers.md). |
 | [Glama](https://glama.ai/mcp/servers) | "Add MCP Server" form with the repo URL; optional `glama.json` to claim it | Ready | Submit the form; optionally add `glama.json` (contents in [glama.md](glama.md)) and submit the hosted connector. |
 | [Smithery](https://smithery.ai) | None found | Accounts and CLI shut down 31 Oct 2026; now a curated directory run by Arcade, no self-serve submission found | Nothing now. Fields are prepared in [smithery.md](smithery.md). |
 | [mcp.so](https://mcp.so) | `mcp.so/submit` | Submit page shows a paid listing ($69 one-time); a free option was not shown | Decide whether to pay, or skip. Fields are in [mcp-so.md](mcp-so.md). |
 | [PulseMCP](https://www.pulsemcp.com) | Submissions paused | Says it will pick up servers from the Official MCP Registry when it reopens | Publish to the Official MCP Registry; check back later. See [pulsemcp.md](pulsemcp.md). |
 
-Suggested order: npm 0.5.0 → Official MCP Registry 0.5.0 → Glama → awesome-mcp-servers PR → mcp.so (only if Harold wants to pay).
+Suggested order: npm 0.6.0 → Official MCP Registry 0.6.0 → Glama → awesome-mcp-servers PR → mcp.so (only if Harold wants to pay).
 
 ## Shared fields
 
@@ -22,7 +22,7 @@ Suggested order: npm 0.5.0 → Official MCP Registry 0.5.0 → Glama → awesome
 - **Hosted connector:** `https://api.custosprotocol.com/mcp` (Streamable HTTP, keyless)
 - **Repository:** https://github.com/Teazel-lab/custos (MCP server in `mcp/`)
 - **Website:** https://custosprotocol.com
-- **Short description (95 chars):** Pre-sign transaction check for AI agents on BNB Chain and Base: safe, warn, or danger verdicts.
-- **Long description:** Custos checks a transaction before an AI agent signs it, on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), and peaq (3338), and returns a safe, warn, or danger verdict with reasons. It also scans tokens, lists approvals with unsigned revoke transactions, reads owner-signed spending policies, and scores agent reputation. Custos never signs, never broadcasts, and never accepts private keys or seed phrases. Using it means accepting the Terms of Use (https://custosprotocol.com/terms).
+- **Short description (99 chars):** Pre-sign transaction checks for AI agents on EVM chains and Solana: safe, warn, or danger verdicts.
+- **Long description:** Custos checks a transaction before an AI agent signs it, on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), and Solana mainnet, and returns a safe, warn, or danger verdict with reasons. It also scans tokens, lists approvals with unsigned revoke transactions, reads owner-signed spending policies, and scores agent reputation. Custos never signs, never broadcasts, and never accepts private keys or seed phrases. Using it means accepting the Terms of Use (https://custosprotocol.com/terms).
 - **Icon:** https://custosprotocol.com/icon-512.png (512×512 PNG)
 - **License:** MIT
