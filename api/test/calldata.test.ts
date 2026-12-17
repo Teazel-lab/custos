@@ -159,6 +159,18 @@ describe('unlimited allowance to a known spender', () => {
     expect(codes(daiUnknown)).toEqual(['unlimited_approval'])
   })
 
+  it('knows the canonical Permit2 on HyperEVM, Avalanche, Optimism and World Chain, and nothing else there', () => {
+    for (const chainId of [999, 43114, 10, 480] as const) {
+      expect(knownSpender(chainId, PERMIT2)).toBe('Uniswap Permit2')
+      expect(knownSpender(chainId, PERMIT2.toUpperCase().replace('0X', '0x'))).toBe('Uniswap Permit2')
+      expect(knownSpender(chainId, SPENDER)).toBeNull()
+      const known = decodeCalldata({ ...tx(TOKEN, encode('095ea7b3', [BigInt(PERMIT2), MAX])), chainId })
+      expect(codes(known)).toEqual(['unlimited_approval_known'])
+      const unknown = decodeCalldata({ ...tx(TOKEN, encode('095ea7b3', [BigInt(SPENDER), MAX])), chainId })
+      expect(codes(unknown)).toEqual(['unlimited_approval'])
+    }
+  })
+
   it('warns on a Permit2 approve and permit to a known router, and blocks an unknown one', () => {
     const amount = (1n << 160n) - 1n
     const approve = decodeCalldata(bsc(PERMIT2, encode('87517c45', [BigInt(TOKEN), BigInt(UNIVERSAL), amount, 1n])))

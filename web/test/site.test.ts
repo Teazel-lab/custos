@@ -268,6 +268,18 @@ describe('site copy and chain marks', () => {
     expect(isChainId(43113)).toBe(false)
   })
 
+  it('wires the official HyperEVM, Avalanche, Optimism and World Chain logos', () => {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src')
+    const pages = readFileSync(join(dir, 'pages.ts'), 'utf8')
+    const css = readFileSync(join(dir, 'styles.css'), 'utf8')
+    expect(pages).toContain('const CHAIN_LOGOS: Record<ChainId,')
+    expect(pages).toMatch(/^\s*999: \[hyperevmMark, 200, 200\]/m)
+    expect(pages).toMatch(/^\s*43114: \[avalancheMark, 32, 32\]/m)
+    expect(pages).toMatch(/^\s*10: \[optimismMark, 817, 817\]/m)
+    expect(pages).toMatch(/^\s*480: \[worldchainMark, 1024, 1024, 'chain-logo-light'\]/m)
+    expect(css).toMatch(/\.chain-logo-light \{[^}]*border-radius: 50%;[^}]*background: #fff;/)
+  })
+
   it('lists Robinhood Chain (4663) by its full name, with ETH, no Custos contracts and the official logo', () => {
     const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
     expect(pages).toContain("chainName(4663, 'Robinhood Chain')")
