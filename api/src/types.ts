@@ -86,6 +86,8 @@ export interface AppEnv {
   RPC_URL_3338?: string
   /** debug_traceCall for peaq. Empty skips the trace tier. */
   TRACE_RPC_URL_3338?: string
+  /** Starknet mainnet JSON-RPC (spec 0.9+, with starknet_simulateTransactions). Empty falls back to the public endpoints in starknet/rpc.ts. */
+  RPC_URL_STARKNET?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -101,8 +103,8 @@ export interface AppEnv {
 
 export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 3338 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901
 
-/** Counter and stats key: an EVM chain id, or `solana`. Solana is not EVM and never enters ChainId. */
-export type ChainKey = ChainId | 'solana'
+/** Counter and stats key: an EVM chain id, `solana` or `starknet`. Those two are not EVM and never enter ChainId. */
+export type ChainKey = ChainId | 'solana' | 'starknet'
 
 /** Whether a reputation source returned a body we could use. */
 export type ProviderState = 'answered' | 'failed' | 'skipped'
