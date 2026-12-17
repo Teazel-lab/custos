@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Claude Code PreToolUse hook: ask Custos about a BSC (56), Base (8453), Ethereum (1),
- * Arbitrum One (42161), Polygon (137), or Arc (5042) wallet command
+ * Arbitrum One (42161), Polygon (137), Arc (5042), or Elysium (99901) wallet command
  * before Bash runs it. No dependencies. Node 18 or newer.
  *
  * It only reads the command text and calls POST /check. It never runs the command, never
@@ -290,6 +290,8 @@ const ETH_NAMES = new Set(["1", "0x1", "eth", "ethereum", "mainnet", "eth-mainne
 const ARB_NAMES = new Set(["42161", "0xa4b1", "arb", "arb1", "arbitrum", "arbitrum-one", "arbitrum_one", "arb-mainnet", "arbitrum-mainnet"]);
 const POLYGON_NAMES = new Set(["137", "0x89", "polygon", "matic", "polygon-pos", "polygon-mainnet", "polygon_mainnet", "matic-mainnet"]);
 const ARC_NAMES = new Set(["5042", "0x13b2", "arc", "arc-mainnet", "arc_mainnet", "circle-arc"]);
+/** Kinetiq's Elysium (Hyperliquid L2). Not Vulcan Forged's Elysium (1339), which stays uncovered. */
+const ELYSIUM_NAMES = new Set(["99901", "0x1863d", "elysium", "elysium-mainnet", "elysium_mainnet", "kinetiq-elysium"]);
 const TESTNET = /testnet|sepolia|goerli|holesky|chapel|prebsc|fuji|amoy|mumbai/;
 const OTHER_NETWORK = /(?:^|[^a-z])(?:optimism|opt|avax|avalanche|solana|linea|scroll|zksync)(?:[^a-z]|$)/;
 const BSC_TOKENS = ["bsc", "bnb", "binance", "bnbchain"];
@@ -298,6 +300,8 @@ const POLYGON_TOKENS = ["polygon", "matic"];
 const ETH_TOKENS = ["eth", "ethereum"];
 /** Circle's Arc mainnet RPC is rpc.mainnet.arc.io. Its testnet names itself testnet and is caught above. */
 const ARC_TOKENS = ["arc"];
+/** rpc.elysium.kinetiq.xyz and elysium-mainnet.g.alchemy.com. Its testnet names itself testnet and is caught above. */
+const ELYSIUM_TOKENS = ["elysium"];
 /** Networks that share a name with a covered one: Arbitrum Nova, Polygon zkEVM. */
 const SIBLING_TOKENS = ["nova", "zkevm"];
 const isUnexpanded = (text) => /[$`]/.test(text);
@@ -352,6 +356,7 @@ function chainFromLiteral(raw) {
   if (tokens.some((token) => ARB_TOKENS.includes(token))) return 42161;
   if (tokens.some((token) => POLYGON_TOKENS.includes(token))) return 137;
   if (tokens.some((token) => ARC_TOKENS.includes(token))) return 5042;
+  if (tokens.some((token) => ELYSIUM_TOKENS.includes(token))) return 99901;
   if (OTHER_NETWORK.test(name)) return null;
   // Infura's Ethereum host is mainnet.infura.io; other Infura networks name themselves first.
   if (tokens.some((token) => ETH_TOKENS.includes(token)) || name.startsWith("mainnet.infura.io")) return 1;
@@ -359,7 +364,7 @@ function chainFromLiteral(raw) {
 }
 
 /**
- * 56, 8453, 1, 42161, 137, 5042, null for a chain Custos does not cover, or UNRESOLVED. Nothing said means 56.
+ * 56, 8453, 1, 42161, 137, 5042, 99901, null for a chain Custos does not cover, or UNRESOLVED. Nothing said means 56.
  * An explicit chain wins over the RPC URL. An unexpanded variable is judged by its name.
  */
 export function detectChain({ chain, rpcUrl } = {}) {
@@ -376,6 +381,7 @@ export function detectChain({ chain, rpcUrl } = {}) {
     if (ARB_NAMES.has(name)) return 42161;
     if (POLYGON_NAMES.has(name)) return 137;
     if (ARC_NAMES.has(name)) return 5042;
+    if (ELYSIUM_NAMES.has(name)) return 99901;
     return null;
   }
   return hasRpc ? chainFromRpc(rpcUrl) : 56;

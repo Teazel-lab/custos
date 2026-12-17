@@ -189,7 +189,7 @@ describe('site copy and chain marks', () => {
     // Ethereum and Arbitrum are live now: their marks moved out of the coming-soon strip.
     for (const name of ['Ethereum', 'Arbitrum']) expect(pages).not.toContain(`['${name}', [`)
     expect(pages).toContain("'aria-label': `${name} (coming soon)`")
-    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 56, 97, 137, 5042, 8453, 42161])
+    expect(Object.keys(CHAINS).map(Number).sort((a, b) => a - b)).toEqual([1, 56, 97, 137, 5042, 8453, 42161, 99901])
   })
 
   it('lists Ethereum, Arbitrum One, Polygon and Arc as live chains with no Custos contracts', () => {
@@ -198,7 +198,7 @@ describe('site copy and chain marks', () => {
       expect(pages).toContain(label)
     }
     for (const label of ["1: 'Ethereum (1)'", "42161: 'Arbitrum One (42161)'", "137: 'Polygon (137)'", "5042: 'Arc (5042)'"]) expect(pages).toContain(label)
-    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042])
+    expect(CHAIN_IDS).toEqual([56, 97, 8453, 1, 42161, 137, 5042, 99901])
     for (const id of [1, 42161, 137, 5042] as const) {
       expect(CHAINS[id].hub, String(id)).toBeNull()
       expect(CHAINS[id].registry, String(id)).toBeNull()
@@ -217,6 +217,26 @@ describe('site copy and chain marks', () => {
     expect(chainHex(97)).toBe('0x61')
     expect(chainHex(8453)).toBe('0x2105')
     expect(isChainId(5042002)).toBe(false)
+  })
+
+  it('lists Elysium (99901) as a live chain with HYPE, no Custos contracts and no logo', () => {
+    const pages = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'pages.ts'), 'utf8')
+    expect(pages).toContain("chainName(99901, 'Elysium')")
+    expect(pages).toContain("99901: 'Elysium (99901)'")
+    expect(pages).toMatch(/\[97, 56, 8453, 1, 42161, 137, 5042, 99901\] as const/)
+    expect(pages).not.toMatch(/^\s*99901: \[/m)
+    expect(CHAINS[99901].name).toBe('Elysium')
+    expect(CHAINS[99901].native.symbol).toBe('HYPE')
+    expect(CHAINS[99901].rpc).toBe('https://rpc.elysium.kinetiq.xyz')
+    expect(CHAINS[99901].explorer).toBe('https://elysium.kinetiq.xyz/explorer')
+    expect(CHAINS[99901].hub).toBeNull()
+    expect(CHAINS[99901].registry).toBeNull()
+    expect(CHAINS[99901].agentId).toBeNull()
+    expect(contractsReady(99901)).toBe(false)
+    expect(isChainId(99901)).toBe(true)
+    expect(chainHex(99901)).toBe('0x1863d')
+    expect(buildCheckRequest({ chainId: 99901, from: EXAMPLE_SENDER, to: EXAMPLE_SENDER, data: '0x', value: '0' }).chainId).toBe(99901)
+    for (const id of [99801, 1339]) expect(isChainId(id)).toBe(false)
   })
 
   it('uses the official logo files for every live chain', () => {

@@ -586,7 +586,7 @@ function validUsage(usage: Usage | null): boolean {
   const { totalChecks, uniqueAgents, uniqueAgentsCapped, verdicts } = usage
   if (typeof uniqueAgentsCapped !== 'boolean' ||
     ![totalChecks, uniqueAgents, verdicts.safe, verdicts.warn, verdicts.danger].every(natural)) return false
-  // A body cached before chains 1, 42161, 137 and 5042 were added has no count for them: those read as zero.
+  // A body cached before chains 1, 42161, 137, 5042 and 99901 were added has no count for them: those read as zero.
   usage.chains = normalizeChains(usage.chains)
   return true
 }

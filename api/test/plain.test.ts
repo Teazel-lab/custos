@@ -250,6 +250,7 @@ describe('simulation, coverage and providers', () => {
     expect(explain(unsupported, tx({ chainId: 137 }))).toContain('not used for Polygon')
     expect(explain(unsupported, tx({ chainId: 5042 }))).toContain('not used for Arc')
     expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 5042 }))).toContain('Spender safety databases do not cover Arc yet. Token risk was checked')
+    expect(explain({ code: 'token_data_unavailable', severity: 'info', message: '' }, tx({ chainId: 99901 }))).toContain('Token safety databases do not cover Elysium yet')
     expect(explain({ code: 'registry_unconfigured', severity: 'warn', message: '' })).toContain('not set up')
     expect(explain({ code: 'registry_reports', severity: 'warn', message: `Custos registry has 1 report(s) on ${SPENDER}: unspecified.` })).toBe(
       'Custos users have filed 1 report against 0x1234…78ab.',
@@ -551,6 +552,8 @@ describe('token metadata on Ethereum, Arbitrum One and Polygon', () => {
       [5042, '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1', 'EURC', 6],
       [5042, '0x171A4217b86A807A64eB94757Db6849fb4bDbAA0', 'cirBTC', 8],
       [5042, '0x128cC466B61f542da60c70e3aA11c10e19B84EDB', 'WETH', 18],
+      [99901, '0xbA876237B0F021A6c6D852d6c26E107997cC5E81', 'WHYPE', 18],
+      [99901, '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65', 'USDC', 6],
     ]
     for (const [chainId, address, symbol, decimals] of cases) {
       expect(tokenMeta(chainId, address), `${chainId} ${symbol}`).toEqual({ symbol, decimals })
@@ -562,6 +565,8 @@ describe('token metadata on Ethereum, Arbitrum One and Polygon', () => {
     expect(formatNative(5042, 10n ** 18n)).toBe('1 USDC')
     expect(formatTokenAmount(5042, '0x3600000000000000000000000000000000000000', 1_000_000n)).toBe('1 USDC')
     expect(tokenMeta(5042, '0x89b50855aa3be2f677cd6303cec089b5f319d72a')).toBeNull()
+    expect(formatNative(99901, 10n ** 18n)).toBe('1 HYPE')
+    expect(formatTokenAmount(99901, '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65', 2_500_000n)).toBe('2.5 USDC')
   })
 
   it('names the native coin ETH on 1 and 42161 and POL on 137', () => {

@@ -28,6 +28,10 @@ declare global {
     RPC_URL_5042?: string
     /** debug_traceCall for Arc. Empty skips the trace tier. */
     TRACE_RPC_URL_5042?: string
+    /** Plain JSON-RPC for Elysium (chain 99901). Empty falls back to https://rpc.elysium.kinetiq.xyz. */
+    RPC_URL_99901?: string
+    /** debug_traceCall for Elysium. Empty skips the trace tier. */
+    TRACE_RPC_URL_99901?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */

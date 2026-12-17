@@ -56,6 +56,14 @@ RPC_URL_5042=
 # debug_traceCall for Arc. Empty skips the trace tier and uses eth_simulateV1 on RPC_URL_5042, then eth_call.
 TRACE_RPC_URL_5042=
 
+# Plain JSON-RPC for Kinetiq's Elysium mainnet (chain 99901). Alchemy looks like https://elysium-mainnet.g.alchemy.com/v2/<key>
+# Empty falls back to https://rpc.elysium.kinetiq.xyz. Never used for another chain. Not the testnet (99801).
+RPC_URL_99901=
+
+# debug_traceCall for Elysium. The public RPC requires an API key for it. Empty skips the trace tier and uses
+# eth_simulateV1 on RPC_URL_99901, then eth_call.
+TRACE_RPC_URL_99901=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 

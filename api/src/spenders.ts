@@ -6,7 +6,7 @@
  * BSC (chain 56): each address was checked to have code on BSC. Ethereum (1), Arbitrum One (42161) and
  * Polygon (137): each address is from the official Uniswap deployment pages
  * (developers.uniswap.org/contracts/v2|v3|v4 deployments) or, for QuickSwap, docs.quickswap.exchange.
- * Base and Arc (5042) have none yet. Keep this list short.
+ * Elysium (99901) lists Permit2 only (elysium.kinetiq.xyz/docs/contract-addresses). Base and Arc (5042) have none yet. Keep this list short.
  */
 export const PERMIT2_ADDRESS = '0x000000000022d473030f116ddee9f6b43ac78ba3'
 /** Same address on Ethereum, Arbitrum One and Polygon. */
@@ -59,6 +59,8 @@ const KNOWN_SPENDERS = new Map<number, Map<string, string>>([
       ['0xf5b509bb0909a69b1c207e495f687a596c168e12', 'QuickSwap V3 SwapRouter'],
     ]),
   ],
+  // Elysium (99901): Permit2 only, listed on elysium.kinetiq.xyz/docs/contract-addresses. No routers.
+  [99901, new Map([[PERMIT2_ADDRESS, 'Uniswap Permit2']])],
 ])
 
 /** The spender's name when it is on the allowlist for this chain, otherwise null. Case-insensitive. */

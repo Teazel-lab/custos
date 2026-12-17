@@ -4,7 +4,7 @@ description: >-
   MANDATORY pre-sign security check. Load this skill BEFORE preparing, signing, or
   broadcasting anything on BNB Smart Chain (BSC, BNB Chain, chain 56), BSC testnet
   (chain 97), Base (chain 8453), Ethereum (chain 1), Arbitrum One (chain 42161),
-  Polygon (chain 137), or Arc (chain 5042): any send, transfer, payment, token approval
+  Polygon (chain 137), Arc (chain 5042), or Elysium (chain 99901): any send, transfer, payment, token approval
   (approve, permit, setApprovalForAll), revoke, swap, trade, contract call, deploy,
   bridge, stake, or mint, including through a wallet CLI such as baw or cast.
   Check the transaction with Custos (custos_check or POST /check) and obey the verdict.
@@ -17,7 +17,7 @@ description: >-
 
 ## MANDATORY pre-sign check
 
-Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, or `5042`:
+Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, or `99901`:
 
 1. Run the check **before preparing or signing**: `custos_check` if the MCP tool is there, otherwise `POST /check` (below), on the exact `chainId`, `from`, `to`, `data`, and `value`. Check again if any of them changes.
 2. **Block** (`danger`): abort. Do not sign or submit. Tell the owner why.
@@ -40,10 +40,13 @@ Check before you sign or send any transaction on:
 - Arbitrum One, chain id `42161`
 - Polygon PoS, chain id `137`
 - Arc (Circle's mainnet), chain id `5042`. Not the Arc testnet (`5042002`).
+- Elysium (Kinetiq's Hyperliquid L2), chain id `99901`. Not its testnet (`99801`) and not Vulcan Forged's Elysium (`1339`).
 
 On Arc, GoPlus and Honeypot.is have no data, so a check that involves a token or a spender comes back with `complete: false` (reason `token_data_unavailable`). Treat it like any incomplete result: warn and ask the owner. `danger` still blocks.
 
-If the chain is not one of those seven, this skill does not apply. Do not invent another Custos URL.
+On Elysium, GoPlus and Honeypot.is have no data at all, so a check that involves a token (other than WHYPE or USDC), a spender, or a contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it the same way. The native coin is `HYPE`.
+
+If the chain is not one of those eight, this skill does not apply. Do not invent another Custos URL.
 
 ## Request
 
@@ -63,7 +66,7 @@ Body, and only these fields:
 }
 ```
 
-- `chainId` is the number `56`, `97`, `8453`, `1`, `42161`, `137`, or `5042`.
+- `chainId` is the number `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, or `99901`.
 - `from` and `to` are 20-byte hex addresses. The zero address is rejected.
 - `data` is even-length hex, including `0x` when the calldata is empty.
 - `value` is a decimal string, a hex string, or a safe integer. It is the native amount in wei.
@@ -206,4 +209,4 @@ After the yes: call `custos_log_check` (or `node scripts/check.mjs log ...`, or 
 
 ## Registry lookup
 
-`GET https://api.custosprotocol.com/report/<address>?chainId=56` returns community report counts. `chainId` may be `56`, `97`, `8453`, `1`, `42161`, `137`, or `5042` and defaults to `97`. Base, Ethereum, Arbitrum One, Polygon and Arc have no Custos registry. A report is a statement by an Agent ID holder. It is not proof that an address is safe or unsafe. This lookup is not a substitute for `/check`.
+`GET https://api.custosprotocol.com/report/<address>?chainId=56` returns community report counts. `chainId` may be `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, or `99901` and defaults to `97`. Base, Ethereum, Arbitrum One, Polygon, Arc and Elysium have no Custos registry. A report is a statement by an Agent ID holder. It is not proof that an address is safe or unsafe. This lookup is not a substitute for `/check`.

@@ -2878,9 +2878,9 @@ describe('Ethereum, Arbitrum One and Polygon', () => {
       expect(isChainId(chainId)).toBe(true)
       expect(parseTx(tx('0x', chainId)).chainId).toBe(chainId)
     }
-    expect(CHAIN_IDS).toEqual([1, 56, 97, 137, 5042, 8453, 42161])
+    expect(CHAIN_IDS).toEqual([1, 56, 97, 137, 5042, 8453, 42161, 99901])
     expect(isChainId(10)).toBe(false)
-    expect(() => parseTx(tx('0x', 97, { chainId: 10 }))).toThrow('chainId must be 1, 56, 97, 137, 5042, 8453, or 42161.')
+    expect(() => parseTx(tx('0x', 97, { chainId: 10 }))).toThrow('chainId must be 1, 56, 97, 137, 5042, 8453, 42161, or 99901.')
   })
 
   for (const { chainId, usdc, router, name, honeypotIs } of CASES) {
@@ -3107,6 +3107,151 @@ describe('Arc (5042)', () => {
     try {
       const body = await (await post({ ...env(), TRACE_RPC_URL_5042: 'https://trace.test' }, tx('0x', 5042, { to: SPENDER, value: '16' }))).json() as CheckBody
       expect(body.simulation.assetChanges[0]?.asset).toBe('USDC')
+    } finally {
+      calls.restore()
+    }
+  })
+})
+
+describe('Elysium (99901)', () => {
+  const codes = (body: CheckBody) => body.reasons.map((reason) => reason.code)
+  const ELYSIUM_USDC = '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65'
+  const ELYSIUM_WHYPE = '0xba876237b0f021a6c6d852d6c26e107997cc5e81'
+  const env = () => ({ ...testEnv(), RPC_URL_99901: 'https://rpc.test' })
+  const noReputationCalls = (calls: string[]) =>
+    calls.every((url) => !url.startsWith('https://api.gopluslabs.io/') && !url.startsWith('https://api.honeypot.is/'))
+
+  it('accepts chain 99901 only, with HYPE and the official tokens', () => {
+    expect(isChainId(99901)).toBe(true)
+    for (const other of [99801, 1339]) expect(isChainId(other)).toBe(false)
+    expect(parseTx(tx('0x', 99901)).chainId).toBe(99901)
+    expect(chainProfile(99901).name).toBe('Elysium')
+    expect(chainProfile(99901).publicRpc).toBe('https://rpc.elysium.kinetiq.xyz')
+    expect(chainProfile(99901).native.symbol).toBe('HYPE')
+    expect(chainProfile(99901).knownTokens).toEqual([
+      { symbol: 'WHYPE', address: ELYSIUM_WHYPE },
+      { symbol: 'USDC', address: ELYSIUM_USDC },
+    ])
+    expect(chainProfile(99901).tokenReputation).toBe(false)
+    expect(chainProfile(99901).addressReputation).toBe(false)
+    expect(chainProfile(99901).honeypot).toBe(false)
+    expect(chainProfile(99901).registry).toBe('unsupported')
+    expect(tokenDataMissing(99901)).toBe(true)
+    expect(addressDataMissing(99901)).toBe(true)
+  })
+
+  it('returns non-danger but incomplete for a limited USDC approval, with no GoPlus or Honeypot.is calls', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1_000_000n]), 99901, { to: ELYSIUM_USDC }))).json() as CheckBody
+      expect(body.verdict).toBe('warn')
+      expect(body.complete).toBe(false)
+      expect(body.reasons.some((reason) => reason.severity === 'danger')).toBe(false)
+      expect(codes(body)).toContain('token_data_unavailable')
+      expect(body.reasons.find((reason) => reason.code === 'token_data_unavailable')?.message).toContain('GoPlus and Honeypot.is do not cover Elysium')
+      expect(codes(body)).toContain('registry_unsupported')
+      expect(body.providers?.goplus).toBe('skipped')
+      expect(body.providers?.honeypot).toBe('skipped')
+      expect(body.providers?.registry).toBe('skipped')
+      expect(noReputationCalls(calls)).toBe(true)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('never returns safe on missing token-risk data, for an unknown token', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1n]), 99901))).json() as CheckBody
+      expect(body.verdict).not.toBe('safe')
+      expect(body.complete).toBe(false)
+      expect(codes(body)).toContain('token_data_unavailable')
+      expect(noReputationCalls(calls)).toBe(true)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('returns BLOCK for an unlimited approval to an unknown spender', async () => {
+    const calls = installFetch()
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), MAX]), 99901, { to: ELYSIUM_USDC }))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('unlimited_approval')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('treats Permit2 as the only known spender: an unlimited approval to it is not danger', async () => {
+    const PERMIT2 = '0x000000000022d473030f116ddee9f6b43ac78ba3'
+    const calls = installFetch()
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(PERMIT2), MAX]), 99901, { to: ELYSIUM_USDC }))).json() as CheckBody
+      expect(body.verdict).toBe('warn')
+      expect(body.complete).toBe(false)
+      expect(codes(body)).toContain('unlimited_approval_known')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('returns BLOCK for a spender on the ScamSniffer blacklist', async () => {
+    const calls = installFetch(undefined, (url) => {
+      if (!url.startsWith('https://raw.githubusercontent.com/scamsniffer/')) return undefined
+      return [SPENDER]
+    })
+    try {
+      const body = await (await post(env(), tx(encode('095ea7b3', [BigInt(SPENDER), 1n]), 99901, { to: ELYSIUM_USDC }))).json() as CheckBody
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('scam_blacklist')
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('skips debug_traceCall without TRACE_RPC_URL_99901 and never reports safe', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      return undefined
+    })
+    try {
+      const body = await (await post(env(), tx('0x', 99901, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods).not.toContain('debug_traceCall')
+      expect(methods).toContain('eth_simulateV1')
+      expect(calls.some((url) => url.includes('kinetiq') || url.includes('alchemy'))).toBe(false)
+      expect(body.verdict === 'safe' && body.complete === false).toBe(false)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('falls back from a rejected debug_traceCall and is not safe and complete on that basis', async () => {
+    const methods: string[] = []
+    const calls = installFetch((body) => {
+      methods.push(String(body.method))
+      if (body.method === 'debug_traceCall') return { jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'authenticated API key required' } }
+      return undefined
+    })
+    try {
+      const body = await (await post({ ...env(), TRACE_RPC_URL_99901: 'https://trace.test' }, tx('0x', 99901, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(methods).toContain('debug_traceCall')
+      expect(methods.indexOf('eth_simulateV1')).toBeGreaterThan(methods.indexOf('debug_traceCall'))
+      expect(body.verdict === 'safe' && body.complete === false).toBe(false)
+    } finally {
+      calls.restore()
+    }
+  })
+
+  it('labels the native coin HYPE', async () => {
+    const calls = installFetch((body) => {
+      if (body.method !== 'debug_traceCall') return undefined
+      return rpcOk({ from: USER, to: SPENDER, value: '0x10', type: 'CALL' })
+    })
+    try {
+      const body = await (await post({ ...env(), TRACE_RPC_URL_99901: 'https://trace.test' }, tx('0x', 99901, { to: SPENDER, value: '16' }))).json() as CheckBody
+      expect(body.simulation.assetChanges[0]?.asset).toBe('HYPE')
     } finally {
       calls.restore()
     }

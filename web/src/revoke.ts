@@ -10,7 +10,7 @@ import {
 } from './wallet'
 
 /**
- * Chains the revoke page covers. BSC testnet and Arc have no GoPlus approval data (GoPlus lists Arc for token security only), so they are left out of the page
+ * Chains the revoke page covers. BSC testnet, Arc and Elysium have no GoPlus approval data (GoPlus lists Arc for token security only and does not list Elysium), so they are left out of the page
  * (the API still serves them from recent logs only).
  */
 const REVOKE_CHAINS = [56, 8453, 1, 42161, 137] as const
@@ -122,7 +122,7 @@ export async function waitForReceipt(provider: Eip1193Provider, hash: string): P
   return 'unknown'
 }
 
-/** One button per REVOKE_CHAINS entry. The shared chainButtons also offers the testnet and Arc, which GoPlus approval security does not cover. */
+/** One button per REVOKE_CHAINS entry. The shared chainButtons also offers the testnet, Arc and Elysium, which GoPlus approval security does not cover. */
 function networkButtons(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
   const group = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Network' } })
   const buttons = REVOKE_CHAINS.map((chainId) => {

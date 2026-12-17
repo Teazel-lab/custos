@@ -116,6 +116,7 @@ describe('catch-rate math', () => {
     expect(chainName('42161')).toBe('Arbitrum One')
     expect(chainName('137')).toBe('Polygon')
     expect(chainName('5042')).toBe('Arc')
+    expect(chainName('99901')).toBe('Elysium')
     expect(chainName('10')).toBe('Chain 10')
   })
 })

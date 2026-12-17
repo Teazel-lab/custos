@@ -40,6 +40,7 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_42161: 'https://rpc.test',
     RPC_URL_137: 'https://rpc.test',
     RPC_URL_5042: 'https://rpc.test',
+    RPC_URL_99901: 'https://rpc.test',
   }
 }
 
@@ -676,6 +677,22 @@ describe('approvals on Arc (5042)', () => {
     expect(response.status).toBe(200)
     const report = (await response.json()) as ApprovalsReport
     expect(report.chainId).toBe(5042)
+    expect(report.sources.goplus).toBe('unavailable')
+    expect(report.partial).toBe(true)
+    expect(calls.some((c) => c.url.includes('gopluslabs'))).toBe(false)
+  })
+})
+
+describe('approvals on Elysium (99901)', () => {
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://api.test${path}`), e)
+
+  it('answers without GoPlus approval security, which does not list Elysium, and marks the list partial', async () => {
+    clearGoPlusRateLimitForTests()
+    install({ erc20: [], allowance: {} })
+    const response = await get(env(), `/approvals/99901/${OWNER}`)
+    expect(response.status).toBe(200)
+    const report = (await response.json()) as ApprovalsReport
+    expect(report.chainId).toBe(99901)
     expect(report.sources.goplus).toBe('unavailable')
     expect(report.partial).toBe(true)
     expect(calls.some((c) => c.url.includes('gopluslabs'))).toBe(false)

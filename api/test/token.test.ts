@@ -36,6 +36,7 @@ function env(): AppEnv & { CACHE: MemoryCache } {
     RPC_URL_42161: 'https://rpc.test',
     RPC_URL_137: 'https://rpc.test',
     RPC_URL_5042: 'https://rpc.test',
+    RPC_URL_99901: 'https://rpc.test',
   }
 }
 
@@ -545,5 +546,28 @@ describe('token scan on Arc (5042)', () => {
     expect(report.verdict).not.toBe('safe')
     expect(report.sources.goplus).toBe('unavailable')
     expect(report.reasons.find((r) => r.code === 'TOKEN_DATA_PARTIAL')?.message).toContain('GoPlus has no data')
+  })
+})
+
+describe('token scan on Elysium (99901)', () => {
+  const get = (e: AppEnv, path: string) => handle(new Request(`https://custos.test${path}`), e)
+
+  it('never calls GoPlus or Honeypot.is and never returns safe on missing token data, even for USDC', async () => {
+    install({ goplus: clean, chainHex: '0x1863d' })
+    const res = await get(env(), '/token/99901/0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65')
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as TokenReport
+    expect(body.chainId).toBe(99901)
+    expect(body.verdict).not.toBe('safe')
+    expect(body.sources.goplus).toBe('unavailable')
+    expect(body.reasons.find((r) => r.code === 'TOKEN_DATA_PARTIAL')?.message).toContain('do not cover Elysium')
+    expect(calls.some((url) => url.includes('gopluslabs') || url.includes('honeypot.is'))).toBe(false)
+  })
+
+  it('is never safe for an unknown token on Elysium', async () => {
+    install({ goplus: clean, chainHex: '0x1863d' })
+    const report = await scanToken(env(), 99901, TOKEN)
+    expect(report.verdict).not.toBe('safe')
+    expect(report.reasons.map((r) => r.code)).toContain('TOKEN_DATA_PARTIAL')
   })
 })

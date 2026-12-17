@@ -34,7 +34,7 @@ export interface ChainProfile {
    * GoPlus address coverage (Arc) it is a gap: the check is incomplete and never `safe` on spender data alone.
    */
   testnet: boolean
-  /** Base, Ethereum, Arbitrum One, Polygon and Arc have no Custos registry. Chain 56 and chain 97 are live. */
+  /** Base, Ethereum, Arbitrum One, Polygon, Arc and Elysium have no Custos registry. Chain 56 and chain 97 are live. */
   registry: 'live' | 'unconfigured' | 'unsupported'
   knownTokens: KnownToken[]
 }
@@ -68,6 +68,9 @@ export const ARC_USDC = '0x3600000000000000000000000000000000000000'
 export const ARC_EURC = '0xbef5f6d51cb62b58e6a8f77868681825c6fe21c1'
 export const ARC_CIRBTC = '0x171a4217b86a807a64eb94757db6849fb4bdbaa0'
 export const ARC_WETH = '0x128cc466b61f542da60c70e3aa11c10e19b84edb'
+/** Kinetiq's Elysium (Hyperliquid L2). WHYPE and USDC from elysium.kinetiq.xyz/docs/contract-addresses. */
+export const ELYSIUM_WHYPE = '0xba876237b0f021a6c6d852d6c26e107997cc5e81'
+export const ELYSIUM_USDC = '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65'
 
 export const CHAINS: Record<ChainId, ChainProfile> = {
   56: {
@@ -187,12 +190,33 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
       { symbol: 'WETH', address: ARC_WETH },
     ],
   },
+  /**
+   * Kinetiq's Elysium, the Hyperliquid L2 (Arbitrum Orbit settling to HyperEVM). Mainnet 99901, not the testnet
+   * (99801) and not Vulcan Forged's Elysium (1339). HYPE is the native gas token (18 decimals).
+   */
+  99901: {
+    id: 99901,
+    name: 'Elysium',
+    native: { name: 'HYPE', symbol: 'HYPE' },
+    publicRpc: 'https://rpc.elysium.kinetiq.xyz',
+    // GoPlus supported_chains (checked 17 Dec 2026) does not list 99901 and Honeypot.is answers "Invalid chain".
+    // tokenDataMissing() and addressDataMissing() mark token, spender and contract reputation as gaps.
+    tokenReputation: false,
+    addressReputation: false,
+    honeypot: false,
+    registry: 'unsupported',
+    testnet: false,
+    knownTokens: [
+      { symbol: 'WHYPE', address: ELYSIUM_WHYPE },
+      { symbol: 'USDC', address: ELYSIUM_USDC },
+    ],
+  },
 }
 
 /** Every chain the API accepts, in numeric order. */
-export const CHAIN_IDS: readonly ChainId[] = [1, 56, 97, 137, 5042, 8453, 42161]
+export const CHAIN_IDS: readonly ChainId[] = [1, 56, 97, 137, 5042, 8453, 42161, 99901]
 
-/** "1, 56, 97, 137, 5042, 8453, or 42161", for error messages. */
+/** "1, 56, 97, 137, 5042, 8453, 42161, or 99901", for error messages. */
 export const CHAIN_LIST = `${CHAIN_IDS.slice(0, -1).join(', ')}, or ${CHAIN_IDS[CHAIN_IDS.length - 1]}`
 
 export const CHAIN_ERROR = `chainId must be ${CHAIN_LIST}.`
@@ -223,7 +247,7 @@ export function knownToken(chainId: ChainId, address: string): KnownToken | unde
 }
 
 /**
- * A mainnet whose tokens GoPlus does not cover. None today (Arc has GoPlus token_security). A token in the
+ * A mainnet whose tokens GoPlus does not cover (Elysium; Arc has GoPlus token_security). A token in the
  * transaction there is a coverage gap: the result is incomplete and never `safe` on that basis.
  */
 export function tokenDataMissing(chainId: ChainId): boolean {
@@ -232,7 +256,7 @@ export function tokenDataMissing(chainId: ChainId): boolean {
 }
 
 /**
- * A mainnet where GoPlus address and approval security are unavailable (Arc). An allowance spender or a contract
+ * A mainnet where GoPlus address and approval security are unavailable (Arc, Elysium). An allowance spender or a contract
  * `to` there is a coverage gap: the result is incomplete and never `safe` on that basis.
  */
 export function addressDataMissing(chainId: ChainId): boolean {

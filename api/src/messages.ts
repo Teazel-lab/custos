@@ -27,7 +27,7 @@ export const UNKNOWN_CALLDATA =
 export const VALUE_UNSIMULATED = 'Native value was not simulated. Call mode cannot see where it goes.'
 export const UNSUPPORTED_TESTNET =
   'Honeypot.is and GoPlus do not cover this testnet. Those checks were skipped.'
-/** A mainnet GoPlus and Honeypot.is do not cover (Arc). */
+/** A mainnet GoPlus and Honeypot.is do not fully cover (Arc: address security; Elysium: everything). */
 export function tokenDataUnavailable(chainId: ChainId): string {
   const profile = chainProfile(chainId)
   if (!profile.tokenReputation) {
@@ -38,7 +38,7 @@ export function tokenDataUnavailable(chainId: ChainId): string {
 export const REGISTRY_BASE =
   'The Custos registry and Agent ID are on BNB Chain. This Base check does not use them.'
 
-/** The registry_unsupported message for a chain with no Custos registry (Base, Ethereum, Arbitrum One, Polygon, Arc). */
+/** The registry_unsupported message for a chain with no Custos registry (Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium). */
 export function registryElsewhere(chainId: ChainId): string {
   return `The Custos registry and Agent ID are on BNB Chain. This ${chainProfile(chainId).name} check does not use them.`
 }

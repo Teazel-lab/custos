@@ -182,7 +182,7 @@ describe("custos_get_policy", () => {
 
 describe("Ethereum, Arbitrum One and Polygon", () => {
   it("sends checks, reports and approval lists for chains 1, 42161, 137 and 5042", async () => {
-    for (const chainId of [1, 42161, 137, 5042] as const) {
+    for (const chainId of [1, 42161, 137, 5042, 99901] as const) {
       const check = vi.fn(async (_input: Parameters<typeof fetch>[0], _init?: RequestInit) => Response.json({ ...CHECK, verdict: "safe", complete: true }));
       await checkTransaction({ chainId, from: FROM, to: TO, data: "0x", value: 0 }, { fetch: check, baseUrl: PRODUCTION_API_URL });
       expect(JSON.parse(String(check.mock.calls[0]?.[1]?.body)).chainId).toBe(chainId);
@@ -197,7 +197,7 @@ describe("listApprovals", () => {
   it("rejects bad input before any request and surfaces an API error", async () => {
     const fetchMock = vi.fn(async () => Response.json({ error: "Rate limit exceeded." }, { status: 429 }));
     await expect(listApprovals("0x12", 56, { fetch: fetchMock as typeof fetch })).rejects.toThrow("owner must be a 20-byte hex address");
-    await expect(listApprovals(FROM, 10 as never, { fetch: fetchMock as typeof fetch })).rejects.toThrow("chainId must be 56, 97, 8453, 1, 42161, 137, or 5042");
+    await expect(listApprovals(FROM, 10 as never, { fetch: fetchMock as typeof fetch })).rejects.toThrow("chainId must be 56, 97, 8453, 1, 42161, 137, 5042, or 99901");
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(listApprovals(FROM, 56, { fetch: fetchMock as typeof fetch })).rejects.toThrow("Rate limit exceeded.");
   });

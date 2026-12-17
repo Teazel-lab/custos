@@ -93,7 +93,7 @@ export async function checkAddresses(
   ])
   const scamSniffer: ProviderState = scam.some((reason) => reason.code === 'provider_failed') ? 'failed' : 'answered'
   if (!chainProfile(chainId).addressReputation) {
-    // Arc: GoPlus address security is unavailable, so a sensitive spender or contract `to` is a gap.
+    // Arc and Elysium: GoPlus address security is unavailable, so a sensitive spender or contract `to` is a gap.
     return { reasons: scam, scamSniffer, goplus: 'skipped', goplusFailed: addressDataMissing(chainId) ? unique : [] }
   }
   const goplus = await goplusAddressReasons(env, chainId, unique, signal).catch((err) => ({
@@ -117,7 +117,7 @@ interface HoneypotRead {
 
 /**
  * Honeypot.is IsHoneypot. Docs (docs.honeypot.is) say X-API-KEY is optional and
- * not required yet, so we do not send one. chainID is 1, 56 or 8453 (chains.ts `honeypot`); Arc is skipped. A non-OK
+ * not required yet, so we do not send one. chainID is 1, 56 or 8453 (chains.ts `honeypot`); Arc and Elysium are skipped. A non-OK
  * response is not cached.
  */
 async function honeypotReasons(
