@@ -1394,6 +1394,71 @@ describe('POST /check, Solana verdicts', () => {
       })
     })
 
+    describe('an address that was a token account with a close authority', () => {
+      const RENT = 2_039_280
+      const CLOSER = key(20)
+      /** [signer, NEW, CLOSER, SYSVAR, FOREIGN, System Program, Token Program, `program`]. NEW and CLOSER sign too. */
+      const sys = (accounts: number[], data: number[]): Ix => ({ program: 5, accounts, data })
+      const close: Ix = { program: 6, accounts: [1, 0, 2], data: [9] }
+      const ways: [string, (program: string) => Ix[]][] = [
+        ['createAccount', (program) => [sys([0, 1], create(program, 200n))]],
+        ['a transfer, then Assign', (program) => [sys([0, 1], [...u32(2), ...u64(AMOUNT)]), sys([1], [...u32(8), ...u64(200n)]), sys([1], [...u32(1), ...bytes(program)])]],
+      ]
+      const rows = [['stake', STAKE_PROGRAM], ['vote', VOTE_PROGRAM], ['program buffer', UPGRADEABLE_LOADER], ['unknown program', OTHER_PROGRAM]]
+        .flatMap(([name, program]) => ways.map(([way, fundIt]) => [name, way, program, fundIt] as [string, string, string, (program: string) => Ix[]]))
+
+      /** CLOSER closes NEW, a token account of `holder`, and the signer puts 40% of the wallet into it as an account of `program`. */
+      const run = async (program: string, ixs: Ix[], holder: string, noTokens: boolean, world: Partial<World> = {}) => {
+        clearGoPlusRateLimitForTests()
+        const start = Number(10n * LAMPORTS)
+        const left = start - Number(AMOUNT) + RENT - 15_000
+        const tx = buildTx({ keys: [SIGNER, NEW, CLOSER, SYSVAR, FOREIGN, SYSTEM_PROGRAM, TOKEN_PROGRAM, program], signers: 3, readonlyUnsigned: 5, ixs: [close, ...ixs] })
+        install({
+          pre: [wallet(start), tokenAccount(holder, '0', { closeAuthority: CLOSER }), wallet(1)],
+          sim: {
+            pre: [start, RENT, 1, 1, 1, 1, 1, 1], post: [left, Number(AMOUNT), 1, 1, 1, 1, 1, 1],
+            accounts: [wallet(left), { lamports: Number(AMOUNT), owner: program, data: ['', 'base64'] }, wallet(1)],
+            preTokens: [{ accountIndex: 1, mint: MINT, owner: holder, uiTokenAmount: { amount: '0', decimals: 6 } }], postTokens: [], noTokens,
+          },
+          ...world,
+        })
+        return (await check(body(tx))).json
+      }
+      const saysNobodyControlsIt = (json: CheckResponse) => json.reasons.some((item) => item.message.includes('does not say who will control it'))
+      const worlds = [SIGNER, CLOSER, FOREIGN].flatMap((holder) => [false, true].map((noTokens) => [holder, noTokens] as [string, boolean]))
+
+      it.each(rows)('is incomplete when nobody sets up the new account (%s): %s', async (_name, _way, program, fundIt) => {
+        for (const [holder, noTokens] of worlds) {
+          const json = await run(program, fundIt(program), holder, noTokens)
+          expect(json.verdict).toBe('warn')
+          expect(json.complete).toBe(false)
+          expect(saysNobodyControlsIt(json)).toBe(true)
+        }
+      })
+
+      it.each(rows)('is danger and still incomplete when a flagged address is behind a new account (%s): %s', async (_name, _way, program, fundIt) => {
+        for (const [holder, noTokens] of worlds) {
+          // The address itself, and the old close authority, which is looked up although it controls nothing any more.
+          for (const flagged of [NEW, CLOSER]) {
+            const json = await run(program, fundIt(program), holder, noTokens, { flagged: new Set([flagged]) })
+            expect(json.verdict).toBe('danger')
+            expect(json.complete).toBe(false)
+            expect(json.reasons.filter((item) => item.code === 'address_malicious').map((item) => item.message).join()).toContain(flagged)
+            expect(saysNobodyControlsIt(json)).toBe(true)
+          }
+        }
+      })
+
+      it.each(ways)('is complete when the signer sets it up as their own stake account: %s', async (_way, fundIt) => {
+        const setUp: Ix = { program: 7, accounts: [1, 3], data: stakeInit(SIGNER, SIGNER) }
+        for (const [holder, noTokens] of worlds) {
+          const json = await run(STAKE_PROGRAM, [...fundIt(STAKE_PROGRAM), setUp], holder, noTokens)
+          expect(codes(json)).not.toContain('incomplete_data')
+          expect(json.complete).toBe(true)
+        }
+      })
+    })
+
     describe('an existing account behind a lookup table', () => {
       const run = async (owner: string | null | 'down', world: Partial<World> = {}) => {
         const tx = buildTx({ keys: [SIGNER, SYSTEM_PROGRAM], readonlyUnsigned: 1, ixs: [{ ...transfer(0, 2, AMOUNT), program: 1 }], lookups: [{ table: TABLE, writable: [3], readonly: [] }] })

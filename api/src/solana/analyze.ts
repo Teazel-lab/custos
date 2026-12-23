@@ -478,16 +478,18 @@ export function analyze(input: AnalyzeInput): Analysis {
     const known = new Set(controllers.get(account))
     const holder = ownerOf(account) ?? str(token[0]?.owner)
     if (known.size === 0 && holder && (program === null || isTokenProgram(program))) known.add(holder)
-    for (const info of token) {
-      const closer = str(info.closeAuthority)
-      if (closer) known.add(closer)
-    }
     // A token account that is created here is only a container: its owner is who gets the SOL in it. An address that is sent
     // SOL, or that another program owns at any point, is always looked up, unless it is the signer's own token account all
     // along (wrapping SOL): whoever holds its key may pass the SOL on first and make it a token account, even the signer's,
     // afterwards.
     if (known.size === 0 || ![...owners].every(isTokenProgram) || (sent && !staysOwn(account))) recipients.add(account)
     known.forEach((authority) => recipients.add(authority))
+    // Whoever may close the token account takes the SOL in it, so they are looked up. They do not count as known: once it is
+    // closed they control nothing, and must not hide that a new account at this address has nobody in control.
+    for (const info of token) {
+      const closer = str(info.closeAuthority)
+      if (closer) recipients.add(closer)
+    }
     for (const owner of [...owners, ...states.map((state) => state?.owner)]) if (owner && !isDecodedProgram(owner)) recipients.add(owner)
     // Anyone could set the account up later, and then own what is in it. A program Custos does not know may already do so.
     // Accounts a program opens on the way (a pool's bookkeeping behind Jupiter) are not the user's choice.
