@@ -4,6 +4,8 @@ import {
   CustosGuardError,
   TERMS_URL,
   containsSecret,
+  isKeyName,
+  isSignatureName,
   SIGN_METHODS,
   formatOutcome,
   guardSignature,
@@ -35,12 +37,14 @@ type Bag = Record<string, unknown>;
 const isBag = (v: unknown): v is Bag => !!v && typeof v === "object" && !Array.isArray(v);
 const TX_KEYS = ["chainId", "from", "to", "data", "value"] as const;
 
+const looksSecret = (name: string): boolean => /key|seed|mnemonic|secret|pass|pairing|keystore/i.test(name) || isKeyName(name);
+
 function pickTx(source: Bag): Bag | undefined {
   if (source.from === undefined && source.to === undefined) return undefined;
   const out: Bag = {};
   for (const key of TX_KEYS) if (source[key] !== undefined) out[key] = source[key];
   // Pass secret-looking keys through so the core refuses them instead of quietly dropping them.
-  for (const key of Object.keys(source)) if (!(TX_KEYS as readonly string[]).includes(key) && /key|seed|mnemonic|secret|pass|pairing|keystore/i.test(key)) out[key] = source[key];
+  for (const key of Object.keys(source)) if (!(TX_KEYS as readonly string[]).includes(key) && looksSecret(key)) out[key] = source[key];
   return out;
 }
 
@@ -72,7 +76,7 @@ export function extractFields(message: Memory | undefined, options: unknown, key
     if (!isBag(candidate)) continue;
     const nested = isBag(candidate.transaction) ? candidate.transaction : candidate;
     if (keys.some((k) => nested[k] !== undefined)) {
-      return keys === TX_KEYS ? pickTx(nested) : Object.fromEntries(Object.entries(nested).filter(([k]) => keys.includes(k) || /key|seed|mnemonic|secret|pass|pairing|keystore/i.test(k)));
+      return keys === TX_KEYS ? pickTx(nested) : Object.fromEntries(Object.entries(nested).filter(([k]) => keys.includes(k) || looksSecret(k)));
     }
   }
   return undefined;
@@ -91,7 +95,7 @@ function extractSignature(message: Memory | undefined, options: unknown): Bag | 
     if (!isBag(candidate)) continue;
     if (candidate.typedData === undefined && (candidate.message === undefined || candidate.method === undefined)) continue;
     // Secret-looking and signature keys pass through so the core refuses them instead of quietly dropping them.
-    return Object.fromEntries(Object.entries(candidate).filter(([k]) => SIGN_KEYS.includes(k) || /key|seed|mnemonic|secret|pass|pairing|keystore|^sig/i.test(k)));
+    return Object.fromEntries(Object.entries(candidate).filter(([k]) => SIGN_KEYS.includes(k) || looksSecret(k) || /^sig/i.test(k) || isSignatureName(k)));
   }
   return undefined;
 }

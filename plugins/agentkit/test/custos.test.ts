@@ -305,6 +305,46 @@ describe("signature requests", () => {
     expect(JSON.stringify(outcome)).not.toMatch(/abababab|abandon/);
   });
 
+  const holding = (name: string) => ({ ...SIGN, typedData: { ...TYPED, message: { ...TYPED.message, inner: [{ [name]: "0x1234" }] } } });
+
+  it.each([
+    "privKey", "priv_key", "recoveryKey", "backupPhrase", "backupWords", "xprv", "zprv", "walletKey", "pk", "ownerSk", "passwd", "secretBytes",
+  ])("refuses a typed data field named %s before any request", async (name) => {
+    const fetch = mockFetch(json(SAFE));
+    const client = new CustosClient(ID, { fetch });
+    const list = { chainId: 56, method: "eth_signTypedData", typedData: [{ type: "string", name, value: "0x1234" }] };
+    for (const input of [holding(name), { ...SIGN, typedData: JSON.stringify(holding(name).typedData, (_k, v) => (typeof v === "bigint" ? String(v) : v)) }, { ...SIGN, [name]: "0x1234" }, list]) {
+      const outcome = await client.checkSignature(input);
+      expect(outcome).toMatchObject({ status: "unchecked", uncheckedReason: "secret_refused" });
+      expect(JSON.stringify(outcome)).not.toContain("0x1234");
+    }
+    expect((await client.check({ ...TX, [name]: "0x1234" })).uncheckedReason).toBe("secret_refused");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["ownerSig", "signatureHex", "signatures", "permit_signature", "sigBytes", "signedMessage", "signedTx"])("refuses a typed data field named %s before any request", async (name) => {
+    const fetch = mockFetch(json(SAFE));
+    const client = new CustosClient(ID, { fetch });
+    for (const input of [holding(name), { ...SIGN, [name]: "0x1234" }, { chainId: 56, method: "eth_signTypedData", typedData: [{ type: "bytes", name, value: "0x1234" }] }]) {
+      const outcome = await client.checkSignature(input);
+      expect(outcome).toMatchObject({ status: "unchecked", uncheckedReason: "invalid_input" });
+      expect(JSON.stringify(outcome)).not.toContain("0x1234");
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("still sends fields that only describe a signature or key, and a struct named after one", async () => {
+    const fetch = mockFetch(json(WARN));
+    const client = new CustosClient(ID, { fetch });
+    for (const name of ["sigDeadline", "signatureType", "signatureExpiry", "multisig", "task", "pkHash", "keyId", "design", "tokenId"]) {
+      expect(await client.checkSignature(holding(name)), name).toMatchObject({ status: "warn" });
+    }
+    const types = { ...TYPED.types, PostWithSig: [{ name: "id", type: "uint256" }], WalletKey: [{ name: "id", type: "uint256" }] };
+    expect(await client.checkSignature({ ...SIGN, typedData: { ...TYPED, types } })).toMatchObject({ status: "warn" });
+    expect(await client.checkSignature({ ...SIGN, typedData: { ...TYPED, message: { PostWithSig: [{ name: "id", type: "bytes", value: "0x1234" }] } } })).toMatchObject({ status: "unchecked" });
+    expect(fetch).toHaveBeenCalledTimes(10);
+  });
+
   it("refuses a signature and invalid input, as unchecked and without a request", async () => {
     const fetch = mockFetch(json(SAFE));
     const client = new CustosClient(ID, { fetch });

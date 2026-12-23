@@ -158,6 +158,16 @@ export interface ClientIdentity {
 }
 
 const SECRET_KEY = /(private[-_ ]?key|^key$|^pk$|seed|mnemonic|secret|passphrase|password|pairing|keystore)/i;
+/**
+ * The name patterns of the API (api/src/signature/parse.ts), so that what the API would refuse never leaves the machine.
+ * They must stay the same as the API's (plugins/agent-core.sync.test.mjs checks it). KEY_NAME, SECRET_NAME, and ABOUT run
+ * on a name in lowercase with everything but letters and digits removed.
+ */
+const KEY_NAME = /priv(?:ate)?key|mnemonic|phrase|passw(?:or)?d|keystore|(?:seed|secret|backup|recovery|wallet)(?:key|words?)|[xyzt]prv/;
+const SECRET_NAME = /(?:seed|secret)(?:s|hex|bytes|value)?$|signature|signed(?:message|transaction|tx)|(?<!multi)sig(?:s|r|v|hex|bytes|data)?$/;
+/** Facts about a signature or secret that contracts really hash: signatureType, sigDeadline, secretHash. */
+const ABOUT = /(?:hash(?:es)?|type|deadline|expiry|expires?|expiration|time|timestamp|at|until|before|after|nonce|count|length|threshold|version|validator|verifier|scheme|kind|id|index|required|algorithm|standard)$/;
+const SHORT_KEY_NAME = /(?:^|[^a-zA-Z])[pPsS][kK][^a-zA-Z]*$|[a-z][PS][kK][^a-zA-Z]*$/;
 const ALLOWED_KEYS = new Set(["chainId", "from", "to", "data", "value"]);
 const SIGNATURE_KEYS = new Set(["chainId", "from", "method", "typedData", "message"]);
 /** The API's limit for a message, in characters. */
@@ -199,13 +209,34 @@ function looksLikeMnemonic(text: string): boolean {
   return words.length >= 12 && words.length <= 24 && words.every((w) => /^[a-z]{3,8}$/.test(w));
 }
 
+const flatName = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** True for a field name that says it holds a key or a seed phrase: privKey, recoveryKey, backupPhrase, xprv. */
+export function isKeyName(name: string): boolean {
+  return SECRET_KEY.test(name) || KEY_NAME.test(flatName(name)) || SHORT_KEY_NAME.test(name);
+}
+
+/** True for a field name that says it holds a signature: signature, ownerSig, signatureHex. Not for sigDeadline or signatureType. */
+export function isSignatureName(name: string): boolean {
+  const flat = flatName(name);
+  return SECRET_NAME.test(flat) && !ABOUT.test(flat);
+}
+
+/** A struct definition in `types`. Its key is a type name, such as PostWithSig, and it holds no values. */
+function isFieldList(value: unknown): boolean {
+  return (
+    Array.isArray(value) && value.length > 0 &&
+    value.every((item) => !!item && typeof item === "object" && typeof item.name === "string" && typeof item.type === "string" && !("value" in item))
+  );
+}
+
 /** True when the value, at any depth, has a secret-looking key, or a string that looks like a seed phrase. */
 export function containsSecret(value: unknown, depth = 0): boolean {
   if (depth > MAX_DEPTH) return true;
   if (typeof value === "string") return looksLikeMnemonic(value);
   if (Array.isArray(value)) return value.some((v) => containsSecret(v, depth + 1));
   if (value && typeof value === "object") {
-    return Object.entries(value).some(([k, v]) => SECRET_KEY.test(k) || containsSecret(v, depth + 1));
+    return Object.entries(value).some(([k, v]) => SECRET_KEY.test(k) || (isKeyName(k) && !isFieldList(v)) || containsSecret(v, depth + 1));
   }
   return false;
 }
@@ -278,7 +309,7 @@ export function normalizeTransaction(input: unknown): CheckInput | { unsupported
 function containsSignature(value: unknown, depth = 0): boolean {
   if (depth > MAX_DEPTH || !value || typeof value !== "object" || value instanceof Uint8Array) return false;
   if (Array.isArray(value)) return value.some((v) => containsSignature(v, depth + 1));
-  return Object.entries(value).some(([k, v]) => (/^(?:signatures?|sig)$/i.test(k) && v !== undefined) || containsSignature(v, depth + 1));
+  return Object.entries(value).some(([k, v]) => (isSignatureName(k) && v !== undefined && !isFieldList(v)) || containsSignature(v, depth + 1));
 }
 
 const toHex = (bytes: Uint8Array): string => `0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
@@ -318,7 +349,10 @@ export function normalizeSignature(input: unknown): SignatureInput | { unsupport
   }
   if (record.message instanceof Uint8Array) record.message = toHex(record.message);
   if (containsSecret(record)) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
-  if (containsSignature(record)) throw new CustosInputError("Custos does not accept a signature. Send only the request that is waiting to be signed.");
+  // The old list format names its fields in a value: { type, name, value }.
+  const names = Array.isArray(record.typedData) ? record.typedData.map((field: { name?: unknown } | null) => String(field?.name ?? "")) : [];
+  if (names.some(isKeyName)) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
+  if (containsSignature(record) || names.some(isSignatureName)) throw new CustosInputError("Custos does not accept a signature. Send only the request that is waiting to be signed.");
   for (const [key, v] of Object.entries(record)) {
     if (!SIGNATURE_KEYS.has(key) && v !== undefined) throw new CustosInputError("Unknown signature request field. Allowed: chainId, from, method, typedData, message.");
   }

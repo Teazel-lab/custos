@@ -191,8 +191,8 @@ export function analyzeTypedData(request: SignatureRequest, td: TypedData, now: 
     add('signer_mismatch', 'warn', `The typed data names ${signer} as the owner, not the signing wallet ${request.from}.`,
       `This request is about the wallet ${shortAddress(signer)}, not the wallet you are signing with.`)
   }
-  if (contract && !isPermit2(contract)) out.addresses.push(contract)
-  out.addresses.unshift(...out.spenders)
+  // Only the first few are looked up, so the ones that matter most come before any address the message lists.
+  out.addresses = [...out.spenders, ...(contract && !isPermit2(contract) ? [contract] : []), ...out.addresses]
   return out
 }
 

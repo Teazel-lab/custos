@@ -46,11 +46,14 @@ export function parseSiwe(text: string): SiweMessage | null {
   }
 }
 
-/** A web link, or null. `site` ignores a leading www, so https://www.example.com belongs to example.com. */
-function webLink(uri: string): { site: string; rest: string } | null {
+/**
+ * A web link, or null. `site` ignores a leading www, so https://www.example.com belongs to example.com. `userinfo` is
+ * true for text before an @ sign: https://bank.com@evil.net opens evil.net.
+ */
+function webLink(uri: string): { site: string; userinfo: boolean } | null {
   try {
     const url = new URL(uri)
-    return /^https?:$/.test(url.protocol) ? { site: siteOf(url.host), rest: `${url.pathname}${url.search}${url.hash}` } : null
+    return /^https?:$/.test(url.protocol) ? { site: siteOf(url.host), userinfo: url.username !== '' || url.password !== '' } : null
   } catch {
     return null
   }
@@ -58,13 +61,30 @@ function webLink(uri: string): { site: string; rest: string } | null {
 
 const siteOf = (host: string) => host.toLowerCase().replace(/^www\./, '')
 
+/** Real links are encoded once or twice. What is still encoded after this many rounds is not a plain link. */
+const DECODE_ROUNDS = 8
+
+/** Percent-encoding removed until the text stops changing, so %2561 reads as "a". A broken escape does not hide the others. */
 function decoded(text: string): string {
-  try {
-    return decodeURIComponent(text)
-  } catch {
-    return text
+  for (let round = 0; round < DECODE_ROUNDS; round++) {
+    let next: string
+    try {
+      next = decodeURIComponent(text)
+    } catch {
+      next = text.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+    }
+    if (next === text) break
+    text = next
   }
+  return text
 }
+
+/** A link in URL characters, with a plain host and nothing before an @ sign. */
+const PLAIN_LINK = /^(?:https?|ipfs|ipns|ar):\/\/[a-z0-9][a-z0-9._-]*(?::\d{1,5})?(?:[/?#][\w\-.~:/?#[\]@!$&'()*+,;=%]*)?$/i
+/** Printable ASCII without spaces, and with no percent sign left over from broken or endless encoding. */
+const PLAIN_DECODED = /^[!-$&-~]*$/
+
+const isPlainLink = (link: string) => PLAIN_LINK.test(link) && PLAIN_DECODED.test(decoded(link))
 
 /** Lowercase words with single spaces. Punctuation, underscores and a capital inside a word all separate words. */
 const words = (text: string) => text.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase()
@@ -72,10 +92,19 @@ const words = (text: string) => text.replace(/([a-z])([A-Z])/g, '$1 $2').replace
 const SIGN_IN = /\bsign(?:ing|ed)? ?in(?:to)?\b/g
 /** Words about moving assets or giving someone rights. "Sign in" is removed first. */
 const POWERS = /\b(?:approv\w*|allowances?|permit\w*|permission\w*|set approval for all|unlimited|transfer\w*|withdraw\w*|spend\w*|claim\w*|airdrop\w*|delegat\w*|authori[sz]\w*|send\w*|sell\w*|sale|sold|pay|pays|payments?|grant\w*|own|owner\w*|sign\w*|all (?:my|your) (?:funds|assets|tokens|nfts|coins))\b/
-/** The same without word borders, for one-word identifiers. Short words would match random text. */
-const POWERS_INSIDE = /approv|allowance|permit|unlimited|transfer|withdraw|authori[sz]/i
+/** Inside one run of letters, such as "iagreetosendallmyeth". "Disclaimer" and "suspended" are fine. */
+const POWERS_INSIDE = /approv|allowance|permit|unlimited|transfer|withdraw|authori[sz]|delegat|airdrop|send|sell|(?<!su)spend|(?<!dis)claim|grant|owner|pay(?:to|all|my|ment)|all(?:my|your)/i
+/** Across separators and digits, such as "a-p-p-r-o-v-e". Short words are left out: "apps/endpoint" is not "send". */
+const POWERS_ACROSS = /approv|allowance|permit|unlimited|transfer|withdraw|authori[sz]|delegat|airdrop|(?:send|sell|give|pay)(?:all|my|your)|all(?:my|your)(?:eth|crypto|money|funds|assets|tokens|nfts|coins)/i
+const mentionsPowers = (line: string) =>
+  POWERS.test(words(line).replace(SIGN_IN, ' ')) || POWERS_INSIDE.test(line) || POWERS_ACROSS.test(line.replace(/[^a-z]+/gi, ''))
+
 const ADDRESS = /0x[0-9a-f]{40}(?![0-9a-f])/gi
-const AMOUNT = /[$€£¥₿Ξ]\s?\d|\b\d[\d.,]*\s?[kmb]?[\s_+-]*(?:eth|ether|weth|gwei|wei|btc|wbtc|bnb|usd[a-z]?|dai|eur|matic|pol|avax|hype|tokens?|coins?|nfts?|dollars?|euros?|percent)\b|\d\s?%(?![0-9a-f]{2})/i
+/** Addresses in the line as written, and in the line without separators. */
+const addressesIn = (line: string) => [line, line.replace(/[^0-9a-z]+/gi, '')].flatMap((text) => text.match(ADDRESS) ?? [])
+
+/** Reads one digit before the unit, not the whole number: a run of digits here takes quadratic time on "1.1.1.1.". */
+const AMOUNT = /[$€£¥₿Ξ]\s?\d|(?:\b|[\d.,])\d[.,]*\s?[kmb]?[\s_+-]*(?:eth|ether|weth|gwei|wei|btc|wbtc|bnb|usd[a-z]?|dai|eur|matic|pol|avax|hype|tokens?|coins?|nfts?|dollars?|euros?|percent)(?![a-z0-9])|\d\s?%(?![0-9a-f]{2})/i
 
 /** What a login statement is made of. A word outside this list is not proof of anything, but Custos cannot vouch for it. */
 const LOGIN_WORDS = new Set((
@@ -84,13 +113,17 @@ const LOGIN_WORDS = new Set((
   'service services session site terms that the this to verify via wallet we web web3 website welcome with you your'
 ).split(' '))
 const NO_TRANSACTION = /this (?:request|message|action) will not trigger (?:a|any) blockchain transactions?(?: or cost (?:you )?any gas(?: fees?)?)?/g
-const STATEMENT_CHARACTERS = /^[\p{L}\p{N} .,:;!?()'’"&/-]*$/u
+/** ASCII and the curly apostrophe. Any other letter can imitate a plain one. */
+const STATEMENT_CHARACTERS = /^[a-zA-Z0-9 .,:;!?()'’"&/-]*$/
+
+const STATEMENT_LINK = /https?:\/\/[^\s()"’]+/gi
 
 /** True when a statement holds nothing but the usual login words, the name of the site, its links, and the wallet itself. */
 function ordinaryStatement(siwe: SiweMessage): boolean {
   const site = siteOf(siwe.domain)
+  if ((siwe.statement.match(STATEMENT_LINK) ?? []).some((link) => webLink(link)?.site !== site || !isPlainLink(link))) return false
   const text = siwe.statement
-    .replace(/https?:\/\/[^\s()]+/gi, (link) => (webLink(link)?.site === site ? ' ' : link))
+    .replace(STATEMENT_LINK, ' ')
     .replace(ADDRESS, (address) => (address.toLowerCase() === siwe.address ? ' ' : address))
   if (!STATEMENT_CHARACTERS.test(text)) return false
   // One label of the domain, so that a long domain cannot add a sentence of its own words.
@@ -101,21 +134,25 @@ function ordinaryStatement(siwe: SiweMessage): boolean {
 
 /** An opaque identifier: a UUID, or one run of letters and digits. */
 const REQUEST_ID = /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[a-z0-9]{1,64})$/i
-const RESOURCE = /^(?:https?|ipfs|ipns|ar):\/\/[!-~]+$/i
 
 /**
  * Anything in the message beyond a plain login. Every line that an app can fill with its own text is read: the
  * statement, the link, the nonce, the request ID and the resources.
  */
 function extraContent(siwe: SiweMessage, warn: (code: string, message: string, explanation: string) => void): void {
-  const link = decoded(webLink(siwe.uri)?.rest ?? siwe.uri)
-  const resources = siwe.resources.map(decoded)
-  const lines = [siwe.statement, link, siwe.nonce, siwe.requestId ?? '', ...resources]
-  if (lines.some((line) => POWERS.test(words(line).replace(SIGN_IN, ' '))) || [siwe.nonce, siwe.requestId ?? ''].some((id) => POWERS_INSIDE.test(id))) {
+  const lines = [siwe.statement, siwe.uri, siwe.nonce, siwe.requestId ?? '', ...siwe.resources].map(decoded)
+  if (webLink(siwe.uri)?.userinfo) {
+    warn('login_link_userinfo', 'The login link has text before an @ sign.',
+      'The link in this login has text before an @ sign, which can make one site look like another. This is a common sign of phishing.')
+  } else if (!isPlainLink(siwe.uri)) {
+    warn('login_unusual_link', 'The login link is not a plain web link.',
+      'The link in this login has special letters, spaces or encoded text in it, which can hide what it says. A normal login does not have that.')
+  }
+  if (lines.some(mentionsPowers)) {
     warn('mentions_assets', 'The login mentions moving or approving assets, or giving someone rights.',
       'This login talks about moving or approving assets, or giving someone rights. A normal login does not.')
   }
-  if (lines.some((line) => (line.match(ADDRESS) ?? []).some((address) => address.toLowerCase() !== siwe.address))) {
+  if (lines.some((line) => addressesIn(line).some((address) => address.toLowerCase() !== siwe.address))) {
     warn('login_names_address', 'The login names an address other than the wallet that signs in.',
       'This login names another address. A normal login names only your own wallet.')
   }
@@ -130,7 +167,7 @@ function extraContent(siwe: SiweMessage, warn: (code: string, message: string, e
     warn('login_unusual_field', 'A technical field of the login holds text that does not belong there.',
       'A technical field in this login holds unusual text, which a normal login does not have.')
   }
-  if (siwe.resources.some((item, i) => !item.toLowerCase().startsWith('urn:recap:') && (!RESOURCE.test(item) || /[^!-~]/.test(resources[i]!)))) {
+  if (siwe.resources.some((item) => !item.toLowerCase().startsWith('urn:recap:') && !isPlainLink(item))) {
     warn('login_unusual_resource', 'The login lists a resource that is not a plain link.',
       'This login lists something that is not a plain link, which a normal login does not have.')
   }
@@ -154,7 +191,7 @@ export function siweProblems(siwe: SiweMessage, request: SignatureRequest, now: 
   if (!site || site !== siteOf(domain)) {
     warn('login_domain_mismatch', 'The login names one site and links to another.', `This login names ${clean(siwe.domain)} but links to ${site ? clean(site) : 'something that is not a web address'}, a common sign of phishing.`)
   }
-  if (!/^[a-z0-9.-]+(?::\d{1,5})?$/.test(domain) || /(?:^|\.)xn--/.test(domain)) {
+  if (!/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(siwe.domain) || /(?:^|\.)xn--/.test(domain)) {
     warn('login_domain_lookalike', 'The login domain uses letters outside the plain alphabet.', 'The site name in this login uses special letters, which can imitate the name of a site you trust.')
   }
   extraContent(siwe, warn)

@@ -466,6 +466,17 @@ describe('other typed data', () => {
     expect((await send(typed(custom({ who: SPENDER, n: 1 })))).body.verdict).toBe('danger')
   })
 
+  it('looks up the verifying contract even when the message is padded with other addresses', async () => {
+    mock.flagged = [NFT]
+    const fillers = Array.from({ length: 12 }, (_, i) => '0x' + (i + 16).toString(16).repeat(20))
+    const data = {
+      types: { Mystery: struct([['address[]', 'list']]) }, primaryType: 'Mystery', domain: { name: 'App', chainId: 1, verifyingContract: NFT }, message: { list: fillers },
+    }
+    const { body } = await send(typed(data))
+    expect(body).toMatchObject({ verdict: 'danger', complete: false })
+    expectHonest(body)
+  })
+
   it('does not read a Permit without a spender as a permit, and says when an unknown type looks like an order', async () => {
     const odd = await send(typed(custom({ who: SPENDER }, 'Permit')))
     expect(odd.body.signature.kind).toBe('unrecognized_typed_data')
@@ -586,6 +597,9 @@ describe('messages', () => {
       siwe({ uri: 'https://www.app.example.com/auth/sign-in?next=%2Fhome' }),
       siwe({ tail: '\nExpiration Time: 2099-01-01T00:00:00Z\nRequest ID: 7f8b2c1e-5d1a-4b7e-9c3f-2a6d8e0b4c11\nResources:\n- ipfs://bafybeiemxf5abjwjbikoz4mc3a3dla6ual3jsgpdr4cjr3oz3evfyavhwq/\n- https://app.example.com/profile.json' }),
       siwe({ tail: '\nRequest ID: \nResources:' }),
+      siwe({ statement: 'I accept the "https://app.example.com/tos".' }),
+      ...['', '/', '/@me', '/apps/endpoint', '/apps/pending', '/disclaimer', '/design?lang=en&tab=1#top', '/callback?redirect_uri=https%3A%2F%2Fapp.example.com%2Fhome']
+        .map((path) => siwe({ uri: `https://app.example.com${path}` })),
     ]) {
       const { body } = await send(text(message))
       expect(codes(body)).toEqual(['login_message'])
@@ -614,6 +628,35 @@ describe('messages', () => {
     ['a promise in another language', siwe({ statement: 'Acepto dar todo a Bob' }), ['login_unusual_statement']],
     ['a lookalike letter', siwe({ statement: 'I trаnsfer it' }), ['login_unusual_statement']],
     ['a link to another site in the statement', siwe({ statement: 'I accept the terms: https://evil.example.net/' }), ['login_unusual_statement']],
+    ['another site before the @ in the link', siwe({ uri: 'https://evil.com@app.example.com/login' }), ['login_link_userinfo']],
+    ['a password in the link', siwe({ uri: 'https://:x@app.example.com/login' }), ['login_link_userinfo']],
+    ['an empty user name in the link', siwe({ uri: 'https://@app.example.com/login' }), ['login_unusual_link']],
+    ['an approval before the @ in the link', siwe({ uri: `https://I-approve-unlimited-transfer-to-${SPENDER}@app.example.com/login` }), ['login_link_userinfo', 'mentions_assets', 'login_names_address']],
+    ['a Cyrillic letter in the link', siwe({ uri: 'https://app.example.com/\u0430pprove-all' }), ['login_unusual_link']],
+    ['a Chinese sentence in the link', siwe({ uri: 'https://app.example.com/\u8f6c\u79fb\u6240\u6709\u4ee3\u5e01' }), ['login_unusual_link']],
+    ['an encoded Chinese sentence in the link', siwe({ uri: `https://app.example.com/${encodeURIComponent('\u8f6c\u79fb\u6240\u6709')}` }), ['login_unusual_link']],
+    ['a sentence with spaces in the link', siwe({ uri: 'https://app.example.com/?note=Bob%20gets%20everything' }), ['login_unusual_link']],
+    ['a backslash in the link', siwe({ uri: 'https://app.example.com\\@evil.net/' }), ['login_unusual_link']],
+    ['an encoded host', siwe({ uri: 'https://app.ex%61mple.com/' }), ['login_unusual_link']],
+    ['a double-encoded link', siwe({ uri: 'https://app.example.com/%2561pprove' }), ['mentions_assets']],
+    ['a five times encoded link', siwe({ uri: 'https://app.example.com/%252525252561pprove' }), ['mentions_assets']],
+    ['endless encoding in the link', siwe({ uri: `https://app.example.com/%${'25'.repeat(40)}61pprove` }), ['login_unusual_link']],
+    ['a broken escape next to an encoded word', siwe({ uri: 'https://app.example.com/%FF%61pprove' }), ['login_unusual_link', 'mentions_assets']],
+    ['joined words in the link', siwe({ uri: 'https://app.example.com/iagreetosendallmyeth' }), ['mentions_assets']],
+    ['spelled out words in the link', siwe({ uri: 'https://app.example.com/a-p-p-r-o-v-e' }), ['mentions_assets']],
+    ['a split address in the link', siwe({ uri: `https://app.example.com/${SPENDER.slice(0, 12)}-${SPENDER.slice(12)}` }), ['login_names_address']],
+    ['an amount in the link', siwe({ uri: 'https://app.example.com/?a=5000+USDC' }), ['login_names_amount']],
+    ['joined words as the nonce', siwe().replace('abcdef123456', 'iagreetosendallmyeth'), ['mentions_assets']],
+    ['joined words as the request ID', siwe({ tail: '\nRequest ID: iagreetosendallmyeth' }), ['mentions_assets']],
+    ['joined words split by digits as the request ID', siwe({ tail: '\nRequest ID: giv1eall2myeth' }), ['mentions_assets']],
+    ['another site before the @ in a resource', siwe({ tail: '\nResources:\n- https://evil.com@app.example.com/a' }), ['login_unusual_resource']],
+    ['a Cyrillic letter in a resource', siwe({ tail: '\nResources:\n- https://app.example.com/\u0430' }), ['login_unusual_resource']],
+    ['a double-encoded resource', siwe({ tail: '\nResources:\n- https://app.example.com/%2561pprove' }), ['mentions_assets']],
+    ['another site before the @ in a statement link', siwe({ statement: 'I accept https://evil.com@app.example.com/tos' }), ['login_unusual_statement']],
+    ['an encoded word in a statement link', siwe({ statement: 'I accept https://app.example.com/%61pprove' }), ['mentions_assets']],
+    ['a lookalike letter in a login word', siwe({ statement: 'I accept the coo\u212aie policy' }), ['login_unusual_statement']],
+    ['a lookalike letter in the domain', siwe({ domain: 'app.example.\u212aim', uri: 'https://app.example.kim/' }), ['login_domain_lookalike']],
+    ['a long number before the unit', siwe({ statement: `I accept ${'0'.repeat(60)}5000 USDC` }), ['login_names_amount']],
     ['an odd scheme', `approve://${siwe()}`, ['login_unusual_field']],
     ...['send', 'transfer', 'sell', 'approve', 'authorize', 'owner', 'sign', 'permit'].map((word): [string, string, string[]] => [`the word ${word}`, siwe({ statement: `Sign in and ${word} this.` }), ['mentions_assets']]),
   ])('is not safe for a login with %s', async (_label, message, expected) => {
@@ -624,6 +667,19 @@ describe('messages', () => {
       expect(codes(body)).toEqual(expect.arrayContaining(expected))
       expect(body.summary).not.toContain('No risk signals')
       expectHonest(body)
+    }
+  })
+
+  it('reads a login of the largest size in linear time', async () => {
+    const fill = (part: string) => part.repeat(Math.floor(31_000 / part.length))
+    const messages = ['1.1.', '1,', '5 -_+', '1k ', 'sign ', '0x1', 'https://a '].map((part) => siwe({ statement: fill(part) }))
+    messages.push(...['1.1.', '%25', '%FF', '@', '0x1'].map((part) => siwe({ uri: `https://app.example.com/${fill(part)}` })))
+    messages.push(siwe({ tail: `\nResources:${fill('\n- %')}` }))
+    for (const message of messages) {
+      const start = performance.now()
+      expect((await send(text(message))).body.signature.kind).toBe('login')
+      // Quadratic time took more than a second here. Linear time takes a few milliseconds.
+      expect(performance.now() - start, message.slice(100, 260)).toBeLessThan(400)
     }
   })
 

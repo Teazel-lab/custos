@@ -90,6 +90,17 @@ describe("CUSTOS_CHECK", () => {
     expect(JSON.stringify(result)).not.toContain("cdcdcdcd");
   });
 
+  it.each(["xprv", "backupPhrase", "privKey"])("refuses a field named %s instead of dropping it", async (name) => {
+    const fetch = fetchOf(SAFE);
+    const plugin = createCustosPlugin({ fetch });
+    const signature = { chainId: 56, method: "personal_sign", message: "Hello" };
+    for (const [action, content] of [[CHECK_ACTION, { transaction: { ...TX, [name]: "abc" } }], [CHECK_SIGNATURE_ACTION, { signatureRequest: { ...signature, [name]: "abc" } }]] as const) {
+      const result = await getAction(plugin.actions, action).handler(runtime, msg(content));
+      expect(result!.text).toMatch(/never accepts a private key/);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("asks for the exact transaction instead of guessing from free text", async () => {
     const fetch = fetchOf(SAFE);
     const action = getAction(createCustosPlugin({ fetch }).actions, CHECK_ACTION);
