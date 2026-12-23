@@ -38,7 +38,7 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const instructions = session.client.getInstructions() ?? "";
-      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically", "OFFER custos_log_check"]) {
+      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check"]) {
         expect(instructions).toContain(phrase);
       }
       expect(instructions.length).toBeLessThanOrEqual(1200);

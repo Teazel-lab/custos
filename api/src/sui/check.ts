@@ -3,8 +3,9 @@ import { applyReputationCap, dedupe, judge } from '../check'
 import { stateCompleteness, templateExplanation } from '../explain'
 import { providerReason } from '../messages'
 import type { AppEnv, CheckResponse, Providers } from '../types'
-import { analyze, capChanges, type Analysis, type ExplainedReason, type GapKind } from './analyze'
-import { collectFacts, type Facts } from './facts'
+import { SUI_TYPE } from './address'
+import { analyze, capChanges, gasAtStake, type Analysis, type ExplainedReason, type GapKind } from './analyze'
+import { collectFacts, outflows, type Facts } from './facts'
 import type { ParsedSui, SuiTx } from './parse'
 import { coverageExplanation, coverageMessage, summarize } from './plain'
 import { loadSuiTokens, type SuiTokenRead } from './reputation'
@@ -53,17 +54,17 @@ export async function runSuiCheck(env: AppEnv, input: ParsedSui, parent?: AbortS
   const wanted = [...facts.coinTypes, ...facts.maybeCoins].slice(0, TOKEN_CAP)
   const [tokens, balances] = await Promise.all([
     loadSuiTokens(env, wanted, deadline),
-    readSuiBalances(env, tx.sender, balanceTypes(facts), deadline),
+    readSuiBalances(env, tx.sender, balanceTypes(tx, facts), deadline),
   ])
   const analysis = analyze({ tx, outcome, facts, tokens, balances })
   return respond(tx.sender, outcome, facts, tokens, analysis)
 }
 
-/** The coins that leave and the coins an allowance covers: the balances the outflow and allowance rules need. */
-function balanceTypes(facts: Facts): string[] {
-  const leaving = [...facts.flows].filter(([, amount]) => amount < 0n).map(([type]) => type)
+/** The coins that leave, the coins an allowance covers, and SUI when the fee is worth judging. */
+function balanceTypes(tx: ParsedSui['data'], facts: Facts): string[] {
+  const leaving = outflows(facts).map(([type]) => type)
   const allowed = facts.allowances.flatMap((allowance) => (allowance.coinType ? [allowance.coinType] : []))
-  return [...new Set([...allowed, ...leaving])].slice(0, BALANCE_CAP)
+  return [...new Set([...(gasAtStake(tx, facts) === null ? [] : [SUI_TYPE]), ...allowed, ...leaving])].slice(0, BALANCE_CAP)
 }
 
 function respond(sender: string, outcome: SuiOutcome, facts: Facts, tokens: SuiTokenRead, analysis: Analysis): SuiCheckResponse {

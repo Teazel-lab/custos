@@ -2,7 +2,7 @@ import { providerReason } from '../messages'
 import { sanitizeRevert } from '../rpc'
 import type { Approval, AssetChange, Reason, Severity } from '../types'
 import { SUI_TYPE, USDC_TYPE } from './address'
-import { authorityOf, SUI_FRAMEWORK, type Call, type Facts, type Leaving } from './facts'
+import { authorityOf, isContainer, outflow, outflows, STAKED_SUI, SUI_FRAMEWORK, type Call, type Facts, type Leaving } from './facts'
 import { coinAmount, coinLabel, partyLabel, shortAddress, shortType, type CoinMeta } from './plain'
 import { isTrustedCoin, recordDecimals, recordSymbol, suiTokenReasons, type SuiTokenRead } from './reputation'
 import type { SuiOutcome } from './rpc'
@@ -13,6 +13,7 @@ const DRAIN_PERCENT = 90n
 const LARGE_PERCENT = 50n
 /** Below these a known coin is dust: too little to be drained, or to count as something coming back. 0.1 SUI, 0.1 USDC. */
 const DUST: ReadonlyMap<string, bigint> = new Map([[SUI_TYPE, 10n ** 8n], [USDC_TYPE, 10n ** 5n]])
+const SUI_DUST = DUST.get(SUI_TYPE) as bigint
 /** Without a known balance, an allowance this large is treated as unlimited, as for a Solana delegate. */
 const HUGE_ALLOWANCE = 1n << 53n
 /** This many different coins and objects going to one address, with nothing coming back, is a sweep of the wallet. */
@@ -56,6 +57,8 @@ export function analyze(input: AnalyzeInput): Analysis {
   accountRules(input.tx, facts, out)
   allowanceRules(input, out, meta)
   flowRules(input, out, meta)
+  mintRules(input, out, meta)
+  gasRules(input, out)
   objectRules(input.tx, facts, out)
   sweepRules(input, out)
   packageRules(input.tx.sender, facts, out)
@@ -162,11 +165,12 @@ function allowanceRules(input: AnalyzeInput, out: Analysis, meta: (type: string)
     out.approvals.push({ token: coinType ?? 'unknown', owner: input.tx.sender, spender: spender ?? 'unknown', amount: cap?.toString() ?? null, operator: false, unlimited })
     out.gaps.push(spender ? { kind: 'address', subject: spender } : { kind: 'address' })
     if (coinType === null) out.gaps.push({ kind: 'token' })
-    const limit = cap === null ? (capKnown ? 'with no total cap' : 'with a cap Custos could not read') : `up to ${coinType === null ? `${cap} raw units` : coinAmount(coinType, cap, meta(coinType))}`
+    const rateOnly = cap === null && capKnown
+    const limit = cap === null ? (rateOnly ? 'with only a rate limit and no total cap' : 'with a cap Custos could not read') : `up to ${coinType === null ? `${cap} raw units` : coinAmount(coinType, cap, meta(coinType))}`
     out.actions.push(`lets ${who} spend ${coin}, ${limit}`)
     out.reasons.push(unlimited
       ? reason('unlimited_approval', 'danger', `Spending allowance on ${coinType ?? 'an unread type'} to unknown spender ${spender ?? 'unknown'}, ${cap === null ? limit : 'for as much as the wallet holds or more'}.`,
-        `This lets ${who}, an address Custos cannot check on Sui, keep taking ${coin} from your wallet, ${limit}, without asking again. It could empty your balance.`)
+        `This lets ${who}, an address Custos cannot check on Sui, keep taking ${coin} from your wallet, ${limit}, without asking again.${rateOnly ? ' The rate limit only sets how much can be taken in each period, not how much in total.' : ''} It could empty your balance.`)
       : reason('approval', 'warn', `Spending allowance of ${cap} on ${coinType ?? 'an unread type'} to spender ${spender ?? 'unknown'}, which Custos cannot check on Sui.`,
         `This lets ${who} take ${coin} from your wallet later, ${limit}. Custos cannot check that address on Sui, so make sure you trust it.`))
   }
@@ -184,12 +188,13 @@ type Return = 'known' | 'unknown' | 'none'
 
 /**
  * What the wallet gets back. As on Solana, a clean but unlisted coin, or one GoPlus could not answer for, only lowers
- * a drain to a warning. A coin GoPlus has no record for, one it warns about, or an object, counts as nothing.
+ * a drain to a warning. A coin GoPlus has no record for, one it warns about, or an object, counts as nothing. Neither
+ * does the sender's own SUI: staking it brings nothing in, and redeeming their stake only returns what was theirs.
  */
 function whatComesBack({ facts, tokens }: AnalyzeInput): Return {
-  if (facts.staked >= (DUST.get(SUI_TYPE) as bigint)) return 'known'
   let back: Return = 'none'
-  for (const [type, amount] of facts.flows) {
+  for (const [type, flow] of facts.flows) {
+    const amount = type === SUI_TYPE && facts.stakeDelta < 0n ? flow + facts.stakeDelta : flow
     if (amount <= 0n) continue
     if (countsAsReturn(type, amount, tokens)) return 'known'
     const record = tokens.records.get(type)
@@ -214,13 +219,12 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
   }
   const back = whatComesBack(input)
   let listed = 0
-  for (const [type, flow] of facts.flows) {
-    if (flow >= 0n) continue
-    const sent = -flow
+  if (facts.stakeDelta > 0n) out.actions.push(`stakes ${coinAmount(SUI_TYPE, facts.stakeDelta)}`)
+  for (const [type, sent] of outflows(facts)) {
     const label = coinAmount(type, sent, meta(type))
     const gains = facts.gains.filter((gain) => gain.coinType === type)
-    const staked = type === SUI_TYPE ? facts.staked : 0n
-    let rest = sent - staked
+    // Stake that goes away is listed with the objects. Here it only counts toward the share that leaves.
+    let rest = sent - (type === SUI_TYPE ? facts.leaving.reduce((sum, item) => sum + item.principal, 0n) : 0n)
     for (const gain of gains) {
       const amount = gain.amount < rest ? gain.amount : rest
       if (amount <= 0n) break
@@ -233,25 +237,35 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
       out.reasons.push(reason('sui_transfer', 'info', `${amount} units of ${type} leave the wallet toward ${gain.owner}.`,
         `This sends ${text} to ${shortAddress(gain.owner)}. Check the recipient yourself: Custos cannot check addresses on Sui.`))
     }
-    if (staked > 0n) out.actions.push(`stakes ${coinAmount(SUI_TYPE, staked)}`)
     if (rest > 0n) {
       // Into a pool, a contract or an object. Without an app call to explain it the destination is a gap of its own.
       const text = coinAmount(type, rest, meta(type))
-      out.assetChanges.push({ asset: type, from: tx.sender, to: 'unknown', amount: rest.toString() })
-      out.actions.push(`puts ${text} into a contract`)
-      out.gaps.push({ kind: 'address' })
-      out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet into a contract or an object, not to an address.`,
-        `This puts ${text} into a contract or an object that Custos cannot check on Sui.`))
+      const box = facts.packages.length === 0 ? facts.packed.find((item) => item.coinType === type) : undefined
+      out.assetChanges.push({ asset: type, from: tx.sender, to: box?.to ?? 'unknown', amount: rest.toString() })
+      out.gaps.push(box?.to ? { kind: 'address', subject: box.to } : { kind: 'address' })
+      if (box) {
+        const who = box.to ? `goes to ${shortAddress(box.to)}` : 'anyone can open'
+        out.actions.push(`puts ${text} into a container that ${who}`)
+        out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet inside a container that ${box.to ? `goes to ${box.to}` : 'is shared with everyone'}.`,
+          `This puts ${text} into a container that ${who}. Whoever opens it can take the coins.`))
+      } else {
+        out.actions.push(`puts ${text} into a contract`)
+        out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet into a contract or an object, not to an address.`,
+          `This puts ${text} into a contract or an object that Custos cannot check on Sui.`))
+      }
     }
     const balance = balances.get(type)
     if (balance === undefined) {
       out.gaps.push({ kind: 'balance' })
       continue
     }
-    if (balance === 0n || balance < (DUST.get(type) ?? 0n)) continue
-    const percent = sent >= balance ? 100n : (sent * 100n) / balance
+    const share = (part: bigint, whole: bigint) => (whole === 0n || whole < (DUST.get(type) ?? 0n) ? 0n : part >= whole ? 100n : (part * 100n) / whole)
+    // Stake in the transaction counts as SUI held. The liquid SUI is also judged alone, so stake cannot hide a drain of it.
+    const stake = type === SUI_TYPE ? facts.stakeBefore : 0n
+    const liquid = stake > 0n && facts.stakeDelta < 0n ? sent + facts.stakeDelta : sent
+    const percent = [share(sent, balance + stake), share(liquid, balance)].reduce((a, b) => (a > b ? a : b))
     const fact = `${sent} units of ${type} (${percent}% of the balance) leave the wallet`
-    const what = `${label}, ${percent}% of what you hold`
+    const what = `${label}${stake > 0n ? ' (staked SUI included)' : ''}, ${percent}% of what ${stake > 0n ? 'Custos can see you hold' : 'you hold'}`
     if (percent >= DRAIN_PERCENT && back === 'none') {
       out.reasons.push(reason('balance_drain', 'danger', `${fact} and nothing Custos can value comes back.`,
         `This sends out ${what}, and Custos sees nothing of known value coming back. That looks like a drain.`))
@@ -268,6 +282,64 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
     out.assetChanges.push({ asset: type, from: 'unknown', to: tx.sender, amount: amount.toString() })
     out.actions.push(`brings in ${coinAmount(type, amount, meta(type))}`)
   }
+}
+
+/** Coins minted here that go straight to someone else. They never were in the wallet, so no balance shows them leaving. */
+function mintRules({ facts }: AnalyzeInput, out: Analysis, meta: (type: string) => CoinMeta): void {
+  for (const type of facts.minted) {
+    let own = outflow(facts, type)
+    let total = 0n
+    const owners = new Set<string | null>()
+    for (const gain of facts.gains) {
+      if (gain.coinType !== type) continue
+      const covered = gain.amount < own ? gain.amount : own
+      own -= covered
+      if (gain.amount === covered) continue
+      total += gain.amount - covered
+      owners.add(gain.owner)
+      out.assetChanges.push({ asset: type, from: 'unknown', to: gain.owner, amount: (gain.amount - covered).toString() })
+    }
+    // In a container the amount is not listed, so only say that they are new.
+    if (outflow(facts, type) === 0n) for (const item of facts.packed) if (item.coinType === type) owners.add(item.to)
+    if (owners.size === 0) continue
+    const what = total > 0n ? coinAmount(type, total, meta(type)) : `new units of ${coinLabel(type, meta(type))}`
+    const [first] = owners
+    const who = owners.size > 1 ? `${owners.size} other addresses` : first ? shortAddress(first) : 'a container anyone can open'
+    out.actions.push(`mints ${what} to ${who}`)
+    out.reasons.push(reason('sui_mint', 'warn', `The transaction mints ${total > 0n ? `${total} units` : 'new units'} of ${type} to ${[...owners].slice(0, 3).map((owner) => owner ?? 'a shared container').join(', ')}${owners.size > 3 ? ' and more' : ''}.`,
+      `This creates ${what} and gives it to ${who}, using a TreasuryCap (the right to mint that coin). More supply can lower the value for everyone who holds it, so only sign it if you mean to mint for that address.`))
+  }
+}
+
+/** The most SUI the sender may pay in fees: the simulated fee or the budget. Null when someone else pays, or it is dust. */
+export function gasAtStake(tx: SuiTransactionData, facts: Facts): bigint | null {
+  if (tx.gas.owner !== tx.sender) return null
+  const fee = facts.effects?.gas ?? 0n
+  const most = fee > tx.gas.budget ? fee : tx.gas.budget
+  return most >= SUI_DUST ? most : null
+}
+
+/** The fee is left out of the outflow, so one that takes a large part of the wallet needs its own warning. */
+function gasRules({ tx, facts, balances }: AnalyzeInput, out: Analysis): void {
+  const most = gasAtStake(tx, facts)
+  if (most === null) return
+  const balance = balances.get(SUI_TYPE)
+  if (balance === undefined) {
+    out.gaps.push({ kind: 'balance' })
+    return
+  }
+  const isLarge = (amount: bigint) => amount >= SUI_DUST && amount * 100n >= balance * LARGE_PERCENT
+  if (!isLarge(most)) return
+  const fee = facts.effects?.gas ?? 0n
+  const charged = isLarge(fee)
+  const amount = charged ? fee : most
+  const text = coinAmount(SUI_TYPE, amount)
+  const percent = amount >= balance ? 100n : (amount * 100n) / balance
+  out.actions.push(charged ? `pays a network fee of ${text}` : `allows a network fee of up to ${text}`)
+  out.reasons.push(reason('sui_high_gas', 'warn', `The ${charged ? 'simulated gas fee' : 'gas budget'} is ${amount} MIST, ${percent}% of the SUI balance.`,
+    charged
+      ? `The network fee for this is ${text}, ${percent}% of the SUI you hold. Fees on Sui are normally a small fraction of 1 SUI, so check the gas price before you sign.`
+      : `This lets the network charge a fee of up to ${text}, ${percent}% of the SUI you hold. The simulated fee is lower, but the budget is what you agree to. Set a smaller one unless you need it.`))
 }
 
 const HOW_TEXT: Record<Exclude<Leaving['how'], 'sent'>, string> = {
@@ -291,7 +363,8 @@ function objectRules(tx: SuiTransactionData, facts: Facts, out: Analysis): void 
     }
     const name = shortType(item.type)
     if (item.how === 'sent' || item.how === 'shared' || (item.how === 'stored' && facts.packages.length > 0)) {
-      const where = item.how === 'sent' ? `goes to ${item.to}` : item.how === 'shared' ? 'is shared with everyone' : 'goes into an object of a package Custos cannot check'
+      const inside = item.via ? ` inside ${shortType(item.via)}` : ''
+      const where = item.how === 'sent' ? `goes to ${item.to}${inside}` : item.how === 'shared' ? `is shared with everyone${inside}` : 'goes into an object of a package Custos cannot check'
       const who = item.how === 'sent' ? shortAddress(item.to as string) : item.how === 'shared' ? 'anyone' : 'code Custos cannot check'
       out.actions.push(`hands the control object ${name} to ${who}`)
       out.reasons.push(reason('authority_transfer', 'danger', `Capability object ${item.id} (${item.type}) ${where}.`,
@@ -305,32 +378,42 @@ function objectRules(tx: SuiTransactionData, facts: Facts, out: Analysis): void 
   for (const [key, items] of plain) {
     const first = items[0] as Leaving
     const types = [...new Set(items.map((item) => shortType(item.type)))]
-    const what = `${items.length} object${items.length === 1 ? '' : 's'} (${types.slice(0, 3).join(', ')}${types.length > 3 ? ', and more' : ''})`
+    const stake = items.reduce((sum, item) => sum + item.principal, 0n)
+    const what = `${items.length} object${items.length === 1 ? '' : 's'} (${types.slice(0, 3).join(', ')}${types.length > 3 ? ', and more' : ''})${stake > 0n ? ` holding ${coinAmount(SUI_TYPE, stake)} of stake` : ''}`
+    const value = items.every((item) => item.type === STAKED_SUI && item.principal > 0n) ? '' : ' or put a value on the objects'
+    const contents = items.some((item) => isContainer(item.type)) ? ' Anything already stored inside goes with it, and Custos did not list what that is.' : ''
+    const box = items.some((item) => item.via) ? ', inside a container that goes there' : ''
     if (first.to) {
       out.actions.push(`sends ${what} to ${shortAddress(first.to)}`)
       out.reasons.push(reason('object_outflow', 'warn', `${what} leave the wallet toward ${key}.`,
-        `This gives ${what} from your wallet to ${shortAddress(first.to)}. Custos cannot check that address or put a value on the objects.`))
+        `This gives ${what} from your wallet to ${shortAddress(first.to)}${box}. Custos cannot check that address${value}.${contents}`))
     } else {
       const how = HOW_TEXT[first.how as 'shared']
       out.actions.push(`gives up ${what}`)
       out.gaps.push({ kind: 'address' })
-      out.reasons.push(reason('object_outflow', 'warn', `${what} from the wallet: ${how}.`, `You no longer hold ${what} after this: ${how}.`))
+      out.reasons.push(reason('object_outflow', 'warn', `${what} from the wallet: ${how}.`, `You no longer hold ${what} after this: ${how}.${contents}`))
     }
   }
 }
 
-/** Many different assets to one address with nothing back: the shape of a wallet drainer. */
+/** Many different assets to one address, or opened to everyone, with nothing back: the shape of a wallet drainer. */
 function sweepRules(input: AnalyzeInput, out: Analysis): void {
   const { facts } = input
-  const assets = new Map<string, Set<string>>()
-  const add = (to: string, asset: string) => assets.set(to, (assets.get(to) ?? new Set()).add(asset))
-  for (const item of facts.leaving) if (item.to) add(item.to, item.id)
-  for (const gain of facts.gains) if ((facts.flows.get(gain.coinType) ?? 0n) < 0n) add(gain.owner, gain.coinType)
+  /** Keyed by address. Null is a shared object, which anyone may use. */
+  const assets = new Map<string | null, Set<string>>()
+  const add = (to: string | null, asset: string) => assets.set(to, (assets.get(to) ?? new Set()).add(asset))
+  for (const item of facts.leaving) if (item.how === 'sent' || item.how === 'shared') add(item.to, item.id)
+  for (const { coinType, to } of [...facts.gains.map((gain) => ({ coinType: gain.coinType, to: gain.owner })), ...facts.packed]) {
+    if (outflow(facts, coinType) > 0n) add(to, coinType)
+  }
   if (whatComesBack(input) === 'known') return
   for (const [to, set] of assets) {
     if (set.size < SWEEP_AT) continue
-    out.reasons.push(reason('asset_sweep', 'danger', `${set.size} different coins and objects leave the wallet toward one address, ${to}, and nothing of known value comes back.`,
-      `This moves ${set.size} different coins and objects from your wallet to one address, ${shortAddress(to)}. That is what a wallet drainer does.`))
+    out.reasons.push(to === null
+      ? reason('asset_sweep', 'danger', `${set.size} different coins and objects leave the wallet and are shared with everyone, and nothing of known value comes back.`,
+        `This moves ${set.size} different coins and objects from your wallet to a place anyone can use. That is what a wallet drainer does.`)
+      : reason('asset_sweep', 'danger', `${set.size} different coins and objects leave the wallet toward one address, ${to}, and nothing of known value comes back.`,
+        `This moves ${set.size} different coins and objects from your wallet to one address, ${shortAddress(to)}. That is what a wallet drainer does.`))
   }
 }
 

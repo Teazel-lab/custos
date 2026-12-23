@@ -77,7 +77,12 @@ export interface BalanceChange {
 
 export interface ObjectState {
   /** `address` covers objects owned by an address, party (consensus) objects included. */
-  owner: { kind: 'address' | 'object' | 'shared' | 'immutable'; address: string | null }
+  owner: {
+    kind: 'address' | 'object' | 'shared' | 'immutable'
+    address: string | null
+    /** The object that owns this one: the bag or table for a dynamic field, the field for an object stored with one. */
+    parent: string | null
+  }
   /** Normalised Move type. Null for a package. */
   type: string | null
   /** `principal` of a 0x3::staking_pool::StakedSui. */
@@ -130,7 +135,7 @@ export const SIMULATE_QUERY = `query ($t: JSON!) {
   }
 }
 fragment State on Object {
-  owner { __typename ... on AddressOwner { address { address } } ... on ConsensusAddressOwner { address { address } } }
+  owner { __typename ... on AddressOwner { address { address } } ... on ObjectOwner { address { address } } ... on ConsensusAddressOwner { address { address } } }
   asMovePackage { address }
   asMoveObject { contents { type { repr } extract(path: "principal") { json } } }
 }`
@@ -233,10 +238,11 @@ function parseState(raw: unknown): ObjectState | null | undefined {
   const owner = record(state?.owner)
   const kind = OWNER_KINDS[String(owner?.__typename)]
   if (!state || !kind) return undefined
-  const address = kind === 'address' ? normalizeAddress(record(owner?.address)?.address) : null
+  const holder = normalizeAddress(record(owner?.address)?.address)
+  const address = kind === 'address' ? holder : null
   if (kind === 'address' && !address) return undefined
   const contents = record(record(state.asMoveObject)?.contents)
   const repr = record(contents?.type)?.repr
   if (typeof repr !== 'string' && !record(state.asMovePackage)) return undefined
-  return { owner: { kind, address }, type: typeof repr === 'string' ? normalizeType(repr) : null, principal: integer(record(contents?.extract)?.json) }
+  return { owner: { kind, address, parent: kind === 'object' ? holder : null }, type: typeof repr === 'string' ? normalizeType(repr) : null, principal: integer(record(contents?.extract)?.json) }
 }
