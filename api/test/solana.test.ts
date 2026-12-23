@@ -3,7 +3,7 @@ import { clearGoPlusRateLimitForTests } from '../src/goplus'
 import { handle } from '../src/index'
 import { base58Decode, base58Encode, base64Encode, readCompactU16, writeCompactU16 } from '../src/solana/bytes'
 import { parseSolanaTx, runSolanaCheck } from '../src/solana/check'
-import { JUPITER_V6_PROGRAM, SYSTEM_PROGRAM, TOKEN_PROGRAM } from '../src/solana/programs'
+import { JUPITER_V6_PROGRAM, MEMO_V4_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, UPGRADEABLE_LOADER, VOTE_PROGRAM } from '../src/solana/programs'
 import { parseTransaction } from '../src/solana/tx'
 import { counterKey, normalizeChains, readUsage, recordCheck } from '../src/telemetry'
 import type { AppEnv, CheckResponse } from '../src/types'
@@ -702,14 +702,316 @@ describe('POST /check, Solana verdicts', () => {
     expect(codes(json)).not.toContain('unknown_program')
   })
 
-  it('warns about an unknown program only when funds leave', async () => {
+  it('warns about an unknown program whether or not funds leave', async () => {
     const tx = buildTx({ keys: [SIGNER, DEST, OTHER_PROGRAM], readonlyUnsigned: 1, ixs: [{ program: 2, accounts: [0, 1], data: [1] }] })
     install({ pre: [wallet(Number(10n * LAMPORTS)), null], sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS), 0, 1], accounts: [wallet(1), wallet(1)] } })
-    expect(codes((await check(body(tx))).json)).not.toContain('unknown_program')
+    const still = (await check(body(tx))).json
+    expect(codes(still)).toContain('unknown_program')
+    expect(still.verdict).toBe('warn')
+    expect(still.complete).toBe(false)
     install({ pre: [wallet(Number(10n * LAMPORTS)), null], sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(10n * LAMPORTS) - 1005000, 1_000_000, 1], accounts: [wallet(1), wallet(1)] } })
     const moved = (await check(body(tx))).json
     expect(codes(moved)).toContain('unknown_program')
     expect(moved.verdict).toBe('warn')
+    expect(moved.complete).toBe(false)
+  })
+
+  describe('authority handovers that move no funds', () => {
+    const bytes = (address: string) => [...(base58Decode(address) as Uint8Array)]
+    const u32 = (value: number) => [value, 0, 0, 0]
+    const TARGET = key(11)
+    const SYSVAR = key(12)
+    /** [signer, target, sysvar, foreign, program]. Nothing changes balance. */
+    const run = async (program: string, accounts: number[], data: number[], inner?: unknown[]) => {
+      const tx = buildTx({ keys: [SIGNER, TARGET, SYSVAR, FOREIGN, program], readonlyUnsigned: 3, ixs: [{ program: 4, accounts, data }] })
+      const same = [Number(LAMPORTS), 5, 1, 1, 1]
+      install({ pre: [wallet(Number(LAMPORTS)), null], sim: { pre: same, post: [same[0]! - 5000, 5, 1, 1, 1], accounts: [wallet(1), null], inner } })
+      return (await check(body(tx))).json
+    }
+
+    it.each([
+      ['Stake Authorize', STAKE_PROGRAM, [1, 2, 0], [...u32(1), ...bytes(FOREIGN), ...u32(1)]],
+      ['Stake AuthorizeWithSeed', STAKE_PROGRAM, [1, 0, 2], [...u32(8), ...bytes(FOREIGN), ...u32(1), ...u64(0n), ...bytes(SIGNER)]],
+      ['Stake AuthorizeChecked', STAKE_PROGRAM, [1, 2, 0, 3], [...u32(10), ...u32(1)]],
+      ['Stake AuthorizeCheckedWithSeed', STAKE_PROGRAM, [1, 0, 2, 3], [...u32(11), ...u32(1), ...u64(0n), ...bytes(SIGNER)]],
+      ['Vote Authorize', VOTE_PROGRAM, [1, 2, 0], [...u32(1), ...bytes(FOREIGN), ...u32(1)]],
+      ['Vote AuthorizeChecked', VOTE_PROGRAM, [1, 2, 0, 3], [...u32(7), ...u32(1)]],
+      ['Loader SetAuthority', UPGRADEABLE_LOADER, [1, 0, 3], u32(4)],
+      ['Loader SetAuthorityChecked', UPGRADEABLE_LOADER, [1, 0, 3], u32(7)],
+      ['AuthorizeNonceAccount', SYSTEM_PROGRAM, [1, 0], [...u32(7), ...bytes(FOREIGN)]],
+    ] as const)('blocks %s to a foreign key', async (_name, program, accounts, data) => {
+      const json = await run(program, [...accounts], [...data])
+      expect(json.verdict).toBe('danger')
+      const reason = json.reasons.find((item) => item.code === 'authority_transfer')
+      expect(reason?.message).toContain(FOREIGN)
+      expect(reason?.message).toContain(TARGET)
+    })
+
+    it.each([
+      ['Stake Withdraw', STAKE_PROGRAM, [1, 3, 2, 2, 0], [...u32(4), ...u64(5n)]],
+      ['Vote Withdraw', VOTE_PROGRAM, [1, 3, 0], [...u32(3), ...u64(5n)]],
+      ['WithdrawNonceAccount', SYSTEM_PROGRAM, [1, 3, 2, 2, 0], [...u32(5), ...u64(5n)]],
+      ['Loader Close', UPGRADEABLE_LOADER, [1, 3, 0], u32(5)],
+    ] as const)('blocks %s to a foreign recipient', async (_name, program, accounts, data) => {
+      const json = await run(program, [...accounts], [...data])
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('withdraw_to_other')
+    })
+
+    it('sees a handover in an inner instruction', async () => {
+      const inner = [{ index: 0, instructions: [{ programId: STAKE_PROGRAM, parsed: { type: 'authorize', info: { stakeAccount: TARGET, clockSysvar: SYSVAR, authority: SIGNER, newAuthority: FOREIGN, authorityType: 'Withdrawer' } } }] }]
+      const json = await run(OTHER_PROGRAM, [0, 1], [1], inner)
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('authority_transfer')
+    })
+
+    it('does not flag a handover to the signer, and never calls a frozen program safe', async () => {
+      const own = await run(STAKE_PROGRAM, [1, 2, 0], [...u32(1), ...bytes(SIGNER), ...u32(1)])
+      expect(own.verdict).toBe('safe')
+      const frozen = await run(UPGRADEABLE_LOADER, [1, 0], u32(4))
+      expect(frozen.verdict).toBe('warn')
+      expect(codes(frozen)).toContain('authority_change')
+    })
+
+    it.each([
+      ['Stake SetLockup', STAKE_PROGRAM, [1, 0], u32(6)],
+      ['a program upgrade', UPGRADEABLE_LOADER, [1, 2, 3, 0], u32(3)],
+      ['a truncated Authorize', STAKE_PROGRAM, [1, 2, 0], u32(1)],
+      ['a token batch', TOKEN_PROGRAM, [1, 0], [255, 1]],
+      ['an unknown System instruction', SYSTEM_PROGRAM, [1, 0], u32(99)],
+    ] as const)('warns and is incomplete for %s', async (_name, program, accounts, data) => {
+      const json = await run(program, [...accounts], [...data])
+      expect(json.verdict).toBe('warn')
+      expect(json.complete).toBe(false)
+      expect(codes(json)).toContain('undecoded_instruction')
+    })
+
+    it('leaves ordinary instructions alone', async () => {
+      for (const [program, accounts, data] of [
+        [STAKE_PROGRAM, [1, 2, 0], u32(5)], // Deactivate
+        [SYSTEM_PROGRAM, [1, 2, 0], u32(4)], // AdvanceNonceAccount
+        [MEMO_V4_PROGRAM, [0], [104, 105]],
+      ] as const) {
+        const json = await run(program, [...accounts], [...data])
+        expect(json.verdict).toBe('safe')
+        expect(json.complete).toBe(true)
+      }
+    })
+
+    it('is incomplete when an inner instruction cannot be read', async () => {
+      const json = await run(MEMO_V4_PROGRAM, [0], [104], [{ index: 0, instructions: [{ nonsense: true }] }])
+      expect(json.verdict).toBe('warn')
+      expect(json.complete).toBe(false)
+    })
+
+    it('blocks a multisig token handover that the signer only co-signs', async () => {
+      const tx = buildTx({
+        keys: [SIGNER, TARGET, SYSVAR, TOKEN_PROGRAM],
+        readonlyUnsigned: 2,
+        ixs: [{ program: 3, accounts: [1, 2, 0], data: [6, 2, 1, ...bytes(FOREIGN)] }],
+      })
+      install({ pre: [wallet(Number(LAMPORTS)), null], sim: { pre: [1, 1, 1, 1], post: [1, 1, 1, 1], accounts: [wallet(1), null] } })
+      const { json } = await check(body(tx))
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('authority_transfer')
+    })
+  })
+
+  describe('SOL that funds a new account', () => {
+    const bytes = (address: string) => [...(base58Decode(address) as Uint8Array)]
+    const u32 = (value: number) => [value, 0, 0, 0]
+    const NEW = key(14)
+    const SYSVAR = key(12)
+    const AMOUNT = 4n * LAMPORTS
+    const create = (owner: string, space = 80n) => [...u32(0), ...u64(AMOUNT), ...u64(space), ...bytes(owner)]
+    const seeded = (owner: string) => [...u32(3), ...bytes(SIGNER), ...u64(2n), 104, 105, ...u64(AMOUNT), ...u64(200n), ...bytes(owner)]
+    const stakeInit = (staker: string, withdrawer: string, custodian = SYSTEM_PROGRAM) => [...u32(0), ...bytes(staker), ...bytes(withdrawer), ...u64(0n), ...u64(0n), ...bytes(custodian)]
+    const system = (accounts: number[], data: number[]): Ix => ({ program: 4, accounts, data })
+    const own = (accounts: number[], data: number[]): Ix => ({ program: 5, accounts, data })
+
+    /** Spends 40% of the wallet. [signer, new account, sysvar, foreign, System Program, `program`]. */
+    const fund = async (program: string, ixs: Ix[], world: Partial<World> = {}, inner?: unknown[]) => {
+      const tx = buildTx({ keys: [SIGNER, NEW, SYSVAR, FOREIGN, SYSTEM_PROGRAM, program], signers: 2, readonlyUnsigned: 4, ixs })
+      install({
+        pre: [wallet(Number(10n * LAMPORTS)), null],
+        sim: { pre: [Number(10n * LAMPORTS), 0, 1, 1, 1, 1], post: [Number(6n * LAMPORTS) - 5000, Number(AMOUNT), 1, 1, 1, 1], accounts: [wallet(1), null], inner },
+        ...world,
+      })
+      return (await check(body(tx))).json
+    }
+
+    const toForeign: [string, string, Ix[]][] = [
+      ['a nonce account', MEMO_V4_PROGRAM, [system([0, 1], create(SYSTEM_PROGRAM)), system([1, 2, 2], [...u32(6), ...bytes(FOREIGN)])]],
+      ['a nonce account funded by a transfer', MEMO_V4_PROGRAM, [system([0, 1], [...u32(2), ...u64(AMOUNT)]), system([1], [...u32(8), ...u64(80n)]), system([1, 2, 2], [...u32(6), ...bytes(FOREIGN)])]],
+      ['a stake account (withdrawer)', STAKE_PROGRAM, [system([0, 1], create(STAKE_PROGRAM, 200n)), own([1, 2], stakeInit(SIGNER, FOREIGN))]],
+      ['a stake account (staker)', STAKE_PROGRAM, [system([0, 1], create(STAKE_PROGRAM, 200n)), own([1, 2], stakeInit(FOREIGN, SIGNER))]],
+      ['a stake account (lockup custodian)', STAKE_PROGRAM, [system([0, 1], create(STAKE_PROGRAM, 200n)), own([1, 2], stakeInit(SIGNER, SIGNER, FOREIGN))]],
+      ['a seeded stake account', STAKE_PROGRAM, [system([0, 1], seeded(STAKE_PROGRAM)), own([1, 2], stakeInit(FOREIGN, FOREIGN))]],
+      ['a stake account, InitializeChecked', STAKE_PROGRAM, [system([0, 1], create(STAKE_PROGRAM, 200n)), own([1, 2, 0, 3], u32(9))]],
+      ['a vote account', VOTE_PROGRAM, [system([0, 1], create(VOTE_PROGRAM, 3762n)), own([1, 2, 2, 0], [...u32(0), ...bytes(SIGNER), ...bytes(SIGNER), ...bytes(FOREIGN), 0])]],
+      ['a program buffer', UPGRADEABLE_LOADER, [system([0, 1], create(UPGRADEABLE_LOADER, 37n)), own([1, 3], u32(0))]],
+      ['a token account, InitializeAccount', TOKEN_PROGRAM, [system([0, 1], create(TOKEN_PROGRAM, 165n)), own([1, 2, 3, 2], [1])]],
+      ['a token account, InitializeAccount3', TOKEN_PROGRAM, [system([0, 1], create(TOKEN_PROGRAM, 165n)), own([1, 2], [18, ...bytes(FOREIGN)])]],
+      ['a mint', TOKEN_PROGRAM, [system([0, 1], create(TOKEN_PROGRAM, 82n)), own([1], [20, 6, ...bytes(FOREIGN), 0])]],
+      ['a Token-2022 mint that FOREIGN may close', TOKEN_2022_PROGRAM, [system([0, 1], create(TOKEN_2022_PROGRAM, 202n)), own([1], [25, 1, ...bytes(FOREIGN)]), own([1], [20, 6, ...bytes(SIGNER), 0])]],
+      ['a multisig', TOKEN_PROGRAM, [system([0, 1], create(TOKEN_PROGRAM, 355n)), own([1, 0, 3], [19, 1])]],
+    ]
+
+    it.each(toForeign)('looks up who controls %s', async (_name, program, ixs) => {
+      const flagged = await fund(program, ixs, { flagged: new Set([FOREIGN]) })
+      expect(flagged.verdict).toBe('danger')
+      expect(flagged.reasons.find((item) => item.code === 'address_malicious')?.message).toContain(FOREIGN)
+      // No answer about the new controller is a gap, never a pass.
+      const unanswered = await fund(program, ixs, { goplusDown: true })
+      expect(unanswered.verdict).toBe('warn')
+      expect(unanswered.complete).toBe(false)
+      expect(unanswered.reasons.some((item) => item.message.includes('no answer for an address that receives'))).toBe(true)
+    })
+
+    it('looks up a new account the System Program owns, whose key can spend it', async () => {
+      const ixs = [system([0, 1], create(SYSTEM_PROGRAM, 0n))]
+      expect((await fund(MEMO_V4_PROGRAM, ixs, { flagged: new Set([NEW]) })).verdict).toBe('danger')
+      const clean = await fund(MEMO_V4_PROGRAM, ixs)
+      expect(clean.simulation.assetChanges[0]).toMatchObject({ asset: 'SOL', from: SIGNER, to: NEW })
+      expect(clean.complete).toBe(true)
+    })
+
+    it('sees the new controller in inner instructions', async () => {
+      const inner = (list: { program: string; type: string; info: Record<string, unknown> }[]) => [{ index: 0, instructions: list.map(({ program, type, info }) => ({ programId: program, parsed: { type, info } })) }]
+      const created = (owner: string) => ({ program: SYSTEM_PROGRAM, type: 'createAccount', info: { source: SIGNER, newAccount: NEW, lamports: Number(AMOUNT), space: 200, owner } })
+      for (const [owner, type, info] of [
+        [SYSTEM_PROGRAM, 'initializeNonce', { nonceAccount: NEW, nonceAuthority: FOREIGN }],
+        [STAKE_PROGRAM, 'initialize', { stakeAccount: NEW, authorized: { staker: SIGNER, withdrawer: FOREIGN }, lockup: { unixTimestamp: 0, epoch: 0, custodian: SYSTEM_PROGRAM } }],
+        [STAKE_PROGRAM, 'initializeChecked', { stakeAccount: NEW, staker: SIGNER, withdrawer: FOREIGN }],
+        [VOTE_PROGRAM, 'initialize', { voteAccount: NEW, node: SIGNER, authorizedVoter: SIGNER, authorizedWithdrawer: FOREIGN }],
+        [UPGRADEABLE_LOADER, 'initializeBuffer', { account: NEW, authority: FOREIGN }],
+        [TOKEN_PROGRAM, 'initializeAccount3', { account: NEW, mint: MINT, owner: FOREIGN }],
+        [TOKEN_PROGRAM, 'initializeMint2', { mint: NEW, decimals: 6, mintAuthority: FOREIGN }],
+        [TOKEN_2022_PROGRAM, 'initializeMintCloseAuthority', { mint: NEW, newAuthority: FOREIGN }],
+        [TOKEN_PROGRAM, 'initializeMultisig2', { multisig: NEW, signers: [SIGNER, FOREIGN], numRequiredSignatures: 1 }],
+      ] as const) {
+        const json = await fund(OTHER_PROGRAM, [own([0, 1], [1])], { flagged: new Set([FOREIGN]) }, inner([created(owner), { program: owner, type, info }]))
+        expect(json.verdict, type).toBe('danger')
+        expect(codes(json), type).toContain('address_malicious')
+      }
+    })
+
+    it('is incomplete when a funded account is not set up in the same transaction', async () => {
+      for (const program of [STAKE_PROGRAM, TOKEN_PROGRAM]) {
+        const steps = [system([0, 1], [...u32(2), ...u64(AMOUNT)]), system([1], [...u32(8), ...u64(200n)]), system([1], [...u32(1), ...bytes(program)])]
+        for (const ixs of [[system([0, 1], create(program, 200n))], steps]) {
+          const json = await fund(program, ixs)
+          expect(json.verdict).toBe('warn')
+          expect(json.complete).toBe(false)
+          expect(json.reasons.some((item) => item.message.includes('does not say who will control it'))).toBe(true)
+        }
+      }
+    })
+
+    it('leaves accounts the signer keeps control of complete, and says nothing about their controller', async () => {
+      const nonce = await fund(MEMO_V4_PROGRAM, [system([0, 1], create(SYSTEM_PROGRAM)), system([1, 2, 2], [...u32(6), ...bytes(SIGNER)])])
+      expect(nonce.verdict).toBe('safe')
+      expect(nonce.complete).toBe(true)
+      const token = await fund(TOKEN_PROGRAM, [system([0, 1], create(TOKEN_PROGRAM, 165n)), own([1, 2], [18, ...bytes(SIGNER)])], { flagged: new Set([FOREIGN]) })
+      expect(token.verdict).toBe('safe')
+      expect(token.complete).toBe(true)
+      const stake = await fund(STAKE_PROGRAM, [system([0, 1], create(STAKE_PROGRAM, 200n)), own([1, 2], stakeInit(SIGNER, SIGNER))], { flagged: new Set([FOREIGN]) })
+      expect(codes(stake)).not.toContain('address_malicious')
+      expect(stake.complete).toBe(true)
+    })
+  })
+
+  describe('a small refund does not cancel a drain', () => {
+    const RENT = 2_039_280
+    const bal = (accountIndex: number, owner: string, amount: string, mint = MINT) => ({ accountIndex, mint, owner, uiTokenAmount: { amount, decimals: 6 } })
+    /** Sends all of a token to FOREIGN's account and closes the empty account to the signer, plus `extra` lamports. */
+    const drain = (extra: number, options: { jupiter?: boolean; sentBeside?: boolean } = {}) => {
+      const THEIRS = key(13)
+      const program = options.jupiter ? JUPITER_V6_PROGRAM : TOKEN_PROGRAM
+      const tx = buildTx({
+        keys: [SIGNER, TOKEN_ACCOUNT, THEIRS, TOKEN_PROGRAM, program === TOKEN_PROGRAM ? MEMO_V4_PROGRAM : program],
+        readonlyUnsigned: 2,
+        ixs: [
+          ...(options.jupiter ? [{ program: 4, accounts: [0, 1, 2], data: [1] }] : []),
+          ...(!options.jupiter || options.sentBeside ? [{ program: 3, accounts: [1, 2, 0], data: [3, ...u64(1000n)] }] : []),
+          { program: 3, accounts: [1, 0, 0], data: [9] },
+        ],
+      })
+      install({
+        pre: [wallet(Number(LAMPORTS)), tokenAccount(SIGNER), tokenAccount(FOREIGN, '0')],
+        sim: {
+          pre: [Number(LAMPORTS), RENT, RENT, 1, 1],
+          post: [Number(LAMPORTS) + RENT + extra - 5000, 0, RENT, 1, 1],
+          accounts: [wallet(1), null, tokenAccount(FOREIGN, '1000')],
+          preTokens: [bal(1, SIGNER, '1000'), bal(2, FOREIGN, '0')],
+          postTokens: [bal(2, FOREIGN, '1000')],
+        },
+        tokens: { [MINT]: goodToken },
+      })
+      return check(body(tx))
+    }
+
+    it('blocks a full token drain that only returns the rent', async () => {
+      const { json } = await drain(0)
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('balance_drain')
+    })
+
+    it('blocks one that adds 0.002 SOL on top of the rent, and says how little comes back', async () => {
+      const { json } = await drain(2_000_000)
+      expect(json.verdict).toBe('danger')
+      expect(json.reasons.find((item) => item.code === 'balance_drain')?.message).toContain('only 0.002 SOL comes back')
+    })
+
+    it.each([10_000_000, 50_000_000, 5_000_000_000])('blocks a full token drain that returns %d lamports outside a Jupiter swap', async (extra) => {
+      const { json } = await drain(extra)
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('balance_drain')
+    })
+
+    it('says what comes back, and that it has no price to judge it by', async () => {
+      const reason = (await drain(5_000_000_000)).json.reasons.find((item) => item.code === 'balance_drain')
+      expect(reason?.message).toContain('5 SOL comes back')
+      expect(reason?.message).not.toContain('only')
+      expect(reason?.explanation).toContain('no price')
+    })
+
+    it('keeps a Jupiter sale at a warning that names the SOL that comes back', async () => {
+      const swap = (await drain(2_000_000, { jupiter: true })).json
+      expect(swap.verdict).toBe('warn')
+      expect(codes(swap)).not.toContain('balance_drain')
+      expect(swap.reasons.find((item) => item.code === 'large_outflow')?.explanation).toContain('0.002 SOL')
+    })
+
+    it('blocks a drain by plain transfer that only has a Jupiter call next to it', async () => {
+      const { json } = await drain(50_000_000, { jupiter: true, sentBeside: true })
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('balance_drain')
+    })
+
+    const wsol = (tx: string, sol: [number, number], account: [number, number], token: [string, string]) => {
+      install({
+        pre: [wallet(sol[0]), null],
+        sim: {
+          pre: [sol[0], account[0], 1], post: [sol[1], account[1], 1], accounts: [wallet(1), null],
+          preTokens: account[0] ? [bal(1, SIGNER, token[0], NATIVE_MINT)] : [], postTokens: account[1] ? [bal(1, SIGNER, token[1], NATIVE_MINT)] : [],
+        },
+      })
+      return check(body(tx))
+    }
+
+    it('does not call unwrapping SOL a drain', async () => {
+      const tx = buildTx({ keys: [SIGNER, TOKEN_ACCOUNT, TOKEN_PROGRAM], readonlyUnsigned: 1, ixs: [{ program: 2, accounts: [1, 0, 0], data: [9] }] })
+      const held = 5 * Number(LAMPORTS)
+      const { json } = await wsol(tx, [Number(LAMPORTS), Number(LAMPORTS) + held + RENT - 5000], [held + RENT, 0], [String(held), '0'])
+      expect(codes(json)).not.toContain('balance_drain')
+    })
+
+    it('blocks a SOL drain that returns a little wrapped SOL', async () => {
+      const { json } = await wsol(solTransfer(99n * LAMPORTS / 10n), [Number(10n * LAMPORTS), Number(LAMPORTS / 10n) - 5000], [0, RENT + 20_000_000], ['0', '20000000'])
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('balance_drain')
+    })
   })
 
   it('serves an identical complete request from the cache', async () => {

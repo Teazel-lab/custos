@@ -5,6 +5,7 @@ import { authorize, secretField } from './auth'
 import { trackClient } from './clients'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
 import { withCors } from './cors'
+import { bulkGoPlus } from './goplus'
 import { HttpError, json, readLimitedBody } from './http'
 import { logCheckPayload, parseLogCheck } from './logcheck'
 import { WALLET_SENTENCE } from './messages'
@@ -232,7 +233,7 @@ async function tokenScan(request: Request, env: AppEnv, url: URL): Promise<Respo
     return json({ error: `Use /token/{chainId}/{address} with chainId ${CHAIN_LIST} and a 20-byte hex address.` }, 400)
   }
   if (!(await allowRequest(env.TOKEN_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-  const response = json(withTokenPlainEnglish(await scanToken(env, chainId, match[2].toLowerCase())))
+  const response = json(withTokenPlainEnglish(await scanToken(bulkGoPlus(env), chainId, match[2].toLowerCase())))
   response.headers.set('cache-control', 'public, max-age=60')
   return response
 }

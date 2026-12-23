@@ -398,6 +398,25 @@ export function knownToken(chainId: ChainId, address: string): KnownToken | unde
   return CHAINS[chainId].knownTokens.find((token) => token.address === wanted)
 }
 
+/** The chain's wrapped native token. On Polygon that is WPOL (WETH there is a bridged token). Arc and peaq have none here. */
+const WRAPPED_NATIVE: Partial<Record<ChainId, string>> = {
+  56: '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c',
+  8453: '0x4200000000000000000000000000000000000006',
+  1: ETH_WETH,
+  42161: ARB_WETH,
+  137: POLYGON_WPOL,
+  99901: ELYSIUM_WHYPE,
+  4663: ROBINHOOD_WETH,
+  999: HYPEREVM_WHYPE,
+  43114: AVAX_WAVAX,
+  10: OP_WETH,
+  480: WORLD_WETH,
+}
+
+export function wrappedNative(chainId: ChainId): string | undefined {
+  return WRAPPED_NATIVE[chainId]
+}
+
 /**
  * A mainnet whose tokens GoPlus does not cover (Elysium, HyperEVM, peaq; Arc has GoPlus token_security). A token in the
  * transaction there is a coverage gap: the result is incomplete and never `safe` on that basis.

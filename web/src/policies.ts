@@ -1,4 +1,4 @@
-import { getAddress, isAddress } from 'viem'
+import { getAddress, isAddress, keccak256, stringToBytes } from 'viem'
 import { fetchPolicy, previewPolicy, submitPolicy, type PolicyRequest, type PolicyView, type SpendingPolicy } from './api'
 import { CHAINS, type ChainId } from './config'
 import { el, field, input, shortAddress } from './dom'
@@ -44,9 +44,46 @@ function addresses(raw: string, name: string): string[] {
   })
 }
 
+/**
+ * The exact text to sign, built here from what the user typed. Must match policyMessage in api/src/policy.ts, which
+ * rebuilds it to check the signature. The same fixed example is tested here and in api/test/policy.test.ts.
+ */
+export function policyMessage(request: PolicyRequest): string {
+  const list = (items: string[] | undefined) => [...new Set((items ?? []).map((item) => item.toLowerCase()))].sort()
+  const amount = (value: string | null | undefined) => (value === null || value === undefined ? null : BigInt(value).toString())
+  const policy = request.policy ?? {}
+  const content = request.action === 'delete'
+    ? 'delete'
+    : JSON.stringify({
+        allowlist: list(policy.allowlist),
+        blocklist: list(policy.blocklist),
+        dailyCap: amount(policy.dailyCap),
+        denyUnlimitedApprovals: policy.denyUnlimitedApprovals ?? false,
+        maxValuePerTx: amount(policy.maxValuePerTx),
+      })
+  return [
+    'Custos spending policy',
+    'Domain: custosprotocol.com',
+    `Action: ${request.action}`,
+    `Agent: ${request.agent.toLowerCase()}`,
+    `Owner: ${request.owner?.toLowerCase() ?? 'none'}`,
+    `Chain: ${request.chainId}`,
+    `Policy hash: ${keccak256(stringToBytes(content))}`,
+    `Nonce: ${request.nonce}`,
+    `Expires: ${request.expiry}`,
+  ].join('\n')
+}
+
+/** The local text, once the API agrees with it. A different answer is never shown or signed. */
+export function agreedMessage(request: PolicyRequest, fromApi: string): string {
+  const local = policyMessage(request)
+  if (fromApi !== local) throw new Error('The Custos API returned a different message than the policy you entered. Nothing was signed. Reload the page and try again.')
+  return local
+}
+
 export function renderPolicies(root: HTMLElement): () => void {
   let chain: ChainId = 56
-  let prepared: PolicyRequest | null = null
+  let prepared: { request: PolicyRequest; message: string } | null = null
   const connectSlot = el('div', { class: 'row' })
   const connectError = el('p', { class: 'error' })
   const agentBox = input({ placeholder: '0x… agent wallet' })
@@ -131,9 +168,9 @@ export function renderPolicies(root: HTMLElement): () => void {
     message.textContent = ''
     try {
       const request = build(action)
-      const built = await previewPolicy(request)
-      prepared = request
-      message.textContent = built.message
+      const text = agreedMessage(request, (await previewPolicy(request)).message)
+      prepared = { request, message: text }
+      message.textContent = text
       sign.textContent = action === 'delete' ? 'Sign in wallet and delete' : 'Sign in wallet and save'
       sign.disabled = signing || !hasAcceptedTerms()
       say('This is the exact text your wallet will ask you to sign. It is valid for ten minutes.')
@@ -146,12 +183,13 @@ export function renderPolicies(root: HTMLElement): () => void {
   remove.addEventListener('click', () => { if (hasAcceptedTerms()) void prepare('delete') })
   sign.addEventListener('click', () => {
     const session = walletState()
-    const request = prepared
-    if (!hasAcceptedTerms() || !request || !session.provider || !session.account) return
+    const ready = prepared
+    if (!hasAcceptedTerms() || !ready || !session.provider || !session.account) return
+    const { request } = ready
     signing = true
     sign.disabled = true
     say('Confirm the signature in your wallet. Nothing is sent on-chain.')
-    void signPersonalMessage(session.provider, session.account, message.textContent ?? '')
+    void signPersonalMessage(session.provider, session.account, ready.message)
       .then((signature) => submitPolicy(request, signature))
       .then((view) => {
         say(request.action === 'delete' ? 'Policy deleted.' : 'Policy saved.')

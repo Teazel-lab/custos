@@ -137,7 +137,7 @@ Exit codes and what to do:
 | `1` | `unchecked` | The check failed or the input was rejected. Tell the user the action is unchecked. |
 | `4` | `unchecked` | The chain is not covered by Custos. Tell the user. Do not block it silently. |
 
-`CUSTOS_API_URL` overrides the API base (default `https://api.custosprotocol.com`).
+`CUSTOS_API_URL` overrides the API base (default `https://api.custosprotocol.com`; https only, except on `localhost`).
 
 ### Option B: curl
 

@@ -813,7 +813,7 @@ function renderCheck(result: CheckResponse, chainId: ChainId): HTMLElement {
             children: result.reasons.map((reason) => reasonItem(reason, false)),
           })
         : el('p', { text: 'No reasons were returned.' }),
-      ...(result.simulation.revertReason ? [el('p', { class: 'muted', text: `Revert text from the chain: ${result.simulation.revertReason}` })] : []),
+      ...(result.simulation.revertReason ? [el('p', { class: 'muted', text: `Text written by the contract, not by Custos: ${result.simulation.revertReason}` })] : []),
     ],
   })
 }

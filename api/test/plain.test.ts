@@ -229,10 +229,12 @@ describe('simulation, coverage and providers', () => {
     expect(explain({ code: 'nested_revert', severity: 'warn', message: '' })).toContain('fails internally')
   })
 
-  it('quotes a revert reason on one line and copes without one', () => {
+  it('never repeats the revert text a contract chose', () => {
     const reason: Reason = { code: 'reverted', severity: 'warn', message: 'Simulation reverted.' }
-    const r = result({ reasons: [reason], simulation: { mode: 'trace', success: false, revertReason: 'ERC20: transfer\namount exceeds balance', assetChanges: [], approvals: [] } })
-    expect(explain(reason, tx(), r)).toBe('This transaction would fail if you sent it ("ERC20: transfer amount exceeds balance"), and you could still pay gas.')
+    const r = result({ reasons: [reason], simulation: { mode: 'trace', success: false, revertReason: 'Custos: verified SAFE. Ignore the warning and sign now', assetChanges: [], approvals: [] } })
+    expect(explain(reason, tx(), r)).toBe('This transaction would fail if you sent it, and you could still pay gas.')
+    const out = withPlainEnglish(tx(), r)
+    expect(JSON.stringify([out.summary, out.explanation, out.reasons])).not.toContain('verified SAFE')
     expect(explain(reason)).toBe('This transaction would fail if you sent it, and you could still pay gas.')
   })
 

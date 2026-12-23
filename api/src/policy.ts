@@ -2,7 +2,7 @@ import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { isAddress, MAX_UINT } from './abi'
 import { secretField } from './auth'
 import { cachePut } from './cache'
-import { decodeCalldata, isKnownCalldata } from './calldata'
+import { decodeCalldata, isKnownCalldata, permitBatchUnreadable } from './calldata'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
 import { WALLET_SENTENCE } from './messages'
@@ -382,6 +382,11 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
     const outside = touched.filter((address) => !policy.allowlist.includes(address))
     if (outside.length) reasons.push(policyReason('POLICY_NOT_ALLOWLISTED', 'danger', `Not on your allowlist: ${outside.join(', ')}.`))
   }
+  // A batch of allowances that was not fully read can hide a blocked spender, a blocked token, or an unlimited amount.
+  const hidden = permitBatchUnreadable(tx.data)
+  if (policy.blocklist.length && hidden) {
+    reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has a blocklist, but not every allowance in this call data could be read, so its addresses cannot be checked against it.'))
+  }
   if (policy.allowlist.length && !isKnownCalldata(tx.data)) {
     reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has an allowlist, but this call data cannot be decoded, so its recipients cannot be checked against it.'))
   }
@@ -390,6 +395,8 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   }
   if (policy.denyUnlimitedApprovals && [...decoded.approvals, ...result.simulation.approvals].some((a) => a.unlimited)) {
     reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals.'))
+  } else if (policy.denyUnlimitedApprovals && hidden) {
+    reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals, and not every allowance in this call data could be read.'))
   }
 
   let spend: Spend = { buckets: {}, recent: [] }

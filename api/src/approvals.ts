@@ -1,7 +1,7 @@
-import { isAddress, MAX_UINT, padAddress, strip0x } from './abi'
+import { isAddress, MAX_UINT, padAddress, strip0x, UNLIMITED_EXACT } from './abi'
 import { cacheGet, cachePut } from './cache'
 import { chainProfile } from './chains'
-import { fetchGoPlus, goplusCoolingDown, isCode, ProviderError } from './goplus'
+import { bulkGoPlus, fetchGoPlus, goplusCoolingDown, isCode, ProviderError } from './goplus'
 import { keccak256 } from './keccak'
 import { REGISTRIES, REPORT_COUNT } from './registry'
 import { buildRevokeTx, type ApprovalKind, type RevokeTx } from './revoke'
@@ -41,8 +41,6 @@ const RPC_BATCH = 40
 const TIMEOUT_MS = 15_000
 /** An allowance at or above this is treated as unlimited (2^255). */
 export const UNLIMITED_THRESHOLD = 1n << 255n
-/** Tokens that store allowances in fewer bits (UNI, COMP style) read back approve(max) as one of these. */
-const UNLIMITED_EXACT = new Set([(1n << 96n) - 1n, (1n << 128n) - 1n, (1n << 160n) - 1n, (1n << 256n) - 1n])
 export const isUnlimitedAllowance = (n: bigint): boolean => n >= UNLIMITED_THRESHOLD || UNLIMITED_EXACT.has(n)
 
 const ALLOWANCE = '0xdd62ed3e'
@@ -116,11 +114,13 @@ export function approvalsKey(chainId: ChainId, owner: string): string {
 }
 
 export async function listApprovals(
-  env: AppEnv,
+  callerEnv: AppEnv,
   chainId: ChainId,
   rawOwner: string,
   options: { fresh?: boolean; signal?: AbortSignal } = {},
 ): Promise<ApprovalsReport> {
+  // Three GoPlus calls each time, and anyone can ask for a fresh list, so a rate limit here must not reach /check.
+  const env = bulkGoPlus(callerEnv)
   const owner = rawOwner.toLowerCase()
   const key = approvalsKey(chainId, owner)
   if (!options.fresh) {

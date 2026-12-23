@@ -168,7 +168,7 @@ describe("client", () => {
   it("uses CUSTOS_API_URL, then the production API", () => {
     expect(apiBase({ env: {} })).toBe(PRODUCTION_API_URL);
     expect(apiBase({ env: { CUSTOS_API_URL: " http://localhost:8787/ " } })).toBe("http://localhost:8787");
-    expect(apiBase({ env: { CUSTOS_API_URL: "http://a" }, apiUrl: "http://b" })).toBe("http://b");
+    expect(apiBase({ env: { CUSTOS_API_URL: "https://a" }, apiUrl: "https://b" })).toBe("https://b");
   });
 
   it("scans a token with GET /token and passes summary, score and explanations through", async () => {
@@ -249,5 +249,36 @@ describe("guardTransaction", () => {
 
   it("ignores errors thrown by onOutcome", async () => {
     await expect(guardTransaction(client(SAFE), TX, { onOutcome: () => { throw new Error("log"); } })).resolves.toMatchObject({ status: "allow" });
+  });
+});
+
+describe("security review regressions", () => {
+  const tx = { chainId: 56, from: "0x1111111111111111111111111111111111111111", to: "0x2222222222222222222222222222222222222222" };
+  const safe = () => vi.fn(async (_u: string | URL | Request, _i?: RequestInit) => new Response(JSON.stringify({ verdict: "safe", complete: true, reasons: [] })));
+
+  it("sends nothing over plain http, except to this machine", async () => {
+    for (const apiUrl of ["http://api.custosprotocol.com", "http://localhost.example.com", "ftp://x", "nonsense"]) {
+      const fetch = safe();
+      const client = new CustosClient({ name: "t", version: "1" }, { fetch, apiUrl });
+      const outcome = await client.check(tx);
+      expect(outcome).toMatchObject({ status: "unchecked", uncheckedReason: "invalid_input" });
+      expect(outcome.error).toContain("must be https");
+      expect((await client.scanToken(56, tx.to)).status).toBe("unchecked");
+      expect(fetch).not.toHaveBeenCalled();
+    }
+    for (const apiUrl of ["http://localhost:8787", "http://127.0.0.1:1", "http://[::1]:1", "https://custos.example.com"]) {
+      expect((await new CustosClient({ name: "t", version: "1" }, { fetch: safe(), apiUrl }).check(tx)).status).toBe("allow");
+    }
+  });
+
+  it("never clears a transaction with an EIP-7702 authorization", async () => {
+    const auth = { address: tx.to, chainId: 0, nonce: 1n, r: "0x1", s: "0x2", yParity: 0 };
+    for (const extra of [{ authorizationList: [auth] }, { authorizationList: "x" }, { type: "eip7702" }, { type: "0x4", authorizationList: [] }]) {
+      const fetch = safe();
+      const outcome = await new CustosClient({ name: "t", version: "1" }, { fetch }).check({ ...tx, ...extra });
+      expect(outcome).toMatchObject({ status: "unchecked", uncheckedReason: "invalid_input" });
+      expect(outcome.error).toContain("EIP-7702");
+      expect(fetch).not.toHaveBeenCalled();
+    }
   });
 });

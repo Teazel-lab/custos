@@ -95,7 +95,7 @@ export interface TokenOutcome {
 export type Outcome = CheckOutcome | TokenOutcome;
 
 export interface CustosClientOptions {
-  /** API base. Default: env CUSTOS_API_URL, then https://api.custosprotocol.com */
+  /** API base. Default: env CUSTOS_API_URL, then https://api.custosprotocol.com. Must be https, or http on this machine. */
   apiUrl?: string;
   /** Request timeout in milliseconds. Default 20000. */
   timeoutMs?: number;
@@ -133,9 +133,21 @@ function envValue(env: Record<string, string | undefined> | undefined, key: stri
   return proc?.env?.[key];
 }
 
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** Throws CustosInputError for a base that is not https (or http on this machine): anyone in between could answer "safe". */
 export function apiBase(options: CustosClientOptions = {}): string {
-  const configured = (options.apiUrl ?? envValue(options.env, "CUSTOS_API_URL"))?.trim();
-  return (configured ? configured : PRODUCTION_API_URL).replace(/\/+$/, "");
+  const configured = (options.apiUrl ?? envValue(options.env, "CUSTOS_API_URL"))?.trim() || PRODUCTION_API_URL;
+  let url: URL | undefined;
+  try {
+    url = new URL(configured);
+  } catch {
+    // Not a URL.
+  }
+  if (url?.protocol !== "https:" && !(url?.protocol === "http:" && LOCAL_HOSTS.has(url.hostname))) {
+    throw new CustosInputError("The Custos API address (CUSTOS_API_URL or apiUrl) must be https. Nothing was checked.");
+  }
+  return configured.replace(/\/+$/, "");
 }
 
 export function isSupportedChain(chainId: number): chainId is ChainId {
@@ -200,6 +212,14 @@ function valueField(raw: unknown): string {
   return n.toString();
 }
 
+/** True for a transaction with an EIP-7702 authorization list, or one of type eip7702 (4) whatever its list holds. */
+export function carriesAuthorization(tx: unknown): boolean {
+  if (!tx || typeof tx !== "object") return false;
+  const { authorizationList: list, type } = tx as { authorizationList?: unknown; type?: unknown };
+  if (type === "eip7702" || type === "0x4" || type === 4) return true;
+  return list !== undefined && list !== null && !(Array.isArray(list) && list.length === 0);
+}
+
 /**
  * Validate a transaction before anything is sent. Throws CustosInputError for bad or secret-looking input.
  * Returns { unsupported: chainId } for a chain Custos does not cover, without any request.
@@ -208,6 +228,9 @@ export function normalizeTransaction(input: unknown): CheckInput | { unsupported
   if (containsSecret(input)) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new CustosInputError("The transaction must be an object with chainId, from, to, data, and value.");
   const record = input as Record<string, unknown>;
+  if (carriesAuthorization(record)) {
+    throw new CustosInputError("This transaction carries an EIP-7702 authorization, which hands control of the account to contract code. Custos did not check that code.");
+  }
   for (const [key, v] of Object.entries(record)) {
     // Unknown keys are ignored only when empty; never echo them, they could hold a secret.
     if (!ALLOWED_KEYS.has(key) && v !== undefined) throw new CustosInputError("Unknown transaction field. Allowed: chainId, from, to, data, value.");
@@ -289,9 +312,15 @@ export class CustosClient {
   }
 
   private async request(path: string, init: { method: "GET" | "POST"; body?: unknown }): Promise<Fetched> {
+    let base: string;
+    try {
+      base = this.baseUrl;
+    } catch (err) {
+      return { failure: "invalid_input", error: err instanceof CustosInputError ? err.message : "The Custos API address could not be read." };
+    }
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      response = await this.fetchImpl(`${base}${path}`, {
         method: init.method,
         headers: init.body === undefined ? this.headers : { ...this.headers, "content-type": "application/json" },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),

@@ -27,7 +27,7 @@
  *              4 unchecked: Custos does not cover this chain (56, 97, and 8453 only)
  * Exit 1 and 4 both mean the action is UNCHECKED. That is never the same as safe.
  *
- * CUSTOS_API_URL overrides the default https://api.custosprotocol.com
+ * CUSTOS_API_URL overrides the default https://api.custosprotocol.com. It must be https, or http on this machine.
  * Using Custos means accepting the Terms of Use: https://custosprotocol.com/terms
  */
 import { readFileSync, realpathSync } from "node:fs";
@@ -427,9 +427,22 @@ async function call(api, request, fetchImpl) {
   return { body };
 }
 
+/** Refuses a base that is not https (or http on this machine): anyone in between could answer "safe". */
+export function apiBase(raw = "https://api.custosprotocol.com") {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    // Not a URL.
+  }
+  const local = url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url?.protocol !== "https:" && !local) throw new GuardError("CUSTOS_API_URL must be https. Nothing was checked.");
+  return raw.replace(/\/$/, "");
+}
+
 /** Run a plan against the API. Returns the printable result and its exit code. */
 export async function run(command, args, { api, fetchImpl = fetch, readAccept } = {}) {
-  const base = (api || process.env.CUSTOS_API_URL || "https://api.custosprotocol.com").replace(/\/$/, "");
+  const base = apiBase(api || process.env.CUSTOS_API_URL || undefined);
   const p = plan(command, args, { readAccept });
   if (p.unsupported) {
     return { code: EXIT.unsupported, result: { action: "unchecked", reason: "unsupported_chain", chain: p.unsupported, checks: [], notes: p.notes, terms: TERMS } };

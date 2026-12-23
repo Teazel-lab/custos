@@ -57,7 +57,7 @@ Custos does not sign, broadcast, or accept a private key, seed phrase, or keysto
 
 A `provider_failed` reason means that provider did not answer. It does not mean the check is incomplete. Only `complete: false` does.
 
-`CUSTOS_API_URL` overrides the API base. Leave it unset to use `https://api.custosprotocol.com`.
+`CUSTOS_API_URL` overrides the API base. Leave it unset to use `https://api.custosprotocol.com`. It must be https, or http on `localhost`; with anything else every tool returns an error and sends nothing.
 
 This package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp). Clients start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can add the hosted connector at `https://api.custosprotocol.com/mcp` instead of running this process. To work from this repository instead:
 
