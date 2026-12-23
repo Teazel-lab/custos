@@ -98,6 +98,15 @@ export function trackSolanaCheck(ctx: Background | undefined, kv: KvStore | unde
   }
 }
 
+/** Counts a Starknet check. Keyed by a hash of `starknet:<account>`, like Solana. `account` is already normalised to 0x + 64 lowercase hex. */
+export function trackStarknetCheck(ctx: Background | undefined, kv: KvStore | undefined, account: string, verdict: Verdict): void {
+  try {
+    ctx?.waitUntil(recordCheck(kv, { chainId: 'starknet', from: `starknet:${account}` }, verdict))
+  } catch {
+    // The check already has its answer.
+  }
+}
+
 /** Never rejects. A failed read skips the write, so an outage cannot reset a counter. */
 export async function recordCheck(kv: KvStore | undefined, tx: { chainId: ChainKey; from: string }, verdict: Verdict): Promise<void> {
   if (!kv) return
@@ -196,11 +205,11 @@ export function zeroChains(): Record<ChainKey, number> {
   return Object.fromEntries(CHAIN_KEYS.map((id) => [id, 0])) as Record<ChainKey, number>
 }
 
-/** Every counter key: the EVM chain ids and `solana`. */
-export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana']
+/** Every counter key: the EVM chain ids, `solana` and `starknet`. */
+export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana', 'starknet']
 
 /**
- * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338) is missing from a
+ * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338, starknet) is missing from a
  * value written before it was supported, and counts as zero. Throws on anything else.
  */
 export function normalizeChains(raw: unknown): Record<ChainKey, number> {

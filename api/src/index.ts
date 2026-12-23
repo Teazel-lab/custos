@@ -17,10 +17,13 @@ import { allRevokes, buildRevokeTx, killSwitch, parseRevokeItems } from './revok
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
-import { trackCheck, trackSolanaCheck, type Background } from './telemetry'
+import { trackCheck, trackSolanaCheck, trackStarknetCheck, type Background } from './telemetry'
 import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
 import { CHAIN_ERROR, CHAIN_LIST, chainFromString, isChainId } from './chains'
 import type { AppEnv, ChainId } from './types'
+import { cachedStarknetCheck, logStarknetCheck } from './starknet/check'
+import { isStarknetBody, parseStarknetTx } from './starknet/parse'
+import { rejectStarknetBody, starknetPath, STARKNET_UNSUPPORTED } from './starknet/unsupported'
 import { leaderboard, LEADERBOARD_MAX, trackVerdict, walletVerdicts } from './verdicts'
 
 export async function handle(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
@@ -48,6 +51,8 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   const url = new URL(request.url)
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 })
   if (request.method === 'GET' && url.pathname === '/health') return json({ ok: true })
+  // Starknet has POST /check (and custos_check) only. Every chain-keyed EVM route refuses it by name.
+  if (starknetPath(url)) return json({ error: STARKNET_UNSUPPORTED }, 400)
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
   if (url.pathname.startsWith('/status/')) return status(request, env, url)
   if (url.pathname.startsWith('/token/')) return tokenScan(request, env, url)
@@ -94,13 +99,17 @@ async function readJsonBody(request: Request): Promise<unknown> {
   if (contentType && !contentType.toLowerCase().includes('application/json')) {
     throw new HttpError(415, 'Content-Type must be application/json.')
   }
+  let body: unknown
   try {
     const text = await readLimitedBody(request)
-    return text ? JSON.parse(text) : null
+    body = text ? JSON.parse(text) : null
   } catch (err) {
     if (err instanceof HttpError) throw err
     throw new HttpError(400, 'Body must be JSON.')
   }
+  // Policies, log-check and revoke are EVM-only.
+  rejectStarknetBody(body)
+  return body
 }
 
 /** Writes use the check limit. The owner's signature, not the caller, is the credential. */
@@ -161,6 +170,7 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (secretField(body)) {
     throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   }
+  if (isStarknetBody(body)) return starknetCheck(env, ctx, access.plan, request, body)
   if (isSolanaBody(body)) return solanaCheck(env, ctx, access.plan, request, body)
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
@@ -184,6 +194,19 @@ async function solanaCheck(env: AppEnv, ctx: Background | undefined, plan: strin
   trackSolanaCheck(ctx, env.CACHE, input.request.signer, cached.result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   return new Response(cached.encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
+}
+
+/**
+ * POST /check with chain "starknet". Counted in /stats under "starknet". No policy (policies are keyed to EVM
+ * agents), no verdict or audit trail (those follow activated BSC wallets).
+ */
+async function starknetCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
+  const tx = parseStarknetTx(body)
+  const cached = await cachedStarknetCheck(env, tx)
+  if (!cached.hit) logStarknetCheck('check', plan, cached.result)
+  trackStarknetCheck(ctx, env.CACHE, tx.account, cached.result.verdict)
+  trackClient(ctx, env.CACHE, request, 'api', 'use')
+  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 
 async function report(request: Request, env: AppEnv, url: URL): Promise<Response> {

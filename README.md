@@ -245,6 +245,45 @@ What it flags, from top-level and inner (CPI) instructions plus the account stat
 
 GoPlus covers Solana for tokens (`/api/v1/solana/token_security`: mintable, freezable, closable, balance-mutable authority, transfer hook, transfer fee, non-transferable, default frozen, malicious authorities) and for addresses (`/api/v1/address_security/{address}?chain_id=solana`). It runs on the minted or received tokens (at most 5) and on delegates, new owners, close destinations and recipients (at most 8). ScamSniffer's list holds only 0x addresses, Honeypot.is does not cover Solana, and the Custos registry is on BNB Chain, so all three are `skipped` and do not make a check incomplete by themselves. `complete` is false, and the verdict never better than `warn`, when the simulation or the pre-state read fails, an address lookup table cannot be resolved, the node returns no inner instructions for an unrecognised program, a token has no GoPlus record, or an address that receives funds or rights has no GoPlus answer. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `solana` beside the chain ids). Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation and `log-check` are EVM only. On the hosted and stdio MCP servers `custos_check` accepts the Solana shape and every other tool rejects Solana with a plain message. Set `RPC_URL_SOLANA` for production: the fallback `https://api.mainnet-beta.solana.com` is rate limited.
 
+### Starknet (API and MCP only)
+
+`POST /check` also takes a Starknet mainnet invoke. Like Solana it is a different body, not a chain id, and Starknet is not in the EVM `chainId` list:
+
+```json
+{
+  "chain": "starknet",
+  "account": "<0x address of the account contract that sends the invoke>",
+  "calls": [
+    {
+      "contract_address": "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d",
+      "entrypoint": "approve",
+      "calldata": ["0x0594c1582459ea03f77deaf9eb7e3917d6994a03c13405ba42867f83d85f085d", "0xde0b6b3a7640000", "0x0"]
+    }
+  ]
+}
+```
+
+`calls` is the multicall in order: 1 to 20 calls, at most 256 calldata felts per call and 1024 in total. Every felt must be below the Stark prime (2^251 + 17 * 2^192 + 1) and is normalised to 0x and 64 lowercase hex digits. Addresses are 0x hex; calldata also takes decimal strings. A u256 is two felts, low then high. `POST /check` also accepts `entry_point` or a `selector` in place of `entrypoint`. Unknown fields are rejected, including the EVM and Solana fields and any key or seed. The response is a `CheckResponse` plus:
+
+| Field | On Starknet |
+| --- | --- |
+| `chain`, `account` | `starknet` and the normalised account |
+| `simulation.mode` | `simulate` (`starknet_simulateTransactions` of an unsigned v3 invoke with `SKIP_VALIDATE` and `SKIP_FEE_CHARGE`) |
+| `simulation.assetChanges` / `approvals` | from the Transfer and approval events in the trace, and from the decoded calls |
+| `providers` | all four are always `skipped` |
+| `coverage` | `tokenReputation` and `addressReputation` (`unavailable`), `simulation` (`ok`, `reverted`, `unavailable`, `wrong_chain` or `not_deployed`), `unchecked` (addresses that could not be checked) and `notes` |
+
+What it flags, from the calls and the simulation trace:
+
+| Verdict | Signals |
+| --- | --- |
+| `danger` | An unlimited allowance to an unknown spender (2^120 base units or more, or a trillion whole units of a known token, because many Starknet apps send 2^128 - 1 as "max"). Operator approval for an NFT collection. A call on the account itself that changes who controls it: `upgrade`, `change_owner`, `set_public_key`, guardian, signer and threshold changes, and `escape_*`. 90% or more of a token balance leaving with nothing coming back. |
+| `warn` | A limited allowance to an unknown spender. An unlimited allowance to a StarkGate bridge. An unknown token or an NFT leaving. A `transfer_from` that pulls from another wallet. `upgrade` on another contract. Any other call on the account itself. 50% or more of a balance leaving. A transaction that would fail. |
+
+Known tokens are ETH, STRK, native USDC, USDC.e, USDT, WBTC, DAI and wstETH. The only known spenders are the official StarkGate L2 bridges for them (from `starknet-io/starknet-addresses`); DEX routers are not on an official list, so they are unknown spenders. GoPlus and Honeypot.is do not cover Starknet, ScamSniffer's list holds only EVM addresses, and the Custos registry is on BNB Chain. So any unknown token, spender, recipient or contract is a coverage gap: the info reason `token_data_unavailable` is added, `complete` is false and the verdict is never better than `warn`. That includes a plain transfer, because the recipient cannot be checked. A missing simulation is a gap too. A limited approval of a known token to a StarkGate bridge can be `safe` and complete.
+
+An RPC is used only after `starknet_chainId` answers `SN_MAIN` (`0x534e5f4d41494e`, remembered per isolate). Custos tries `RPC_URL_STARKNET`, then `https://api.zan.top/public/starknet-mainnet`, then `https://starknet-rpc.publicnode.com`. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `starknet` beside the chain ids); a check whose simulation was unavailable is not cached. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports and `log-check` answer 400 for Starknet. On the hosted and stdio MCP servers `custos_check` accepts the Starknet shape and every other tool rejects Starknet with a plain message.
+
 ### Token scanner
 
 `GET /token/:chainId/:address` (chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338) scans one token and returns `{ chainId, address, score, verdict, reasons, signals, sources, updatedAt }`. `score` is 0 to 100, higher is riskier. `verdict` is `safe`, `warn`, or `danger`. Each reason is `{ code, severity, message }`. It is read-only, has its own smaller `TOKEN_LIMIT` (20 per minute per IP, because a new address costs a GoPlus call), skips GoPlus while its rate-limit breaker is open, and a repeat scan is served from KV for 10 minutes (60 seconds when a source was down).
@@ -591,7 +630,7 @@ The positive points add up to exactly 50, so a perfect record is 100. Tiers: `tr
 ```json
 {
   "verified": { "count": 0, "users": [], "indexing": false },
-  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0 } },
+  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0 } },
   "agents": { "clients": [], "clientsCapped": false, "uniqueWallets": 0, "uniqueWalletsCapped": false, "updatedAt": null },
   "degraded": false,
   "updatedAt": null
@@ -674,6 +713,7 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `RPC_URL_4663` | Recommended for Robinhood Chain | Plain JSON-RPC for Robinhood Chain mainnet (chain 4663). Alchemy looks like `https://robinhood-mainnet.g.alchemy.com/v2/<key>`. If empty, Robinhood Chain uses the rate-limited public `https://rpc.mainnet.chain.robinhood.com`. Never the testnet (46630). |
 | `TRACE_RPC_URL_4663` | No | `debug_traceCall` for Robinhood Chain (the public RPC does not offer it). If empty, the check uses `eth_simulateV1` on `RPC_URL_4663`, then `eth_call`. |
 | `RPC_URL_SOLANA` | Recommended for Solana | Solana mainnet JSON-RPC (`simulateTransaction`, `getMultipleAccounts`). If empty, Solana uses `https://api.mainnet-beta.solana.com` (rate limited, not for production). |
+| `RPC_URL_STARKNET` | Recommended for Starknet | Starknet mainnet JSON-RPC, spec 0.9 or 0.10, with `starknet_simulateTransactions`. Used only when its `starknet_chainId` is `SN_MAIN`. If empty, on another chain or down, Starknet uses `https://api.zan.top/public/starknet-mainnet`, then `https://starknet-rpc.publicnode.com`. |
 | `RPC_URL_999` | Recommended for HyperEVM | Plain JSON-RPC for HyperEVM mainnet (chain 999). Alchemy looks like `https://hyperliquid-mainnet.g.alchemy.com/v2/<key>`. If empty, HyperEVM uses `https://rpc.hyperliquid.xyz/evm`, which has no `eth_simulateV1`, so the check falls back to `eth_call`. |
 | `TRACE_RPC_URL_999` | No | `debug_traceCall` for HyperEVM (the public RPC does not offer it). If empty, the check uses `eth_simulateV1` on `RPC_URL_999`, then `eth_call`. |
 | `RPC_URL_43114` | Recommended for Avalanche | Plain JSON-RPC for Avalanche C-Chain (chain 43114). Alchemy looks like `https://avax-mainnet.g.alchemy.com/v2/<key>`. If empty, Avalanche uses `https://api.avax.network/ext/bc/C/rpc`. Never Fuji (43113). |
@@ -746,7 +786,7 @@ The hosted connector has the new text once the API is deployed. The local npm se
 
 ```text
 ## Custos pre-sign rule
-- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
+- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, or Starknet transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
 - BLOCK (verdict danger): stop. Do not sign or submit. Explain why.
 - WARN (verdict warn, or complete false): show the warning and wait for my explicit confirmation.
 - If the check fails, times out, or is rate limited: do not sign until a check succeeds, or tell me it is unchecked and wait for my explicit confirmation.

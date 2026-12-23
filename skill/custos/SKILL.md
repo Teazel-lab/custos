@@ -4,7 +4,7 @@ description: >-
   MANDATORY pre-sign security check. Load this skill BEFORE preparing, signing, or
   broadcasting anything on BNB Smart Chain (BSC, BNB Chain, chain 56), BSC testnet
   (chain 97), Base (chain 8453), Ethereum (chain 1), Arbitrum One (chain 42161),
-  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), Robinhood Chain (chain 4663), HyperEVM (chain 999), Avalanche (chain 43114), Optimism (chain 10), World Chain (chain 480), or peaq (chain 3338): any send, transfer, payment, token approval
+  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), Robinhood Chain (chain 4663), HyperEVM (chain 999), Avalanche (chain 43114), Optimism (chain 10), World Chain (chain 480), or peaq (chain 3338), or on Solana or Starknet mainnet: any send, transfer, payment, token approval
   (approve, permit, setApprovalForAll), revoke, swap, trade, contract call, deploy,
   bridge, stake, or mint, including through a wallet CLI such as baw or cast.
   Check the transaction with Custos (custos_check or POST /check) and obey the verdict.
@@ -17,9 +17,10 @@ description: >-
 
 ## MANDATORY pre-sign check
 
-Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338`:
+Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338`, and on Solana and Starknet mainnet:
 
 1. Run the check **before preparing or signing**: `custos_check` if the MCP tool is there, otherwise `POST /check` (below), on the exact `chainId`, `from`, `to`, `data`, and `value`. Check again if any of them changes.
+   On Solana and Starknet, use the fields in **Solana and Starknet** below instead.
 2. **Block** (`danger`): abort. Do not sign or submit. Tell the owner why.
 3. **Warn** (`warn`, or `complete: false`): show the warning and get the owner's explicit confirmation before anything is signed.
 4. **The check cannot run** (error, timeout, rate limit, no tool and no network): say that the transaction is **unchecked**. Do not sign until a check succeeds, unless the owner, having been told it is unchecked, explicitly confirms.
@@ -58,7 +59,9 @@ On Robinhood Chain, Avalanche and Optimism, GoPlus checks tokens and spenders li
 
 On World Chain, GoPlus checks tokens but has no spender or contract data, so a check that involves a spender or contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it the same way. The native coin is `ETH`.
 
-If the chain is not one of those fourteen, this skill does not apply. Do not invent another Custos URL.
+Solana mainnet and Starknet mainnet are also covered. They are not EVM and have no chain id: see **Solana and Starknet** below.
+
+If the chain is not one of those fourteen, Solana, or Starknet, this skill does not apply. Do not invent another Custos URL.
 
 ## Request
 
@@ -85,6 +88,34 @@ Body, and only these fields:
 - Unknown JSON fields are rejected. Do not send `privateKey`, `private_key`, `seed`, `mnemonic`, `secret`, or `seed_phrase`.
 
 Read `verdict`, `complete`, `reasons`, and `providers` from the JSON response. `verdict` is `safe`, `warn`, or `danger`. `complete` is a boolean. `reasons` is a list of `{ code, severity, message }`. `providers` says whether `goplus`, `honeypot`, `scamSniffer`, and `registry` answered (`answered`, `failed`, `skipped`, or `unconfigured` for the registry).
+
+### Solana and Starknet
+
+These two are not EVM, so the body is different. Send it to the same `POST /check`, or pass the same fields to `custos_check`. Do not add `chainId`, `from`, `to`, `data`, or `value`. `scripts/check.mjs` and every other Custos tool are EVM only.
+
+Solana mainnet: `transaction` is the base64 serialized transaction (legacy or v0, signed or unsigned) and `signer` is the base58 public key that signs it.
+
+```json
+{ "chain": "solana", "transaction": "<base64>", "signer": "<base58 public key>" }
+```
+
+Starknet mainnet: `account` is the account contract that sends the invoke, and `calls` are its calls in order (1 to 20). `calldata` is compiled felts, as 0x hex or decimal strings. A u256 amount is two felts, low then high.
+
+```json
+{
+  "chain": "starknet",
+  "account": "0x...",
+  "calls": [
+    {
+      "contract_address": "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d",
+      "entrypoint": "approve",
+      "calldata": ["0x0594c1582459ea03f77deaf9eb7e3917d6994a03c13405ba42867f83d85f085d", "0xde0b6b3a7640000", "0x0"]
+    }
+  ]
+}
+```
+
+No reputation source covers Starknet, so a check with an unknown token, spender, recipient, or contract comes back with `complete: false` (reason `token_data_unavailable`). That includes a plain transfer. Treat it like any incomplete result: warn and ask the owner. `danger` still means do not sign, for example an unlimited approval to an unknown spender, or a call that changes who controls the account.
 
 ## What to do with the verdict
 

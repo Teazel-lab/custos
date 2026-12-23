@@ -7,6 +7,11 @@ export const CHECK_CURL = `curl -s -X POST ${API_BASE}/check \\
   -H 'content-type: application/json' \\
   -d '{"chainId":97,"from":"${FROM}","to":"${TO}","data":"0x","value":"0"}'`
 
+/** Approves 1 STRK to the official StarkGate STRK bridge. The amount is a u256: low half, then high half. */
+export const CHECK_STARKNET = `curl -s -X POST ${API_BASE}/check \\
+  -H 'Content-Type: application/json' \\
+  -d '{"chain":"starknet","account":"0xYOUR_ACCOUNT","calls":[{"contract_address":"0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d","entrypoint":"approve","calldata":["0x0594c1582459ea03f77deaf9eb7e3917d6994a03c13405ba42867f83d85f085d","0xde0b6b3a7640000","0x0"]}]}'`
+
 export const CHECK_FETCH = `const response = await fetch("${API_BASE}/check", {
   method: "POST",
   headers: { "content-type": "application/json" },

@@ -42,7 +42,7 @@ export interface StatsResponse {
     verdicts: { safe: number; warn: number; danger: number }
     /**
      * Checks per chain ID. Only when the API sent them; null when they were sent malformed (unknown, not zero).
-     * The API keeps 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338 and solana today. Other IDs are kept so a new chain needs no change here.
+     * The API keeps 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338, solana and starknet today. Other IDs are kept so a new chain needs no change here.
      */
     chains?: Record<string, number> | null
   } | null
@@ -101,7 +101,7 @@ function chains(value: unknown): Record<string, number> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const out: Record<string, number> = {}
   for (const [id, n] of Object.entries(value as Record<string, unknown>)) {
-    if (!/^(?:[1-9][0-9]{0,9}|solana)$/.test(id) || !natural(n)) return null
+    if (!/^(?:[1-9][0-9]{0,9}|solana|starknet)$/.test(id) || !natural(n)) return null
     out[id] = Number(n)
   }
   return out

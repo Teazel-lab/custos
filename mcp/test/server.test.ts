@@ -38,7 +38,7 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const instructions = session.client.getInstructions() ?? "";
-      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically", "OFFER custos_log_check"]) {
+      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically", "OFFER custos_log_check"]) {
         expect(instructions).toContain(phrase);
       }
       expect(instructions.length).toBeLessThanOrEqual(1200);
@@ -172,6 +172,95 @@ describe("stdio tools", () => {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
           expect(result.isError).toBe(true);
           expect(result.content[0]?.text).toContain("Solana is only supported by custos_check. This tool works on EVM chains only.");
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
+  describe("Starknet", () => {
+    const ACCOUNT = "0xacc0";
+    const CALL = { contract_address: "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d", entrypoint: "approve", calldata: ["0xbad1", "1000", "0x0"] };
+    const good = { chain: "starknet", account: ACCOUNT, calls: [CALL] };
+
+    it("accepts the Starknet shape and posts exactly chain, account and calls", async () => {
+      // The API's Starknet answer has extra fields (chain, account, coverage). The tool returns only its own.
+      const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({
+        chain: "starknet", account: ACCOUNT, verdict: "warn", score: 70, complete: false,
+        providers: { goplus: "skipped", honeypot: "skipped", scamSniffer: "skipped", registry: "skipped" },
+        reasons: [{ code: "approval", severity: "warn", message: "Allowance.", explanation: "This lets 0x0000 spend." }],
+        simulation: { mode: "simulate", success: true, revertReason: null, assetChanges: [], approvals: [] },
+        coverage: { simulation: "ok", unchecked: [], notes: [] },
+        explanation: "Verdict: warn.", summary: "Check it.", checkedAt: "2026-12-23T00:00:00.000Z",
+      }));
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      try {
+        const result = await session.client.callTool({ name: "custos_check", arguments: good }) as ToolResult;
+        expect(result.isError).toBeUndefined();
+        expect(result.structuredContent).toMatchObject({ verdict: "warn", complete: false, summary: "Check it." });
+        expect(result.structuredContent).not.toHaveProperty("coverage");
+        expect(fetchMock).toHaveBeenCalledOnce();
+        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(good);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("lists the Starknet fields beside the EVM and Solana ones", async () => {
+      const session = await connect(vi.fn());
+      try {
+        const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
+        const properties = (check?.inputSchema.properties ?? {}) as Record<string, { enum?: string[]; items?: { required?: string[] } }>;
+        expect(Object.keys(properties)).toEqual(expect.arrayContaining(["chainId", "chain", "transaction", "signer", "account", "calls"]));
+        expect(properties.chain?.enum).toEqual(["solana", "starknet"]);
+        expect(properties.calls?.items?.required).toEqual(["contract_address", "entrypoint", "calldata"]);
+        expect(check?.description).toContain("Starknet");
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("rejects a mixed or incomplete Starknet call before any request", async () => {
+      const fetchMock = vi.fn();
+      const session = await connect(fetchMock);
+      try {
+        for (const args of [
+          { ...good, from: FROM },
+          { ...good, signer: "11111111111111111111111111111112" },
+          { chain: "starknet", account: ACCOUNT },
+          { chain: "starknet", calls: [CALL] },
+          { ...good, account: "0x0" },
+          { ...good, calls: [] },
+          { ...good, calls: new Array(21).fill(CALL) },
+          { ...good, calls: [{ ...CALL, extra: "1" }] },
+          { ...good, calls: [{ ...CALL, calldata: ["zz"] }] },
+          { chain: "solana", account: ACCOUNT, calls: [CALL] },
+        ]) {
+          const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
+          expect(result.isError, JSON.stringify(args).slice(0, 100)).toBe(true);
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("refuses chainId starknet on the EVM-only tools with a plain message", async () => {
+      const fetchMock = vi.fn();
+      const session = await connect(fetchMock);
+      try {
+        for (const [name, args] of [
+          ["custos_scan_token", { address: FROM, chainId: "starknet" }],
+          ["custos_list_approvals", { owner: FROM, chainId: "starknet" }],
+          ["custos_get_policy", { address: FROM, chainId: "starknet" }],
+          ["custos_get_reputation", { address: FROM, chainId: "starknet" }],
+          ["custos_report", { address: FROM, chainId: "starknet" }],
+        ] as const) {
+          const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
+          expect(result.isError, name).toBe(true);
+          expect(result.content[0]?.text, name).toContain("not supported on Starknet yet");
         }
         expect(fetchMock).not.toHaveBeenCalled();
       } finally {
