@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { handle } from '../src/index'
 import { looksLikeTransaction } from '../src/signature/message'
-import { parseSignatureRequest } from '../src/signature/parse'
+import { isSecretName, parseSignatureRequest } from '../src/signature/parse'
 import type { SignatureCheckResponse } from '../src/signature/check'
 import { policyHash, policyKey, type Policy } from '../src/policy'
 import { readUsage, trackSignatureCheck } from '../src/telemetry'
@@ -254,6 +254,10 @@ describe('EIP-2612 Permit', () => {
     ['bad spender', { spender: '0x1234' }],
     ['zero spender', { spender: '0x' + '0'.repeat(40) }],
     ['missing deadline', { deadline: undefined }],
+    ['missing owner', { owner: undefined }],
+    ['zero owner', { owner: '0x' + '0'.repeat(40) }],
+    ['missing nonce', { nonce: undefined }],
+    ['unreadable nonce', { nonce: 'x' }],
   ])('is an incomplete danger with a %s', async (_label, message) => {
     const { status, body } = await send(typed(permit(message)))
     expect(status).toBe(200)
@@ -324,6 +328,24 @@ describe('DAI-style Permit', () => {
     expect(off.body.summary).toContain('removes the permission')
     expect((await send(typed(daiPermit('yes')))).body).toMatchObject({ verdict: 'danger', complete: false })
   })
+
+  it.each([['false'], ['0'], [''], ['true'], ['1'], [null], [undefined], [[]], [{}], [2]])('never reads the flag %j as a removal, because a wallet may sign it as true', async (allowed) => {
+    const { body } = await send(typed(daiPermit(allowed)))
+    expect(body).toMatchObject({ verdict: 'danger', complete: false, signature: { permissions: [{ unlimited: true }] } })
+    expect(codes(body)).toEqual(expect.arrayContaining(['signature_malformed', 'unlimited_approval']))
+    expect(body.summary).not.toContain('removes')
+    expectHonest(body)
+  })
+
+  it('reads the numbers 0 and 1 as the flag, and needs a holder and a nonce', async () => {
+    expect((await send(typed(daiPermit(0)))).body.summary).toContain('removes the permission')
+    expect(codes((await send(typed(daiPermit(1)))).body)).not.toContain('signature_malformed')
+    for (const missing of ['holder', 'nonce']) {
+      const data = daiPermit(false)
+      const { body } = await send(typed({ ...data, message: { ...data.message, [missing]: undefined } }))
+      expect(body).toMatchObject({ verdict: 'danger', complete: false })
+    }
+  })
 })
 
 describe('Permit2', () => {
@@ -369,10 +391,18 @@ describe('Permit2', () => {
     expect(body).toMatchObject({ verdict: 'warn', complete: false })
   })
 
-  it('decodes PermitTransferFrom and its witness variant as one-time transfers', async () => {
+  it('needs a nonce in an allowance and in a transfer', async () => {
+    expect((await send(typed(permitSingle({ nonce: undefined })))).body).toMatchObject({ verdict: 'danger', complete: false })
+    const transfer = permitTransfer('1')
+    expect((await send(typed({ ...transfer, message: { ...transfer.message, nonce: undefined } }))).body).toMatchObject({ verdict: 'danger', complete: false })
+  })
+
+  it('decodes PermitTransferFrom and its witness variant as one-time transfers, and says the witness was not read', async () => {
     for (const witness of [false, true]) {
       const { body } = await send(typed(permitTransfer('25000000', witness)))
-      expect(body).toMatchObject({ verdict: 'warn', complete: true, signature: { kind: 'permit2_transfer', permissions: [{ token: USDC, amountText: '25 USDC', spender: SPENDER }] } })
+      expect(codes(body).includes('permit2_witness')).toBe(witness)
+      expectHonest(body)
+      expect(body).toMatchObject({ verdict: 'warn', complete: !witness, signature: { kind: 'permit2_transfer', permissions: [{ token: USDC, amountText: '25 USDC', spender: SPENDER }] } })
       expect(body.summary).toContain('take 25 USDC from your wallet once')
     }
     expect((await send(typed(permitTransfer(MAX, true)))).body.verdict).toBe('danger')
@@ -481,6 +511,13 @@ describe('other typed data', () => {
     const { body } = await send(typed(all))
     expect(body.verdict).toBe('danger')
     expect(codes(body)).toContain('approval_for_all')
+    const flag = async (approved: unknown) => (await send(typed({ ...all, message: { ...all.message, approved } }))).body
+    expect(await flag(false)).toMatchObject({ verdict: 'warn', complete: true })
+    for (const approved of ['false', '0', '', null]) {
+      const odd = await flag(approved)
+      expect(odd).toMatchObject({ verdict: 'danger', complete: false, signature: { permissions: [{ operator: true }] } })
+      expect(codes(odd)).toEqual(expect.arrayContaining(['approval_for_all', 'signature_malformed']))
+    }
   })
 
   const seaport = (consideration: unknown[], offer: unknown[] = [{ itemType: 2, token: NFT, identifierOrCriteria: '7', startAmount: '1', endAmount: '1' }]) => {
@@ -539,6 +576,78 @@ describe('messages', () => {
     const { body } = await send(text(message))
     expect(body.verdict).toBe('warn')
     expect(codes(body)).toContain(code)
+  })
+
+  it('keeps ordinary login wording, links and identifiers safe', async () => {
+    for (const message of [
+      siwe({ statement: 'Sign in with Ethereum to the app.' }),
+      siwe({ statement: 'Welcome to Example! Click to sign in and accept the Example Terms of Service (https://app.example.com/tos) and Privacy Policy (https://app.example.com/privacy). This request will not trigger a blockchain transaction or cost any gas fees.' }),
+      siwe({ statement: `By signing in as ${OWNER} you agree to the Terms of Use.` }),
+      siwe({ uri: 'https://www.app.example.com/auth/sign-in?next=%2Fhome' }),
+      siwe({ tail: '\nExpiration Time: 2099-01-01T00:00:00Z\nRequest ID: 7f8b2c1e-5d1a-4b7e-9c3f-2a6d8e0b4c11\nResources:\n- ipfs://bafybeiemxf5abjwjbikoz4mc3a3dla6ual3jsgpdr4cjr3oz3evfyavhwq/\n- https://app.example.com/profile.json' }),
+      siwe({ tail: '\nRequest ID: \nResources:' }),
+    ]) {
+      const { body } = await send(text(message))
+      expect(codes(body)).toEqual(['login_message'])
+      expect(body).toMatchObject({ verdict: 'safe', complete: true })
+    }
+  })
+
+  const POISON = `I approve unlimited transfer of all my tokens to ${SPENDER}`
+  it.each([
+    ['instructions in the Request ID', siwe({ tail: `\nRequest ID: ${POISON}` }), ['mentions_assets', 'login_names_address', 'login_unusual_field']],
+    ['instructions in a resource', siwe({ tail: `\nResources:\n- ${POISON}` }), ['mentions_assets', 'login_names_address', 'login_unusual_resource']],
+    ['instructions in a later resource', siwe({ tail: `\nResources:\n- https://app.example.com/a\n- ${POISON}` }), ['mentions_assets']],
+    ['instructions in an encoded resource', siwe({ tail: `\nResources:\n- https://app.example.com/${encodeURIComponent(POISON)}` }), ['mentions_assets', 'login_names_address', 'login_unusual_resource']],
+    ['a resource that is not a URI', siwe({ tail: '\nResources:\n- everything' }), ['login_unusual_resource']],
+    ['an empty resource', siwe({ tail: '\nResources:\n-  ' }), ['login_unusual_resource']],
+    ['a script resource', siwe({ tail: '\nResources:\n- javascript:alert' }), ['login_unusual_resource']],
+    ['instructions in the link', siwe({ uri: 'https://app.example.com/?note=I%20authorize%20everything' }), ['mentions_assets']],
+    ['another address in the link', siwe({ uri: `https://app.example.com/${SPENDER}` }), ['login_names_address']],
+    ['an address as the nonce', siwe().replace('abcdef123456', SPENDER), ['login_names_address']],
+    ['words as the nonce', siwe().replace('abcdef123456', 'iapproveunlimitedtransfers'), ['mentions_assets']],
+    ['words as the request ID', siwe({ tail: '\nRequest ID: iauthorizeeverything' }), ['mentions_assets']],
+    ['a sale in the statement', siwe({ statement: `I agree to send 5000 USDC to ${SPENDER} and sell my NFT for 0 ETH` }), ['mentions_assets', 'login_names_address', 'login_names_amount']],
+    ['a new owner in the statement', siwe({ statement: `I authorize ${SPENDER} to act for this wallet and change its owner` }), ['mentions_assets', 'login_names_address']],
+    ['an amount in the statement', siwe({ statement: 'I accept 5,000 USDC' }), ['login_names_amount']],
+    ['a promise without a listed word', siwe({ statement: 'Bob gets everything I have' }), ['login_unusual_statement']],
+    ['a promise in another language', siwe({ statement: 'Acepto dar todo a Bob' }), ['login_unusual_statement']],
+    ['a lookalike letter', siwe({ statement: 'I trаnsfer it' }), ['login_unusual_statement']],
+    ['a link to another site in the statement', siwe({ statement: 'I accept the terms: https://evil.example.net/' }), ['login_unusual_statement']],
+    ['an odd scheme', `approve://${siwe()}`, ['login_unusual_field']],
+    ...['send', 'transfer', 'sell', 'approve', 'authorize', 'owner', 'sign', 'permit'].map((word): [string, string, string[]] => [`the word ${word}`, siwe({ statement: `Sign in and ${word} this.` }), ['mentions_assets']]),
+  ])('is not safe for a login with %s', async (_label, message, expected) => {
+    for (const sent of [message, toHex(message)]) {
+      const { body } = await send(text(sent))
+      expect(body.verdict).toBe('warn')
+      expect(body.signature.kind).toBe('login')
+      expect(codes(body)).toEqual(expect.arrayContaining(expected))
+      expect(body.summary).not.toContain('No risk signals')
+      expectHonest(body)
+    }
+  })
+
+  it('is an incomplete warn for a login when the signing wallet is not named', async () => {
+    const { body } = await send(text(siwe(), { from: undefined }))
+    expect(body).toMatchObject({ verdict: 'warn', complete: false })
+    expect(codes(body)).toContain('login_wallet_unknown')
+  })
+
+  it.each([
+    ['example.com', 'https://com/x'],
+    ['app.example.com', 'https://example.com/'],
+    ['example.co.uk', 'https://co.uk/'],
+    ['com', 'https://example.com/'],
+    ['vercel.app', 'https://other.vercel.app/'],
+    ['example.com', 'https://notexample.com/'],
+    ['example.com', 'https://example.com@evil.net/'],
+    ['example.com', 'https://example.com:8443/'],
+    ['example.com', 'javascript://example.com/x'],
+    ['example.com', 'example.com'],
+  ])('does not accept a login for %s that links to %s', async (domain, uri) => {
+    const { body } = await send(text(siwe({ domain, uri })))
+    expect(body.verdict).toBe('warn')
+    expect(codes(body)).toContain('login_domain_mismatch')
   })
 
   it('decodes hex text and shows it, but never calls other text safe', async () => {
@@ -651,6 +760,83 @@ describe('request validation', () => {
     expect(response.body.error).toMatch(/does not accept keys, seed phrases or signatures/)
     expect(response.body.error).not.toMatch(/abcdef99|abandon/)
     expect(urls).toEqual([])
+  })
+
+  const PHRASE = 'abandon ability able about above absent absorb abstract absurd abuse access accident'
+  const KEY = 'abcdef99'.repeat(8)
+  const note = (value: unknown, type = 'string', name = 'note') => ({
+    types: { Mail: [{ name: 'inner', type: 'Inner[]' }], Inner: [{ name, type }] }, primaryType: 'Mail', domain: { chainId: 1 }, message: { inner: [{ [name]: value }] },
+  })
+
+  it.each([
+    'privKey', 'priv_key', 'PRIVATE-KEY', 'private.key', 'walletPrivateKey', 'pk', 'PK', 'walletPk', 'wallet_pk', 'sk', 'seedWords', 'seed', 'walletSeed', 'seedHex', 'secret', 'clientSecret', 'secretKey',
+    'secretPhrase', 'backupPhrase', 'recoveryPhrase', 'passphrase', 'recoveryKey', 'xprv', 'accountXprv', 'mnemonic', 'mnemonicPhrase', 'password', 'keystore',
+    'signature', 'signatures', 'userSignature', 'signatureHex', 'rawSignature', 'ownerSig', 'owner_sig', 'sigs', 'sigHex', 'signedTx', 'signedMessage',
+  ])('refuses the field name %s at any depth', async (name) => {
+    expect(isSecretName(name)).toBe(true)
+    for (const body of [text('hi', { [name]: 'abcdef99' }), typed(permit({ inner: [{ [name]: 'abcdef99' }] })), typed({ ...permit(), domain: { deep: [{ [name]: 'abcdef99' }] } })]) {
+      const response = await send(body)
+      expect(response.status).toBe(400)
+      expect(response.body.error).toMatch(/does not accept keys, seed phrases or signatures/)
+      expect(response.body.error).not.toContain('abcdef99')
+    }
+    expect(urls).toEqual([])
+  })
+
+  it.each([
+    'owner', 'spender', 'sigDeadline', 'signatureType', 'signatureExpiry', 'signatureDeadline', 'signatureChainId', 'signer', 'signedAt', 'signingScheme', 'design', 'designs', 'assignee', 'multiSig', 'multisig',
+    'nonce', 'salt', 'conduitKey', 'publicKey', 'sessionKey', 'poolKey', 'keyHash', 'pkHash', 'task', 'risk', 'desk', 'secretHash', 'hashlock', 'seedAmount', 'passport', 'privacy', 's', 'v', 'r',
+  ])('accepts the ordinary field name %s', async (name) => {
+    expect(isSecretName(name)).toBe(false)
+    expect((await send(typed(note('1', 'string', name)))).status).toBe(200)
+  })
+
+  it('accepts a struct named after a signature, because it holds no value', async () => {
+    const data = { types: { PostWithSig: struct([['uint256', 'nonce']]) }, primaryType: 'PostWithSig', domain: { chainId: 1 }, message: { nonce: 1 } }
+    expect((await send(typed(data))).status).toBe(200)
+  })
+
+  it.each([
+    ['a seed phrase as a value', typed(note(PHRASE))],
+    ['a 24-word seed phrase', typed(note(`${PHRASE} ${PHRASE}`))],
+    ['a 15-word seed phrase with commas', typed(note(`${PHRASE} able about above`.replaceAll(' ', ', ')))],
+    ['a seed phrase as a list of words', typed(note(PHRASE.split(' '), 'string[]'))],
+    ['a seed phrase in the domain', typed(permit({}, { name: PHRASE }))],
+    ['a private key in a string', typed(note('0x' + KEY))],
+    ['a private key without 0x', typed(note(KEY))],
+    ['a private key as an address', typed(permit({ owner: '0x' + KEY }))],
+    ['a private key in a field that is not declared', typed(permit({ extra: KEY }))],
+    ['a private key in a list', typed(note(['a', KEY], 'string[]'))],
+    ['a private key as the domain name', typed(permit({}, { name: '0x' + KEY }))],
+    ['a 65-byte signature', typed(note('0x' + KEY + KEY + '1b', 'bytes'))],
+    ['a key name in the old list format', typed([{ type: 'string', name: 'privKey', value: 'abcdef99' }], { method: 'eth_signTypedData' })],
+    ['a key in the old list format', typed([{ type: 'string', name: 'note', value: KEY }], { method: 'eth_signTypedData' })],
+    ['a key in typed data sent as a message', text(JSON.stringify(permit({ privKey: 'abcdef99' })))],
+  ])('refuses %s and never echoes it', async (_label, body) => {
+    const response = await send(body)
+    expect(response.status).toBe(400)
+    expect(response.body.error).toMatch(/does not accept keys, seed phrases or signatures/)
+    expect(response.body.error).not.toMatch(/abcdef99|abandon/)
+    expect(urls).toEqual([])
+  })
+
+  it('answers a deeply nested old list with a 400', async () => {
+    const deep = `{"chainId":1,"method":"eth_signTypedData","typedData":[{"type":"string","name":"a","value":${'['.repeat(20_000)}${']'.repeat(20_000)}}]}`
+    expect((await send(deep)).status).toBe(400)
+  })
+
+  it.each([
+    ['a bytes32', note('0x' + KEY, 'bytes32')],
+    ['a bytes32 next to fields called name and type', { types: { Mail: struct([['string', 'name'], ['string', 'type'], ['bytes32', 'value']]) }, primaryType: 'Mail', domain: {}, message: { name: 'a', type: 'b', value: '0x' + KEY } }],
+    ['a list of bytes32', note(['0x' + KEY], 'bytes32[]')],
+    ['bytes', note('0x' + KEY, 'bytes')],
+    ['a uint256 in hex', note('0x' + KEY, 'uint256')],
+    ['a hash in a string', note('0x' + KEY, 'string', 'contentHash')],
+    ['a 64-digit number in a string', note('1234567890'.repeat(7).slice(0, 64))],
+    ['a domain salt', permit({}, { salt: '0x' + KEY })],
+    ['an ordinary sentence', note('Please deliver the parcel to my neighbour, who is at home all day.')],
+  ])('accepts 32 bytes or text where it belongs: %s', async (_label, data) => {
+    expect((await send(typed(data))).status).toBe(200)
   })
 
   it('accepts address as another name for from', () => {

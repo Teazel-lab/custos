@@ -133,7 +133,7 @@ function typedDataInText(request: SignatureRequest, text: string, now: number): 
     out.reasons.push(disguise)
     return out
   } catch (err) {
-    if (!(err instanceof HttpError)) throw err
+    if (!(err instanceof HttpError) || err.message === SIGNATURE_SECRET) throw err
     const out = opaque(request, 'unrecognized_typed_data', 'This message holds typed data that Custos cannot decode', 'warn', 'signature_unrecognized',
       'The message holds malformed typed data. Custos could not decode what this signature authorizes.',
       'Custos could not decode what this signature authorizes. It holds typed data that is malformed.')
@@ -173,7 +173,9 @@ function plainText(request: SignatureRequest, text: string, now: number): Analys
   if (siwe) {
     add('login_message', 'info', `Sign-In with Ethereum login for ${clean(siwe.domain)}. It is not a transaction or a token permission.`,
       `This logs your wallet in to ${clean(siwe.domain)} and does not move tokens. Only sign it if you are on that site right now.`)
-    for (const problem of siweProblems(siwe, request, now)) out.reasons.push(problem)
+    out.reasons.push(...siweProblems(siwe, request, now))
+    // Not matched to a wallet, so the check is incomplete as well.
+    if (!request.from) out.gap = true
   } else {
     add('text_message', 'warn', 'Plain text message. It is not a transaction or a token permission, but Custos cannot tell what the app will do with it.',
       'This is a plain text message, not a token permission. Custos cannot tell what the app will do with your signature, so only sign it if you started this yourself.')
@@ -188,7 +190,8 @@ function plainText(request: SignatureRequest, text: string, now: number): Analys
     add('hidden_characters', 'warn', 'The message holds hidden characters, so it may read differently than it looks.',
       'This message has hidden characters in it, which can make it look different from what you really sign.')
   }
-  if (ASSETS.test(siwe ? siwe.statement : text)) {
+  // siweProblems reads a login line by line, with a wider list.
+  if (!siwe && ASSETS.test(text)) {
     add('mentions_assets', 'warn', 'The message mentions moving, approving or claiming assets.',
       'This message talks about moving, approving or claiming assets. A normal login does not.')
   }

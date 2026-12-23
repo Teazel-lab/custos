@@ -298,7 +298,11 @@ A signature can move tokens without a transaction. `POST /check-signature` check
 ```
 
 - `method` is `eth_signTypedData_v4`, `eth_signTypedData_v3`, `eth_signTypedData`, `personal_sign`, or `eth_sign`. The typed data methods take `typedData` (an object, or the same as a JSON string). The other two take `message` (plain text or 0x hex, at most 32,768 characters). `address` is accepted as another name for `from`.
-- Unknown fields are a 400. So is any key, seed phrase, or signature, at any depth: send the request, never the result.
+- Unknown fields are a 400. Send the request, never the result, and never a key. These are a 400 as well, at any depth of the request or its typed data, and are never echoed:
+  - a field whose name says it holds a key, a seed phrase or a signature, such as `privKey`, `pk`, `walletSeed`, `recoveryKey`, `mnemonicPhrase`, `ownerSig` or `signatureHex`. Names that only describe one, such as `sigDeadline`, `signatureType` or `secretHash`, are fine.
+  - text that is nothing but 12, 15, 18, 21 or 24 short lowercase words, or a 65-byte signature in hex.
+  - 32 bytes of hex in typed data where the signed type does not hold 32 bytes: a string, an address, or a field that `types` does not declare. In a `bytes32`, `bytes` or integer field, or in a field named as a hash, ID, nonce, root, salt or digest, Custos cannot tell a key from a hash, so it is accepted. A 32-byte `message` is not a 400 either: it is reported as a hash and not echoed.
+- This is a safety net, not a filter to rely on: it cannot recognize every secret.
 
 The response has the `/check` fields `verdict`, `score`, `complete`, `providers`, `reasons` (each with an `explanation`), `explanation`, `summary`, and `checkedAt`. `signature` takes the place of `simulation`: `{ method, kind, recognized, primaryType?, domain?, permissions, deadline, order?, text? }`. Each entry of `permissions` has `token`, `owner`, `spender`, `amount` (raw units), `amountText` (for example `100 USDC`, when the decimals are known), `unlimited`, and for a Permit2 allowance its `expiration`. Names and text in `signature` come from the app that asked and are untrusted.
 
@@ -310,13 +314,17 @@ Custos decodes ERC-20 `Permit` (EIP-2612 and DAI style), NFT permits, Permit2 (`
 | Unlimited permission to a known router or to Permit2 | `warn`, as for an on-chain approval |
 | Limited permission, or a signed payment (ERC-3009) | `warn` |
 | Spender is a plain wallet, or an address is flagged by GoPlus, ScamSniffer or the registry, or the token is a honeypot | `danger` |
-| A known permission with a missing or unreadable token, spender, amount or deadline | `danger`, incomplete |
+| A known permission with a missing or unreadable owner, token, spender, amount, nonce or deadline, or an on or off flag that is not a real boolean (or 0 or 1) | `danger`, incomplete |
+| A Permit2 transfer with a witness | at least `warn`, incomplete. Custos decodes the transfer but not the extra terms in the witness |
 | Seaport order | `warn`, or `danger` when it pays the signer nothing |
 | Any other typed data | `warn`, incomplete. Custos says that it could not decode what the signature authorizes |
 | `eth_sign` of a 32-byte hash, a raw transaction in a message, or a message that asks for a key or seed phrase | `danger` |
 | `personal_sign` of a hash or of unreadable bytes | `warn`, incomplete |
-| A standard Sign-In with Ethereum login that matches the wallet, the chain and its own site | `safe` |
+| A plain Sign-In with Ethereum login (see below) | `safe` |
+| Any other Sign-In with Ethereum login | `warn`, and incomplete when `from` is missing |
 | Any other text message | `warn` |
+
+A login is `safe` only when all of this is true: `from` is sent and is the wallet in the login, the chain is the request's, `URI` is a web link to the same host as the domain (a leading `www.` is ignored), its times are valid, and nothing in it goes beyond a plain login. For the last part Custos reads the statement, the link, the nonce, the request ID and every resource. Another address, an amount, or a word such as send, transfer, sell, approve, authorize, owner, sign or permit is a `warn`. So is a statement with words outside a short list of usual login words, a request ID that is not one plain identifier, and a resource that is not an `https`, `http`, `ipfs`, `ipns` or `ar` link. This is strict on purpose, so some honest logins are a `warn`.
 
 More findings are added as `warn`: the domain names another chain (`signature_chain_mismatch`) or none, the contract is not the canonical Permit2, the request is about another wallet, or the deadline or allowance never ends or is more than 31 days away. A deadline that has passed is only noted. When the domain names another chain that Custos covers, tokens and spenders are looked up there, because that is where the signature works.
 

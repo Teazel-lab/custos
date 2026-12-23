@@ -49,10 +49,18 @@ export const SIGNATURE_SECRET =
   'This API does not accept keys, seed phrases or signatures. Send only the request that is waiting to be signed. This check does not sign anything.'
 
 const FIELDS = new Set(['chainId', 'from', 'address', 'method', 'typedData', 'message'])
-const SECRET_KEYS = new Set([
-  'privatekey', 'seed', 'mnemonic', 'secret', 'secretkey', 'seedphrase', 'recoveryphrase', 'passphrase', 'password', 'keystore',
-  'signature', 'signatures', 'sig', 'signedmessage', 'signedtransaction', 'rawsignature',
-])
+
+/** The name patterns below run on a field name in lowercase with everything but letters and digits removed. */
+const KEY_NAME = /priv(?:ate)?key|mnemonic|phrase|passw(?:or)?d|keystore|(?:seed|secret|backup|recovery|wallet)(?:key|words?)|[xyzt]prv/
+const SECRET_NAME = /(?:seed|secret)(?:s|hex|bytes|value)?$|signature|signed(?:message|transaction|tx)|(?<!multi)sig(?:s|r|v|hex|bytes|data)?$/
+/** Facts about a signature or secret that contracts really hash: signatureType, signatureExpiry, signatureChainId, secretHash. */
+const ABOUT = /(?:hash(?:es)?|type|deadline|expiry|expires?|expiration|time|timestamp|at|until|before|after|nonce|count|length|threshold|version|validator|verifier|scheme|kind|id|index|required|algorithm|standard)$/
+/** "pk" and "sk" only as a whole word, so "task" and "pkHash" are fine. */
+const SHORT_KEY_NAME = /(?:^|[^a-zA-Z])[pPsS][kK][^a-zA-Z]*$|[a-z][PS][kK][^a-zA-Z]*$/
+/** Names of fields that hold a hash or an identifier, so 32 bytes in one of them are not a key. */
+const HASH_NAME = /(?:hash|id|nonce|root|salt|digest|commitment)$/i
+/** Types whose real values can be 32 bytes long. */
+const WORD_TYPE = /^(?:bytes(?:32)?|u?int\d*)$/
 
 /** Own properties only, so a struct or field called "constructor" is never read from Object.prototype. */
 export function own(record: object, key: string): unknown {
@@ -63,23 +71,64 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Rejects a key, seed or signature field at any depth, and input nested deeper than any real request. */
+const refuse = () => new HttpError(400, SIGNATURE_SECRET)
+
+/** True for a field name that says it holds a key, a seed phrase or a signature: privKey, wallet_seed, ownerSig. */
+export function isSecretName(name: string): boolean {
+  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return KEY_NAME.test(flat) || SHORT_KEY_NAME.test(name) || (SECRET_NAME.test(flat) && !ABOUT.test(flat))
+}
+
+/** A struct definition in `types`. Its key is a type name, such as PostWithSig, and it holds no values. */
+function isFieldList(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && value.every((item) => isRecord(item) && typeof item.name === 'string' && typeof item.type === 'string' && !('value' in item))
+}
+
+/**
+ * Rejects a key, seed or signature at any depth, by field name or because the text is a seed phrase or a 65-byte
+ * signature, and input nested deeper than any real request.
+ */
 function scan(value: unknown, depth = 0): void {
+  if (typeof value === 'string') {
+    if (looksLikeSeedPhrase(value) || /^(?:0x)?[0-9a-f]{128}(?:1b|1c|00|01)$/i.test(value.trim())) throw refuse()
+    return
+  }
   if (typeof value !== 'object' || value === null) return
   if (depth > MAX_DEPTH) throw new HttpError(400, 'The request is nested too deeply.')
   if (Array.isArray(value)) {
+    if (value.length <= 24 && value.every((item) => typeof item === 'string') && looksLikeSeedPhrase(value.join(' '))) throw refuse()
     for (const item of value) scan(item, depth + 1)
     return
   }
-  const keys = Object.keys(value)
-  if (keys.some((key) => SECRET_KEYS.has(key.toLowerCase().replace(/[-_ ]/g, '')))) throw new HttpError(400, SIGNATURE_SECRET)
-  if (['v', 'r', 's'].every((key) => keys.includes(key))) throw new HttpError(400, SIGNATURE_SECRET)
-  for (const key of keys) scan((value as Record<string, unknown>)[key], depth + 1)
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.some((key) => isSecretName(key) && !isFieldList(record[key]))) throw refuse()
+  if (['v', 'r', 's'].every((key) => keys.includes(key))) throw refuse()
+  for (const key of keys) scan(record[key], depth + 1)
 }
+
+/**
+ * Rejects 32 bytes of hex, the size of a private key, wherever the signed type does not hold 32 bytes: in a string, an
+ * address, or a field that `types` does not declare. In a bytes32, bytes or integer field it is a hash, salt or nonce.
+ */
+function scanWords(types: Record<string, unknown>, type: string, name: string, value: unknown): void {
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (/^(?:0x)?[0-9a-f]{64}$/i.test(text) && !/^\d+$/.test(text) && !WORD_TYPE.test(type) && !HASH_NAME.test(name)) throw refuse()
+  } else if (Array.isArray(value)) {
+    for (const item of value) scanWords(types, type.replace(/\[\d*\]$/, ''), name, item)
+  } else if (isRecord(value)) {
+    const fields = own(types, type) as TypedField[] | undefined
+    for (const key of Object.keys(value)) scanWords(types, fields?.find((field) => field.name === key)?.type ?? '', key, value[key])
+  }
+}
+
+/** The standard EIP-712 domain. A 32-byte contract is a foreign address, and the analysis reports it as unreadable. */
+const DOMAIN_FIELDS: TypedField[] = [{ name: 'chainId', type: 'uint256' }, { name: 'salt', type: 'bytes32' }, { name: 'verifyingContract', type: 'bytes32' }]
 
 /** 12, 15, 18, 21 or 24 short lowercase words and nothing else. */
 export function looksLikeSeedPhrase(text: string): boolean {
-  const words = text.trim().split(/\s+/)
+  const words = text.trim().split(/[\s,]+/)
   return [12, 15, 18, 21, 24].includes(words.length) && words.every((word) => /^[a-z]{3,8}$/.test(word))
 }
 
@@ -107,6 +156,12 @@ export function parseSignatureRequest(body: unknown): SignatureRequest {
   const typedData = typedDataJson(body.typedData)
   if (Array.isArray(typedData)) {
     if (method !== 'eth_signTypedData' || typedData.length === 0) throw new HttpError(400, `typedData must be an object. ${SIGNATURE_SHAPE}`)
+    // This format names its fields in a value: { type, name, value }. The depth was checked by scan.
+    for (const field of typedData) {
+      if (!isRecord(field) || typeof field.name !== 'string') continue
+      if (isSecretName(field.name)) throw refuse()
+      scanWords({}, typeof field.type === 'string' ? field.type : '', field.name, field.value)
+    }
     return { ...request, legacy: true }
   }
   return { ...request, typedData: parseTypedData(typedData) }
@@ -162,6 +217,8 @@ export function parseTypedData(value: unknown): TypedData {
   if (typeof primaryType !== 'string' || primaryType === 'EIP712Domain' || own(types, primaryType) === undefined) {
     throw bad('typedData.primaryType must name a struct in typedData.types.')
   }
+  scanWords(types, primaryType, '', message)
+  scanWords({ domain: DOMAIN_FIELDS }, 'domain', '', domain)
   return { types: types as Record<string, TypedField[]>, domain, primaryType, message }
 }
 

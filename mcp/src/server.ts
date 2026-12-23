@@ -266,16 +266,16 @@ const HINT_MAX = 1_000;
 
 /** Sent on initialize. api/src/mcp.ts has the same text. */
 const INSTRUCTIONS =
-  "ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, or Starknet transaction, approval (approve, permit, setApprovalForAll) or swap. " +
-  "Before signing a message or typed data, call custos_check_signature. " +
-  "Pass exact chainId, from, to, data, value (solana: transaction, signer; starknet: account, calls); recheck on change. " +
-  "BLOCK (danger): stop, do not sign; say why. Danger blocks even when complete is false. " +
+  "ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana or Starknet transaction, approval (approve, permit, setApprovalForAll) or swap. " +
+  "Before signing messages or typed data: custos_check_signature. " +
+  "Pass exact chainId, from, to, data, value (chain solana: transaction, signer; chain starknet: account, calls); recheck on change. " +
+  "BLOCK (danger): stop, do not sign or submit; say why. Danger blocks even when complete is false. " +
   "WARN (warn or complete false): show it; user must explicitly confirm. " +
-  "Safe and complete still needs wallet confirmation. " +
-  "If a check fails or is rate limited, do not sign until one succeeds, or say it is unchecked and get an explicit user yes. " +
+  "Safe still needs wallet confirmation. " +
+  "If a check fails, times out or is rate limited, do not sign until one succeeds, or say it is unchecked and get an explicit yes. " +
   "Never send a private key or seed phrase. " +
-  "Never activate() automatically: only if user asks. " +
-  "After a BSC check for an activated wallet, OFFER custos_log_check. Never without a yes. " +
+  "Never activate() automatically: only if asked. " +
+  "After an activated wallet's BSC check, OFFER custos_log_check. Never without a yes. " +
   "Using Custos means accepting the Terms (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).";
 
 const READ_ONLY = {

@@ -56,9 +56,14 @@ function realAddr(value: unknown): string | null {
   return address === ZERO ? null : address
 }
 
+function bytes32(value: unknown): string | null {
+  return typeof value === 'string' && /^0x[0-9a-fA-F]{64}$/.test(value) ? value : null
+}
+
+/** Only a real boolean, or 0 or 1. Wallets sign the text "false" as true, so any text is unreadable. */
 function bool(value: unknown): boolean | null {
-  if (value === true || value === 'true' || value === 1 || value === '1') return true
-  if (value === false || value === 'false' || value === 0 || value === '0') return false
+  if (value === true || value === 1) return true
+  if (value === false || value === 0) return false
   return null
 }
 
@@ -203,7 +208,8 @@ function permission(td: TypedData, kind: SignatureKind, get: Get, contract: stri
     if (value === null && !missing.includes(name)) missing.push(name)
     return value
   }
-  const owner = realAddr(get('owner')) ?? realAddr(get('holder')) ?? (kind === 'erc3009_transfer' ? realAddr(get('from')) : null) ?? out.owner
+  const ownerField = kind === 'erc2612_permit' ? 'owner' : kind === 'dai_permit' ? 'holder' : kind === 'erc3009_transfer' ? 'from' : null
+  const owner = (ownerField ? need(realAddr(get(ownerField)), 'owner') : null) ?? out.owner
   out.owner = owner
   const spender = need(realAddr(get(kind === 'nft_permit_for_all' ? 'operator' : kind === 'erc3009_transfer' ? 'to' : 'spender')), kind === 'erc3009_transfer' ? 'recipient' : 'spender')
   const rows: { token: string | null; amount: bigint | null; expiration?: bigint | null; tokenId?: bigint | null }[] = []
@@ -221,6 +227,7 @@ function permission(td: TypedData, kind: SignatureKind, get: Get, contract: stri
         amount: need(uint(row('amount')), 'amount'),
         ...(oneTime ? {} : { expiration: need(uint(row('expiration')), 'expiration') }),
       })
+      if (!oneTime) need(uint(row('nonce')), 'nonce')
     }
   } else {
     const token = need(realAddr(contract), 'token')
@@ -235,6 +242,10 @@ function permission(td: TypedData, kind: SignatureKind, get: Get, contract: stri
     }
   }
 
+  if (kind === 'erc3009_transfer') {
+    need(uint(get('validAfter')), 'start time')
+    need(bytes32(get('nonce')), 'nonce')
+  } else if (!permit2 || oneTime) need(uint(get('nonce')), 'nonce')
   const deadlineField = kind === 'dai_permit' ? 'expiry' : kind === 'erc3009_transfer' ? 'validBefore' : kind === 'permit2_single' || kind === 'permit2_batch' ? 'sigDeadline' : 'deadline'
   const deadline = need(uint(get(deadlineField)), 'deadline')
   if (deadline !== null) details.deadline = expiry(deadline, now, kind === 'dai_permit')
@@ -303,6 +314,11 @@ function permission(td: TypedData, kind: SignatureKind, get: Get, contract: stri
     out.gap = true
     add('signature_nonstandard', 'warn', `${td.primaryType} does not have the standard fields.`,
       'This request looks like a known token permission, but its fields are not the standard ones, so Custos may have missed part of what it does.')
+  }
+  if (oneTime && td.primaryType.includes('Witness')) {
+    out.gap = true
+    add('permit2_witness', 'warn', 'The Permit2 transfer carries extra signed terms (a witness) that Custos does not decode.',
+      'This signature also agrees to extra terms, such as what you get in return for the tokens. Custos does not read those terms, so check them in the app.')
   }
   if (permit2 && !isPermit2(contract)) {
     if (!contract) out.gap = true

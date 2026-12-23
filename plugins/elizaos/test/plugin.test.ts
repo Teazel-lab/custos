@@ -3,11 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import custosPlugin, {
   CHECK_ACTION,
   CHECK_SIGNATURE_ACTION,
+  NOTHING_TO_CHECK,
   SAFETY_PROVIDER,
   SCAN_TOKEN_ACTION,
   createCustosPlugin,
   guardPluginActions,
   withCustosGuard,
+  type GuardActionOptions,
 } from "../src/index.js";
 
 const FROM = "0x1111111111111111111111111111111111111111";
@@ -210,7 +212,12 @@ describe("guard mode", () => {
 
     it("holds an unreadable request as UNCHECKED, with one extractor, both, or none", async () => {
       const fail = () => { throw new Error("parse"); };
-      for (const extractors of [{ getSignature: () => null }, { getSignature: fail }, { getTransaction: () => null, getSignature: () => null }, { getTransaction, getSignature: fail }, { getTransaction: fail, getSignature }, {}]) {
+      for (const extractors of [{ getSignature: () => null }, { getSignature: fail }, { getTransaction: () => null, getSignature: () => null }, { getTransaction, getSignature: fail }, { getTransaction: fail, getSignature }, {},
+        // One readable request never covers for the other one.
+        { getTransaction: () => null, getSignature }, { getTransaction, getSignature: () => null }, { getTransaction: () => undefined, getSignature }, { getTransaction, getSignature: async () => undefined },
+        // Nothing left to check is not a check.
+        { getTransaction: () => NOTHING_TO_CHECK }, { getSignature: () => NOTHING_TO_CHECK }, { getTransaction: () => NOTHING_TO_CHECK, getSignature: () => NOTHING_TO_CHECK },
+        { getTransaction: () => null, getSignature: () => NOTHING_TO_CHECK }, { getTransaction: () => NOTHING_TO_CHECK, getSignature: () => null }] as Pick<GuardActionOptions, "getTransaction" | "getSignature">[]) {
         const { action, handler } = makeWallet();
         const result = await withCustosGuard(action, { fetch: fetchOf(SAFE), ...extractors }).handler(runtime, msg({}));
         expect(handler).not.toHaveBeenCalled();
@@ -219,15 +226,30 @@ describe("guard mode", () => {
       }
     });
 
-    it("checks both when an action sends and signs, and only the one that applies otherwise", async () => {
+    it("checks both when an action sends and signs, and skips one only for NOTHING_TO_CHECK", async () => {
       const both = fetchOf(SAFE);
       const { action, handler } = makeWallet();
       await withCustosGuard(action, { fetch: both, getTransaction, getSignature }).handler(runtime, msg({}));
       expect(both).toHaveBeenCalledTimes(2);
-      const one = fetchOf(SAFE);
-      await withCustosGuard(action, { fetch: one, getTransaction: () => null, getSignature }).handler(runtime, msg({}));
-      expect(one).toHaveBeenCalledTimes(1);
-      expect(handler).toHaveBeenCalledTimes(2);
+      const urls = (fetch: ReturnType<typeof fetchOf>) => fetch.mock.calls.map((call) => new URL(String((call as unknown[])[0])).pathname);
+      const signs = fetchOf(SAFE);
+      await withCustosGuard(action, { fetch: signs, getTransaction: () => NOTHING_TO_CHECK, getSignature }).handler(runtime, msg({}));
+      expect(urls(signs)).toEqual(["/check-signature"]);
+      const sends = fetchOf(SAFE);
+      await withCustosGuard(action, { fetch: sends, getTransaction, getSignature: () => NOTHING_TO_CHECK }).handler(runtime, msg({}));
+      expect(urls(sends)).toEqual(["/check"]);
+      expect(handler).toHaveBeenCalledTimes(3);
+    });
+
+    it("asks for each part on its own, so a yes to one does not cover an unknown other", async () => {
+      const { action, handler } = makeWallet();
+      const asked: string[] = [];
+      const confirm = vi.fn(async ({ outcome }: { outcome: { kind: string; status: string } }) => { asked.push(`${outcome.kind} ${outcome.status}`); return outcome.kind === "transaction"; });
+      await withCustosGuard(action, { fetch: fetchOf(WARN), getTransaction, getSignature: () => null, confirm }).handler(runtime, msg({}));
+      expect(asked).toEqual(["transaction warn", "signature unchecked"]);
+      expect(handler).not.toHaveBeenCalled();
+      await withCustosGuard(action, { fetch: fetchOf(WARN), getTransaction, getSignature: () => null, confirm: async () => true }).handler(runtime, msg({}));
+      expect(handler).toHaveBeenCalledTimes(1);
     });
   });
 });

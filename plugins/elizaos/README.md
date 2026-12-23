@@ -101,7 +101,25 @@ const guardedPermit = withCustosGuard(signPermitAction, {
 });
 ```
 
-Permits, Permit2 allowances, and x402 payment authorizations are never better than WARN, so without a `confirm` function they are held. With both extractors, each request that is returned is checked, and an action for which neither returns anything is UNCHECKED.
+Permits, Permit2 allowances, and x402 payment authorizations are never better than WARN, so without a `confirm` function they are held. Each extractor you set must account for its part of the action, so adding `getSignature` never loosens what `getTransaction` guards:
+
+| An extractor returns | Meaning |
+| --- | --- |
+| a request | It is checked. With both extractors, both requests are checked, and each needs its own yes on WARN or UNCHECKED. |
+| `null` or `undefined`, or it throws | The request cannot be known. That part is UNCHECKED and held, even when the other extractor returned a request that is safe. |
+| `NOTHING_TO_CHECK` | You are sure that this action sends no transaction (from `getTransaction`) or signs no message (from `getSignature`). That part is skipped. |
+
+When nothing is left to check, because every extractor you set returned `NOTHING_TO_CHECK`, the action is UNCHECKED too. Return it only when you know, never as a fallback:
+
+```ts
+import { guardPluginActions, NOTHING_TO_CHECK } from "custosprotocol-elizaos-plugin";
+
+const guarded = guardPluginActions(myWalletPlugin, {
+  actions: ["SEND_TOKENS", "SIGN_PERMIT"],
+  getTransaction: ({ actionName, options }) => (actionName === "SIGN_PERMIT" ? NOTHING_TO_CHECK : readTransaction(options)),
+  getSignature: ({ actionName, options }) => (actionName === "SEND_TOKENS" ? NOTHING_TO_CHECK : readTypedData(options)),
+});
+```
 
 Some wallet actions work out the transaction inside their handler. For example, `EVM_TRANSFER` in `@elizaos/plugin-evm` 1.0.13 asks the model for the recipient and amount after its handler starts, so nothing outside can read them first. For such an action `getTransaction` can only return `null`, and the guard then holds it as UNCHECKED unless your `confirm` gets the user's yes. For full checks, use a wallet action that takes the transaction as parameters, or have the agent call `CUSTOS_CHECK` first (the `CUSTOS_SAFETY` provider tells it to; models usually comply, but that is not enforced).
 
@@ -112,7 +130,7 @@ Some wallet actions work out the transaction inside their handler. For example, 
 | UNCHECKED | Same as WARN, and the text says UNCHECKED, never safe. |
 | ALLOW (`safe` and `complete`) | The handler runs. The wallet's own confirmation, if any, still applies. |
 
-UNCHECKED covers: network error, timeout (`timeoutMs`, default 20 s), HTTP 429 rate limit, any other HTTP error, a response that is not JSON or not in the expected shape, a chain other than 56, 97, or 8453, input that is invalid or looks like a secret, and a `getTransaction` or `getSignature` that throws, or that finds nothing to check. Each is reported to the user as unchecked. It is never treated as safe and never blocked silently.
+UNCHECKED covers: network error, timeout (`timeoutMs`, default 20 s), HTTP 429 rate limit, any other HTTP error, a response that is not JSON or not in the expected shape, a chain other than 56, 97, or 8453, input that is invalid or looks like a secret, and a `getTransaction` or `getSignature` that throws or returns `null`, or an action for which nothing is left to check. Each is reported to the user as unchecked. It is never treated as safe and never blocked silently.
 
 What guard mode intercepts, and what it does not:
 

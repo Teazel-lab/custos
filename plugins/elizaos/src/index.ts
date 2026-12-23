@@ -248,8 +248,16 @@ export default custosPlugin;
 // ---------------------------------------------------------------- guard mode
 
 /**
+ * What an extractor returns when it is certain that the action has no request of its kind: getTransaction for an action
+ * that sends no transaction, getSignature for one that signs no message or typed data. Never use it as a fallback for a
+ * request that cannot be read: that is null. It is a symbol, so no JSON from a message or a model can stand for it.
+ */
+export const NOTHING_TO_CHECK: unique symbol = Symbol("custos.nothing-to-check");
+
+/**
  * Reads the exact transaction an action is about to sign or send, before its handler runs.
- * Return null when it cannot be known in advance: the guard then treats the action as UNCHECKED.
+ * Return null when it cannot be known in advance: the guard then treats it as UNCHECKED, whatever getSignature returns.
+ * Return NOTHING_TO_CHECK only when the action certainly sends none.
  */
 export type TransactionExtractor = (args: {
   actionName: string;
@@ -257,12 +265,20 @@ export type TransactionExtractor = (args: {
   message: Memory;
   state: State | undefined;
   options: unknown;
-}) => TransactionLike | null | undefined | Promise<TransactionLike | null | undefined>;
+}) => Extracted<TransactionLike> | Promise<Extracted<TransactionLike>>;
 
-/** The same for an action that signs a message or typed data. Return null when it signs none, or when it cannot be known. */
-export type SignatureExtractor = (args: Parameters<TransactionExtractor>[0]) => SignatureLike | null | undefined | Promise<SignatureLike | null | undefined>;
+type Extracted<T> = T | typeof NOTHING_TO_CHECK | null | undefined;
 
-/** Give getTransaction, getSignature, or both. When neither returns a request, the action is UNCHECKED. */
+/**
+ * The same for an action that signs a message or typed data. Return null when the request cannot be known: it is then
+ * UNCHECKED, whatever getTransaction returns. Return NOTHING_TO_CHECK only when the action certainly signs none.
+ */
+export type SignatureExtractor = (args: Parameters<TransactionExtractor>[0]) => Extracted<SignatureLike> | Promise<Extracted<SignatureLike>>;
+
+/**
+ * Give getTransaction, getSignature, or both. Each one that is set must account for its part: a null or a throw is
+ * UNCHECKED on its own. When no request is left to check, the action is UNCHECKED.
+ */
 export interface GuardActionOptions extends CustosPluginOptions {
   getTransaction?: TransactionExtractor;
   /** For actions that sign a Permit, Permit2, an x402 payment, or any other message or typed data. */
@@ -271,6 +287,9 @@ export interface GuardActionOptions extends CustosPluginOptions {
   confirm?: ConfirmFn;
   onOutcome?: (outcome: CheckOutcome) => void;
 }
+
+/** Not a valid request, so the client answers UNCHECKED without calling the API. */
+const UNREADABLE = { unreadable: true } as const;
 
 /**
  * Wrap one action so its handler runs only after a Custos check of the transaction, the signature request, or both.
@@ -285,31 +304,32 @@ export function withCustosGuard(action: Action, options: GuardActionOptions): Ac
     description: `${action.description} (Custos pre-sign check runs first.)`,
     handler: async (runtime, message, state, handlerOptions, callback, responses) => {
       const args = { actionName: action.name, runtime, message, state, options: handlerOptions };
-      // A thrown error means the request is there and cannot be read, so that part is UNCHECKED on its own.
-      const read = async <T>(extract: ((a: typeof args) => T | Promise<T>) | undefined) => {
+      // Fail closed: null, undefined and a throw all mean that the request cannot be known.
+      const read = async <T>(extract: ((a: typeof args) => Extracted<T> | Promise<Extracted<T>>) | undefined) => {
+        if (!extract) return NOTHING_TO_CHECK;
         try {
-          return { value: (await extract?.(args)) ?? null, failed: false };
+          return (await extract(args)) ?? UNREADABLE;
         } catch {
-          return { value: null, failed: true };
+          return UNREADABLE;
         }
       };
-      const tx = await read(options.getTransaction);
-      const signature = await read(options.getSignature);
+      let tx = await read(options.getTransaction);
+      let signature = await read(options.getSignature);
+      if (tx === NOTHING_TO_CHECK && signature === NOTHING_TO_CHECK) {
+        // No request at all: still ask, about the kind of request this action was set up for.
+        if (options.getSignature && !options.getTransaction) signature = UNREADABLE;
+        else tx = UNREADABLE;
+      }
       const decision = { confirm: options.confirm, onOutcome: options.onOutcome };
-      const hasTx = tx.value !== null || tx.failed;
-      const hasSignature = signature.value !== null || signature.failed;
-      // Nothing readable at all: still ask about the kind of request this action was set up for.
-      const nothing = !hasTx && !hasSignature;
-      const signsOnly = options.getSignature !== undefined && options.getTransaction === undefined;
       let unread = false;
       try {
-        if (hasTx || (nothing && !signsOnly)) {
-          unread = !tx.value;
-          await guardTransaction(client, tx.value ?? { unreadable: true }, decision);
+        if (tx !== NOTHING_TO_CHECK) {
+          unread = tx === UNREADABLE;
+          await guardTransaction(client, tx, decision);
         }
-        if (hasSignature || (nothing && signsOnly)) {
-          unread = !signature.value;
-          await guardSignature(client, signature.value ?? { unreadable: true }, decision);
+        if (signature !== NOTHING_TO_CHECK) {
+          unread = signature === UNREADABLE;
+          await guardSignature(client, signature, decision);
         }
       } catch (err) {
         if (!(err instanceof CustosGuardError)) throw err;
