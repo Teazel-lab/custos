@@ -2,6 +2,7 @@ import type { Action, HandlerCallback, IAgentRuntime, Memory } from "@elizaos/co
 import { describe, expect, it, vi } from "vitest";
 import custosPlugin, {
   CHECK_ACTION,
+  CHECK_SIGNATURE_ACTION,
   SAFETY_PROVIDER,
   SCAN_TOKEN_ACTION,
   createCustosPlugin,
@@ -23,9 +24,9 @@ const fetchOf = (body: unknown, status = 200) => vi.fn(async () => new Response(
 const getAction = (actions: Action[] | undefined, name: string) => actions!.find((a) => a.name === name)!;
 
 describe("plugin shape", () => {
-  it("has the check and scan actions and the safety provider", () => {
+  it("has the check, scan and signature actions and the safety provider", () => {
     expect(custosPlugin.name).toBe("custos");
-    expect(custosPlugin.actions!.map((a) => a.name)).toEqual([CHECK_ACTION, SCAN_TOKEN_ACTION]);
+    expect(custosPlugin.actions!.map((a) => a.name)).toEqual([CHECK_ACTION, SCAN_TOKEN_ACTION, CHECK_SIGNATURE_ACTION]);
     expect(custosPlugin.providers!.map((p) => p.name)).toEqual([SAFETY_PROVIDER]);
     expect(custosPlugin.description).toMatch(/Pre-sign transaction check for onchain AI agents/);
   });
@@ -181,5 +182,84 @@ describe("guard mode", () => {
     expect(plugin.actions![1]).toBe(other);
     await plugin.actions![0]!.handler(runtime, msg({}));
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  describe("signature requests", () => {
+    const getSignature = () => ({ chainId: 56, from: FROM, message: "Hello" });
+
+    it("checks getSignature before the wrapped action, with the same rules", async () => {
+      const fetch = fetchOf(WARN);
+      const held = makeWallet();
+      const result = await withCustosGuard(held.action, { fetch, getSignature }).handler(runtime, msg({ text: "yes" }));
+      expect(String((fetch.mock.calls[0] as unknown[])[0])).toMatch(/\/check-signature$/);
+      expect(held.handler).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ success: false, values: { custosStatus: "warn", custosHeld: true } });
+      await withCustosGuard(held.action, { fetch: fetchOf(WARN), getSignature, confirm: async () => true }).handler(runtime, msg({}));
+      expect(held.handler).toHaveBeenCalledTimes(1);
+    });
+
+    it("never runs the action on danger, never asks, and does not say blocked", async () => {
+      const { action, handler } = makeWallet();
+      const confirm = vi.fn(async () => true);
+      const result = await withCustosGuard(action, { fetch: fetchOf(DANGER), getSignature, confirm }).handler(runtime, msg({}));
+      expect(handler).not.toHaveBeenCalled();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ success: false, values: { custosStatus: "block" } });
+      expect(`${result!.text} ${String(result!.error)}`).not.toMatch(/blocked/i);
+    });
+
+    it("holds an unreadable request as UNCHECKED, with one extractor, both, or none", async () => {
+      const fail = () => { throw new Error("parse"); };
+      for (const extractors of [{ getSignature: () => null }, { getSignature: fail }, { getTransaction: () => null, getSignature: () => null }, { getTransaction, getSignature: fail }, { getTransaction: fail, getSignature }, {}]) {
+        const { action, handler } = makeWallet();
+        const result = await withCustosGuard(action, { fetch: fetchOf(SAFE), ...extractors }).handler(runtime, msg({}));
+        expect(handler).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ success: false, values: { custosStatus: "unchecked", custosHeld: true } });
+        expect(result!.text).toMatch(/could not be read before it ran/);
+      }
+    });
+
+    it("checks both when an action sends and signs, and only the one that applies otherwise", async () => {
+      const both = fetchOf(SAFE);
+      const { action, handler } = makeWallet();
+      await withCustosGuard(action, { fetch: both, getTransaction, getSignature }).handler(runtime, msg({}));
+      expect(both).toHaveBeenCalledTimes(2);
+      const one = fetchOf(SAFE);
+      await withCustosGuard(action, { fetch: one, getTransaction: () => null, getSignature }).handler(runtime, msg({}));
+      expect(one).toHaveBeenCalledTimes(1);
+      expect(handler).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+describe("CUSTOS_CHECK_SIGNATURE", () => {
+  const TYPED = { types: { Mail: [{ name: "to", type: "address" }] }, domain: { chainId: 56 }, primaryType: "Mail", message: { to: TO } };
+  const REQUEST = { chainId: 56, from: FROM, method: "eth_signTypedData_v4", typedData: TYPED };
+
+  it.each([
+    ["parameters, with typed data as a JSON string", msg({ text: "check it" }), { parameters: { ...REQUEST, typedData: JSON.stringify(TYPED) } }],
+    ["message content", msg({ signatureRequest: REQUEST }), undefined],
+    ["JSON in the text", msg({ text: `check ${JSON.stringify(REQUEST)}` }), undefined],
+  ])("reads the request from %s", async (_l, message, options) => {
+    const fetch = fetchOf(WARN);
+    const action = getAction(createCustosPlugin({ fetch, apiUrl: "https://x.test" }).actions, CHECK_SIGNATURE_ACTION);
+    const result = await action.handler(runtime, message, undefined, options as never);
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://x.test/check-signature");
+    expect(JSON.parse(String(init.body))).toEqual(REQUEST);
+    expect(result).toMatchObject({ success: true, values: { custosStatus: "warn" } });
+    expect(result!.text).toContain("The spender could take all of it.");
+  });
+
+  it("asks for the request instead of guessing, and refuses a key or a signature", async () => {
+    const fetch = fetchOf(SAFE);
+    const action = getAction(createCustosPlugin({ fetch }).actions, CHECK_SIGNATURE_ACTION);
+    expect(await action.handler(runtime, msg({ text: "sign the permit", message: "hi" }))).toMatchObject({ success: false, values: { custosStatus: "unchecked" } });
+    for (const extra of [{ privateKey: "0x" + "cd".repeat(32) }, { signature: "0xcdcdcdcd" }]) {
+      const result = await action.handler(runtime, msg({ signatureRequest: { ...REQUEST, ...extra } }));
+      expect(result).toMatchObject({ success: false, values: { custosStatus: "unchecked" } });
+      expect(JSON.stringify(result)).not.toContain("cdcdcdcd");
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

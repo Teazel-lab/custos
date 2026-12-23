@@ -5,6 +5,7 @@
 By using this package you agree to the Custos [Terms of Use](https://custosprotocol.com/terms) and [Privacy Policy](https://custosprotocol.com/privacy).
 
 - `CUSTOS_CHECK` action: checks a transaction (`chainId`, `from`, `to`, `data`, `value`) with `POST /check` and returns ALLOW, WARN, BLOCK, or UNCHECKED, the plain-English `summary`, and every reason with its `explanation`.
+- `CUSTOS_CHECK_SIGNATURE` action: checks EIP-712 typed data or a message (`chainId`, `from`, `method`, and `typedData` or `message`) with `POST /check-signature` before it is signed, and also returns the decoded token, amount, spender, and deadline.
 - `CUSTOS_SCAN_TOKEN` action: read-only token risk scan with `GET /token/{chainId}/{address}`.
 - `CUSTOS_SAFETY` provider: the pre-sign rules, as static text for the model. It makes no request.
 - Optional guard mode: wraps other actions so they run only after a Custos check.
@@ -91,6 +92,17 @@ const guardedWallet = guardPluginActions(myWalletPlugin, {
 export const character = { name: "my-agent", plugins: [guardedWallet, "custosprotocol-elizaos-plugin"] };
 ```
 
+For an action that signs a message or typed data (a permit, Permit2, an x402 payment, a login), supply `getSignature` as well or instead. It returns `{ chainId, from, typedData }` or `{ chainId, from, message }`, and the guard checks it with `POST /check-signature` under the same rules:
+
+```ts
+const guardedPermit = withCustosGuard(signPermitAction, {
+  getSignature: ({ options }) => readTypedDataFromParameters(options), // null -> UNCHECKED, held
+  confirm: async ({ message }) => askTheUserInMyApp(message),
+});
+```
+
+Permits, Permit2 allowances, and x402 payment authorizations are never better than WARN, so without a `confirm` function they are held. With both extractors, each request that is returned is checked, and an action for which neither returns anything is UNCHECKED.
+
 Some wallet actions work out the transaction inside their handler. For example, `EVM_TRANSFER` in `@elizaos/plugin-evm` 1.0.13 asks the model for the recipient and amount after its handler starts, so nothing outside can read them first. For such an action `getTransaction` can only return `null`, and the guard then holds it as UNCHECKED unless your `confirm` gets the user's yes. For full checks, use a wallet action that takes the transaction as parameters, or have the agent call `CUSTOS_CHECK` first (the `CUSTOS_SAFETY` provider tells it to; models usually comply, but that is not enforced).
 
 | Result | What the guard does |
@@ -100,12 +112,12 @@ Some wallet actions work out the transaction inside their handler. For example, 
 | UNCHECKED | Same as WARN, and the text says UNCHECKED, never safe. |
 | ALLOW (`safe` and `complete`) | The handler runs. The wallet's own confirmation, if any, still applies. |
 
-UNCHECKED covers: network error, timeout (`timeoutMs`, default 20 s), HTTP 429 rate limit, any other HTTP error, a response that is not JSON or not in the expected shape, a chain other than 56, 97, or 8453, input that is invalid or looks like a secret, and a `getTransaction` that returns `null` or throws. Each is reported to the user as unchecked. It is never treated as safe and never blocked silently.
+UNCHECKED covers: network error, timeout (`timeoutMs`, default 20 s), HTTP 429 rate limit, any other HTTP error, a response that is not JSON or not in the expected shape, a chain other than 56, 97, or 8453, input that is invalid or looks like a secret, and a `getTransaction` or `getSignature` that throws, or that finds nothing to check. Each is reported to the user as unchecked. It is never treated as safe and never blocked silently.
 
 What guard mode intercepts, and what it does not:
 
-- It intercepts only the handlers of the actions you wrap, and only checks what `getTransaction` returns. It does not see calldata the wallet plugin builds internally after its handler starts (swaps, bridges, routers). For those, return the closest transaction you know (for example the token approval) and treat the result as partial.
-- It does not see other plugins, services, or code that sign directly, message or typed-data signatures (`permit`, x402), or anything sent outside ElizaOS actions.
+- It intercepts only the handlers of the actions you wrap, and only checks what `getTransaction` and `getSignature` return. It does not see calldata the wallet plugin builds internally after its handler starts (swaps, bridges, routers). For those, return the closest transaction you know (for example the token approval) and treat the result as partial.
+- It does not see other plugins, services, or code that sign directly, message or typed-data signatures (`permit`, x402) that `getSignature` does not return, or anything sent outside ElizaOS actions.
 - It never answers a confirmation itself, never turns a wallet confirmation off, never signs, and never sends. A user message such as "yes" in chat is not a confirmation: only your `confirm` function is, and it must ask a human.
 
 ## Configuration

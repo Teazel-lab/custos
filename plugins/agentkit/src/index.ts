@@ -3,7 +3,10 @@ import { z } from "zod";
 import {
   CustosClient,
   formatOutcome,
+  guardSignature,
   guardTransaction,
+  SIGN_METHODS,
+  typedDataFields,
   type CheckOutcome,
   type ConfirmFn,
   type CustosClientOptions,
@@ -16,6 +19,7 @@ export { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
 
 export const CHECK_ACTION = "custos_check_transaction";
 export const SCAN_TOKEN_ACTION = "custos_scan_token";
+export const CHECK_SIGNATURE_ACTION = "custos_check_signature";
 
 export type CustosActionProviderOptions = CustosClientOptions;
 
@@ -37,6 +41,18 @@ export const CheckTransactionSchema = z
   .strict()
   .describe("The exact transaction to check before it is signed or sent.");
 
+/** The POST /check-signature fields. Give typedData or message. No signature and no key can be passed. */
+export const CheckSignatureSchema = z
+  .object({
+    chainId: z.number().int().positive().optional().describe("Chain id: 56 (BNB Smart Chain), 97 (BSC testnet), or 8453 (Base). Defaults to the wallet's network."),
+    from: address.optional().describe("The wallet that would sign. Defaults to the wallet's address."),
+    method: z.enum(SIGN_METHODS).optional().describe("Default: eth_signTypedData_v4 for typedData, personal_sign for message."),
+    typedData: z.union([z.string(), z.record(z.unknown())]).optional().describe("EIP-712 typed data { types, domain, primaryType, message }, or the same as a JSON string."),
+    message: z.string().optional().describe("The message for personal_sign or eth_sign: plain text or 0x hex."),
+  })
+  .strict()
+  .describe("The exact message or typed data to check before it is signed.");
+
 export const ScanTokenSchema = z
   .object({
     chainId: z.number().int().positive().describe("Chain id: 56, 97, or 8453."),
@@ -52,6 +68,14 @@ It returns JSON with status (allow, warn, block, unchecked), the API verdict (sa
 - warn or unchecked: show the reasons and wait for the user's explicit yes. Never answer for the user.
 - allow: the wallet's own confirmation still applies.
 It never signs or sends anything and never takes a key. Custos covers BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.`;
+
+const SIGNATURE_DESCRIPTION = `Pre-sign check for a message or EIP-712 typed data, by Custos: ERC-20 Permit, Uniswap Permit2, x402 payment authorizations, marketplace orders, logins, and other messages.
+A signature can move tokens without a transaction. Call it before signing any of these, with the exact request, and never with a signature.
+It returns JSON with status (allow, warn, block, unchecked), the API verdict (safe, warn, danger), a plain-English summary, reasons, the decoded token, amount, spender, and deadline, and text to show the user.
+- block: do not sign. Tell the user the reasons.
+- warn or unchecked: show the reasons and wait for the user's explicit yes. Never answer for the user.
+- allow: the wallet's own confirmation still applies.
+It never signs anything and never takes a key. Custos covers BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.`;
 
 const SCAN_DESCRIPTION = `Read-only token risk scan by Custos: honeypot, mint, tax, and registry signals, a 0 to 100 risk score (higher is riskier), a plain-English summary, and reasons.
 It never signs or sends anything. BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.`;
@@ -106,7 +130,16 @@ export class CustosActionProvider extends ActionProvider<WalletProvider> {
       schema: ScanTokenSchema,
       invoke: async (args: z.infer<typeof ScanTokenSchema>) => output(await this.client.scanToken(args.chainId, args.address)),
     };
-    return [check, scan];
+    const signature: Action = {
+      name: CHECK_SIGNATURE_ACTION,
+      description: SIGNATURE_DESCRIPTION,
+      schema: CheckSignatureSchema,
+      invoke: async (args: z.infer<typeof CheckSignatureSchema>) => {
+        const defaults = walletDefaults(walletProvider);
+        return output(await this.client.checkSignature({ ...args, chainId: args.chainId ?? defaults.chainId, from: args.from ?? defaults.from }));
+      },
+    };
+    return [check, scan, signature];
   }
 }
 
@@ -129,10 +162,12 @@ export interface GuardableEvmWalletProvider {
   sendTransaction(transaction: never): Promise<`0x${string}`>;
   signTransaction(transaction: never): Promise<`0x${string}`>;
   nativeTransfer(to: string, value: string): Promise<string>;
+  signMessage?(message: never): Promise<`0x${string}`>;
+  signTypedData?(typedData: never): Promise<`0x${string}`>;
 }
 
 export interface WalletGuardOptions extends CustosClientOptions {
-  /** Must ask a human. Without it, WARN and UNCHECKED are held: nothing is signed or sent. */
+  /** Must ask a human. Without it, WARN and UNCHECKED are held: nothing is signed or sent. `outcome.kind` is "transaction" or "signature". */
   confirm?: ConfirmFn;
   onOutcome?: (outcome: CheckOutcome) => void;
 }
@@ -149,18 +184,29 @@ function checkInput(wallet: GuardableEvmWalletProvider, tx: TransactionRequestLi
   }
 }
 
+function signatureInput(wallet: GuardableEvmWalletProvider, request: { typedData: unknown } | { message: unknown }): unknown {
+  try {
+    const network = wallet.getNetwork();
+    if (network.protocolFamily !== "evm" || !network.chainId) return { unreadable: true };
+    return { chainId: network.chainId, from: wallet.getAddress(), ...request };
+  } catch {
+    return { unreadable: true };
+  }
+}
+
 const fingerprint = (to: string, value: string | bigint) => `${to.toLowerCase()}|${BigInt(value).toString()}`;
 
 /**
- * Guard mode: `sendTransaction`, `signTransaction`, and `nativeTransfer` on this wallet provider instance are
- * checked by Custos first. BLOCK throws CustosGuardError and nothing is signed or sent. WARN and UNCHECKED throw
- * unless `confirm` resolves to exactly true. ALLOW calls the original method, so the provider behaves as before.
+ * Guard mode: `sendTransaction`, `signTransaction`, `nativeTransfer`, `signTypedData`, and `signMessage` on this wallet
+ * provider instance are checked by Custos first. BLOCK throws CustosGuardError and nothing is signed or sent. WARN and
+ * UNCHECKED throw unless `confirm` resolves to exactly true. ALLOW calls the original method, so the provider behaves as
+ * before. Permits, Permit2, and x402 authorizations are never better than WARN, so without `confirm` they are held.
  *
  * It patches the instance in place (providers keep their clients in private fields, so a Proxy would break them)
- * and returns the same object. It does not intercept anything else: not signMessage, signTypedData, or sign(hash);
- * not toSigner(), which can sign and send onchain transactions (Clanker deploys through it); not the legacy CDP
- * createTrade, deployToken, deployContract, deployNFT, or sendUserOperation; and not anything an action does through
- * another SDK or API (for example CDP SDK swaps and spend permissions, or x402 payments).
+ * and returns the same object. The signer from toSigner() calls these same methods, so what it signs is checked too,
+ * except its raw sign(hash). Not intercepted: sign(hash); the legacy CDP createTrade, deployToken, deployContract,
+ * deployNFT, or sendUserOperation; and anything an action does through another SDK or API (for example CDP SDK swaps
+ * and spend permissions).
  */
 export function withCustosGuard<W extends GuardableEvmWalletProvider>(wallet: W, options: WalletGuardOptions = {}): W {
   const target = wallet as W & { [GUARDED]?: true };
@@ -209,6 +255,22 @@ export function withCustosGuard<W extends GuardableEvmWalletProvider>(wallet: W,
     }
     return pending;
   });
+  const guardSign = (request: { typedData: unknown } | { message: unknown }) =>
+    guardSignature(client, signatureInput(target, request), { confirm: options.confirm, onOutcome: options.onOutcome });
+  if (typeof target.signTypedData === "function") {
+    const signTypedData = target.signTypedData.bind(target) as (typedData: unknown) => Promise<`0x${string}`>;
+    patch("signTypedData", async (typedData: unknown) => {
+      await guardSign({ typedData: typedDataFields(typedData) });
+      return signTypedData(typedData);
+    });
+  }
+  if (typeof target.signMessage === "function") {
+    const signMessage = target.signMessage.bind(target) as (message: unknown) => Promise<`0x${string}`>;
+    patch("signMessage", async (message: unknown) => {
+      await guardSign({ message });
+      return signMessage(message);
+    });
+  }
   Object.defineProperty(target, GUARDED, { value: true });
   return wallet;
 }

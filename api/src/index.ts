@@ -17,7 +17,9 @@ import { allRevokes, buildRevokeTx, killSwitch, parseRevokeItems } from './revok
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
-import { trackCheck, trackSolanaCheck, trackStarknetCheck, type Background } from './telemetry'
+import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, type Background } from './telemetry'
+import { logSignatureCheck, runSignatureCheck } from './signature/check'
+import { parseSignatureRequest } from './signature/parse'
 import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
 import { CHAIN_ERROR, CHAIN_LIST, chainFromString, isChainId } from './chains'
 import type { AppEnv, ChainId } from './types'
@@ -65,6 +67,7 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (request.method === 'GET' && trail) return checks(request, env, trail[1] ?? '')
   if (request.method === 'GET' && url.pathname === '/v1/leaderboard') return board(request, env, url)
   if (request.method === 'POST' && url.pathname === '/check') return check(request, env, ctx)
+  if (request.method === 'POST' && url.pathname === '/check-signature') return signatureCheck(request, env, ctx)
   if (request.method === 'POST' && url.pathname === '/log-check') return logCheckRoute(request, env)
   if (url.pathname === '/policy' && ['PUT', 'POST', 'DELETE'].includes(request.method)) return policyWrite(request, env)
   if (request.method === 'POST' && url.pathname === '/policy/message') return policyMessageRoute(request, env)
@@ -207,6 +210,24 @@ async function starknetCheck(env: AppEnv, ctx: Background | undefined, plan: str
   trackStarknetCheck(ctx, env.CACHE, tx.account, cached.result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+}
+
+/**
+ * POST /check-signature: EIP-712 typed data, permits and message signing, before anything is signed. EVM chains only.
+ * Same limit and /stats counters as /check. No verdict or audit trail (those are keyed to transactions), and the
+ * request is never stored or logged.
+ */
+async function signatureCheck(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
+  const access = authorize(request)
+  if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  const input = parseSignatureRequest(await readJsonBody(request))
+  const result = await runSignatureCheck(env, input)
+  logSignatureCheck('check-signature', access.plan, input, result)
+  trackSignatureCheck(ctx, env.CACHE, input.chainId, input.from, result.verdict)
+  trackClient(ctx, env.CACHE, request, 'api', 'use')
+  const response = json(result)
+  response.headers.set('cache-control', 'no-store')
+  return response
 }
 
 async function report(request: Request, env: AppEnv, url: URL): Promise<Response> {

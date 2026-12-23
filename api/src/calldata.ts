@@ -18,9 +18,9 @@ const SAFE_TRANSFER_DATA = 'b88d4fde'
 const ZERO = '0x' + '0'.repeat(40)
 
 /** ERC-20 / permit amounts at or above 2^128 are treated as unlimited. */
-const NEAR_UNLIMITED = 1n << 128n
+export const NEAR_UNLIMITED = 1n << 128n
 /** Permit2 amounts are uint160. 2^160-1 never equals 2^256-1, so use 2^159. */
-const PERMIT2_UNLIMITED = 1n << 159n
+export const PERMIT2_UNLIMITED = 1n << 159n
 
 const KNOWN_SELECTORS = new Set([
   APPROVE,

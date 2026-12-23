@@ -7,6 +7,7 @@ The API is free and keyless. Using the API, the MCP servers, or the npm package 
 What Custos does:
 
 - **Pre-sign check** (`POST /check`, `custos_check`): simulates the transaction (trace, `eth_simulateV1`, or `eth_call`), decodes approvals, permits, Permit2, and transfers, and checks addresses and tokens with GoPlus, Honeypot.is, ScamSniffer, and the on-chain Custos community registry.
+- **Signature check** (`POST /check-signature`, `custos_check_signature`): checks a message or EIP-712 typed data before it is signed. Decodes ERC-20 Permit, Permit2, x402 transfer authorizations, and marketplace orders into token, amount, spender, and deadline. EVM chains only.
 - **Token scanner** (`GET /token/:chainId/:address`, `custos_scan_token`, website `/scanner`): a 0 to 100 risk score (higher is riskier) from honeypot, tax, owner-privilege, proxy, liquidity, holder, and registry signals.
 - **Approval kill switch** (`GET /approvals/:chainId/:owner`, `custos_list_approvals`, website `/revoke`): lists a wallet's token and NFT approvals with a risk level and an unsigned revoke transaction for each.
 - **Spending policies** (`/policy`, `custos_get_policy`, website `/policies`): owner-signed per-chain limits (max value per tx, daily cap, allowlist, blocklist, deny unlimited approvals) that `/check` enforces. A policy only makes a verdict stricter.
@@ -22,7 +23,7 @@ What an agent must do with a verdict:
 
 Safety rules: Custos never signs, never broadcasts, and never asks for or accepts a private key, seed phrase, mnemonic, or keystore. Requests that contain such fields are rejected. Revoke, activate, and log-check transactions are returned unsigned for the owner to sign in their own wallet.
 
-MCP, local stdio (npm `custosprotocol-mcp`). Tools: `custos_check`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, `custos_log_check`. Claude Desktop (`claude_desktop_config.json`), Claude Code (`.mcp.json`), and Cursor (`.cursor/mcp.json`) use the same block:
+MCP, local stdio (npm `custosprotocol-mcp`). Tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, `custos_log_check`. Claude Desktop (`claude_desktop_config.json`), Claude Code (`.mcp.json`), and Cursor (`.cursor/mcp.json`) use the same block:
 
 ```json
 {
@@ -35,7 +36,7 @@ MCP, local stdio (npm `custosprotocol-mcp`). Tools: `custos_check`, `custos_repo
 }
 ```
 
-MCP, hosted connector (Streamable HTTP, keyless, read-only): `https://api.custosprotocol.com/mcp`. Tools: `custos_check`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, `custos_get_reputation`. In Claude: Settings → Connectors → Add custom connector, and paste the URL. In ChatGPT: Settings → Apps & Connectors → Advanced settings → Developer mode, then Create a connector. Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp`, or in `.mcp.json`:
+MCP, hosted connector (Streamable HTTP, keyless, read-only): `https://api.custosprotocol.com/mcp`. Tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, `custos_get_reputation`. In Claude: Settings → Connectors → Add custom connector, and paste the URL. In ChatGPT: Settings → Apps & Connectors → Advanced settings → Developer mode, then Create a connector. Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp`, or in `.mcp.json`:
 
 ```json
 {
@@ -51,6 +52,7 @@ MCP, hosted connector (Streamable HTTP, keyless, read-only): `https://api.custos
 Public API endpoints on `https://api.custosprotocol.com`:
 
 - `POST /check`: check a transaction before signing; returns verdict, score, complete, reasons, providers, simulation, explanation.
+- `POST /check-signature`: check typed data or a message before signing; returns the same verdict fields, plus the decoded permissions and deadline in `signature`.
 - `GET /token/:chainId/:address`: scan one token for rug and honeypot signals.
 - `GET /approvals/:chainId/:owner`: list approvals with risk and unsigned revoke transactions (`?fresh=1` skips the cache).
 - `POST /approvals/revoke`: build unsigned revoke transactions for chosen items, `"all-risky"`, or `"all"`.

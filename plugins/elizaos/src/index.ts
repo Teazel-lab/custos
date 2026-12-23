@@ -4,12 +4,15 @@ import {
   CustosGuardError,
   TERMS_URL,
   containsSecret,
+  SIGN_METHODS,
   formatOutcome,
+  guardSignature,
   guardTransaction,
   type CheckOutcome,
   type ConfirmFn,
   type CustosClientOptions,
   type Outcome,
+  type SignatureLike,
   type TransactionLike,
 } from "./custos.js";
 import { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
@@ -19,6 +22,7 @@ export { PACKAGE_NAME, PACKAGE_VERSION } from "./version.js";
 
 export const CHECK_ACTION = "CUSTOS_CHECK";
 export const SCAN_TOKEN_ACTION = "CUSTOS_SCAN_TOKEN";
+export const CHECK_SIGNATURE_ACTION = "CUSTOS_CHECK_SIGNATURE";
 export const SAFETY_PROVIDER = "CUSTOS_SAFETY";
 
 export type CustosPluginOptions = CustosClientOptions;
@@ -70,6 +74,24 @@ export function extractFields(message: Memory | undefined, options: unknown, key
     if (keys.some((k) => nested[k] !== undefined)) {
       return keys === TX_KEYS ? pickTx(nested) : Object.fromEntries(Object.entries(nested).filter(([k]) => keys.includes(k) || /key|seed|mnemonic|secret|pass|pairing|keystore/i.test(k)));
     }
+  }
+  return undefined;
+}
+
+const SIGN_KEYS = ["chainId", "from", "method", "typedData", "message"];
+
+/**
+ * The signature request, from the same places as extractFields (options.signature and content.signatureRequest take the
+ * place of `transaction`). A `message` field counts only next to a `method`, because chat content can hold any `message`.
+ */
+function extractSignature(message: Memory | undefined, options: unknown): Bag | undefined {
+  const opts = isBag(options) ? options : {};
+  const content = (message?.content ?? {}) as Bag;
+  for (const candidate of [opts.parameters, opts.signature, opts, content.signatureRequest, content, jsonFromText(content.text)]) {
+    if (!isBag(candidate)) continue;
+    if (candidate.typedData === undefined && (candidate.message === undefined || candidate.method === undefined)) continue;
+    // Secret-looking and signature keys pass through so the core refuses them instead of quietly dropping them.
+    return Object.fromEntries(Object.entries(candidate).filter(([k]) => SIGN_KEYS.includes(k) || /key|seed|mnemonic|secret|pass|pairing|keystore|^sig/i.test(k)));
   }
   return undefined;
 }
@@ -159,9 +181,43 @@ export function createScanTokenAction(options: CustosPluginOptions = {}): Action
   };
 }
 
+const NO_SIGNATURE =
+  "Custos needs the exact signature request: chainId (56, 97, or 8453), from, method (such as eth_signTypedData_v4 or personal_sign), and typedData or message. Pass them as action parameters or as a JSON object in the message.";
+
+export function createCheckSignatureAction(options: CustosPluginOptions = {}): Action {
+  const client = createClient(options);
+  return {
+    name: CHECK_SIGNATURE_ACTION,
+    similes: ["CHECK_SIGNATURE", "CHECK_TYPED_DATA", "CHECK_PERMIT", "SIGNATURE_SAFETY_CHECK"],
+    description:
+      "Pre-sign check for a message or EIP-712 typed data: ERC-20 Permit, Uniswap Permit2, x402 payment authorizations, marketplace orders, logins, and other messages. A signature can move tokens without a transaction, so run it before signing any of these. " +
+      "Returns ALLOW, WARN, DANGER, or UNCHECKED with a plain-English summary, reasons, and the decoded token, amount, spender, and deadline. It never signs anything. Custos covers BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.",
+    parameters: [
+      { name: "chainId", description: "Chain id: 56, 97, or 8453.", required: true, schema: { type: "number" } },
+      { name: "from", description: "The 0x address of the wallet that would sign.", required: false, schema: { type: "string", pattern: "^0x[0-9a-fA-F]{40}$" } },
+      { name: "method", description: "The wallet method that was asked for.", required: true, schema: { type: "string", enum: [...SIGN_METHODS] } },
+      { name: "typedData", description: "For eth_signTypedData methods: the EIP-712 typed data { types, domain, primaryType, message } as a JSON string.", required: false, schema: { type: "string" } },
+      { name: "message", description: "For personal_sign and eth_sign: plain text or 0x hex.", required: false, schema: { type: "string" } },
+    ],
+    validate: async () => true,
+    handler: async (_runtime, message, _state, handlerOptions, callback) => {
+      const request = extractSignature(message, handlerOptions);
+      if (!request) {
+        await reply(callback, `Custos: UNCHECKED\n${NO_SIGNATURE}`, CHECK_SIGNATURE_ACTION);
+        return { success: false, text: NO_SIGNATURE, error: NO_SIGNATURE, values: { custosStatus: "unchecked", custosVerdict: null } };
+      }
+      const result = resultFor(await client.checkSignature(request), CHECK_SIGNATURE_ACTION);
+      await reply(callback, result.text ?? "", CHECK_SIGNATURE_ACTION);
+      return result;
+    },
+    examples: [],
+  };
+}
+
 export const SAFETY_TEXT = [
   "Custos pre-sign rules:",
   `- Before preparing, signing, or sending any transaction, token approval, or swap, run ${CHECK_ACTION} with its exact chainId, from, to, data, and value. Check again if any of them changes.`,
+  `- Before signing any message or typed data (Permit, Permit2, x402, orders, logins), run ${CHECK_SIGNATURE_ACTION} with the exact chainId, from, method, and typedData or message. Never pass it a signature.`,
   "- BLOCK (verdict danger, even when incomplete): do not sign or send. Tell the user the reasons.",
   "- WARN (verdict warn, or complete false) and UNCHECKED (the check failed, or the chain is not covered): show the reasons and wait for the user's explicit yes. Never answer for the user.",
   "- ALLOW (verdict safe and complete): the wallet's own confirmation still applies. Never bypass or turn off a confirmation.",
@@ -180,7 +236,7 @@ export function createCustosPlugin(options: CustosPluginOptions = {}): Plugin {
   return {
     name: "custos",
     description: "Pre-sign transaction check for onchain AI agents. Custos never signs or sends anything.",
-    actions: [createCheckAction(options), createScanTokenAction(options)],
+    actions: [createCheckAction(options), createScanTokenAction(options), createCheckSignatureAction(options)],
     providers: [safetyProvider],
   };
 }
@@ -203,15 +259,21 @@ export type TransactionExtractor = (args: {
   options: unknown;
 }) => TransactionLike | null | undefined | Promise<TransactionLike | null | undefined>;
 
+/** The same for an action that signs a message or typed data. Return null when it signs none, or when it cannot be known. */
+export type SignatureExtractor = (args: Parameters<TransactionExtractor>[0]) => SignatureLike | null | undefined | Promise<SignatureLike | null | undefined>;
+
+/** Give getTransaction, getSignature, or both. When neither returns a request, the action is UNCHECKED. */
 export interface GuardActionOptions extends CustosPluginOptions {
-  getTransaction: TransactionExtractor;
+  getTransaction?: TransactionExtractor;
+  /** For actions that sign a Permit, Permit2, an x402 payment, or any other message or typed data. */
+  getSignature?: SignatureExtractor;
   /** Must ask a human. Without it, WARN and UNCHECKED are held: the wrapped action does not run. */
   confirm?: ConfirmFn;
   onOutcome?: (outcome: CheckOutcome) => void;
 }
 
 /**
- * Wrap one action so its handler runs only after a Custos check.
+ * Wrap one action so its handler runs only after a Custos check of the transaction, the signature request, or both.
  * BLOCK: the handler is not called. WARN or UNCHECKED: the handler is called only if `confirm` returns exactly true.
  * ALLOW: the handler is called and the wallet's own confirmation still applies.
  */
@@ -222,24 +284,44 @@ export function withCustosGuard(action: Action, options: GuardActionOptions): Ac
     ...action,
     description: `${action.description} (Custos pre-sign check runs first.)`,
     handler: async (runtime, message, state, handlerOptions, callback, responses) => {
-      let tx: TransactionLike | null | undefined;
+      const args = { actionName: action.name, runtime, message, state, options: handlerOptions };
+      // A thrown error means the request is there and cannot be read, so that part is UNCHECKED on its own.
+      const read = async <T>(extract: ((a: typeof args) => T | Promise<T>) | undefined) => {
+        try {
+          return { value: (await extract?.(args)) ?? null, failed: false };
+        } catch {
+          return { value: null, failed: true };
+        }
+      };
+      const tx = await read(options.getTransaction);
+      const signature = await read(options.getSignature);
+      const decision = { confirm: options.confirm, onOutcome: options.onOutcome };
+      const hasTx = tx.value !== null || tx.failed;
+      const hasSignature = signature.value !== null || signature.failed;
+      // Nothing readable at all: still ask about the kind of request this action was set up for.
+      const nothing = !hasTx && !hasSignature;
+      const signsOnly = options.getSignature !== undefined && options.getTransaction === undefined;
+      let unread = false;
       try {
-        tx = await options.getTransaction({ actionName: action.name, runtime, message, state, options: handlerOptions });
-      } catch {
-        tx = null;
-      }
-      try {
-        await guardTransaction(client, tx ?? { unreadable: true }, { confirm: options.confirm, onOutcome: options.onOutcome });
+        if (hasTx || (nothing && !signsOnly)) {
+          unread = !tx.value;
+          await guardTransaction(client, tx.value ?? { unreadable: true }, decision);
+        }
+        if (hasSignature || (nothing && signsOnly)) {
+          unread = !signature.value;
+          await guardSignature(client, signature.value ?? { unreadable: true }, decision);
+        }
       } catch (err) {
         if (!(err instanceof CustosGuardError)) throw err;
-        const text = tx
-          ? err.message
-          : `${err.message}\nThe transaction for ${action.name} could not be read before it ran, so Custos could not check it.`;
+        const signing = err.outcome.kind === "signature";
+        const text = unread
+          ? `${err.message}\nThe ${signing ? "signature request" : "transaction"} for ${action.name} could not be read before it ran, so Custos could not check it.`
+          : err.message;
         await reply(callback, text, action.name);
         return {
           success: false,
           text,
-          error: err.status === "block" ? "Blocked by Custos." : "Held: needs the user's explicit confirmation.",
+          error: err.status === "block" ? (signing ? "Custos returned a danger verdict. Nothing was signed." : "Blocked by Custos.") : "Held: needs the user's explicit confirmation.",
           values: { custosStatus: err.outcome.status, custosVerdict: err.outcome.verdict ?? null, custosHeld: true },
           data: { actionName: action.name, outcome: JSON.parse(JSON.stringify(err.outcome)) as Bag },
         };

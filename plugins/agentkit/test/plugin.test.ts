@@ -2,7 +2,7 @@ import { AgentKit, EvmWalletProvider, ViemWalletProvider, type Network } from "@
 import { createWalletClient, custom, encodeFunctionData, erc20Abi, type EIP1193RequestFn, type TransactionRequest } from "viem";
 import { base as baseChain } from "viem/chains";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CHECK_ACTION, CustosGuardError, SCAN_TOKEN_ACTION, custosActionProvider, withCustosGuard } from "../src/index.js";
+import { CHECK_ACTION, CHECK_SIGNATURE_ACTION, CustosGuardError, SCAN_TOKEN_ACTION, custosActionProvider, withCustosGuard } from "../src/index.js";
 
 const FROM = "0x1111111111111111111111111111111111111111";
 const TO = "0x2222222222222222222222222222222222222222";
@@ -14,6 +14,14 @@ const DANGER = { ...base, verdict: "danger", reasons: [{ code: "D", severity: "d
 
 const fetchOf = (body: unknown, status = 200) => vi.fn(async (_u: string | URL | Request, _i?: RequestInit) => new Response(JSON.stringify(body), { status }));
 const sentBody = (fetch: ReturnType<typeof fetchOf>, i = 0) => JSON.parse(String(fetch.mock.calls[i]![1]!.body)) as Record<string, unknown>;
+
+const TYPED = {
+  types: { Permit: [{ name: "owner", type: "address" }, { name: "spender", type: "address" }, { name: "value", type: "uint256" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] },
+  domain: { name: "Token", version: "1", chainId: 56, verifyingContract: TOKEN },
+  primaryType: "Permit",
+  message: { owner: FROM, spender: TO, value: 5n, nonce: 0n, deadline: 1_900_000_000n },
+} as const;
+const TYPED_JSON = { ...TYPED, message: { ...TYPED.message, value: "5", nonce: "0", deadline: "1900000000" } };
 
 // AgentKit's WalletProvider constructor posts analytics with the global fetch. Keep every test offline:
 // the global fetch answers the mocked JSON-RPC host below and stubs everything else locally.
@@ -44,6 +52,7 @@ class FakeProvider extends EvmWalletProvider {
   sent: TransactionRequest[] = [];
   signed: TransactionRequest[] = [];
   transfers: string[] = [];
+  signatures: unknown[] = [];
   constructor(private chainId = "56", private viaSend = true) {
     super();
   }
@@ -75,11 +84,13 @@ class FakeProvider extends EvmWalletProvider {
   async sign(): Promise<`0x${string}`> {
     return "0x";
   }
-  async signMessage(): Promise<`0x${string}`> {
-    return "0x";
+  async signMessage(message: string | Uint8Array): Promise<`0x${string}`> {
+    this.signatures.push(message);
+    return "0xsig" as `0x${string}`;
   }
-  async signTypedData(): Promise<`0x${string}`> {
-    return "0x";
+  async signTypedData(typedData: unknown): Promise<`0x${string}`> {
+    this.signatures.push(typedData);
+    return "0xsig" as `0x${string}`;
   }
   async waitForTransactionReceipt() {
     return {};
@@ -100,7 +111,7 @@ async function actions(fetch: typeof globalThis.fetch, provider = new FakeProvid
 describe("action provider", () => {
   it("registers through AgentKit.from and getActions", async () => {
     const a = await actions(fetchOf(SAFE));
-    expect(Object.keys(a)).toEqual([CHECK_ACTION, SCAN_TOKEN_ACTION]);
+    expect(Object.keys(a)).toEqual([CHECK_ACTION, SCAN_TOKEN_ACTION, CHECK_SIGNATURE_ACTION]);
     expect(a[CHECK_ACTION]!.description).toMatch(/Pre-sign transaction check for onchain AI agents/);
   });
 
@@ -146,6 +157,85 @@ describe("action provider", () => {
     await (await actions(fetch))[CHECK_ACTION]!.invoke({ to: TO });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(globalFetch.mock.calls.every(([url]) => !String(url).includes("custosprotocol"))).toBe(true);
+  });
+});
+
+describe("custos_check_signature", () => {
+  it("checks typed data and messages with the wallet's network and address, and refuses a signature", async () => {
+    const fetch = fetchOf(DANGER);
+    const action = (await actions(fetch))[CHECK_SIGNATURE_ACTION]!;
+    const out = JSON.parse(await action.invoke({ typedData: JSON.stringify(TYPED_JSON) })) as Record<string, unknown>;
+    expect(fetch.mock.calls[0]![0]).toBe("https://x.test/check-signature");
+    expect(sentBody(fetch)).toEqual({ chainId: 56, from: FROM, method: "eth_signTypedData_v4", typedData: TYPED_JSON });
+    expect(out).toMatchObject({ kind: "signature", status: "block", summary: "Do not sign this." });
+    expect(action.schema.safeParse({ message: "hi", signature: "0x12" }).success).toBe(false);
+    expect(JSON.parse(await action.invoke({ message: "hi", signature: "0x12" }))).toMatchObject({ status: "unchecked" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("guard mode for signatures", () => {
+  it("checks signTypedData and signMessage first, and signs the original request on ALLOW", async () => {
+    const fetch = fetchOf(SAFE);
+    const p = withCustosGuard(new FakeProvider(), { fetch, apiUrl: "https://x.test" });
+    const withAccount = { ...TYPED, account: FROM };
+    await expect(p.signTypedData(withAccount)).resolves.toBe("0xsig");
+    await p.signMessage("Hello");
+    await p.signMessage(new Uint8Array([72, 105]));
+    expect(fetch.mock.calls[0]![0]).toBe("https://x.test/check-signature");
+    expect(sentBody(fetch)).toEqual({ chainId: 56, from: FROM, method: "eth_signTypedData_v4", typedData: TYPED_JSON });
+    expect(sentBody(fetch, 1)).toMatchObject({ method: "personal_sign", message: "Hello" });
+    expect(sentBody(fetch, 2)).toMatchObject({ method: "personal_sign", message: "0x4869" });
+    expect(p.signatures[0]).toBe(withAccount);
+    expect(p.signatures).toHaveLength(3);
+  });
+
+  it("signs nothing on danger and never asks", async () => {
+    const confirm = vi.fn(async () => true);
+    const p = withCustosGuard(new FakeProvider(), { fetch: fetchOf(DANGER), confirm });
+    await expect(p.signTypedData(TYPED)).rejects.toMatchObject({ status: "block" });
+    const err = await p.signMessage("Hello").catch((e: unknown) => e);
+    expect((err as Error).message).not.toMatch(/blocked/i);
+    expect(p.signatures).toHaveLength(0);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("holds WARN and UNCHECKED without an explicit human yes", async () => {
+    for (const fetch of [fetchOf(WARN), fetchOf({}, 503), fetchOf({ verdict: 3 })]) {
+      const p = withCustosGuard(new FakeProvider(), { fetch });
+      await expect(p.signTypedData(TYPED)).rejects.toMatchObject({ status: "needs_confirmation" });
+      expect(p.signatures).toHaveLength(0);
+    }
+    const eth = withCustosGuard(new FakeProvider("1"), { fetch: fetchOf(SAFE) });
+    await expect(eth.signMessage("Hello")).rejects.toMatchObject({ outcome: { status: "unchecked", uncheckedReason: "unsupported_chain" } });
+    const no = withCustosGuard(new FakeProvider(), { fetch: fetchOf(WARN), confirm: async () => 1 as unknown as boolean });
+    await expect(no.signMessage("Hello")).rejects.toBeInstanceOf(CustosGuardError);
+    const yes = withCustosGuard(new FakeProvider(), { fetch: fetchOf(WARN), confirm: async () => true });
+    await yes.signMessage("Hello");
+    expect(eth.signatures.length + no.signatures.length).toBe(0);
+    expect(yes.signatures).toEqual(["Hello"]);
+  });
+
+  it("also covers the signer from toSigner(), which calls the provider's own methods, except sign(hash)", async () => {
+    const p = withCustosGuard(new FakeProvider(), { fetch: fetchOf(DANGER) });
+    const signer = p.toSigner();
+    await expect(signer.signTypedData(TYPED)).rejects.toBeInstanceOf(CustosGuardError);
+    await expect(signer.signMessage({ message: "Hello" })).rejects.toBeInstanceOf(CustosGuardError);
+    await expect(signer.signTransaction({ to: TO, value: 1n, type: "legacy" })).rejects.toBeInstanceOf(CustosGuardError);
+    await expect(signer.sign!({ hash: "0x12" })).resolves.toBe("0x");
+    expect(p.signatures.length + p.signed.length).toBe(0);
+  });
+
+  it("works on the real ViemWalletProvider, whose own signing request still happens", async () => {
+    const rpc = vi.fn(async ({ method }: { method: string }) => (method === "eth_chainId" ? "0x2105" : "0xsig"));
+    const walletClient = createWalletClient({ account: FROM, chain: baseChain, transport: custom({ request: rpc as unknown as EIP1193RequestFn }) });
+    const held = withCustosGuard(new ViemWalletProvider(walletClient, { rpcUrl: "http://rpc.test" }), { fetch: fetchOf(WARN) });
+    const data = { ...TYPED, domain: { ...TYPED.domain, chainId: 8453 } };
+    await expect(held.signTypedData(data)).rejects.toBeInstanceOf(CustosGuardError);
+    expect(rpc.mock.calls.some(([a]) => a.method === "eth_signTypedData_v4")).toBe(false);
+    const ok = withCustosGuard(new ViemWalletProvider(walletClient, { rpcUrl: "http://rpc.test" }), { fetch: fetchOf(WARN), confirm: async () => true });
+    await expect(ok.signTypedData(data)).resolves.toBe("0xsig");
+    expect(rpc.mock.calls.some(([a]) => a.method === "eth_signTypedData_v4")).toBe(true);
   });
 });
 

@@ -1,5 +1,5 @@
 import { CHAIN_IDS } from './chains'
-import type { ChainKey, KvStore, Tx, Verdict } from './types'
+import type { ChainId, ChainKey, KvStore, Tx, Verdict } from './types'
 
 /**
  * Aggregate check counts, kept in the CACHE namespace under `stats:`.
@@ -102,6 +102,18 @@ export function trackSolanaCheck(ctx: Background | undefined, kv: KvStore | unde
 export function trackStarknetCheck(ctx: Background | undefined, kv: KvStore | undefined, account: string, verdict: Verdict): void {
   try {
     ctx?.waitUntil(recordCheck(kv, { chainId: 'starknet', from: `starknet:${account}` }, verdict))
+  } catch {
+    // The check already has its answer.
+  }
+}
+
+/**
+ * Counts a signature check under its EVM chain, like a transaction check. Only the chain, the verdict and the wallet
+ * hash are kept: no message, typed data, token or spender. Without a wallet address only the totals change.
+ */
+export function trackSignatureCheck(ctx: Background | undefined, kv: KvStore | undefined, chainId: ChainId, wallet: string | null, verdict: Verdict): void {
+  try {
+    ctx?.waitUntil(recordCheck(kv, { chainId, from: wallet ?? EXAMPLE_SENDER }, verdict))
   } catch {
     // The check already has its answer.
   }

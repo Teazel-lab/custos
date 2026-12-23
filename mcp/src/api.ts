@@ -14,6 +14,7 @@ const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value"]);
 const SOLANA_FIELDS = new Set(["chain", "transaction", "signer"]);
 const STARKNET_FIELDS = new Set(["chain", "account", "calls"]);
 const STARKNET_CALL_FIELDS = new Set(["contract_address", "entrypoint", "calldata"]);
+const SIGNATURE_FIELDS = new Set(["chainId", "from", "method", "typedData", "message"]);
 const SECRET_FIELDS = new Set([
   "privatekey",
   "private_key",
@@ -84,6 +85,31 @@ export interface CheckResult {
   providers: Providers;
   explanation: string;
   /** One plain-English line for the whole result. Absent on older API responses. */
+  summary?: string;
+}
+
+export const SIGN_METHODS = ["eth_signTypedData_v4", "eth_signTypedData_v3", "eth_signTypedData", "personal_sign", "eth_sign"] as const;
+/** The API's limit for a message. Typed data is limited by the 64 KB request body. */
+export const MAX_MESSAGE = 32_768;
+
+export interface SignatureCheckInput {
+  chainId: ChainId;
+  from?: string;
+  method: (typeof SIGN_METHODS)[number];
+  /** The EIP-712 object, or the same as a JSON string. */
+  typedData?: unknown;
+  message?: string;
+}
+
+export interface SignatureCheckResult {
+  chainId: ChainId;
+  verdict: string;
+  complete: boolean;
+  reasons: Reason[];
+  providers: Providers;
+  /** What the request would authorize: kind, permissions (token, spender, amount), and deadline. Never a signature. */
+  signature: Record<string, unknown>;
+  explanation: string;
   summary?: string;
 }
 
@@ -217,6 +243,23 @@ export async function checkTransaction(input: unknown, options: RequestOptions =
   });
   const payload = await readJson(response, "Check failed.");
   return parseCheckResult(payload);
+}
+
+/** POST /check-signature. The request that is waiting to be signed, never a signature. */
+export async function checkSignature(input: unknown, options: RequestOptions = {}): Promise<SignatureCheckResult> {
+  const body = parseSignatureInput(input);
+  const base = options.baseUrl ?? apiBase(options.env);
+  const response = await (options.fetch ?? fetch)(`${base}/check-signature`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...API_HEADERS },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const payload = await readJson(response, "Signature check failed.");
+  const result = parseCheckResult(payload);
+  const { signature, chainId } = payload as Record<string, unknown>;
+  if (!signature || typeof signature !== "object" || Array.isArray(signature)) throw new Error("The check response was not in the expected shape.");
+  return { chainId: chainField(chainId), ...result, signature: signature as Record<string, unknown> };
 }
 
 export async function lookupReport(
@@ -555,6 +598,28 @@ export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput |
     data: dataField(record.data),
     value: valueField(record.value),
   };
+}
+
+/** Shape only. The API validates the typed data itself. */
+function parseSignatureInput(input: unknown): SignatureCheckInput {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Body must be a JSON object.");
+  const record = input as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (/^(?:signatures?|sig)$/i.test(key)) throw new Error("Custos does not accept a signature. Send only the request that is waiting to be signed.");
+  }
+  rejectUnknown(record, SIGNATURE_FIELDS);
+  const { method, typedData, message } = record;
+  if (!(SIGN_METHODS as readonly unknown[]).includes(method)) throw new Error(`method must be ${SIGN_METHODS.join(", ")}.`);
+  const body: SignatureCheckInput = { chainId: chainField(record.chainId), method: method as SignatureCheckInput["method"] };
+  if (record.from !== undefined) body.from = addressField(record.from, "from");
+  if (method === "personal_sign" || method === "eth_sign") {
+    if (typedData !== undefined) throw new Error(`${method} takes message, not typedData.`);
+    if (typeof message !== "string" || message === "" || message.length > MAX_MESSAGE) throw new Error(`message must be a string of 1 to ${MAX_MESSAGE} characters.`);
+    return { ...body, message };
+  }
+  if (message !== undefined) throw new Error(`${String(method)} takes typedData, not message.`);
+  if (typeof typedData !== "string" && (typeof typedData !== "object" || typedData === null)) throw new Error("typedData must be an EIP-712 object or a JSON string.");
+  return { ...body, typedData };
 }
 
 function parseCheckResult(value: unknown): CheckResult {
