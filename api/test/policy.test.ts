@@ -4,7 +4,7 @@ import { requestHash } from '../src/check'
 import { handle } from '../src/index'
 import { hexToBytes, keccak256 } from '../src/keccak'
 import {
-  canonicalPolicy, DELETE_HASH, normalizePolicy, personalDigest, policyHash, policyMessage, recoverSigner, spendAuthMessage,
+  canonicalPolicy, DELETE_HASH, normalizePolicy, personalDigest, policyHash, policyMessage, recoverSigner, spendAuthMessage, previewPolicyMessage,
 } from '../src/policy'
 import type { AppEnv, CheckResponse } from '../src/types'
 
@@ -487,5 +487,28 @@ describe('policy owner', () => {
     expect((await call('GET', `/policy/56/${AGENT}`)).status).toBe(200)
     kv.failPrefix = 'policy:'
     expect((await put({ nonce: 2 })).status).toBe(502)
+  })
+})
+
+describe('the message the website builds itself', () => {
+  // The same fixed example as in web/test/policies.test.ts. Changing the text here means changing it there too.
+  it('matches', () => {
+    const A = '0x00000000000000000000000000000000000000aa'
+    const B = '0x00000000000000000000000000000000000000bb'
+    const now = 1_800_000_000 - 60
+    const base = { agent: A, chainId: 56, nonce: 1_700_000_000_000, expiry: 1_800_000_000 }
+    const policy = { maxValuePerTx: '007', dailyCap: null, allowlist: [B, A, A], blocklist: [], denyUnlimitedApprovals: true }
+    expect(previewPolicyMessage({ ...base, action: 'set', owner: B, policy }, now).message).toBe([
+      'Custos spending policy',
+      'Domain: custosprotocol.com',
+      'Action: set',
+      `Agent: ${A}`,
+      `Owner: ${B}`,
+      'Chain: 56',
+      'Policy hash: 0x2bdd77c0075fe3e31ffa8f58640c09075ac9d682d48fc2e5086cdbdbb375cbdc',
+      'Nonce: 1700000000000',
+      'Expires: 1800000000',
+    ].join('\n'))
+    expect(previewPolicyMessage({ ...base, action: 'delete' }, now).hash).toBe('0x9fcba1e1e2be1b4668ce9e58bf81b52190e4098ed5452612e77505295dfbca56')
   })
 })

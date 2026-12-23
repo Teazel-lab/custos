@@ -28,6 +28,8 @@ interface Mock {
   scam: string[]
   honeypots: string[]
   goplusDown: boolean
+  /** totalSupply() by token. A token that is not listed answers neither decimals() nor totalSupply(). */
+  supply: Record<string, bigint>
 }
 
 let mock: Mock
@@ -35,7 +37,7 @@ let urls: string[]
 const original = globalThis.fetch
 
 beforeEach(() => {
-  mock = { code: '0x6080', flagged: [], scam: [], honeypots: [], goplusDown: false }
+  mock = { code: '0x6080', flagged: [], scam: [], honeypots: [], goplusDown: false, supply: {} }
   urls = []
   vi.spyOn(console, 'log').mockImplementation(() => {})
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -70,6 +72,11 @@ function rpcAnswer(init?: RequestInit): Response {
   if (method === 'eth_chainId') return ok('0x1')
   if (method === 'eth_getCode' && params[0] !== SPENDER) return ok('0x6080')
   if (method === 'eth_getCode') return mock.code === null ? new Response('down', { status: 500 }) : ok(mock.code)
+  if (method === 'eth_call') {
+    const { to, data } = params[0] as { to: string; data: string }
+    const supply = mock.supply[to]
+    if (supply !== undefined) return ok('0x' + (data === '0x313ce567' ? 18n : supply).toString(16).padStart(64, '0'))
+  }
   return Response.json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'not mocked' } })
 }
 
@@ -363,13 +370,46 @@ describe('Permit2', () => {
 
   it.each([
     [MAX160, 'danger'],
-    [(1n << 159n).toString(), 'danger'],
-    [((1n << 159n) - 1n).toString(), 'warn'],
-  ])('uses the Permit2 unlimited threshold (%s)', async (amount, verdict) => {
+    [((1n << 128n) - 1n).toString(), 'danger'],
+    [(1n << 120n).toString(), 'danger'],
+    [((1n << 96n) - 1n).toString(), 'danger'],
+    [((1n << 120n) - 1n).toString(), 'warn'],
+  ])('uses the unlimited rule of on-chain approvals (%s)', async (amount, verdict) => {
     const { body } = await send(typed(permitSingle({ amount })))
     expect(body.verdict).toBe(verdict)
     expect(body.signature.permissions[0]?.unlimited).toBe(verdict === 'danger')
     expect(body.summary.includes('unlimited')).toBe(verdict === 'danger')
+  })
+
+  it('is danger for an amount of the whole supply, as for an on-chain approval', async () => {
+    mock.supply = { [TOKEN]: 1000n * 10n ** 18n }
+    const whole = (1000n * 10n ** 18n).toString()
+    const less = (999n * 10n ** 18n).toString()
+    const transfer = permitTransfer(whole)
+    transfer.message.permitted.token = TOKEN
+    for (const data of [permit({ value: whole }, { verifyingContract: TOKEN }), permitSingle({ token: TOKEN, amount: whole }), transfer]) {
+      const { body } = await send(typed(data))
+      expect(body.verdict).toBe('danger')
+      expect(codes(body)).toContain('unlimited_approval')
+      expect(body.signature.permissions[0]).toMatchObject({ amount: whole, unlimited: true })
+      expectHonest(body)
+    }
+    expect((await send(typed(permit({ value: whole }, { verifyingContract: TOKEN })))).body.summary).toMatch(/unlimited access to all your .*Danger: do not sign this\./)
+    // Known routers stay a warn, a smaller amount stays limited, and a failed read changes nothing.
+    expect((await send(typed(permit({ value: whole, spender: UNIVERSAL_ROUTER }, { verifyingContract: TOKEN })))).body.verdict).toBe('warn')
+    expect((await send(typed(permit({ value: less }, { verifyingContract: TOKEN })))).body.signature.permissions[0]?.unlimited).toBe(false)
+    mock.supply = {}
+    expect((await send(typed(permit({ value: whole }, { verifyingContract: TOKEN })))).body.verdict).toBe('warn')
+  })
+
+  it('names every unlimited token when only some amounts are the whole supply', async () => {
+    mock.supply = { [TOKEN]: 5_000_000n }
+    const row = { token: DAI, amount: MAX160, expiration: soon(), nonce: 0 }
+    const { body } = await send(typed(permitBatch([row, { ...row, token: TOKEN, amount: '5000000' }, { ...row, token: USDC, amount: '1000000' }])))
+    expect(body.signature.permissions.map((item) => item.unlimited)).toEqual([true, true, false])
+    expect(codes(body).filter((code) => code === 'unlimited_approval')).toHaveLength(1)
+    expect(body.summary).toContain('DAI and')
+    expect(body.summary).toContain('spend up to 1 USDC')
   })
 
   it('decodes every row of a PermitBatch, and one unlimited row is enough for danger', async () => {
@@ -598,7 +638,7 @@ describe('messages', () => {
       siwe({ tail: '\nExpiration Time: 2099-01-01T00:00:00Z\nRequest ID: 7f8b2c1e-5d1a-4b7e-9c3f-2a6d8e0b4c11\nResources:\n- ipfs://bafybeiemxf5abjwjbikoz4mc3a3dla6ual3jsgpdr4cjr3oz3evfyavhwq/\n- https://app.example.com/profile.json' }),
       siwe({ tail: '\nRequest ID: \nResources:' }),
       siwe({ statement: 'I accept the "https://app.example.com/tos".' }),
-      ...['', '/', '/@me', '/apps/endpoint', '/apps/pending', '/disclaimer', '/design?lang=en&tab=1#top', '/callback?redirect_uri=https%3A%2F%2Fapp.example.com%2Fhome']
+      ...['', '/', '/@me', '/apps/endpoint', '/apps/pending', '/disclaimer', '/swap', '/first-name', '/design?lang=en&tab=1#top', '/callback?redirect_uri=https%3A%2F%2Fapp.example.com%2Fhome']
         .map((path) => siwe({ uri: `https://app.example.com${path}` })),
     ]) {
       const { body } = await send(text(message))
@@ -643,6 +683,10 @@ describe('messages', () => {
     ['endless encoding in the link', siwe({ uri: `https://app.example.com/%${'25'.repeat(40)}61pprove` }), ['login_unusual_link']],
     ['a broken escape next to an encoded word', siwe({ uri: 'https://app.example.com/%FF%61pprove' }), ['login_unusual_link', 'mentions_assets']],
     ['joined words in the link', siwe({ uri: 'https://app.example.com/iagreetosendallmyeth' }), ['mentions_assets']],
+    ['a promise in the link', siwe({ uri: 'https://app.example.com/?note=i+agree+to+give+it+to+bob' }), ['mentions_assets']],
+    ['a promise of everything in the link', siwe({ uri: 'https://app.example.com/bob_gets_everything' }), ['mentions_assets']],
+    ['a move of assets in the link', siwe({ uri: 'https://app.example.com/bridge-my-eth-to-bob' }), ['mentions_assets']],
+    ['a joined promise as the request ID', siwe({ tail: '\nRequest ID: bobgetseverything' }), ['mentions_assets']],
     ['spelled out words in the link', siwe({ uri: 'https://app.example.com/a-p-p-r-o-v-e' }), ['mentions_assets']],
     ['a split address in the link', siwe({ uri: `https://app.example.com/${SPENDER.slice(0, 12)}-${SPENDER.slice(12)}` }), ['login_names_address']],
     ['an amount in the link', siwe({ uri: 'https://app.example.com/?a=5000+USDC' }), ['login_names_amount']],
@@ -767,7 +811,12 @@ describe('request validation', () => {
   it.each([
     ['Solana', { chain: 'solana', method: 'personal_sign', message: 'hi' }],
     ['a Starknet chain', { chain: 'starknet', method: 'personal_sign', message: 'hi' }],
+    ['a Sui chain', { chain: 'sui', method: 'personal_sign', message: 'hi' }],
+    ['a Sui chain next to an EVM chainId', text('hi', { chain: 'sui' })],
+    ['a Sui transaction', { chain: 'sui', transaction: 'AAAACACB', sender: OWNER }],
     ['a Solana chainId', text('hi', { chainId: 'solana' })],
+    ['a Sui chainId', text('hi', { chainId: 'sui' })],
+    ['a Starknet chainId', text('hi', { chainId: 'starknet' })],
     ['an unsupported chain', text('hi', { chainId: 250 })],
     ['a missing chain', { method: 'personal_sign', message: 'hi' }],
     ['a missing method', { chainId: 1, message: 'hi' }],
@@ -797,7 +846,9 @@ describe('request validation', () => {
 
   it('shows the expected shape in the error', async () => {
     expect((await send(text('hi', { method: 'nope' }))).body.error).toContain('"method": "personal_sign"')
-    expect((await send(text('hi', { chainId: 'solana' }))).body.error).toContain('EVM chains only')
+    expect((await send(text('hi', { chainId: 'solana' }))).body.error).toContain('EVM chains only, not Solana, Starknet or Sui')
+    expect((await send(text('hi', { chainId: 'sui' }))).body.error).toContain('not supported on Sui yet')
+    expect((await send(text('hi', { chain: 'starknet' }))).body.error).toContain('not supported on Starknet yet')
   })
 
   it.each([
@@ -924,6 +975,9 @@ describe('policy, telemetry and privacy', () => {
     expect(inside.body.verdict).toBe('warn')
     const unlimited = await send(typed(permit({ value: MAX, spender: UNIVERSAL_ROUTER })), store(testEnv(), { denyUnlimitedApprovals: true }))
     expect(unlimited.body.verdict).toBe('danger')
+    mock.supply = { [USDC]: 100_000_000n }
+    const supply = await send(typed(permit({ spender: UNIVERSAL_ROUTER })), store(testEnv(), { denyUnlimitedApprovals: true }))
+    expect(codes(supply.body)).toContain('POLICY_UNLIMITED_APPROVAL')
     const opaque = await send(text('0x' + 'ab'.repeat(32)), store(testEnv(), { allowlist: [USDC] }))
     expect(codes(opaque.body)).toContain('POLICY_UNVERIFIED_SIGNATURE')
   })
@@ -965,6 +1019,10 @@ describe('policy, telemetry and privacy', () => {
     const refused = await call(text('hi', { signature: '0xabcdef99' }))
     expect(refused.isError).toBe(true)
     expect(refused.content[0]?.text).not.toContain('abcdef99')
-    expect((await call({ chain: 'solana', method: 'personal_sign', message: 'hi' })).content[0]?.text).toContain('EVM')
+    for (const extra of [{ chain: 'solana' }, { chainId: 'solana' }, { chain: 'starknet' }, { chainId: 'starknet' }, { chain: 'sui' }, { chainId: 'sui' }]) {
+      const other = await call({ method: 'personal_sign', message: 'hi', ...extra })
+      expect(other.isError).toBe(true)
+      expect(other.content[0]?.text).toContain('EVM')
+    }
   })
 })

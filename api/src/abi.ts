@@ -1,5 +1,15 @@
 export const MAX_UINT = (1n << 256n) - 1n
 
+/** 2^120 base units is more than the whole supply of any real token, so an allowance that size has no limit in practice. */
+const UNLIMITED_FLOOR = 1n << 120n
+/** `type(uintN).max` for the widths tokens and Permit2 store allowances in. Tokens like UNI read approve(max) back as one of these. */
+export const UNLIMITED_EXACT: ReadonlySet<bigint> = new Set([(1n << 96n) - 1n, (1n << 128n) - 1n, (1n << 160n) - 1n, MAX_UINT])
+
+/** The one rule for "unlimited" in calldata, simulated logs and text. Amounts below it are also compared with the token supply (supply.ts). */
+export function isUnlimitedAmount(amount: bigint): boolean {
+  return amount >= UNLIMITED_FLOOR || UNLIMITED_EXACT.has(amount)
+}
+
 export function strip0x(hex: string): string {
   return hex.startsWith('0x') || hex.startsWith('0X') ? hex.slice(2) : hex
 }

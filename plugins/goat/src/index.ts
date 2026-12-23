@@ -1,6 +1,7 @@
 import { PluginBase, createTool, type Chain, type ToolBase, type WalletClientBase } from "@goat-sdk/core";
 import { z } from "zod";
 import {
+  carriesAuthorization,
   CustosClient,
   formatOutcome,
   guardSignature,
@@ -151,6 +152,9 @@ export interface EVMTransactionLike {
   args?: unknown[];
   abi?: unknown;
   options?: unknown;
+  /** EIP-7702. A transaction that has one is never sent on a Custos ALLOW: it is held as UNCHECKED. */
+  authorizationList?: unknown;
+  type?: unknown;
 }
 
 /** Structural type of an EVM wallet client (EVMWalletClient, ViemEVMWalletClient, smart wallet clients). */
@@ -194,7 +198,9 @@ async function toCheckInput(wallet: GuardableEVMWallet, tx: EVMTransactionLike):
   }
   const data = await calldata(tx);
   if (data === null || chainId === undefined) return { unreadable: true };
-  return { chainId, from, to: tx.to, data, value: tx.value ?? 0n };
+  // Some wallets take extra viem fields at the top level and some under `options`.
+  const delegated = carriesAuthorization(tx) || carriesAuthorization(tx.options);
+  return { chainId, from, to: tx.to, data, value: tx.value ?? 0n, ...(delegated && { authorizationList: "present" }) };
 }
 
 async function guardSign(client: CustosClient, wallet: GuardableEVMWallet, request: { typedData: unknown } | { message: unknown }, options: WalletGuardOptions): Promise<CheckOutcome> {

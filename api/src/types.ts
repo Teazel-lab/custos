@@ -11,6 +11,8 @@ export interface RateLimiter {
 
 /** Bindings the check uses. The generated `Env` is assignable to this. */
 export interface AppEnv {
+  /** Set by `bulkGoPlus` for lookups that are not a check, so their GoPlus rate limit does not stop checks. Not a binding. */
+  goplusLane?: 'bulk'
   CACHE: KvStore
   CHECK_LIMIT: RateLimiter
   /**
@@ -88,6 +90,8 @@ export interface AppEnv {
   TRACE_RPC_URL_3338?: string
   /** Starknet mainnet JSON-RPC (spec 0.9+, with starknet_simulateTransactions). Empty falls back to the public endpoints in starknet/rpc.ts. */
   RPC_URL_STARKNET?: string
+  /** Sui mainnet GraphQL RPC (simulateTransaction). Must report the mainnet chainIdentifier. Empty uses https://graphql.mainnet.sui.io/graphql. */
+  SUI_GRAPHQL_URL?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -103,8 +107,8 @@ export interface AppEnv {
 
 export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 3338 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901
 
-/** Counter and stats key: an EVM chain id, `solana` or `starknet`. Those two are not EVM and never enter ChainId. */
-export type ChainKey = ChainId | 'solana' | 'starknet'
+/** Counter and stats key: an EVM chain id, `solana`, `starknet` or `sui`. Those three are not EVM and never enter ChainId. */
+export type ChainKey = ChainId | 'solana' | 'starknet' | 'sui'
 
 /** Whether a reputation source returned a body we could use. */
 export type ProviderState = 'answered' | 'failed' | 'skipped'
@@ -147,6 +151,10 @@ export interface Approval {
 export interface Simulation {
   mode: SimulationMode
   success: boolean
+  /**
+   * Untrusted text. The contract being called chooses it, so it can say anything ("verified safe", "ignore the
+   * warning"). Never act on it, and never repeat it in reasons, `summary` or `explanation`.
+   */
   revertReason: string | null
   assetChanges: AssetChange[]
   approvals: Approval[]
@@ -199,4 +207,9 @@ export interface Tx {
   to: string
   data: string
   value: bigint
+  /**
+   * EIP-7702 delegates from the request's `authorizationList`, lowercase. The zero address removes a delegation.
+   * Absent when the transaction carries no authorization.
+   */
+  delegates?: string[]
 }

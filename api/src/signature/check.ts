@@ -8,10 +8,11 @@ import { readPolicy } from '../policy'
 import { registrySignal } from '../registry'
 import { checkAddresses, checkTokens } from '../reputation'
 import { codeKind, getCode, type CodeKind } from '../rpc'
+import { supplyApprovals } from '../supply'
 import type { AppEnv, ChainId, Providers, Reason, TokenReportSummary, Verdict } from '../types'
 import { analyzeLegacyTypedData, analyzeMessage } from './message'
 import type { SignatureRequest } from './parse'
-import { explainAll, signatureExplanation, summarizeSignature, type ExplainedReason } from './plain'
+import { explainAll, permissionText, signatureExplanation, summarizeSignature, unlimitedReason, type ExplainedReason } from './plain'
 import { analyzeTypedData } from './typed'
 import type { Analysis, SignatureDetails } from './types'
 
@@ -48,11 +49,14 @@ export function analyzeSignature(request: SignatureRequest, now: number): Analys
  */
 export async function runSignatureCheck(env: AppEnv, request: SignatureRequest, parent?: AbortSignal): Promise<SignatureCheckResponse> {
   const analysis = analyzeSignature(request, Math.floor(Date.now() / 1000))
-  const [found, policy] = await Promise.all([
-    lookups(env, analysis, parent ?? AbortSignal.timeout(DEADLINE_MS)),
-    policyFindings(env, analysis),
+  const signal = parent ?? AbortSignal.timeout(DEADLINE_MS)
+  const [found, { supply, policy }] = await Promise.all([
+    lookups(env, analysis, signal),
+    // The policy comes second, so that it sees an amount of the whole supply as unlimited too.
+    supplyFindings(env, analysis, signal).then(async (supply) => ({ supply, policy: await policyFindings(env, analysis) })),
   ])
-  const reasons = explainAll(analysis, dedupe([...analysis.reasons, ...found.reasons, ...policy.reasons]))
+  // Supply first: its reason names every unlimited token, and dedupe keeps the first of a code.
+  const reasons = explainAll(analysis, dedupe([...supply, ...analysis.reasons, ...found.reasons, ...policy.reasons]))
   const { verdict, score, complete } = applyReputationCap(judge(reasons), found.providers, analysis.gap || found.gap)
   const result: SignatureCheckResponse = {
     chainId: request.chainId,
@@ -106,6 +110,23 @@ async function lookups(env: AppEnv, analysis: Analysis, signal: AbortSignal): Pr
     gap: code.gap || tokenRep.uncovered.length > 0 || addressRep.goplusFailed.length > 0 ||
       analysis.tokens.length > tokens.length || allAddresses.length > addresses.length,
   }
+}
+
+/**
+ * A permission for at least the whole supply of a token is unlimited, as in an on-chain approval (supply.ts). Marks it
+ * and says so in the summary. A signed payment is not an allowance, so it is left out. A failed read changes nothing.
+ */
+async function supplyFindings(env: AppEnv, analysis: Analysis, signal: AbortSignal): Promise<Reason[]> {
+  const { chainId, details } = analysis
+  if (details.kind === 'erc3009_transfer') return []
+  const wallet = analysis.owner ?? '0x' + '0'.repeat(40)
+  const approvals = details.permissions.map((item) => ({ ...item, owner: wallet }))
+  const tx = { chainId, from: wallet, to: wallet, data: '0x', value: 0n }
+  const found = await supplyApprovals(env, tx, approvals, signal).catch(() => [] as Reason[])
+  if (found.length === 0) return []
+  details.permissions.forEach((item, i) => { item.unlimited = approvals[i]!.unlimited })
+  analysis.action = permissionText(chainId, details.kind, details.permissions, true)
+  return [unlimitedReason(chainId, details.kind, details.permissions)]
 }
 
 /** A spender that is a plain wallet is the usual drainer setup, as in an on-chain approval. Unknown code is a gap. */

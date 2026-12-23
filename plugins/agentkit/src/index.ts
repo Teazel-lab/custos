@@ -1,6 +1,7 @@
 import { ActionProvider, type Action, type Network, type WalletProvider } from "@coinbase/agentkit";
 import { z } from "zod";
 import {
+  carriesAuthorization,
   CustosClient,
   formatOutcome,
   guardSignature,
@@ -153,6 +154,9 @@ export interface TransactionRequestLike {
   to?: string | null;
   data?: string;
   value?: bigint;
+  /** EIP-7702. A transaction that has one is never sent on a Custos ALLOW: it is held as UNCHECKED. */
+  authorizationList?: unknown;
+  type?: unknown;
 }
 
 /** Structural type of an AgentKit EvmWalletProvider (ViemWalletProvider, CdpEvmWalletProvider, CdpSmartWalletProvider, ...). */
@@ -178,7 +182,7 @@ function checkInput(wallet: GuardableEvmWalletProvider, tx: TransactionRequestLi
   try {
     const network = wallet.getNetwork();
     if (network.protocolFamily !== "evm" || !network.chainId || !tx.to) return { unreadable: true };
-    return { chainId: network.chainId, from: wallet.getAddress(), to: tx.to, data: tx.data ?? "0x", value: tx.value ?? 0n };
+    return { chainId: network.chainId, from: wallet.getAddress(), to: tx.to, data: tx.data ?? "0x", value: tx.value ?? 0n, ...(carriesAuthorization(tx) && { authorizationList: tx.authorizationList ?? "unlisted" }) };
   } catch {
     return { unreadable: true };
   }
@@ -225,7 +229,7 @@ export function withCustosGuard<W extends GuardableEvmWalletProvider>(wallet: W,
   const patch = (name: string, value: unknown) => Object.defineProperty(target, name, { configurable: true, writable: true, value });
 
   patch("sendTransaction", async (tx: TransactionRequestLike) => {
-    const key = tx.to && (tx.data === undefined || tx.data === "0x") ? fingerprint(tx.to, tx.value ?? 0n) : "";
+    const key = tx.to && !carriesAuthorization(tx) && (tx.data === undefined || tx.data === "0x") ? fingerprint(tx.to, tx.value ?? 0n) : "";
     if (key && transferToken === key) {
       transferToken = undefined;
     } else {

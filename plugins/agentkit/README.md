@@ -106,7 +106,7 @@ This list is what we found in AgentKit 0.10.4's built-in providers; other versio
 | `CUSTOS_API_URL` env, or `apiUrl` option | `https://api.custosprotocol.com` |
 | `timeoutMs` option | `20000` |
 
-`CUSTOS_API_URL` must be a trusted HTTPS endpoint. Its answers decide what is blocked or allowed, and its error text is shown to the agent (shortened, on one line, with control characters removed).
+`CUSTOS_API_URL` must be a trusted HTTPS endpoint (http is accepted only on `localhost`; anything else gives UNCHECKED and sends nothing). Its answers decide what is blocked or allowed, and its error text is shown to the agent (shortened, on one line, with control characters removed).
 
 Requests send `User-Agent: custosprotocol-agentkit/<version>` and `X-Custos-Client: custosprotocol-agentkit`. No address or user text is put in a header.
 

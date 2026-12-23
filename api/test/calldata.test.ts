@@ -86,9 +86,9 @@ describe('calldata', () => {
         .join('')
     const batch = decodeCalldata(tx(PERMIT2, data))
     expect(batch.approvals[0]).toMatchObject({ token: TOKEN, spender: SPENDER, unlimited: true })
-    const near = decodeCalldata(tx(TOKEN, encode('095ea7b3', [BigInt(SPENDER), 1n << 128n])))
+    const near = decodeCalldata(tx(TOKEN, encode('095ea7b3', [BigInt(SPENDER), 1n << 120n])))
     expect(near.reasons[0]?.code).toBe('unlimited_approval')
-    const below = decodeCalldata(tx(TOKEN, encode('095ea7b3', [BigInt(SPENDER), (1n << 128n) - 1n])))
+    const below = decodeCalldata(tx(TOKEN, encode('095ea7b3', [BigInt(SPENDER), (1n << 120n) - 1n])))
     expect(below.reasons[0]?.code).toBe('approval')
   })
 

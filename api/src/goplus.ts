@@ -46,12 +46,36 @@ interface TokenSlot {
 
 /** One in-flight token fetch per cache binding, so two tests do not share a token. */
 const slots = new WeakMap<object, Map<string, TokenSlot>>()
-/** Absolute time when this isolate stops calling GoPlus. A KV read must not push it later than the stored deadline. */
-let rateLimitedUntil = 0
+type Lane = 'check' | 'bulk'
+/**
+ * Absolute time when this isolate stops calling GoPlus, per lane. A KV read must not push it later than the stored
+ * deadline. Checks have their own breaker: a 4029 on GET /approvals or /token stops those lookups, not the
+ * reputation data that decides a verdict. A 4029 on a check stops both.
+ */
+const rateLimitedUntil: Record<Lane, number> = { check: 0, bulk: 0 }
+
+/** The env for GoPlus lookups that are not part of a check. */
+export function bulkGoPlus(env: AppEnv): AppEnv {
+  return env.goplusLane === 'bulk' ? env : { ...env, goplusLane: 'bulk' }
+}
+
+function laneOf(env: AppEnv): Lane {
+  return env.goplusLane ?? 'check'
+}
+
+function rateKey(lane: Lane): string {
+  return lane === 'check' ? GOPLUS_RATE_LIMIT_KEY : `${GOPLUS_RATE_LIMIT_KEY}:bulk`
+}
+
+/** The breakers a lane answers to. */
+function breakers(lane: Lane): Lane[] {
+  return lane === 'check' ? ['check'] : ['check', 'bulk']
+}
 
 /** Tests share one isolate. Production code does not call this. */
 export function clearGoPlusRateLimitForTests(): void {
-  rateLimitedUntil = 0
+  rateLimitedUntil.check = 0
+  rateLimitedUntil.bulk = 0
 }
 
 export class ProviderError extends Error {
@@ -148,7 +172,7 @@ function goplusCredentials(env: AppEnv): GoPlusCreds | undefined {
 }
 
 export async function fetchGoPlus(env: AppEnv, url: string, signal?: AbortSignal): Promise<GoPlusBody> {
-  if (rateLimitActive() || (await cooledDown(env))) {
+  if (rateLimitActive(env) || (await cooledDown(env))) {
     throw new ProviderError('GoPlus rate limited')
   }
   const cacheKey = await authCacheKey(env)
@@ -346,7 +370,7 @@ async function requestGoPlus(
   signal: AbortSignal | undefined,
   refreshed = false,
 ): Promise<GoPlusBody> {
-  if (rateLimitActive()) throw new ProviderError('GoPlus rate limited')
+  if (rateLimitActive(env)) throw new ProviderError('GoPlus rate limited')
   try {
     return await goplusOnce(env, url, authorization, signal, refreshed)
   } catch (err) {
@@ -360,30 +384,34 @@ async function requestGoPlus(
 
 /** True while the GoPlus breaker is open in this isolate or in KV. Callers that are optional should not feed GoPlus then. */
 export async function goplusCoolingDown(env: AppEnv): Promise<boolean> {
-  return rateLimitActive() || (await cooledDown(env))
+  return rateLimitActive(env) || (await cooledDown(env))
 }
 
-function rateLimitActive(): boolean {
-  return Date.now() < rateLimitedUntil
+function rateLimitActive(env: AppEnv): boolean {
+  return breakers(laneOf(env)).some((lane) => Date.now() < rateLimitedUntil[lane])
 }
 
 /** True the first time this window is opened. Later calls in the window do not write KV again. */
 async function armRateLimit(env: AppEnv): Promise<boolean> {
   const now = Date.now()
-  if (rateLimitedUntil > now) return false
-  rateLimitedUntil = now + GOPLUS_RATE_LIMIT_SECONDS * 1000
-  await cachePut(env.CACHE, GOPLUS_RATE_LIMIT_KEY, String(rateLimitedUntil), GOPLUS_RATE_LIMIT_SECONDS)
+  const lane = laneOf(env)
+  if (rateLimitedUntil[lane] > now) return false
+  rateLimitedUntil[lane] = now + GOPLUS_RATE_LIMIT_SECONDS * 1000
+  await cachePut(env.CACHE, rateKey(lane), String(rateLimitedUntil[lane]), GOPLUS_RATE_LIMIT_SECONDS)
   return true
 }
 
 /** A stored deadline in the past does not start a new 60 second window. */
 async function cooledDown(env: AppEnv): Promise<boolean> {
-  const raw = await cacheGet(env.CACHE, GOPLUS_RATE_LIMIT_KEY)
-  if (raw === null) return false
-  const until = Number(raw)
-  if (!Number.isFinite(until) || until <= Date.now()) return false
-  if (until > rateLimitedUntil) rateLimitedUntil = until
-  return true
+  const open = await Promise.all(breakers(laneOf(env)).map(async (lane) => {
+    const raw = await cacheGet(env.CACHE, rateKey(lane))
+    if (raw === null) return false
+    const until = Number(raw)
+    if (!Number.isFinite(until) || until <= Date.now()) return false
+    if (until > rateLimitedUntil[lane]) rateLimitedUntil[lane] = until
+    return true
+  }))
+  return open.includes(true)
 }
 
 async function goplusOnce(

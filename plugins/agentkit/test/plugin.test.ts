@@ -249,6 +249,18 @@ describe("guard mode (withCustosGuard on the wallet provider)", () => {
     expect(p.sent).toHaveLength(1);
   });
 
+  it("holds a transaction with an EIP-7702 authorization, whatever the API would say", async () => {
+    const authorizationList = [{ address: TOKEN, chainId: 56, nonce: 1, r: "0x1", s: "0x2", yParity: 0 }];
+    for (const extra of [{ authorizationList }, { type: "eip7702" }]) {
+      const fetch = fetchOf(SAFE);
+      const p = withCustosGuard(new FakeProvider(), { fetch });
+      const tx = { to: FROM, value: 0n, ...extra } as never;
+      await expect(p.sendTransaction(tx)).rejects.toMatchObject({ status: "needs_confirmation" });
+      await expect(p.signTransaction(tx)).rejects.toThrow(/EIP-7702/);
+      expect(p.sent.length + p.signed.length + fetch.mock.calls.length).toBe(0);
+    }
+  });
+
   it("blocks danger on send, sign, and nativeTransfer: nothing is signed or sent, confirm never asked", async () => {
     const confirm = vi.fn(async () => true);
     const p = withCustosGuard(new FakeProvider(), { fetch: fetchOf(DANGER), confirm });

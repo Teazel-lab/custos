@@ -1,13 +1,17 @@
-import { dataWord, decodeRevertData, isAddress, topicAddress } from './abi'
+import { dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, topicAddress } from './abi'
 import { nativeSymbol } from './chains'
-import { isKnownCalldata, type DecodedCall } from './calldata'
+import { isDecodedCall, type DecodedCall } from './calldata'
 import {
   APPROVAL,
   APPROVAL_FOR_ALL,
   NESTED_REVERT,
   REVERTED,
   TRACE_UNAVAILABLE,
+  operatorAuthorized,
+  ownershipTransfer,
+  roleGranted,
   UNKNOWN_CALLDATA,
+  UNKNOWN_CALLDATA_SIMULATED,
   unlimitedApproval,
   VALUE_UNSIMULATED,
   approvalToEoa,
@@ -15,17 +19,40 @@ import {
   providerReason,
   valueToContract,
   valueToEoa,
+  voteDelegation,
 } from './messages'
 import { codeKind, getCode, plainRpc, probe, rpc, rpcMatchesChain, sanitizeRevert, traceRpc, txCall, type CodeKind } from './rpc'
+import { isPermit2, knownSpender } from './spenders'
 import { withTimeout } from './time'
 import type { AppEnv, Approval, AssetChange, Reason, Simulation, Tx } from './types'
 
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 const APPROVAL_TOPIC = '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925'
 const APPROVAL_FOR_ALL_TOPIC = '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31'
+/** ERC-1155 TransferSingle(address operator, address from, address to, uint256 id, uint256 value). */
+const TRANSFER_SINGLE_TOPIC = '0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62'
+/** Permit2 Approval(address owner, address token, address spender, uint160 amount, uint48 expiration). */
+const PERMIT2_APPROVAL_TOPIC = '0xda9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b'
+/** Permit2 Permit(address owner, address token, address spender, uint160 amount, uint48 expiration, uint48 nonce). */
+const PERMIT2_PERMIT_TOPIC = '0xc6a377bfc4eb120024a8ac08eef205be16b817020812c73223e81d1bdb9708ec'
+/** OwnershipTransferred and OwnershipTransferStarted(address previousOwner, address newOwner). */
+const OWNERSHIP_TOPICS = new Set([
+  '0x8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6457e0',
+  '0x38d16b8cac22d99fc7c124b9cd0de2d3fa1faef420bfe791d8c362d765e22700',
+])
+/** ERC-1967 AdminChanged(address previousAdmin, address newAdmin). Neither argument is indexed. */
+const ADMIN_CHANGED_TOPIC = '0x7e644d79422f17c01e4894b5f4f588d331ebfa28653d42ae832dc59e38c9798f'
+/** RoleGranted(bytes32 role, address account, address sender). */
+const ROLE_GRANTED_TOPIC = '0x2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d'
+/** ERC-20 Votes DelegateChanged(address delegator, address fromDelegate, address toDelegate). */
+const DELEGATE_CHANGED_TOPIC = '0x3134e8a2e6d97e929a7e54011ea5485d7d196dd5f0ba4d4ef95803e8e3fc257f'
+/** Morpho SetAuthorization(address caller, address authorizer, address authorized, bool newIsAuthorized). */
+const SET_AUTHORIZATION_TOPIC = '0xd5e969f01efe921d3f766bdebad25f0a05e3f237311f56482bf132d0326309c0'
+/** ERC-6909 OperatorSet(address owner, address spender, bool approved). */
+const OPERATOR_SET_TOPIC = '0xceb576d9f15e4e200fdb5096d64d5dfd667e16def20c1eefd14256d8e3faa267'
 /** Address geth uses for synthetic native-transfer logs when traceTransfers is set. */
 const NATIVE_LOG = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
-const NEAR_UNLIMITED = 1n << 128n
+const ZERO = '0x' + '0'.repeat(40)
 const LOOKUP_CAP = 8
 
 interface TraceLog {
@@ -49,6 +76,8 @@ export interface SimulationResult {
   reasons: Reason[]
   tokens: string[]
   spenders: string[]
+  /** The call was not recognised and the simulation did not explain it. A coverage gap. */
+  undecoded?: boolean
 }
 
 export function callModeReasons(tx: Tx): Reason[] {
@@ -56,7 +85,7 @@ export function callModeReasons(tx: Tx): Reason[] {
   if (tx.value > 0n) {
     reasons.push({ code: 'value_unsimulated', severity: 'warn', message: VALUE_UNSIMULATED })
   }
-  if (!isKnownCalldata(tx.data)) {
+  if (!isDecodedCall(tx)) {
     reasons.push({ code: 'unknown_calldata', severity: 'warn', message: UNKNOWN_CALLDATA })
   }
   return reasons
@@ -94,6 +123,7 @@ export async function simulate(
       reasons: [...extra, providerReason('RPC'), ...callModeReasons(tx)],
       tokens: [],
       spenders: [],
+      undecoded: !isDecodedCall(tx),
     }
   }
 
@@ -120,6 +150,7 @@ async function callFallback(
   try {
     const result = await withTimeout((signal) => callSimulation(env, tx, decoded, signal), 4_000, 'call', parent)
     result.reasons.unshift(...limits)
+    result.undecoded = !isDecodedCall(tx)
     return result
   } catch {
     return {
@@ -127,6 +158,7 @@ async function callFallback(
       reasons: [...limits, providerReason('Simulation')],
       tokens: [],
       spenders: [],
+      undecoded: !isDecodedCall(tx),
     }
   }
 }
@@ -213,7 +245,7 @@ async function ethSimulate(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<Si
       acc.reverted = true
       if (!acc.revertReason) acc.revertReason = reasonFromSimCall(call)
     }
-    for (const log of call.logs ?? []) decodeLog(log, acc, user, nativeSymbol(tx.chainId))
+    for (const log of call.logs ?? []) readLog(log, acc, user, nativeSymbol(tx.chainId))
   }
   return resultFromAcc(env, tx, acc, 'simulate', signal)
 }
@@ -246,6 +278,9 @@ async function resultFromAcc(
   if (acc.reverted) reasons.push(revertedReason())
   else if (acc.nested) reasons.push({ code: 'nested_revert', severity: 'warn', message: NESTED_REVERT })
   await flagCounterparties(env, tx, acc, reasons, signal)
+  reasons.push(...acc.controls)
+  const undecoded = await unexplained(env, tx, acc, reasons, signal)
+  if (undecoded) reasons.push({ code: 'unknown_calldata', severity: 'warn', message: UNKNOWN_CALLDATA_SIMULATED })
   return {
     simulation: {
       mode,
@@ -255,9 +290,25 @@ async function resultFromAcc(
       approvals: acc.approvals,
     },
     reasons,
-    tokens: [...acc.tokens],
+    // Sent and approved tokens first, so a received one never pushes them past the token cap.
+    tokens: [...new Set([...acc.tokens, ...acc.received])],
     spenders: [...acc.spenders],
+    undecoded,
   }
+}
+
+/**
+ * A call Custos does not recognise. Handing over a contract, a vault position or a smart account often shows nothing at
+ * all, so what the simulation does show never explains such a call: any contract in a batch can emit an event about the
+ * sender, or send them one wei. Another warning does not explain it either.
+ * Two exceptions: data sent to a plain wallet runs no code, and a well-known router can only spend what the sender gave
+ * it, so a call to one that already has a warning of its own (a swap) is not a gap. Permit2 is no router.
+ */
+async function unexplained(env: AppEnv, tx: Tx, acc: Acc, reasons: Reason[], signal: AbortSignal): Promise<boolean> {
+  if (acc.reverted || isDecodedCall(tx)) return false
+  const router = knownSpender(tx.chainId, tx.to) !== null && !isPermit2(tx.to)
+  if (router && reasons.some((reason) => reason.severity !== 'info')) return false
+  return codeKind(await getCode(env, tx.chainId, tx.to, signal)) !== 'eoa'
 }
 
 function revertedReason(): Reason {
@@ -271,7 +322,11 @@ interface Acc {
   assets: AssetChange[]
   approvals: Approval[]
   tokens: Set<string>
+  /** ERC-20 tokens that arrive in the sender's wallet. */
+  received: Set<string>
   spenders: Set<string>
+  /** Rights over a contract or account that the sender gives away, from events. */
+  controls: Reason[]
 }
 
 function emptyAcc(): Acc {
@@ -282,7 +337,9 @@ function emptyAcc(): Acc {
     assets: [],
     approvals: [],
     tokens: new Set(),
+    received: new Set(),
     spenders: new Set(),
+    controls: [],
   }
 }
 
@@ -316,19 +373,37 @@ function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: 
       // Ignore a trace value that is not a hex quantity.
     }
   }
-  for (const log of frame.logs ?? []) decodeLog(log, acc, user, native)
+  for (const log of frame.logs ?? []) readLog(log, acc, user, native)
   for (const call of frame.calls ?? []) visit(call, acc, false, user, native)
 }
 
-function decodeLog(log: TraceLog, acc: Acc, user: string, nativeName: string): void {
+/** Adds what an event says about the sender. An unknown or malformed event adds nothing. */
+function readLog(log: TraceLog, acc: Acc, user: string, nativeName: string): void {
   const topics = (log.topics ?? []).map((topic) => topic.toLowerCase())
   const token = log.address?.toLowerCase() ?? ''
-  if (!isAddress(token) || topics.length < 3) return
-  if (topics[0] === TRANSFER) {
+  const kind = topics[0]
+  if (!isAddress(token) || kind === undefined) return
+  const party = (index: number) => topicAddress(topics[index] ?? '0x0')
+  /** A right of the sender's that goes to someone else. */
+  const giveAway = (to: string, reason: Reason) => {
+    acc.controls.push(reason)
+    if (isAddress(to) && to !== ZERO) acc.spenders.add(to)
+  }
+
+  if (kind === ADMIN_CHANGED_TOPIC) {
+    const [before, after] = decodeWords(log.data ?? '')
+    if (before === undefined || after === undefined) return
+    const admin = topicAddress('0x' + after.toString(16))
+    if (topicAddress('0x' + before.toString(16)) === user && admin !== user) giveAway(admin, ownershipTransfer(token, admin))
+    return
+  }
+  if (topics.length < 3) return
+
+  if (kind === TRANSFER) {
     const amount = topics.length >= 4 ? 1n : dataWord(log.data)
     if (amount === null) return
-    const from = topicAddress(topics[1] ?? '0x0')
-    const to = topicAddress(topics[2] ?? '0x0')
+    const from = party(1)
+    const to = party(2)
     const native = token === NATIVE_LOG
     acc.assets.push({
       asset: native ? nativeName : token,
@@ -337,44 +412,80 @@ function decodeLog(log: TraceLog, acc: Acc, user: string, nativeName: string): v
       amount: amount.toString(),
     })
     if (!native && from === user) acc.tokens.add(token)
+    // A bought or claimed token can be a honeypot whatever route it came through, so it is checked too. NFTs are not.
+    else if (!native && to === user && topics.length < 4 && amount > 0n) acc.received.add(token)
     if (from === user && to !== user && isAddress(to)) acc.spenders.add(to)
     return
   }
-  if (topics[0] === APPROVAL_TOPIC) {
-    const amount = dataWord(log.data)
-    if (amount === null || amount === 0n) return
-    const owner = topicAddress(topics[1] ?? '0x0')
-    const spender = topicAddress(topics[2] ?? '0x0')
-    acc.approvals.push({
-      token,
-      owner,
-      spender,
-      amount: amount.toString(),
-      operator: false,
-      unlimited: amount >= NEAR_UNLIMITED,
-    })
-    if (owner === user) {
+  if (kind === TRANSFER_SINGLE_TOPIC) {
+    const amount = decodeWords(log.data ?? '')[1]
+    if (topics.length < 4 || amount === undefined) return
+    const from = party(2)
+    const to = party(3)
+    acc.assets.push({ asset: token, from, to, amount: amount.toString() })
+    if (from === user && to !== user) {
       acc.tokens.add(token)
-      acc.spenders.add(spender)
+      acc.spenders.add(to)
     }
     return
   }
-  if (topics[0] === APPROVAL_FOR_ALL_TOPIC && dataWord(log.data) === 1n) {
-    const owner = topicAddress(topics[1] ?? '0x0')
-    const spender = topicAddress(topics[2] ?? '0x0')
-    acc.approvals.push({
-      token,
-      owner,
-      spender,
-      amount: null,
-      operator: true,
-      unlimited: true,
-    })
-    if (owner === user) {
-      acc.tokens.add(token)
-      acc.spenders.add(spender)
-    }
+  if (kind === APPROVAL_TOPIC) {
+    const owner = party(1)
+    const spender = party(2)
+    // ERC-721 indexes the token id and has no data. It approves one NFT, and the zero address clears that.
+    const nft = topics.length >= 4
+    const amount = nft ? null : dataWord(log.data)
+    if (nft ? spender === ZERO : amount === null || amount === 0n) return
+    pushApproval(acc, user, { token, owner, spender, amount: amount === null ? null : amount.toString(), operator: false, unlimited: amount !== null && isUnlimitedAmount(amount) })
+    return
   }
+  if (kind === APPROVAL_FOR_ALL_TOPIC) {
+    const approved = dataWord(log.data)
+    if (approved === null || approved === 0n) return
+    pushApproval(acc, user, { token, owner: party(1), spender: party(2), amount: null, operator: true, unlimited: true })
+    return
+  }
+  if (OWNERSHIP_TOPICS.has(kind)) {
+    const next = party(2)
+    if (party(1) === user && next !== user) giveAway(next, ownershipTransfer(token, next))
+    return
+  }
+  if (topics.length < 4) {
+    if (kind !== OPERATOR_SET_TOPIC) return
+    const approved = dataWord(log.data)
+    if (approved === null) return
+    if (party(1) === user && party(2) !== user && approved !== 0n) giveAway(party(2), operatorAuthorized(token, party(2)))
+    return
+  }
+  if (kind === PERMIT2_APPROVAL_TOPIC || kind === PERMIT2_PERMIT_TOPIC) {
+    const amount = dataWord(log.data)
+    if (amount === null || amount === 0n) return
+    pushApproval(acc, user, { token: party(2), owner: party(1), spender: party(3), amount: amount.toString(), operator: false, unlimited: isUnlimitedAmount(amount) })
+    return
+  }
+  if (kind === ROLE_GRANTED_TOPIC) {
+    const account = party(2)
+    if (party(3) === user && account !== user) giveAway(account, roleGranted(token, BigInt(topics[1] ?? '0x0'), account))
+    return
+  }
+  if (kind === DELEGATE_CHANGED_TOPIC) {
+    const to = party(3)
+    if (party(1) === user && to !== user && to !== ZERO) giveAway(to, voteDelegation(token, to))
+    return
+  }
+  if (kind === SET_AUTHORIZATION_TOPIC) {
+    const allowed = dataWord(log.data)
+    if (allowed === null) return
+    if (party(2) === user && party(3) !== user && allowed !== 0n) giveAway(party(3), operatorAuthorized(token, party(3)))
+    return
+  }
+}
+
+function pushApproval(acc: Acc, user: string, approval: Approval): void {
+  acc.approvals.push(approval)
+  if (approval.owner !== user) return
+  acc.tokens.add(approval.token)
+  acc.spenders.add(approval.spender)
 }
 
 async function flagCounterparties(

@@ -5,6 +5,7 @@ import { authorize, secretField } from './auth'
 import { trackClient } from './clients'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
 import { withCors } from './cors'
+import { bulkGoPlus } from './goplus'
 import { HttpError, json, readLimitedBody } from './http'
 import { logCheckPayload, parseLogCheck } from './logcheck'
 import { WALLET_SENTENCE } from './messages'
@@ -17,7 +18,7 @@ import { allRevokes, buildRevokeTx, killSwitch, parseRevokeItems } from './revok
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
-import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, type Background } from './telemetry'
+import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, trackSuiCheck, type Background } from './telemetry'
 import { logSignatureCheck, runSignatureCheck } from './signature/check'
 import { parseSignatureRequest } from './signature/parse'
 import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
@@ -26,6 +27,9 @@ import type { AppEnv, ChainId } from './types'
 import { cachedStarknetCheck, logStarknetCheck } from './starknet/check'
 import { isStarknetBody, parseStarknetTx } from './starknet/parse'
 import { rejectStarknetBody, starknetPath, STARKNET_UNSUPPORTED } from './starknet/unsupported'
+import { cachedSuiCheck, logSuiCheck } from './sui/check'
+import { isSuiBody, parseSuiTx } from './sui/parse'
+import { rejectSuiBody, suiPath, SUI_UNSUPPORTED } from './sui/unsupported'
 import { leaderboard, LEADERBOARD_MAX, trackVerdict, walletVerdicts } from './verdicts'
 
 export async function handle(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
@@ -55,6 +59,8 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (request.method === 'GET' && url.pathname === '/health') return json({ ok: true })
   // Starknet has POST /check (and custos_check) only. Every chain-keyed EVM route refuses it by name.
   if (starknetPath(url)) return json({ error: STARKNET_UNSUPPORTED }, 400)
+  // So does Sui.
+  if (suiPath(url)) return json({ error: SUI_UNSUPPORTED }, 400)
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
   if (url.pathname.startsWith('/status/')) return status(request, env, url)
   if (url.pathname.startsWith('/token/')) return tokenScan(request, env, url)
@@ -112,6 +118,7 @@ async function readJsonBody(request: Request): Promise<unknown> {
   }
   // Policies, log-check and revoke are EVM-only.
   rejectStarknetBody(body)
+  rejectSuiBody(body)
   return body
 }
 
@@ -174,6 +181,7 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
     throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   }
   if (isStarknetBody(body)) return starknetCheck(env, ctx, access.plan, request, body)
+  if (isSuiBody(body)) return suiCheck(env, ctx, access.plan, request, body)
   if (isSolanaBody(body)) return solanaCheck(env, ctx, access.plan, request, body)
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
@@ -230,6 +238,16 @@ async function signatureCheck(request: Request, env: AppEnv, ctx?: Background): 
   return response
 }
 
+/** POST /check with chain "sui". Counted in /stats under "sui". No policy, verdict store or audit trail, as for Solana and Starknet. */
+async function suiCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
+  const input = parseSuiTx(body)
+  const cached = await cachedSuiCheck(env, input)
+  if (!cached.hit) logSuiCheck('check', plan, cached.result)
+  trackSuiCheck(ctx, env.CACHE, input.request.sender, cached.result.verdict)
+  trackClient(ctx, env.CACHE, request, 'api', 'use')
+  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+}
+
 async function report(request: Request, env: AppEnv, url: URL): Promise<Response> {
   if (request.method !== 'GET') return json({ error: 'Not found.' }, 404)
   authorize(request)
@@ -253,7 +271,7 @@ async function tokenScan(request: Request, env: AppEnv, url: URL): Promise<Respo
     return json({ error: `Use /token/{chainId}/{address} with chainId ${CHAIN_LIST} and a 20-byte hex address.` }, 400)
   }
   if (!(await allowRequest(env.TOKEN_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-  const response = json(withTokenPlainEnglish(await scanToken(env, chainId, match[2].toLowerCase())))
+  const response = json(withTokenPlainEnglish(await scanToken(bulkGoPlus(env), chainId, match[2].toLowerCase())))
   response.headers.set('cache-control', 'public, max-age=60')
   return response
 }

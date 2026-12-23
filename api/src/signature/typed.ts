@@ -1,12 +1,11 @@
-import { isAddress, MAX_UINT } from '../abi'
-import { NEAR_UNLIMITED, PERMIT2_UNLIMITED } from '../calldata'
+import { isAddress, isUnlimitedAmount, MAX_UINT } from '../abi'
 import { chainProfile, isChainId } from '../chains'
-import { APPROVAL_FOR_ALL, PERMIT, PERMIT2, unlimitedApproval } from '../messages'
+import { APPROVAL_FOR_ALL, PERMIT, PERMIT2 } from '../messages'
 import { formatNative, shortAddress, tokenMeta } from '../plain'
 import { isPermit2, knownSpender, PERMIT2_ADDRESS } from '../spenders'
 import type { ChainId, Reason, Severity } from '../types'
 import { isRecord, own, type SignatureRequest, type TypedData } from './parse'
-import { amountText, clean, lifetime, listText, party, permissionText, tokensText } from './plain'
+import { amountText, clean, lifetime, listText, party, permissionText, tokensText, unlimitedReason } from './plain'
 import type { Analysis, Expiry, Permission, SignatureDetails, SignatureDomain, SignatureKind } from './types'
 
 const ZERO = '0x' + '0'.repeat(40)
@@ -255,7 +254,7 @@ function permission(td: TypedData, kind: SignatureKind, get: Get, contract: stri
     if (!row.token || !spender) continue
     const operator = kind === 'nft_permit_for_all' && approved
     const unlimited = operator || (kind === 'dai_permit' && approved) ||
-      (kind !== 'erc3009_transfer' && row.amount !== null && row.amount >= (permit2 ? PERMIT2_UNLIMITED : NEAR_UNLIMITED))
+      (kind !== 'erc3009_transfer' && row.amount !== null && isUnlimitedAmount(row.amount))
     const meta = tokenMeta(chainId, row.token)
     const name = knownSpender(chainId, spender)
     const item: Permission = {
@@ -301,8 +300,7 @@ function permission(td: TypedData, kind: SignatureKind, get: Get, contract: stri
     else reasons.push({ code: 'permit', severity: 'warn', message: PERMIT })
   }
   if (kind !== 'nft_permit_for_all' && items.some((item) => item.unlimited)) {
-    const reason = unlimitedApproval(chainId, spender)
-    reasons.push(oneTime ? { ...reason, explanation: `The amount has no real limit, so ${who} can take your whole balance of ${tokensText(chainId, items.filter((item) => item.unlimited), true)}.` } : reason)
+    reasons.push(unlimitedReason(chainId, kind, items))
   }
 
   if (missing.length > 0) {
@@ -399,7 +397,7 @@ function seaportOrder(td: TypedData, get: Get, out: Analysis, add: Add): void {
       const amount = list === 'offer' ? most : least
       let text = 'an unreadable item'
       if (type === 0n && amount !== null) text = formatNative(chainId, amount) ?? text
-      else if (type === 1n && token) text = amountText(chainId, token, amount, amount !== null && amount >= NEAR_UNLIMITED) ?? text
+      else if (type === 1n && token) text = amountText(chainId, token, amount, amount !== null && isUnlimitedAmount(amount)) ?? text
       else if (type !== null && type > 1n && token) text = `${type > 3n ? 'an NFT' : `NFT #${uint(item('identifierOrCriteria')) ?? '?'}`} of ${shortAddress(token)}`
       return { text, recipient, amount, erc20: type === 1n ? token : null }
     })

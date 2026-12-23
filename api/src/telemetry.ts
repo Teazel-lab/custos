@@ -119,6 +119,15 @@ export function trackSignatureCheck(ctx: Background | undefined, kv: KvStore | u
   }
 }
 
+/** Counts a Sui check. Keyed by a hash of `sui:<sender>`, like Solana. `sender` is already normalised to 0x + 64 lowercase hex. */
+export function trackSuiCheck(ctx: Background | undefined, kv: KvStore | undefined, sender: string, verdict: Verdict): void {
+  try {
+    ctx?.waitUntil(recordCheck(kv, { chainId: 'sui', from: `sui:${sender}` }, verdict))
+  } catch {
+    // The check already has its answer.
+  }
+}
+
 /** Never rejects. A failed read skips the write, so an outage cannot reset a counter. */
 export async function recordCheck(kv: KvStore | undefined, tx: { chainId: ChainKey; from: string }, verdict: Verdict): Promise<void> {
   if (!kv) return
@@ -217,11 +226,11 @@ export function zeroChains(): Record<ChainKey, number> {
   return Object.fromEntries(CHAIN_KEYS.map((id) => [id, 0])) as Record<ChainKey, number>
 }
 
-/** Every counter key: the EVM chain ids, `solana` and `starknet`. */
-export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana', 'starknet']
+/** Every counter key: the EVM chain ids, `solana`, `starknet` and `sui`. */
+export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana', 'starknet', 'sui']
 
 /**
- * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338, starknet) is missing from a
+ * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338, starknet, sui) is missing from a
  * value written before it was supported, and counts as zero. Throws on anything else.
  */
 export function normalizeChains(raw: unknown): Record<ChainKey, number> {

@@ -91,11 +91,11 @@ const words = (text: string) => text.replace(/([a-z])([A-Z])/g, '$1 $2').replace
 
 const SIGN_IN = /\bsign(?:ing|ed)? ?in(?:to)?\b/g
 /** Words about moving assets or giving someone rights. "Sign in" is removed first. */
-const POWERS = /\b(?:approv\w*|allowances?|permit\w*|permission\w*|set approval for all|unlimited|transfer\w*|withdraw\w*|spend\w*|claim\w*|airdrop\w*|delegat\w*|authori[sz]\w*|send\w*|sell\w*|sale|sold|pay|pays|payments?|grant\w*|own|owner\w*|sign\w*|all (?:my|your) (?:funds|assets|tokens|nfts|coins))\b/
+const POWERS = /\b(?:approv\w*|allowances?|permit\w*|permission\w*|set approval for all|unlimited|transfer\w*|withdraw\w*|spend\w*|claim\w*|airdrop\w*|delegat\w*|authori[sz]\w*|send\w*|sell\w*|sale|sold|pay|pays|payments?|grant\w*|own|owner\w*|sign\w*|giv(?:e|es|en|ing)|burn\w*|everything|(?:my|your) (?:eth|crypto|money|funds|assets|tokens|nfts|coins))\b/
 /** Inside one run of letters, such as "iagreetosendallmyeth". "Disclaimer" and "suspended" are fine. */
-const POWERS_INSIDE = /approv|allowance|permit|unlimited|transfer|withdraw|authori[sz]|delegat|airdrop|send|sell|(?<!su)spend|(?<!dis)claim|grant|owner|pay(?:to|all|my|ment)|all(?:my|your)/i
+const POWERS_INSIDE = /approv|allowance|permit|unlimited|transfer|withdraw|authori[sz]|delegat|airdrop|send|sell|(?<!su)spend|(?<!dis)claim|grant|owner|everything|pay(?:to|all|my|ment)|all(?:my|your)/i
 /** Across separators and digits, such as "a-p-p-r-o-v-e". Short words are left out: "apps/endpoint" is not "send". */
-const POWERS_ACROSS = /approv|allowance|permit|unlimited|transfer|withdraw|authori[sz]|delegat|airdrop|(?:send|sell|give|pay)(?:all|my|your)|all(?:my|your)(?:eth|crypto|money|funds|assets|tokens|nfts|coins)/i
+const POWERS_ACROSS = /approv|allowance|permit|unlimited|transfer|withdraw|authori[sz]|delegat|airdrop|everything|(?:send|sell|give|pay)(?:all|my|your)|all(?:my|your)(?:eth|crypto|money|funds|assets|tokens|nfts|coins)/i
 const mentionsPowers = (line: string) =>
   POWERS.test(words(line).replace(SIGN_IN, ' ')) || POWERS_INSIDE.test(line) || POWERS_ACROSS.test(line.replace(/[^a-z]+/gi, ''))
 

@@ -1,3 +1,4 @@
+import { unlimitedApproval } from '../messages'
 import { checkContext, explainReason, formatTokenAmount, formatUnits, shortAddress, tokenMeta, tokenName } from '../plain'
 import { knownSpender } from '../spenders'
 import type { ChainId, Reason, Verdict } from '../types'
@@ -35,8 +36,8 @@ export function tokensText(chainId: ChainId, items: Permission[], namesOnly = fa
 }
 
 /**
- * Like formatTokenAmount, but only an amount the rules call unlimited is described as unlimited. Permit2 counts from
- * 2^159, so an amount just below that is shown as the number it is.
+ * Like formatTokenAmount, but only a permission the rules call unlimited is described as unlimited. A signed payment
+ * names an exact amount, so it is shown as the number it is, however large.
  */
 export function amountText(chainId: ChainId, token: string, amount: bigint | null, unlimited: boolean): string | null {
   if (unlimited || amount === null) return formatTokenAmount(chainId, token, amount, unlimited)
@@ -67,6 +68,15 @@ export function permissionText(chainId: ChainId, kind: SignatureKind, items: Per
   if (unlimited.length === 0) return `This signature lets ${who} spend up to ${tokensText(chainId, items)}`
   const rest = limited.length > 0 ? `, and lets it spend up to ${tokensText(chainId, limited)}` : ''
   return `This signature gives ${who} unlimited access to all your ${tokensText(chainId, unlimited, true).replace(/\bthe token /g, '')}${rest}`
+}
+
+/** The reason for an unlimited permission. A one-time transfer takes a balance once and leaves no allowance behind. */
+export function unlimitedReason(chainId: ChainId, kind: SignatureKind, items: Permission[]): Reason {
+  const unlimited = items.filter((item) => item.unlimited)
+  const spender = unlimited[0]?.spender ?? null
+  const reason = unlimitedApproval(chainId, spender)
+  if (kind !== 'permit2_transfer' && kind !== 'permit2_batch_transfer') return reason
+  return { ...reason, explanation: `The amount has no real limit, so ${party(chainId, spender)} can take your whole balance of ${tokensText(chainId, unlimited, true)}.` }
 }
 
 /** Findings the action sentence already states, so the summary does not repeat them. */

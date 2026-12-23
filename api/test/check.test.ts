@@ -2273,7 +2273,7 @@ describe('GoPlus auth', () => {
     }
   })
 
-  it('stays complete for a plain transfer to an EOA when Honeypot.is covers the token', async () => {
+  it('is incomplete for a plain transfer when GoPlus gives no answer for the recipient', async () => {
     clearGoPlusRateLimitForTests()
     const recipient = '0x0000000000000000000000000000000000000004'
     const calls = installFetch(
@@ -2296,14 +2296,16 @@ describe('GoPlus auth', () => {
     try {
       const response = await post(testEnv(), tx(encode('a9059cbb', [BigInt(recipient), 1n]), 56))
       const body = await response.json() as CheckBody
-      expect(body.complete).toBe(true)
+      // The unanswered recipient may be a flagged one, so this must not read as a full check.
+      expect(body.complete).toBe(false)
+      expect(body.verdict).toBe('warn')
       expect(body.providers?.honeypot).toBe('answered')
       expect(body.providers?.goplus).toBe('failed')
       const missed = body.reasons.find((reason) => reason.message.startsWith('GoPlus'))
       expect(missed?.message).toMatch(/other providers were used where possible/)
       expect(missed?.message).not.toMatch(/incomplete/i)
       expect(body.reasons.every((reason) => !/incomplete/i.test(reason.message))).toBe(true)
-      expect(body.explanation).not.toMatch(/incomplete/i)
+      expect(body.explanation).toContain(INCOMPLETE_NOTE)
     } finally {
       clearGoPlusRateLimitForTests()
       calls.restore()

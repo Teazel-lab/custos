@@ -1,6 +1,6 @@
 import { addressAt, isAddress, MAX_UINT, selectorOf } from './abi'
 import { cacheGet, cachePut } from './cache'
-import { decodeCalldata, type DecodedCall } from './calldata'
+import { decodeCalldata, isDecodedCall, type DecodedCall } from './calldata'
 import { explain, stateCompleteness } from './explain'
 import { HttpError } from './http'
 import { providerReason, tokenDataUnavailable, UNSUPPORTED_TESTNET } from './messages'
@@ -9,6 +9,7 @@ import { checkAddresses, checkTokens, type AddressReputation, type TokenReputati
 import { addressDataMissing, CHAIN_ERROR, chainProfile, isChainId, tokenDataMissing } from './chains'
 import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
+import { supplyApprovals } from './supply'
 import { isErc721, scanTargets, scanToken } from './token'
 import type { AppEnv, ChainId, CheckResponse, ProviderState, Providers, Reason, TokenReportSummary, Tx, Verdict } from './types'
 
@@ -20,7 +21,10 @@ const SAFE_TRANSFER = '42842e0e'
 const SAFE_TRANSFER_DATA = 'b88d4fde'
 const DEADLINE_MS = 10_000
 const ZERO = '0x' + '0'.repeat(40)
-const ALLOWED_FIELDS = new Set(['chainId', 'from', 'to', 'data', 'value'])
+const ALLOWED_FIELDS = new Set(['chainId', 'from', 'to', 'data', 'value', 'authorizationList'])
+/** One EIP-7702 authorization, in viem's or an RPC's spelling. Only the address is used. */
+const AUTHORIZATION_FIELDS = new Set(['address', 'contractAddress', 'chainId', 'nonce', 'r', 's', 'v', 'yParity'])
+const AUTHORIZATION_CAP = 16
 
 export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promise<CheckResponse> {
   const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
@@ -44,7 +48,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const moreAddresses = unique(sim.spenders)
     .filter((address) => !addresses.includes(address))
     .slice(0, Math.max(0, ADDRESS_CAP - addresses.length))
-  const [extraTokens, extraAddresses, extraRegistry, scan] = await Promise.all([
+  const [extraTokens, extraAddresses, extraRegistry, scan, supply] = await Promise.all([
     moreTokens.length
       ? checkTokens(env, tx.chainId, moreTokens, deadline, tx.to).catch(() => failedTokens(moreTokens))
       : emptyTokens(),
@@ -55,11 +59,13 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
       ? registrySignal(env, tx.chainId, moreAddresses, deadline).catch(() => failedRegistry())
       : { reasons: [], state: 'skipped' as RegistryState },
     scanning,
+    supplyApprovals(env, tx, sim.simulation.approvals, deadline).catch(() => [] as Reason[]),
   ])
 
   const reasons = dedupe([
     ...decoded.reasons,
     ...sim.reasons,
+    ...supply,
     ...registry.reasons,
     ...addressRep.reasons,
     ...tokenRep.reasons,
@@ -83,7 +89,9 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     extraTokens.uncovered.length > 0
   const checkedAddresses = new Set([...addresses, ...moreAddresses])
   const addressGap = await goplusAddressGap(env, tx, decoded, sim, [addressRep, extraAddresses], checkedAddresses, deadline)
-  const judged = applyReputationCap(judge(reasons), providers, tokenGap || addressGap)
+  // What an EIP-7702 delegate or new contract code would do is not simulated.
+  const unseen = sim.undecoded === true || decoded.reasons.some((reason) => UNSEEN_CODES.has(reason.code))
+  const judged = applyReputationCap(judge(reasons), providers, tokenGap || addressGap || unseen)
   const result: CheckResponse = {
     verdict: judged.verdict,
     score: judged.score,
@@ -97,6 +105,9 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   if (scan.reports.length > 0) result.tokenReports = scan.reports
   return result
 }
+
+/** Reasons that name code Custos has not read. */
+const UNSEEN_CODES = new Set(['eip7702_delegation', 'contract_upgrade'])
 
 /** Bytecode-derived privilege codes. Meaningless for an ERC-721. GoPlus, registry and danger reasons are kept. */
 const BYTECODE_PRIVILEGE = new Set(['TOKEN_MINTABLE', 'TOKEN_PAUSABLE', 'TOKEN_BLACKLIST', 'TOKEN_FEE_SETTER', 'TOKEN_UPGRADEABLE'])
@@ -159,9 +170,9 @@ function chainProfileHasTokens(chainId: ChainId): boolean {
 /**
  * Token coverage is a complete GoPlus token record or a usable Honeypot.is simulation.
  * An incomplete GoPlus row does not cover the token. Dropping a token past the cap does not either.
- * GoPlus address_security must answer for an allowance spender and for a contract `to`.
- * Unknown code is treated as a contract. A spender or `to` dropped by the address cap is a gap.
- * A plain native or ERC-20 transfer to an EOA is not. ScamSniffer failure still caps a safe verdict.
+ * GoPlus address_security must answer for every address that receives a right or an asset, and for a contract `to`.
+ * Unknown code is treated as a contract. An address dropped by the address cap is a gap.
+ * So is a call that was not recognised. ScamSniffer failure still caps a safe verdict.
  */
 export function applyReputationCap(
   judged: { verdict: Verdict; score: number },
@@ -213,9 +224,8 @@ export function failedAddresses(addresses: string[]): AddressReputation {
 }
 
 /**
- * Allowance and operator recipients always need an address check.
- * So does `to` unless code shows an EOA or a delegation. A failed lookup stays sensitive.
- * A plain transfer whose recipient is an EOA does not.
+ * Whoever gets an allowance, a right, or an asset needs an address check, and so does a contract `to`.
+ * A recipient GoPlus gave no answer for may be a flagged one, so it is a gap and never a pass.
  */
 async function goplusAddressGap(
   env: AppEnv,
@@ -232,7 +242,10 @@ async function goplusAddressGap(
     const spender = approval.spender.toLowerCase()
     if (isAddress(spender) && spender !== ZERO) sensitive.add(spender)
   }
-  if (await contractToNeedsAddress(env, tx, signal)) sensitive.add(tx.to.toLowerCase())
+  for (const address of [...decoded.spenders, ...sim.spenders]) {
+    if (isAddress(address) && address !== ZERO && address !== tx.from.toLowerCase()) sensitive.add(address.toLowerCase())
+  }
+  if (tx.value > 0n || (await contractToNeedsAddress(env, tx, signal))) sensitive.add(tx.to.toLowerCase())
   for (const address of sensitive) {
     if (!checked.has(address) || failed.has(address)) return true
   }
@@ -286,7 +299,31 @@ export function parseTx(body: unknown): Tx {
   const to = addressField(record.to, 'to')
   const data = dataField(record.data)
   const value = valueField(record.value)
-  return { chainId: record.chainId, from, to, data, value }
+  const delegates = delegatesField(record.authorizationList)
+  return { chainId: record.chainId, from, to, data, value, ...(delegates.length > 0 ? { delegates } : {}) }
+}
+
+/** The delegate of each entry of an EIP-7702 `authorizationList`. Missing or empty means the transaction has none. */
+function delegatesField(value: unknown): string[] {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw new HttpError(400, 'authorizationList must be an array.')
+  if (value.length > AUTHORIZATION_CAP) throw new HttpError(400, `authorizationList holds at most ${AUTHORIZATION_CAP} entries.`)
+  return value.map((entry: unknown) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new HttpError(400, 'authorizationList must hold objects.')
+    const record = entry as Record<string, unknown>
+    // The name is not repeated: a caller may have put a secret here by mistake.
+    if (Object.keys(record).some((key) => !AUTHORIZATION_FIELDS.has(key))) throw new HttpError(400, 'Unknown authorizationList field.')
+    // Libraries disagree on which of the two is signed (viem takes contractAddress first), so they must not differ.
+    const named = [record.address, record.contractAddress].filter((address) => address !== undefined && address !== null)
+    const delegates = named.map((address) => {
+      if (typeof address !== 'string' || !isAddress(address)) throw new HttpError(400, 'Each authorizationList entry needs a 20-byte hex address.')
+      return address.toLowerCase()
+    })
+    const [delegate] = delegates
+    if (delegate === undefined) throw new HttpError(400, 'Each authorizationList entry needs a 20-byte hex address.')
+    if (delegates.some((address) => address !== delegate)) throw new HttpError(400, 'An authorizationList entry has an address and a contractAddress that differ.')
+    return delegate
+  })
 }
 
 const CHECK_TTL = 60
@@ -337,7 +374,9 @@ export function logCheck(route: 'check' | 'mcp', plan: string, tx: Tx, result: C
 }
 
 export async function requestHash(tx: Tx): Promise<string> {
-  const canonical = `${tx.chainId}|${tx.from}|${tx.to}|${tx.data}|${tx.value.toString()}`
+  const base = `${tx.chainId}|${tx.from}|${tx.to}|${tx.data}|${tx.value.toString()}`
+  // Appended only when present, so the hash of every other request (which agents sign) stays the same.
+  const canonical = tx.delegates?.length ? `${base}|7702:${tx.delegates.join(',')}` : base
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
@@ -362,6 +401,7 @@ async function settleSimulation(
       reasons: [...callModeReasons(tx), providerReason('Simulation')],
       tokens: [],
       spenders: [],
+      undecoded: !isDecodedCall(tx),
     }
   }
 }

@@ -34,8 +34,8 @@ const PUBLIC_CHAINS: ReadonlySet<ChainId> = new Set([56, 8453, 1, 42161, 137, 50
  * - A repeat makes no KV access here, but only in the same isolate and for RECENT_MS. After that it
  *   costs one read of VERDICTS_KEY and still 0 writes, by design, so that lost hits repair themselves.
  * This does not include what /check itself writes: about 8 for an uncached check of a new target, plus
- * the ScamSniffer list refresh in reputation.ts. When `scam:ready` expires (SCAM_TTL, 6 hours), a check
- * writes one key per distinct first address byte (up to 256) and `scam:ready`: up to 257 per refresh,
+ * the ScamSniffer list refresh in reputation.ts. When `scam:ready:2` expires (SCAM_TTL, 6 hours), a check
+ * writes one key per first address byte (256) and `scam:ready:2`: 257 per refresh,
  * and up to about 1,028 a day at about 4 refreshes. With regular check traffic the existing usage can
  * already exceed 1,000 a day, so Workers Paid is a requirement for running the contest.
  * DAILY_WRITE_CAP is only this feature's own ceiling. See Verdict tracking in README.md.
