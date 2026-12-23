@@ -13,7 +13,7 @@ accepting its Terms of Use: https://custosprotocol.com/terms
    recipient, token, spender, amount, token id, function, or arguments changed, run `custos_check` again first.
 3. Map the result:
    - `verdict` `danger` → **BLOCK**. Do not call the tool and do not call `confirm_transfer`. Tell the user the reasons.
-     Danger blocks even when `complete` is `false`.
+     Danger stops the action even when `complete` is `false`.
    - `verdict` `warn`, or `complete` `false`, or any other verdict → **WARN**. Show the reasons and wait for the
      user's explicit yes.
    - `verdict` `safe` and `complete` `true` → **ALLOW**. Continue through the normal preview → `confirm_transfer` flow.

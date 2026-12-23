@@ -49,6 +49,8 @@ export interface AnalyzeInput {
   cleanMints?: Set<string>
   /** Received mints whose GoPlus lookup failed outright. */
   failedMints?: Set<string>
+  /** State before the transaction of accounts named in `unread`, read in a second call. */
+  late?: Map<string, RpcAccount | null>
 }
 
 export interface Analysis {
@@ -59,6 +61,8 @@ export interface Analysis {
   mints: string[]
   /** Addresses that get rights or funds, most important first. Each needs a GoPlus answer for the check to be complete. */
   sensitive: string[]
+  /** Accounts that get SOL and are not in `stateAddresses` (behind a lookup table), so which program owns them is not known. */
+  unread: string[]
   /** Why the analysis could not see everything. Any entry makes the check incomplete. */
   gaps: string[]
 }
@@ -66,6 +70,8 @@ export interface Analysis {
 interface Bal {
   mint: string
   owner: string | null
+  /** The owner when the transaction ends, when it is not the one it started with. */
+  newOwner?: string
   decimals: number
   pre: bigint
   post: bigint
@@ -422,7 +428,8 @@ export function analyze(input: AnalyzeInput): Analysis {
 
   // ---- who receives it
   // SOL sent by a System Program transfer, or that funds a new account, is the sender's own choice of recipient. It belongs to
-  // the account, to whoever controls it, and to the program that owns it. The largest amounts are looked up first.
+  // the account, to whoever controls it, and to the program that owns it. Every one of them is looked up, the largest
+  // amounts first in case GoPlus stops answering.
   const funded = new Map<string, { lamports: bigint; inner: boolean; owners: Set<string> }>()
   for (const op of ops) {
     if (op.kind !== 'sysTransfer' && op.kind !== 'create') continue
@@ -435,14 +442,19 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
   // Transfer, Allocate and Assign are createAccount in three steps, which may come in any order.
   for (const op of ops) if (op.kind === 'create' || op.kind === 'assign') funded.get(op.account)?.owners.add(op.owner)
-  const recipients = new Set<string>()
+  const unread: string[] = []
+  /** The addresses behind each payment, one list per payment. */
+  const solPaid: string[][] = []
   const byAmount = [...funded].sort(([, a], [, b]) => (a.inner !== b.inner ? (a.inner ? 1 : -1) : a.lamports === b.lamports ? 0 : a.lamports > b.lamports ? -1 : 1))
   for (const [account, { inner: viaProgram, owners }] of byAmount) {
     const program = [...owners].find((owner) => owner !== SYSTEM_PROGRAM) ?? (owners.size > 0 ? SYSTEM_PROGRAM : null)
-    const states = [preBy.get(account), postBy.get(account)]
+    if (!stateAddresses.includes(account) && !input.late?.has(account) && ownerOf(account) !== signer) unread.push(account)
+    const recipients = new Set<string>()
+    solPaid.push([])
+    const states = [preBy.get(account), postBy.get(account), input.late?.get(account)]
     const token = states.map((state) => parsedInfo(state, 'account')).filter((info): info is Parsed => info !== null)
     const known = new Set(controllers.get(account))
-    const holder = ownerOf(account)
+    const holder = ownerOf(account) ?? str(token[0]?.owner)
     if (known.size === 0 && holder && (program === null || isTokenProgram(program))) known.add(holder)
     for (const info of token) {
       const closer = str(info.closeAuthority)
@@ -457,14 +469,32 @@ export function analyze(input: AnalyzeInput): Analysis {
     // Anyone could set the account up later, and then own what is in it. A program Custos does not know may already do so.
     // Accounts a program opens on the way (a pool's bookkeeping behind Jupiter) are not the user's choice.
     if (known.size === 0 && program !== null && program !== SYSTEM_PROGRAM && (isDecodedProgram(program) || (!viaProgram && !knownProgram(program)))) gaps.push('new_account_control')
+    solPaid[solPaid.length - 1] = [...recipients]
   }
-  // Then plain token transfers, then whoever only gains tokens, then those who also give some (pools).
+  // Plain token transfers take turns with the SOL payments, the largest share of what the signer holds first, so that a pile
+  // of small payments of one kind does not put off the other.
+  const tokensPaid: { to: string; share: bigint }[] = []
+  /** Accounts that got something from the signer. What happens to them later in the transaction decides who ends up with it. */
+  const paidAccounts = new Set(funded.keys())
   for (const ix of top) {
     const flow = tokenFlow(ix)
-    if (flow?.from && flow.to && flow.amount > 0n && holderOf(flow.from) === signer) recipients.add(holderOf(flow.to) ?? flow.to)
+    if (!flow?.from || !flow.to || flow.amount === 0n || holderOf(flow.from) !== signer) continue
+    const held = perMint.get(mintOf(flow.from) ?? '')?.pre ?? 0n
+    tokensPaid.push({ to: holderOf(flow.to) ?? flow.to, share: held > 0n ? (flow.amount * 1_000_000n) / held : 1_000_000n })
+    paidAccounts.add(flow.to)
   }
+  tokensPaid.sort((a, b) => (a.share === b.share ? 0 : a.share > b.share ? -1 : 1))
+  const recipients = new Set<string>()
+  for (let i = 0; i < Math.max(solPaid.length, tokensPaid.length); i++) {
+    solPaid[i]?.forEach((address) => recipients.add(address))
+    const paid = tokensPaid[i]
+    if (paid) recipients.add(paid.to)
+  }
+  for (const [at, bal] of bals) if (bal.post > bal.pre && accounts[at] !== undefined) paidAccounts.add(accounts[at] as string)
+  for (const address of passedOn(ops, top, paidAccounts, (account) => account === signer || holderOf(account) === signer)) recipients.add(address)
+  // Then whoever only gains tokens, then those who also give some (pools).
   const gives = new Set([...bals.values()].filter((bal) => bal.pre > bal.post).map((bal) => bal.owner))
-  const gains = [...bals.values()].filter((bal) => bal.owner && bal.post > bal.pre).map((bal) => bal.owner as string)
+  const gains = [...bals.values()].filter((bal) => bal.post > bal.pre).flatMap((bal) => [bal.owner, bal.newOwner]).filter((owner): owner is string => !!owner)
   for (const owner of [...gains.filter((owner) => !gives.has(owner)), ...gains]) recipients.add(owner)
   const recipientList = [...recipients].filter((address) => address !== signer && !knownProgram(address))
   for (const out of outs) {
@@ -560,7 +590,37 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
 
   if (sim && sim.err === null && solSeen === false && signerIndex === undefined) gaps.push('balances_unavailable')
-  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, gaps: [...new Set(gaps)] }
+  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, unread, gaps: [...new Set(gaps)] }
+}
+
+/**
+ * Whoever ends up with what the signer paid, when the accounts in `paid` are handed over, emptied or paid on in the same
+ * transaction (a co-signer can do that). Order is ignored, which can only name too many. The signer's own accounts are not
+ * followed: what happens to those has rules of its own.
+ */
+function passedOn(ops: Op[], top: Ix[], paid: Set<string>, own: (account: string) => boolean): Set<string> {
+  const held = new Set([...paid].filter((account) => !own(account)))
+  const out = new Set<string>()
+  const moves = top.map((ix) => tokenFlow(ix)).filter((flow) => flow !== null)
+  const pass = (to: string) => {
+    out.add(to)
+    if (!own(to)) held.add(to)
+  }
+  for (let before = -1; before !== held.size; ) {
+    before = held.size
+    for (const op of ops) {
+      if (op.kind === 'sysTransfer' && held.has(op.source)) pass(op.destination)
+      else if (op.kind === 'create' && held.has(op.source)) {
+        pass(op.account)
+        if (!isDecodedProgram(op.owner)) out.add(op.owner)
+      } else if ((op.kind === 'closeAccount' || op.kind === 'withdraw') && held.has(op.account)) pass(op.destination)
+      else if ((op.kind === 'setAuthority' || op.kind === 'handover') && held.has(op.target) && op.newAuthority) out.add(op.newAuthority)
+      else if (op.kind === 'init' && held.has(op.account)) op.authorities.forEach((authority) => out.add(authority))
+      else if (op.kind === 'assign' && held.has(op.account) && !isDecodedProgram(op.owner)) out.add(op.owner)
+    }
+    for (const flow of moves) if (flow.from && flow.to && flow.amount > 0n && held.has(flow.from)) pass(flow.to)
+  }
+  return out
 }
 
 function lamportsOf(account: RpcAccount | null | undefined): number | null {
@@ -675,6 +735,7 @@ function tokenBalances(
       if (existing) {
         existing.post = big(balance.uiTokenAmount.amount)
         existing.owner ??= balance.owner ?? null
+        if (balance.owner && balance.owner !== existing.owner) existing.newOwner = balance.owner
       } else {
         out.set(balance.accountIndex, { mint: balance.mint, owner: balance.owner ?? null, decimals: balance.uiTokenAmount.decimals, pre: 0n, post: big(balance.uiTokenAmount.amount) })
       }

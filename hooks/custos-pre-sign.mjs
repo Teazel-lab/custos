@@ -354,10 +354,10 @@ function isAvaxCChain(name, tokens) {
   return true;
 }
 /** The host names another Avalanche network, or it is Avalanche's own node API with the path of another chain. */
-function isOtherAvaxHost(host, name, tokens) {
+function isOtherAvaxHost(host, name, tokens, unclear) {
   if (!isAvaxCChain(host, tokens)) return true;
   // Encoded twice or wrongly: which chain the server reads there cannot be told.
-  if (name.includes("%")) return false;
+  if (unclear || name.includes("%")) return false;
   return isUnder(host, ["avax.network"]) && /\/ext(?:\/|$)/.test(name) && !/\/ext\/bc\/c(?:\/|$)/.test(name);
 }
 const isUnexpanded = (text) => /[$`]/.test(text);
@@ -436,6 +436,12 @@ function uncovered(raw, isUrl, names, mixed) {
 /** The blockchain ID of the Avalanche C-Chain, which its node API takes in place of `C`. Lower case, like the text it is compared with. */
 const AVAX_C_CHAIN_ID = "2q9e4r6mu3u68nu1fyjgbr6jvwrrx36cohpax5uqxse55x1q5";
 
+/**
+ * A path that servers do not all read the same way: an encoded slash or a backslash may or may not separate two parts, and
+ * `..` may or may not take one away. It can then name a covered network after all, so it is never a reason to skip a check.
+ */
+const isUnclearPath = (path) => /%2f|%5c|\\/i.test(path) || path.replace(/%2e/gi, ".").split("/").includes("..");
+
 /** The path of an RPC URL as a server reads it: percent-encoding undone, empty and dot segments resolved, C-Chain by its letter. */
 function pathParts(path) {
   let text = path;
@@ -460,7 +466,8 @@ function chainFromLiteral(raw) {
   const parts = match ? [match[1], ...pathParts(match[2]).filter((part) => part.length <= 20)] : text.split("/");
   const name = parts.filter((part) => !isUnexpanded(part)).join("/");
   // Where the path chooses the network, a part of the URL that names a covered one contradicts the word that names another.
-  const mixed = match !== null && parts.length > 1 && parts.some((part) => part.includes("%") || typeof chainFromLiteral(part) === "number");
+  const unclear = match !== null && isUnclearPath(match[2]);
+  const mixed = match !== null && parts.length > 1 && (unclear || parts.some((part) => part.includes("%") || typeof chainFromLiteral(part) === "number"));
   const other = (names) => uncovered(raw, match !== null, names, mixed);
   const labels = (text) => text.split(/[^a-z0-9]+/);
   if (TESTNET.test(name)) return other((host) => TESTNET.test(host));
@@ -476,7 +483,7 @@ function chainFromLiteral(raw) {
   if (tokens.some((token) => ELYSIUM_TOKENS.includes(token))) return 99901;
   if (tokens.some((token) => ROBINHOOD_TOKENS.includes(token))) return 4663;
   if (tokens.some((token) => HYPEREVM_TOKENS.includes(token))) return 999;
-  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : other((host) => isOtherAvaxHost(host, name, labels(host)));
+  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : other((host) => isOtherAvaxHost(host, name, labels(host), unclear));
   if (tokens.some((token) => OPTIMISM_TOKENS.includes(token))) return 10;
   if (tokens.some((token, i) => WORLD_TOKENS.includes(token) || (token === "world" && tokens[i + 1] === "chain"))) return 480;
   if (tokens.some((token) => PEAQ_TOKENS.includes(token))) return 3338;

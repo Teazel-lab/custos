@@ -11,6 +11,8 @@ export interface CallFlow {
   signer: Map<string, bigint>
   /** The same for everyone else, by token account owner, or by address where the owner is not known. */
   others: Map<string, Map<string, bigint>>
+  /** Tokens created in the call, per mint. */
+  minted: Map<string, bigint>
 }
 
 export interface FlowContext {
@@ -26,7 +28,7 @@ export function callFlows(inner: Ix[], calls: Set<number>, ctx: FlowContext): Ma
   const parked = new Map<string, bigint>()
   for (const ix of inner) {
     if (!calls.has(ix.at)) continue
-    const flow = flows.get(ix.at) ?? { signer: new Map<string, bigint>(), others: new Map<string, Map<string, bigint>>() }
+    const flow = flows.get(ix.at) ?? { signer: new Map<string, bigint>(), others: new Map<string, Map<string, bigint>>(), minted: new Map<string, bigint>() }
     flows.set(ix.at, flow)
     const post = (account: string | null, asset: string, amount: bigint) => {
       if (account === null) return
@@ -45,6 +47,7 @@ export function callFlows(inner: Ix[], calls: Set<number>, ctx: FlowContext): Ma
       const mint = tokens.mint ?? (tokens.from && ctx.mintOf(tokens.from)) ?? (tokens.to && ctx.mintOf(tokens.to))
       // A mint that cannot be told is no payment and explains no outflow.
       if (mint) move(tokens.from, tokens.to, mint, tokens.amount)
+      if (mint && tokens.from === null) flow.minted.set(mint, (flow.minted.get(mint) ?? 0n) + tokens.amount)
       continue
     }
     const op = decodeIx(ix)
@@ -88,11 +91,37 @@ function diverted(flow: CallFlow, asset: string, amount: bigint): boolean {
   return elsewhere * 10n > amount
 }
 
+/**
+ * A call that takes `sold` also pays somebody who gives nothing for it: more than a tenth of what it pays out in any one
+ * asset, whatever the signer gets. What the signer put in (rent, a tip) is not an output. The asset sold is left out, because
+ * some markets keep each token under a key of its own, which then looks like an address that only gains.
+ */
+function paysBystander(flow: CallFlow, sold: string): boolean {
+  const others = [...flow.others.values()]
+  const gained = new Map<string, bigint>()
+  for (const side of others) {
+    if ([...side.values()].some((net) => net < 0n)) continue
+    for (const [asset, net] of side) gained.set(asset, (gained.get(asset) ?? 0n) + net)
+  }
+  for (const [asset, amount] of gained) {
+    if (asset === sold) continue
+    const net = flow.signer.get(asset) ?? 0n
+    const fromSigner = net < 0n ? -net : 0n
+    const paidOut = others.reduce((total, side) => {
+      const given = side.get(asset) ?? 0n
+      return given < 0n ? total - given : total
+    }, flow.minted.get(asset) ?? 0n)
+    if (paidOut > 0n && (amount - fromSigner) * 10n > paidOut) return true
+  }
+  return false
+}
+
 /** What the calls that took `asset` from the signer paid for it. Every one of them must pay; the poorest return decides. */
 export function paymentFor(asset: string, flows: Map<number, CallFlow>, rules: PaymentRules, seen: string[] = []): Payment | null {
   let worst: Payment | null = null
   for (const [at, flow] of flows) {
     if ((flow.signer.get(asset) ?? 0n) >= 0n) continue
+    if (paysBystander(flow, asset)) return null
     let best: Payment | null = null
     for (const [got, amount] of flow.signer) {
       if (got === asset || amount <= 0n || seen.includes(got) || diverted(flow, got, amount)) continue

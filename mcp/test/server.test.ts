@@ -57,7 +57,7 @@ describe("stdio tools", () => {
       const listed = await session.client.listTools();
       expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_get_reputation", "custos_list_approvals", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
-      expect(check?.description).toContain("Danger blocks even when complete is false");
+      expect(check?.description).toContain("Danger stops the signer even when complete is false");
       expect(check?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/);
       expect(check?.description).toContain("On BLOCK (verdict danger) stop");
       expect(check?.description).toContain("On WARN warn the user");

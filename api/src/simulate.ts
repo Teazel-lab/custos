@@ -1,4 +1,4 @@
-import { dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, topicAddress } from './abi'
+import { dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, strip0x, topicAddress } from './abi'
 import { nativeSymbol } from './chains'
 import { isDecodedCall, type DecodedCall } from './calldata'
 import {
@@ -13,6 +13,7 @@ import {
   UNKNOWN_CALLDATA,
   UNKNOWN_CALLDATA_SELF,
   UNKNOWN_CALLDATA_SIMULATED,
+  SELF_CALL_NO_CODE,
   unlimitedApproval,
   VALUE_UNSIMULATED,
   approvalToEoa,
@@ -124,7 +125,7 @@ export async function simulate(
       reasons: [...extra, providerReason('RPC'), ...callModeReasons(tx)],
       tokens: [],
       spenders: [],
-      undecoded: !isDecodedCall(tx),
+      undecoded: !isDecodedCall(tx) || sendsSelfData(tx),
     }
   }
 
@@ -152,6 +153,10 @@ async function callFallback(
     const result = await withTimeout((signal) => callSimulation(env, tx, decoded, signal), 4_000, 'call', parent)
     result.reasons.unshift(...limits)
     result.undecoded = !isDecodedCall(tx)
+    if (!result.undecoded && (await selfCallWithoutCode(env, tx, parent))) {
+      result.undecoded = true
+      result.reasons.push(selfCallReason())
+    }
     return result
   } catch {
     return {
@@ -159,7 +164,7 @@ async function callFallback(
       reasons: [...limits, providerReason('Simulation')],
       tokens: [],
       spenders: [],
-      undecoded: !isDecodedCall(tx),
+      undecoded: !isDecodedCall(tx) || sendsSelfData(tx),
     }
   }
 }
@@ -281,7 +286,9 @@ async function resultFromAcc(
   await flagCounterparties(env, tx, acc, reasons, signal)
   reasons.push(...acc.controls)
   const undecoded = await unexplained(env, tx, acc, reasons, signal)
+  const unrun = !undecoded && (await selfCallWithoutCode(env, tx, signal))
   if (undecoded) reasons.push({ code: 'unknown_calldata', severity: 'warn', message: toSelf(tx) ? UNKNOWN_CALLDATA_SELF : UNKNOWN_CALLDATA_SIMULATED })
+  else if (unrun) reasons.push(selfCallReason())
   return {
     simulation: {
       mode,
@@ -294,7 +301,7 @@ async function resultFromAcc(
     // Sent and approved tokens first, so a received one never pushes them past the token cap.
     tokens: [...new Set([...acc.tokens, ...acc.received])],
     spenders: [...acc.spenders],
-    undecoded,
+    undecoded: undecoded || unrun,
   }
 }
 
@@ -313,6 +320,24 @@ async function unexplained(env: AppEnv, tx: Tx, acc: Acc, reasons: Reason[], sig
   const router = knownSpender(tx.chainId, tx.to) !== null && !isPermit2(tx.to)
   if (router && !acc.reverted && reasons.some((reason) => reason.severity !== 'info')) return false
   return codeKind(await getCode(env, tx.chainId, tx.to, signal)) !== 'eoa'
+}
+
+/**
+ * A selector Custos knows, sent to the sender's own address, says nothing when no code is seen there: it names a function of
+ * a token or another contract, and a wallet is neither. Only an authorization the caller left out would make it run.
+ */
+async function selfCallWithoutCode(env: AppEnv, tx: Tx, signal?: AbortSignal): Promise<boolean> {
+  if (!sendsSelfData(tx)) return false
+  const kind = codeKind(await getCode(env, tx.chainId, tx.to, signal))
+  return kind !== 'contract' && kind !== 'delegated'
+}
+
+function sendsSelfData(tx: Tx): boolean {
+  return toSelf(tx) && strip0x(tx.data).length > 0
+}
+
+function selfCallReason(): Reason {
+  return { code: 'unknown_calldata', severity: 'warn', message: SELF_CALL_NO_CODE }
 }
 
 function toSelf(tx: Tx): boolean {

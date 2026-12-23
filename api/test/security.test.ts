@@ -224,6 +224,43 @@ describe('unknown calls that showed nothing', () => {
     expect(await post.json()).toMatchObject({ verdict: 'warn', complete: false })
   })
 
+  it('warns and is incomplete for a selector it knows sent to the sender itself, when no code is seen there', async () => {
+    const calls = [
+      call('f242432a', USER, ATTACKER, 1n, 1n, 160n, 0n), // ERC-1155 safeTransferFrom
+      call('f242432a', USER, USER, 1n, 1n, 160n, 0n),
+      call('42842e0e', USER, ATTACKER, 1n),
+      call('f2fde38b', USER),
+    ]
+    for (const callMode of [false, true]) {
+      for (const data of calls) {
+        install({ eoas: [USER, ATTACKER], callMode })
+        const result = await check(tx(data, { to: USER }))
+        expect(result.verdict, data).toBe('warn')
+        expect(result.complete, data).toBe(false)
+        expect(result.reasons.find((reason) => reason.code === 'unknown_calldata')?.message, data).toContain('no code there')
+      }
+    }
+    // Nor when the RPC gives no answer at all.
+    install({ eoas: [USER, ATTACKER] })
+    const mock = globalThis.fetch
+    globalThis.fetch = async (input, init) => (String(input) === 'https://rpc.test' ? new Response('down', { status: 503 }) : mock(input, init))
+    const down = await check(tx(calls[0] as string, { to: USER }))
+    expect(down.verdict).toBe('warn')
+    expect(down.complete).toBe(false)
+    // Danger stays danger.
+    install({ eoas: [USER, ATTACKER] })
+    expect((await check(tx(call('a22cb465', ATTACKER, 1n), { to: USER }))).verdict).toBe('danger')
+  })
+
+  it('leaves a decoded self-call to an address with code alone, and the same call to a token', async () => {
+    install({ eoas: [ATTACKER] })
+    for (const to of [USER, TOKEN]) {
+      const result = await check(tx(call('f242432a', USER, ATTACKER, 1n, 1n, 160n, 0n), { to }))
+      expect(codes(result)).not.toContain('unknown_calldata')
+      expect(result.complete).toBe(true)
+    }
+  })
+
   it('is incomplete when an unknown call reverts, also at a router, but not when a known call does', async () => {
     install({ reverts: true })
     for (const input of [tx('0xdeadbeef'), tx(call('3593564c', 1n), { to: ROUTER })]) {

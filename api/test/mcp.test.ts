@@ -111,7 +111,7 @@ describe('hosted MCP', () => {
     const body = await response.json() as { result: { protocolVersion: string; serverInfo: { name: string }; instructions: string } }
     expect(body.result.protocolVersion).toBe('2025-03-26')
     expect(body.result.serverInfo.name).toBe('custos-hosted')
-    expect(body.result.instructions).toContain('Danger blocks even when complete is false')
+    expect(body.result.instructions).toContain('Danger stands even when complete is false')
     for (const phrase of PRESIGN) expect(body.result.instructions).toContain(phrase)
     expect(body.result.instructions.indexOf('ALWAYS call custos_check BEFORE')).toBe(0)
     for (const phrase of TRIGGERS) expect(body.result.instructions).toContain(phrase)
@@ -123,7 +123,7 @@ describe('hosted MCP', () => {
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
     expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check', "custos_list_approvals", "custos_get_reputation"])
-    expect(tools[0]?.description).toContain('Danger blocks even when complete is false')
+    expect(tools[0]?.description).toContain('Danger stops the signer even when complete is false')
     expect(tools[0]?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/)
     expect(tools[0]?.description).toContain('On BLOCK (verdict danger) stop')
     expect(tools[0]?.description).toContain('On WARN warn the user')

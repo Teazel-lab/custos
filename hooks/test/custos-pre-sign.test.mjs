@@ -944,6 +944,15 @@ test("a host that only claims to be another network is checked, not skipped", as
     "https://1rpc.io/bnb/opbnb",
     "https://1rpc.io/eth/linea",
     "https://bsc-pokt.nodies.app/testnet",
+    // A server that does not resolve the dots, or not behind an encoded slash, reads the covered network.
+    "https://rpc.ankr.com/bsc%2F..%2Feth_sepolia",
+    "https://rpc.ankr.com/bsc%2f..%2feth_sepolia",
+    "https://rpc.ankr.com/bsc/%2e%2e/eth_sepolia",
+    "https://rpc.ankr.com/bsc/../eth_sepolia",
+    "https://rpc.ankr.com/bsc%5C..%5Ceth_sepolia",
+    "https://rpc.ankr.com/eth/x/..%2F..%2Fbsc_testnet",
+    "https://1rpc.io/base%2F..%2Fopbnb",
+    "https://api.avax.network/ext/bc/C%2F..%2FX/rpc",
     // Encoded twice, or wrongly.
     "https://api.avax.network/ext/bc/%2543/rpc",
     "https://api.avax.network/%zz/ext/bc/%43/rpc",

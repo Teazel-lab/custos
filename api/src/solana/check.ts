@@ -15,7 +15,11 @@ import { isWritableStatic, parseTransaction, resolveAccounts, signerKeys, TxPars
 export const MAX_TX_BYTES = 1232
 export const MAX_TX_BASE64 = 1644
 const TOKEN_CAP = 5
-const ADDRESS_CAP = 8
+/**
+ * A bound on work, not a budget: everybody a transaction pays or gives rights to is looked up. A packet of 1232 bytes has
+ * room for about 60 transfers, so an ordinary recipient is never past this.
+ */
+const ADDRESS_CAP = 128
 const DEADLINE_MS = 12_000
 const CHECK_TTL = 60
 const ALLOWED_FIELDS = new Set(['chain', 'transaction', 'signer'])
@@ -156,10 +160,17 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
   // Whoever is not looked up, past the cap or because GoPlus gave no answer, may be a flagged address: always a gap.
   const addresses = first.sensitive.slice(0, ADDRESS_CAP)
   if (first.sensitive.length > addresses.length) gaps.add('address_cap')
-  const [tokenRead, addressRead] = await Promise.all([
+  // Accounts behind a lookup table are only known once the simulation has run. Reading who owns them runs beside the lookups,
+  // so that a slow RPC never costs an answer about somebody already known.
+  const unread = first.unread.slice(0, MAX_STATE_ACCOUNTS)
+  if (first.unread.length > unread.length) gaps.add('state_truncated')
+  const [tokenRead, addressRead, lateRead] = await Promise.all([
     loadSolanaTokens(env, tokens, deadline),
     checkSolanaAddresses(env, addresses, deadline),
+    readAccounts(env, unread, deadline).catch(() => null),
   ])
+  if (lateRead === null) gaps.add('lookup_state_unread')
+  const late = new Map(lateRead?.map((account, i) => [unread[i] as string, account]))
   const trustedMints = new Set(tokens.filter((mint) => isTrusted(tokenRead.records.get(mint))))
   const cleanMints = new Set(
     tokens.filter((mint) => {
@@ -168,9 +179,13 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     }),
   )
   const failedMints = tokenRead.failed
-  const analysis = analyze({ ...base, trustedMints, cleanMints, failedMints })
+  const analysis = analyze({ ...base, trustedMints, cleanMints, failedMints, late })
   analysis.gaps.forEach((gap) => gaps.add(gap))
   reasons.push(...analysis.reasons)
+  const added = analysis.sensitive.filter((address) => !first.sensitive.includes(address))
+  const addedNow = added.slice(0, ADDRESS_CAP - addresses.length)
+  if (added.length > addedNow.length) gaps.add('address_cap')
+  const addedRead = await checkSolanaAddresses(env, addedNow, deadline)
 
   for (const mint of tokens) {
     const record = tokenRead.records.get(mint)
@@ -178,8 +193,8 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     else gaps.add('token_data_missing')
   }
   if (tokenRead.failed.size > 0) reasons.push(providerReason('GoPlus', tokenRead.detail ?? undefined))
-  reasons.push(...addressRead.reasons)
-  if (addresses.some((address) => !addressRead.answered.has(address))) gaps.add('address_data_missing')
+  reasons.push(...addressRead.reasons, ...addedRead.reasons)
+  if (addresses.some((address) => !addressRead.answered.has(address)) || addedNow.some((address) => !addedRead.answered.has(address))) gaps.add('address_data_missing')
   reasons.push({ code: 'solana_coverage', severity: 'info', message: SOLANA_COVERAGE, explanation: SOLANA_COVERAGE })
   for (const gap of gaps) {
     const text = GAP_TEXT[gap]
@@ -188,7 +203,7 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
 
   const tokenState: ProviderState = tokenRead.failed.size > 0 ? 'failed' : tokens.length > 0 ? 'answered' : 'skipped'
   const providers: Providers = {
-    goplus: worse(tokenState, addressRead.state),
+    goplus: worse(tokenState, addressRead.state, addedRead.state),
     honeypot: 'skipped',
     scamSniffer: 'skipped',
     registry: 'skipped',

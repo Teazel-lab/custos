@@ -761,8 +761,97 @@ describe('POST /check, Solana verdicts', () => {
       expect(down.complete).toBe(false)
     })
 
-    it('is incomplete when the flagged one gets the smallest amount and is not looked up', async () => {
-      const json = await pay({ tiny: 5n * LAMPORTS / 10n }, { flagged: new Set([OTHERS[7] as string]) })
+    it('finds a flagged one among nine whatever its place and amount', async () => {
+      for (const [tiny, bad] of [[5n * LAMPORTS / 10n, OTHERS[7]], [1n, OTHERS[0]], [1n, OTHERS[7]], [1n, DEST]] as [bigint, string][]) {
+        const json = await pay({ tiny }, { flagged: new Set([bad]) })
+        expect(json.verdict).toBe('danger')
+        expect(json.reasons.find((item) => item.code === 'address_malicious')?.message).toContain(bad)
+      }
+      const clean = await pay({ tiny: 1n }, {})
+      expect(clean.verdict).toBe('safe')
+      expect(clean.complete).toBe(true)
+    })
+
+    describe('a token payment beside SOL payments', () => {
+      const THEIRS = key(13)
+      /** 40% of a token to an account of FOREIGN, after `tiny` transfers of 1 lamport. */
+      const payToken = async (tiny: number, world: Partial<World>) => {
+        const others = OTHERS.slice(0, tiny)
+        const keys = [SIGNER, ...others, TOKEN_ACCOUNT, THEIRS, SYSTEM_PROGRAM, TOKEN_PROGRAM]
+        const mine = keys.indexOf(TOKEN_ACCOUNT)
+        const tx = buildTx({
+          keys,
+          readonlyUnsigned: 2,
+          ixs: [
+            ...others.map((_, i): Ix => ({ program: keys.length - 2, accounts: [0, i + 1], data: [2, 0, 0, 0, ...u64(1n)] })),
+            { program: keys.length - 1, accounts: [mine, mine + 1, 0], data: [3, ...u64(400n)] },
+          ],
+        })
+        const row = (accountIndex: number, owner: string, amount: string) => ({ accountIndex, mint: MINT, owner, uiTokenAmount: { amount, decimals: 6 } })
+        const same = keys.map((_, i) => (i === 0 ? Number(LAMPORTS) : 1))
+        install({
+          sim: { blank: true, pre: same, post: [Number(LAMPORTS) - tiny - 5000, ...same.slice(1)], preTokens: [row(mine, SIGNER, '1000'), row(mine + 1, FOREIGN, '0')], postTokens: [row(mine, SIGNER, '600'), row(mine + 1, FOREIGN, '400')] },
+          tokens: { [MINT]: goodToken },
+          ...world,
+        })
+        return (await check(body(tx))).json
+      }
+
+      it.each([0, 1, 7, 8])('finds the flagged owner after %d transfers of 1 lamport', async (tiny) => {
+        const json = await payToken(tiny, { flagged: new Set([FOREIGN]) })
+        expect(json.verdict).toBe('danger')
+        expect(json.reasons.find((item) => item.code === 'address_malicious')?.message).toContain(FOREIGN)
+        const clean = await payToken(tiny, {})
+        expect(clean.verdict).toBe('safe')
+        expect(clean.complete).toBe(true)
+        const down = await payToken(tiny, { goplusDown: true })
+        expect(down.verdict).toBe('warn')
+        expect(down.complete).toBe(false)
+      })
+
+      it('looks the token recipient up early, in case GoPlus stops answering', async () => {
+        await payToken(8, {})
+        const order = goplusCalls.filter((url) => url.includes('/address_security/'))
+        expect(order.findIndex((url) => url.includes(FOREIGN))).toBeLessThan(2)
+        expect(order).toHaveLength(9)
+      })
+    })
+
+    it('looks up a transaction full of recipients behind a lookup table, a few at a time', async () => {
+      const many = Array.from({ length: 50 }, (_, i) => key(100 + i))
+      const tx = buildTx({
+        keys: [SIGNER, SYSTEM_PROGRAM],
+        readonlyUnsigned: 1,
+        ixs: many.map((_, i) => ({ program: 1, accounts: [0, i + 2], data: [2, 0, 0, 0, ...u64(1n)] })),
+        lookups: [{ table: TABLE, writable: many.map((_, i) => i), readonly: [] }],
+      })
+      const same = [Number(LAMPORTS), 1, ...many.map(() => 1)]
+      install({ sim: { blank: true, pre: same, post: [Number(LAMPORTS) - 5050, ...same.slice(1)], loaded: { writable: many, readonly: [] } }, flagged: new Set([many[49] as string]) })
+      const mock = globalThis.fetch
+      let open = 0
+      let most = 0
+      globalThis.fetch = async (...args) => {
+        if (!String(args[0]).includes('/address_security/')) return mock(...args)
+        most = Math.max(most, ++open)
+        await new Promise((resolve) => setTimeout(resolve, 1))
+        open -= 1
+        return mock(...args)
+      }
+      const { json } = await check(body(tx))
+      expect(json.verdict).toBe('danger')
+      expect(json.reasons.find((item) => item.code === 'address_malicious')?.message).toContain(many[49])
+      expect(goplusCalls).toHaveLength(50)
+      expect(most).toBeLessThanOrEqual(6)
+    })
+
+    it('is a warning and incomplete past the bound on lookups, which only made-up inner instructions reach', async () => {
+      const far = Array.from({ length: 140 }, (_, i) => base58Encode(new Uint8Array(32).fill(7).fill(i + 1, 0, 1)))
+      const tx = buildTx({ keys: [SIGNER, MEMO_V4_PROGRAM], readonlyUnsigned: 1, ixs: [{ program: 1, accounts: [], data: [1] }] })
+      install({
+        sim: { blank: true, pre: [Number(LAMPORTS), 1], post: [Number(LAMPORTS) - 5140, 1], inner: [{ index: 0, instructions: far.map((destination) => ({ programId: SYSTEM_PROGRAM, parsed: { type: 'transfer', info: { source: SIGNER, destination, lamports: 1 } } })) }] },
+      })
+      const { json } = await check(body(tx))
+      expect(goplusCalls).toHaveLength(128)
       expect(json.verdict).toBe('warn')
       expect(json.complete).toBe(false)
       expect(json.reasons.some((item) => item.message.includes('More addresses are involved'))).toBe(true)
@@ -1023,6 +1112,84 @@ describe('POST /check, Solana verdicts', () => {
       })
     })
 
+    describe('handed on in the same transaction', () => {
+      const CLEAN = key(15)
+      const flaggedOnly = { flagged: new Set([FOREIGN]) }
+      /** [signer, new account, CLEAN, sysvar, foreign, System Program, `program`]. CLEAN signs too. */
+      const via = async (program: string, ixs: Ix[], world: Partial<World> = flaggedOnly) => {
+        const tx = buildTx({ keys: [SIGNER, NEW, CLEAN, SYSVAR, FOREIGN, SYSTEM_PROGRAM, program], signers: 3, readonlyUnsigned: 3, ixs })
+        install({ sim: { blank: true, pre: [Number(10n * LAMPORTS), 0, 1, 1, 1, 1, 1], post: [Number(6n * LAMPORTS) - 5000, Number(AMOUNT), 1, 1, 1, 1, 1] }, ...world })
+        return (await check(body(tx))).json
+      }
+      const sys = (accounts: number[], data: number[]): Ix => ({ program: 5, accounts, data })
+      const prog = (accounts: number[], data: number[]): Ix => ({ program: 6, accounts, data })
+      const token = [sys([0, 1], create(TOKEN_PROGRAM, 165n)), prog([1, 3], [18, ...bytes(CLEAN)])]
+      const stake = [sys([0, 1], create(STAKE_PROGRAM, 200n)), prog([1, 3], stakeInit(CLEAN, CLEAN))]
+      const nonce = [sys([0, 1], create(SYSTEM_PROGRAM)), sys([1, 3, 3], [...u32(6), ...bytes(CLEAN)])]
+      const cases: [string, string, Ix[]][] = [
+        ['a token account, SetAuthority owner', TOKEN_PROGRAM, [...token, prog([1, 2], [6, 2, 1, ...bytes(FOREIGN)])]],
+        ['a token account, SetAuthority close', TOKEN_PROGRAM, [...token, prog([1, 2], [6, 3, 1, ...bytes(FOREIGN)])]],
+        ['a token account, CloseAccount', TOKEN_PROGRAM, [...token, prog([1, 4, 2], [9])]],
+        ['a stake account, Authorize', STAKE_PROGRAM, [...stake, prog([1, 3, 2], [...u32(1), ...bytes(FOREIGN), ...u32(1)])]],
+        ['a stake account, Withdraw', STAKE_PROGRAM, [...stake, prog([1, 4, 3, 3, 2], [...u32(4), ...u64(AMOUNT)])]],
+        ['a nonce account, Authorize', MEMO_V4_PROGRAM, [...nonce, sys([1, 2], [...u32(7), ...bytes(FOREIGN)])]],
+        ['SOL paid on by a co-signer', MEMO_V4_PROGRAM, [sys([0, 2], [...u32(2), ...u64(AMOUNT)]), sys([2, 4], [...u32(2), ...u64(AMOUNT)])]],
+        ['SOL paid on twice', MEMO_V4_PROGRAM, [sys([0, 2], [...u32(2), ...u64(AMOUNT)]), sys([2, 1], [...u32(2), ...u64(AMOUNT)]), sys([1, 4], [...u32(2), ...u64(AMOUNT)])]],
+      ]
+      it.each(cases)('looks up who ends up with %s', async (_name, program, ixs) => {
+        const json = await via(program, ixs)
+        expect(json.verdict).toBe('danger')
+        expect(json.reasons.find((item) => item.code === 'address_malicious')?.message).toContain(FOREIGN)
+        const clean = await via(program, ixs, {})
+        expect(clean.verdict).not.toBe('danger')
+        expect(clean.complete).toBe(true)
+      })
+
+      it('looks up the new owner of a token account the signer paid into', async () => {
+        const tx = buildTx({
+          keys: [SIGNER, CLEAN, TOKEN_ACCOUNT, NEW, TOKEN_PROGRAM], signers: 2, readonlyUnsigned: 1,
+          ixs: [{ program: 4, accounts: [2, 3, 0], data: [3, ...u64(400n)] }, { program: 4, accounts: [3, 1], data: [6, 2, 1, ...bytes(FOREIGN)] }],
+        })
+        const row = (accountIndex: number, owner: string, amount: string) => ({ accountIndex, mint: MINT, owner, uiTokenAmount: { amount, decimals: 6 } })
+        const same = [Number(LAMPORTS), 1, 1, 1, 1]
+        install({ ...flaggedOnly, tokens: { [MINT]: goodToken }, sim: { blank: true, pre: same, post: [same[0]! - 5000, 1, 1, 1, 1], preTokens: [row(2, SIGNER, '1000'), row(3, CLEAN, '0')], postTokens: [row(2, SIGNER, '600'), row(3, FOREIGN, '400')] } })
+        expect((await check(body(tx))).json.verdict).toBe('danger')
+      })
+    })
+
+    describe('an existing account behind a lookup table', () => {
+      const run = async (owner: string | null | 'down', world: Partial<World> = {}) => {
+        const tx = buildTx({ keys: [SIGNER, SYSTEM_PROGRAM], readonlyUnsigned: 1, ixs: [{ ...transfer(0, 2, AMOUNT), program: 1 }], lookups: [{ table: TABLE, writable: [3], readonly: [] }] })
+        install({ sim: { blank: true, pre: [Number(10n * LAMPORTS), 1, 5], post: [Number(6n * LAMPORTS) - 5000, 1, 5 + Number(AMOUNT)], loaded: { writable: [NEW], readonly: [] } }, ...world })
+        const mock = globalThis.fetch
+        globalThis.fetch = async (input, init) => {
+          const asked = String(input).startsWith(RPC) ? (JSON.parse(String(init?.body)) as { method: string; params: [string[]] }) : null
+          if (asked?.method !== 'getMultipleAccounts' || !asked.params[0].includes(NEW)) return mock(input, init)
+          if (owner === 'down') return new Response('down', { status: 503 })
+          return Response.json({ jsonrpc: '2.0', id: 1, result: { value: [owner === null ? null : { lamports: 5, owner, data: ['', 'base64'] }] } })
+        }
+        return (await check(body(tx))).json
+      }
+
+      it('looks up the program that owns it', async () => {
+        const json = await run(OTHER_PROGRAM, { flagged: new Set([OTHER_PROGRAM]) })
+        expect(json.verdict).toBe('danger')
+        expect(json.reasons.find((item) => item.code === 'address_malicious')?.message).toContain(OTHER_PROGRAM)
+      })
+
+      it('stays safe and complete for a plain wallet, and is incomplete when it cannot be read', async () => {
+        for (const owner of [SYSTEM_PROGRAM, null]) {
+          const json = await run(owner)
+          expect(json.verdict).toBe('safe')
+          expect(json.complete).toBe(true)
+        }
+        const down = await run('down')
+        expect(down.verdict).toBe('warn')
+        expect(down.complete).toBe(false)
+        expect((await run('down', { flagged: new Set([NEW]) })).verdict).toBe('danger')
+      })
+    })
+
     it('leaves accounts the signer keeps control of complete, and says nothing about their controller', async () => {
       const nonce = await fund(MEMO_V4_PROGRAM, [system([0, 1], create(SYSTEM_PROGRAM)), system([1, 2, 2], [...u32(6), ...bytes(SIGNER)])])
       expect(nonce.verdict).toBe('safe')
@@ -1166,6 +1333,46 @@ describe('POST /check, Solana verdicts', () => {
         const fee = (mint: string, from: string, theirs: string, mine: string) => [move(MINT, TOKEN_ACCOUNT, POOL_IN, 1000), move(mint, from, theirs, 97_500_000), move(mint, from, mine, 2_500_000)]
         drained(await run([swapIx], inner(fee(NATIVE_MINT, POOL_SOL, FEE_WSOL, MY_WSOL)), 0, [...sold, [POOL_SOL, NATIVE_MINT, 100_000_000, 0], [FEE_WSOL, NATIVE_MINT, 0, 97_500_000], [MY_WSOL, NATIVE_MINT, 0, 2_500_000]]))
         drained(await run([swapIx], inner(fee(USDC, POOL_USDC, THEIR_USDC, MY_USDC)), 0, [...sold, [POOL_USDC, USDC, 100_000_000, 0], [THEIR_USDC, USDC, 0, 97_500_000], [MY_USDC, USDC, 0, 2_500_000]]))
+      })
+
+      describe('one call that pays somebody else in another asset', () => {
+        const take = move(MINT, TOKEN_ACCOUNT, POOL_IN, 1000)
+        const theirs = (amount: number): [string, string, number, number][] => [[POOL_USDC, USDC, 9_000_000_000, 9_000_000_000 - amount], [THEIR_USDC, USDC, 0, amount]]
+
+        it('is a drain when the signer gets a little SOL, wSOL or trusted token', async () => {
+          const pays = [take, move(USDC, POOL_USDC, THEIR_USDC, 5_000_000_000)]
+          const lamports = { programId: SYSTEM_PROGRAM, parsed: { type: 'transfer', info: { source: POOL, destination: SIGNER, lamports: 1_000_000 } } }
+          drained(await run([swapIx], inner([...pays, lamports]), 1_000_000, [...sold, ...theirs(5_000_000_000)]))
+          drained(await run([swapIx], inner([...pays, move(NATIVE_MINT, POOL_SOL, MY_WSOL, 1_000_000)]), 0, [...sold, ...theirs(5_000_000_000), [POOL_SOL, NATIVE_MINT, PAID, PAID - 1_000_000], [MY_WSOL, NATIVE_MINT, 0, 1_000_000]]))
+          const USDT = key(36)
+          drained(await run([swapIx], inner([...pays.slice(0, 1), move(USDT, POOL_USDC, THEIR_USDC, 5_000_000_000), move(USDC, POOL_SOL, MY_USDC, 1000)]), 0, [...sold, [MY_USDC, USDC, 0, 1000]]))
+        })
+
+        it('is a drain when SOL goes to somebody else and the signer gets a trusted token', async () => {
+          drained(await run([swapIx], inner([take, move(NATIVE_MINT, POOL_SOL, FEE_WSOL, PAID), move(USDC, POOL_USDC, MY_USDC, 1000)]), 0, [...sold, [POOL_SOL, NATIVE_MINT, PAID, 0], [FEE_WSOL, NATIVE_MINT, 0, PAID], [POOL_USDC, USDC, 1000, 0], [MY_USDC, USDC, 0, 1000]]))
+        })
+
+        it('is a drain when the other output is minted in the call', async () => {
+          const mint = { programId: TOKEN_PROGRAM, parsed: { type: 'mintTo', info: { mint: USDC, account: THEIR_USDC, mintAuthority: POOL, amount: '5000000000' } } }
+          drained(await run([swapIx], inner([take, mint, move(NATIVE_MINT, POOL_SOL, MY_WSOL, 1_000_000)]), 0, [...sold, [THEIR_USDC, USDC, 0, 5_000_000_000], [POOL_SOL, NATIVE_MINT, 1_000_000, 0], [MY_WSOL, NATIVE_MINT, 0, 1_000_000]]))
+        })
+
+        it('stays a warning for a route through two pools, a fee on the way, and rent the signer pays', async () => {
+          const POOL_B = key(37)
+          const B_SOL = key(38)
+          const B_USDC = key(39)
+          ownerOf[B_SOL] = POOL_B
+          ownerOf[B_USDC] = POOL_B
+          const rent = { programId: SYSTEM_PROGRAM, parsed: { type: 'transfer', info: { source: SIGNER, destination: key(48), lamports: RENT } } }
+          // The accounts of the second pool are not in the balances, so their owners come from the instructions.
+          const open = (account: string, mint: string) => ({ programId: TOKEN_PROGRAM, parsed: { type: 'initializeAccount3', info: { account, mint, owner: POOL_B } } })
+          const json = await run([swapIx], inner([
+            open(B_SOL, NATIVE_MINT), open(B_USDC, USDC), take, rent,
+            move(NATIVE_MINT, POOL_SOL, B_SOL, PAID), move(NATIVE_MINT, POOL_SOL, FEE_WSOL, PAID / 40), move(USDC, B_USDC, MY_USDC, 5_000_000),
+          ]), -RENT, [...sold, [POOL_SOL, NATIVE_MINT, PAID * 2, 0], [FEE_WSOL, NATIVE_MINT, 0, PAID / 40], [MY_USDC, USDC, 0, 5_000_000]])
+          expect(json.verdict).toBe('warn')
+          expect(codes(json)).not.toContain('balance_drain')
+        })
       })
 
       it('blocks one split in two, where only the small sale pays the signer', async () => {

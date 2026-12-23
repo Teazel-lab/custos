@@ -32,7 +32,7 @@ https://custosprotocol.com/terms
    `x402-payment preview` where they exist). Check again if the chain, recipient, token, amount, spender, or
    calldata changes.
 2. **BLOCK** (`verdict` is `danger`): do not run the command. Tell the user the reasons. Do not offer to run it
-   anyway. Danger blocks even when `complete` is `false`.
+   anyway. Danger stops the action even when `complete` is `false`.
 3. **WARN** (`verdict` is `warn`, or `complete` is `false`, or any other verdict, or the coverage is **partial**):
    show the reasons (and what was not checked) and ask the user for an explicit yes before running the command.
    Swaps, limit orders, and x402 payments are always partial, so they are at best WARN, never ALLOW.
