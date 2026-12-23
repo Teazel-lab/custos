@@ -354,8 +354,10 @@ function isAvaxCChain(name, tokens) {
   return true;
 }
 /** The host names another Avalanche network, or it is Avalanche's own node API with the path of another chain. */
-function isOtherAvaxHost(host, name, tokens) {
+function isOtherAvaxHost(host, name, tokens, unclear) {
   if (!isAvaxCChain(host, tokens)) return true;
+  // Encoded twice or wrongly: which chain the server reads there cannot be told.
+  if (unclear || name.includes("%")) return false;
   return isUnder(host, ["avax.network"]) && /\/ext(?:\/|$)/.test(name) && !/\/ext\/bc\/c(?:\/|$)/.test(name);
 }
 const isUnexpanded = (text) => /[$`]/.test(text);
@@ -420,24 +422,62 @@ const isUnder = (host, domains) => domains.some((domain) => host === domain || h
 
 /**
  * Null (not covered, so nothing to check) only when the name can be believed. Otherwise the chain is unresolved.
- * `names(host)` says whether the host itself names the other network. A word in the path counts only on PATH_HOSTS.
+ * `names(host)` says whether the host itself names the other network. A word in the path counts only on PATH_HOSTS, and
+ * not when the URL also names a covered network (`mixed`), such as rpc.ankr.com/bsc/testnet.
  */
-function uncovered(raw, isUrl, names) {
+function uncovered(raw, isUrl, names, mixed) {
   // A name from foundry.toml, such as bsc_testnet. It is the user's own setting.
   if (!isUrl) return null;
   const host = rpcHost(raw);
   if (host === null || !isUnder(host, NAMED_HOSTS)) return UNRESOLVED;
-  return names(host) || isUnder(host, PATH_HOSTS) ? null : UNRESOLVED;
+  return names(host) || (isUnder(host, PATH_HOSTS) && !mixed) ? null : UNRESOLVED;
+}
+
+/** The blockchain ID of the Avalanche C-Chain, which its node API takes in place of `C`. Lower case, like the text it is compared with. */
+const AVAX_C_CHAIN_ID = "2q9e4r6mu3u68nu1fyjgbr6jvwrrx36cohpax5uqxse55x1q5";
+
+/**
+ * A path that servers do not all read the same way: an encoded slash or a backslash may or may not separate two parts, and
+ * `..` may or may not take one away. It can then name a covered network after all, so it is never a reason to skip a check.
+ */
+const isUnclearPath = (path) => /%2f|%5c|\\/i.test(path) || path.replace(/%2e/gi, ".").split("/").includes("..");
+
+/** The path of an RPC URL as a server reads it: percent-encoding undone, empty and dot segments resolved, C-Chain by its letter. */
+function pathParts(path) {
+  let text = path;
+  try {
+    text = decodeURIComponent(path).toLowerCase();
+  } catch {
+    // Not valid percent-encoding. It is read as it is.
+  }
+  const parts = [];
+  for (const part of text.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part !== "" && part !== ".") parts.push(part === AVAX_C_CHAIN_ID && parts.at(-1) === "bc" ? "c" : part);
+  }
+  return parts;
+}
+
+/**
+ * The chain a literal name or URL says. A path that is written oddly can be read as it stands or as `pathParts` does, so the
+ * check is only skipped when both readings name a network that is not covered.
+ */
+function chainFromLiteral(raw) {
+  const chain = readLiteral(raw, pathParts);
+  return chain === null && readLiteral(raw, (path) => path.split("/")) !== null ? UNRESOLVED : chain;
 }
 
 /** Matches whole host labels and path words, so `coinbase` is not `base`. */
-function chainFromLiteral(raw) {
+function readLiteral(raw, split) {
   const text = raw.toLowerCase();
   // Only the host and short path parts. A long path part is usually an API key.
   const match = /^[a-z]+:\/\/(?:[^/@]*@)?([^/?#]*)([^?#]*)/.exec(text);
-  const parts = match ? [match[1], ...match[2].split("/").filter((part) => part.length <= 20)] : text.split("/");
+  const parts = match ? [match[1], ...split(match[2]).filter((part) => part.length <= 20)] : text.split("/");
   const name = parts.filter((part) => !isUnexpanded(part)).join("/");
-  const other = (names) => uncovered(raw, match !== null, names);
+  // Where the path chooses the network, a part of the URL that names a covered one contradicts the word that names another.
+  const unclear = match !== null && isUnclearPath(match[2]);
+  const mixed = match !== null && parts.length > 1 && (unclear || parts.some((part) => part.includes("%") || typeof chainFromLiteral(part) === "number"));
+  const other = (names) => uncovered(raw, match !== null, names, mixed);
   const labels = (text) => text.split(/[^a-z0-9]+/);
   if (TESTNET.test(name)) return other((host) => TESTNET.test(host));
   const tokens = labels(name);
@@ -452,7 +492,7 @@ function chainFromLiteral(raw) {
   if (tokens.some((token) => ELYSIUM_TOKENS.includes(token))) return 99901;
   if (tokens.some((token) => ROBINHOOD_TOKENS.includes(token))) return 4663;
   if (tokens.some((token) => HYPEREVM_TOKENS.includes(token))) return 999;
-  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : other((host) => isOtherAvaxHost(host, name, labels(host)));
+  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : other((host) => isOtherAvaxHost(host, name, labels(host), unclear));
   if (tokens.some((token) => OPTIMISM_TOKENS.includes(token))) return 10;
   if (tokens.some((token, i) => WORLD_TOKENS.includes(token) || (token === "world" && tokens[i + 1] === "chain"))) return 480;
   if (tokens.some((token) => PEAQ_TOKENS.includes(token))) return 3338;
@@ -991,7 +1031,7 @@ export async function main({
 } = {}) {
   const closed = env.CUSTOS_FAIL_CLOSED === "1";
   const unavailable = (why) => {
-    stderr(`${UNAVAILABLE} (${clean(why)}).${closed ? " Blocked because CUSTOS_FAIL_CLOSED=1. Do not sign. Tell the user." : ""}\n`);
+    stderr(`${UNAVAILABLE} (${clean(why)}).${closed ? " Stopped because CUSTOS_FAIL_CLOSED=1. Do not sign. Tell the user." : ""}\n`);
     return closed ? 2 : 0;
   };
   try {
@@ -1053,7 +1093,7 @@ export async function main({
 
     const blocked = results.filter((item) => item.action === "block");
     if (blocked.length) {
-      stderr(`Custos BLOCK: ${blocked.map(describe).join("\n")}\nDo not sign. Tell the user.\n`);
+      stderr(`Custos returned a danger verdict: ${blocked.map(describe).join("\n")}\nDo not sign. Tell the user.\n`);
       return 2;
     }
     if (unchecked.length) {

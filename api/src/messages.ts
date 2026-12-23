@@ -26,6 +26,10 @@ export const UNKNOWN_CALLDATA =
   'Calldata selector was not recognized, and call mode cannot see its effects.'
 export const UNKNOWN_CALLDATA_SIMULATED =
   'Calldata was not recognized, so the simulated events may not show everything this call does. It may change who controls a contract or an account.'
+export const UNKNOWN_CALLDATA_SELF =
+  'Calldata Custos does not recognize is sent to the sending address itself. That is how a smart account runs a batch of calls, also one set up with EIP-7702, so it may do more than the simulated events show.'
+export const SELF_CALL_NO_CODE =
+  'Calldata is sent to the sending address itself, and Custos sees no code there that would run it. If the same transaction also sets the address up as a smart account (EIP-7702), that code runs it and may do more than the simulated events show.'
 export const PERMIT_BATCH_UNREADABLE =
   'This Permit2 batch is too large or malformed, so not every allowance in it could be read. It may grant unlimited allowances.'
 export const VALUE_UNSIMULATED = 'Native value was not simulated. Call mode cannot see where it goes.'

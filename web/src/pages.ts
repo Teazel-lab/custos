@@ -247,7 +247,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'verdicts' },
       children: [
         el('h2', { text: 'Verdicts' }),
-        el('p', { text: 'The API returns verdict safe, warn, or danger, plus complete, reasons, and providers. Map that onto one action. Danger blocks even when complete is false. complete false is warn when the verdict is not danger. A provider_failed reason only means that provider did not answer. The explanation says the check is incomplete only when complete is false.' }),
+        el('p', { text: 'The API returns verdict safe, warn, or danger, plus complete, reasons, and providers. Map that onto one action. Danger means do not sign, even when complete is false. complete false is warn when the verdict is not danger. A provider_failed reason only means that provider did not answer. The explanation says the check is incomplete only when complete is false.' }),
         el('div', {
           class: 'grid-3',
           children: VERDICT_RULES.map((rule) => el('article', {
@@ -274,7 +274,7 @@ export function renderDocs(root: HTMLElement): () => void {
         el('h2', { text: 'Automatic pre-sign protection' }),
         el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, or Sui transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
         el('h3', { text: 'Claude Code hook' }),
-        el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, blocks on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.' }),
+        el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, stops the command on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.' }),
         el('pre', { text: HOOK_SETTINGS }),
         externalLink(`${GITHUB_URL}/tree/main/hooks`, 'hooks on GitHub', 'button ghost'),
       ],
@@ -1214,7 +1214,7 @@ function useCases(): HTMLElement {
     },
     {
       title: 'Stop a bad swap',
-      body: 'Trading and DeFi bots refuse honeypots and malicious approvals. Danger blocks even when the check is incomplete. Warn, or an incomplete check that is not danger, stops for the owner.',
+      body: 'Trading and DeFi bots refuse honeypots and malicious approvals. Danger means do not sign, even when the check is incomplete. Warn, or an incomplete check that is not danger, stops for the owner.',
       href: '/docs#verdicts',
       link: 'Verdict rules',
     },

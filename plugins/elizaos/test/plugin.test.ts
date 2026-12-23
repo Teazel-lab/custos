@@ -139,7 +139,7 @@ describe("guard mode", () => {
     const result = await withCustosGuard(action, { fetch: fetchOf(DANGER), getTransaction, confirm }).handler(runtime, msg({}), undefined, undefined, callback);
     expect(handler).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ success: false, error: "Blocked by Custos.", values: { custosStatus: "block", custosHeld: true } });
+    expect(result).toMatchObject({ success: false, error: "Custos returned a danger verdict.", values: { custosStatus: "block", custosHeld: true } });
     expect(result!.text).toContain("Reported for draining wallets.");
     expect(callback).toHaveBeenCalled();
   });

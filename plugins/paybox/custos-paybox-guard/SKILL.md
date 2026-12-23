@@ -69,7 +69,7 @@ omitted token) means the chain's native coin; there is no contract to scan for i
 | `request_wallet_sign` | An EVM transaction on a covered chain with known `to`, `data`, `value`: `POST /check` on exactly that. A message or typed-data signature: not covered. | Full for transactions; messages unchecked |
 | `request_payment` (virtual card, fiat) | Not on-chain. Custos does not cover it. | — |
 
-Combine results: any BLOCK blocks the whole request; otherwise any failed check makes it unchecked; otherwise any
+Combine results: any BLOCK stops the whole request; otherwise any failed check makes it unchecked; otherwise any
 WARN or any partial coverage warns; otherwise ALLOW.
 
 ## How to run the check

@@ -57,7 +57,7 @@ describe("stdio tools", () => {
       const listed = await session.client.listTools();
       expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_get_reputation", "custos_list_approvals", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
-      expect(check?.description).toContain("Danger blocks even when complete is false");
+      expect(check?.description).toContain("Danger stops the signer even when complete is false");
       expect(check?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/);
       expect(check?.description).toContain("On BLOCK (verdict danger) stop");
       expect(check?.description).toContain("On WARN warn the user");
@@ -369,7 +369,7 @@ describe("stdio tools", () => {
       ],
       simulation: { mode: "simulate", success: true, revertReason: null, assetChanges: [], approvals: [] },
       explanation: "Verdict: danger.",
-      summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos blocks this.",
+      summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos returns a danger verdict.",
       futureField: "dropped",
       checkedAt: "2026-12-17T00:00:00.000Z",
     }));
@@ -397,7 +397,7 @@ describe("stdio tools", () => {
         ],
         providers: { goplus: "answered", honeypot: "answered", scamSniffer: "answered", registry: "skipped" },
         explanation: "Verdict: danger.",
-        summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos blocks this.",
+        summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos returns a danger verdict.",
       });
       expect(JSON.parse(result.content[0]?.text ?? "{}").summary).toBe(result.structuredContent?.summary);
     } finally {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { clearGoPlusRateLimitForTests } from '../src/goplus'
+import { clearGoPlusRateLimitForTests, GOPLUS_RATE_LIMIT_KEY } from '../src/goplus'
 import { handle } from '../src/index'
 import { coinTypeOf, normalizeAddress, normalizeType, SUI_TYPE, USDC_TYPE } from '../src/sui/address'
 import { SWEEP_AT } from '../src/sui/analyze'
@@ -592,6 +592,28 @@ describe('GoPlus on Sui', () => {
     install({}, { [COIN]: record(), [other]: record() })
     await check(body([withdrawal(COIN, 5n)], [move('0x2::coin::zero', [other])]))
     expect(goplusCalls.sort()).toEqual([COIN, other].sort())
+  })
+
+  it('keeps a GoPlus rate limit on POST /check away from hosted MCP checks, and the other way round', async () => {
+    const limited = async (key: string) => {
+      const kv = new Kv()
+      await kv.put(key, String(Date.now() + 30_000))
+      return env(kv)
+    }
+    const mcp = async (on: AppEnv) => {
+      const response = await handle(post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: touch } }, '/mcp'), on)
+      return ((await response.json()) as { result: { structuredContent: SuiCheckResponse } }).result.structuredContent
+    }
+    for (const [run, own, other] of [[mcp, `${GOPLUS_RATE_LIMIT_KEY}:mcp`, GOPLUS_RATE_LIMIT_KEY], [(on: AppEnv) => check(touch, on), GOPLUS_RATE_LIMIT_KEY, `${GOPLUS_RATE_LIMIT_KEY}:mcp`]] as const) {
+      install(holds(COIN), { [COIN]: record() })
+      goplusCalls = []
+      clearGoPlusRateLimitForTests()
+      expect(await run(await limited(other))).toMatchObject({ verdict: 'safe', complete: true })
+      expect(goplusCalls).toEqual([COIN])
+      clearGoPlusRateLimitForTests()
+      expect(await run(await limited(own))).toMatchObject({ verdict: 'warn', complete: false })
+      expect(goplusCalls).toEqual([COIN])
+    }
   })
 
   it('serves a second check of the same coin from the cache, without the holder list', async () => {

@@ -46,17 +46,23 @@ interface TokenSlot {
 
 /** One in-flight token fetch per cache binding, so two tests do not share a token. */
 const slots = new WeakMap<object, Map<string, TokenSlot>>()
-type Lane = 'check' | 'bulk'
+type Lane = 'check' | 'mcp' | 'bulk'
 /**
  * Absolute time when this isolate stops calling GoPlus, per lane. A KV read must not push it later than the stored
- * deadline. Checks have their own breaker: a 4029 on GET /approvals or /token stops those lookups, not the
- * reputation data that decides a verdict. A 4029 on a check stops both.
+ * deadline. Checks have their own breakers, one for POST /check (`check`) and one for hosted MCP (`mcp`): a 4029 on
+ * GET /approvals or /token stops those lookups, not the reputation data that decides a verdict, and a flood on one check
+ * route does not pause the other. A 4029 on either check route also stops the bulk lookups.
  */
-const rateLimitedUntil: Record<Lane, number> = { check: 0, bulk: 0 }
+const rateLimitedUntil: Record<Lane, number> = { check: 0, mcp: 0, bulk: 0 }
 
 /** The env for GoPlus lookups that are not part of a check. */
 export function bulkGoPlus(env: AppEnv): AppEnv {
   return env.goplusLane === 'bulk' ? env : { ...env, goplusLane: 'bulk' }
+}
+
+/** The env for hosted MCP checks. */
+export function mcpGoPlus(env: AppEnv): AppEnv {
+  return { ...env, goplusLane: 'mcp' }
 }
 
 function laneOf(env: AppEnv): Lane {
@@ -64,17 +70,18 @@ function laneOf(env: AppEnv): Lane {
 }
 
 function rateKey(lane: Lane): string {
-  return lane === 'check' ? GOPLUS_RATE_LIMIT_KEY : `${GOPLUS_RATE_LIMIT_KEY}:bulk`
+  return lane === 'check' ? GOPLUS_RATE_LIMIT_KEY : `${GOPLUS_RATE_LIMIT_KEY}:${lane}`
 }
 
 /** The breakers a lane answers to. */
 function breakers(lane: Lane): Lane[] {
-  return lane === 'check' ? ['check'] : ['check', 'bulk']
+  return lane === 'bulk' ? ['check', 'mcp', 'bulk'] : [lane]
 }
 
 /** Tests share one isolate. Production code does not call this. */
 export function clearGoPlusRateLimitForTests(): void {
   rateLimitedUntil.check = 0
+  rateLimitedUntil.mcp = 0
   rateLimitedUntil.bulk = 0
 }
 
@@ -461,7 +468,7 @@ function isRateLimit(err: ProviderError): boolean {
   return isCode(err.code, 4029) || err.status === 429
 }
 
-/** 300–700ms, and it stops early when the check deadline aborts. */
+/** 300 to 700 ms, and it stops early when the check deadline aborts. */
 export function goplusRateLimitDelayMs(): number {
   const span = GOPLUS_RATE_LIMIT_DELAY_MAX_MS - GOPLUS_RATE_LIMIT_DELAY_MIN_MS
   return GOPLUS_RATE_LIMIT_DELAY_MIN_MS + Math.floor(Math.random() * (span + 1))

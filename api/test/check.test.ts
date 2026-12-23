@@ -251,7 +251,7 @@ describe('POST /check', () => {
       expect(body.score).toBe(30)
       const short = `${SPENDER.toLowerCase().slice(0, 6)}…${SPENDER.toLowerCase().slice(-4)}`
       expect(body.summary.startsWith(`This gives ${short} unlimited access to all your `)).toBe(true)
-      expect(body.summary).toContain('Custos blocks this.')
+      expect(body.summary).toContain('Custos returns a danger verdict.')
       for (const reason of body.reasons) expect(typeof reason.explanation).toBe('string')
       expect(body.reasons.find((reason) => reason.code === 'unlimited_approval')?.explanation).toContain(`This gives ${short} unlimited access`)
       expect(calls.some((url) => url.startsWith('https://api.openai.com/'))).toBe(false)

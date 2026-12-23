@@ -57,7 +57,7 @@ export function withSolanaPlainEnglish<T extends CheckResponse>(signer: string, 
   if (severity) {
     const ranked = reasons.filter((reason) => reason.severity === severity).concat(reasons.filter((reason) => reason.severity !== severity && reason.severity !== 'info'))
     const top = ranked[0]
-    const lead = severity === 'danger' ? 'Custos blocks this.' : 'Check it carefully before signing.'
+    const lead = severity === 'danger' ? 'Custos returns a danger verdict.' : 'Check it carefully before signing.'
     const more = ranked.length > 1 ? ` (${ranked.length - 1} more finding${ranked.length > 2 ? 's' : ''})` : ''
     parts.push(top ? `${lead} ${top.explanation.replace(/\.$/, '')}${more}.` : lead)
   } else {

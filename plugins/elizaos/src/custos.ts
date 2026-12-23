@@ -470,7 +470,7 @@ export class CustosGuardError extends Error {
   ) {
     super(
       status === "block"
-        ? `Custos blocked this transaction. Nothing was signed or sent.\n${formatOutcome(outcome)}`
+        ? `Custos returned a danger verdict for this transaction. Nothing was signed or sent.\n${formatOutcome(outcome)}`
         : `Custos needs the user's explicit confirmation before this transaction goes on. Nothing was signed or sent.\n${formatOutcome(outcome)}`,
     );
     this.name = "CustosGuardError";
