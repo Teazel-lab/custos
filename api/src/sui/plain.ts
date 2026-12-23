@@ -29,10 +29,19 @@ export function shortAddress(address: string): string {
   return value < 0x10000n ? `0x${value.toString(16)}` : `${address.slice(0, 6)}…${address.slice(-4)}`
 }
 
+/** `text`, cut to at most `max` characters. */
+export function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`
+}
+
+/** pool::swap. A Move name can be 128 characters long, and whoever wrote the package chose it. */
+export function callLabel(call: { module: string; function: string }): string {
+  return `${clip(call.module, 40)}::${clip(call.function, 40)}`
+}
+
 /** 0xdba3…00e7::usdc::USDC. Every address inside the type is shortened. */
 export function shortType(type: string): string {
-  const text = type.replace(/0x[0-9a-f]{64}/g, shortAddress)
-  return text.length <= 90 ? text : `${text.slice(0, 89)}…`
+  return clip(type.replace(/0x[0-9a-f]{64}/g, shortAddress), 90)
 }
 
 export function partyLabel(address: string | null, sender: string): string {
@@ -87,17 +96,18 @@ export function actionText(actions: string[], simulated: boolean): string {
   return `This Sui transaction ${shown.length > 0 ? `${shown.join(', ')} and ${last}` : last}.`
 }
 
-/** One line for the whole check: what the transaction does, then what Custos thinks of it. */
+const SUMMARY_CAP = 700
+
+/** One line for the whole check: what Custos thinks of it, then what the transaction does. Only the second part is ever cut. */
 export function summarize(actions: string[], simulated: boolean, verdict: Verdict, complete: boolean, reasons: (Reason & { explanation: string })[]): string {
-  const parts = [actionText(actions, simulated)]
-  if (verdict === 'safe') {
-    parts.push('No risk signals were found.')
-  } else {
+  const parts: string[] = []
+  if (verdict !== 'safe') {
     const ranked = reasons.filter((r) => r.severity === verdict).concat(reasons.filter((r) => r.severity !== verdict && r.severity !== 'info'))
     const lead = verdict === 'danger' ? 'Danger: do not sign this.' : 'Check it carefully before signing.'
     const more = ranked.length > 1 ? ` (${ranked.length - 1} more finding${ranked.length === 2 ? '' : 's'})` : ''
-    parts.push(ranked[0] ? `${lead} ${ranked[0].explanation.replace(/\.$/, '')}${more}.` : lead)
+    parts.push(ranked[0] ? `${lead} ${clip(ranked[0].explanation.replace(/\.$/, ''), 420)}${more}.` : lead)
   }
-  if (!complete) parts.push('Some safety data is not available on Sui, so this result is incomplete.')
-  return parts.join(' ').replace(/\s+/g, ' ').slice(0, 700)
+  const end = [...(verdict === 'safe' ? ['No risk signals were found.'] : []), ...(complete ? [] : ['Some safety data is not available on Sui, so this result is incomplete.'])]
+  const left = SUMMARY_CAP - [...parts, ...end].join(' ').length - 2
+  return [...parts, clip(actionText(actions, simulated), left), ...end].join(' ').replace(/\s+/g, ' ')
 }

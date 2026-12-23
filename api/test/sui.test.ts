@@ -7,7 +7,7 @@ import { TOKEN_CAP, type SuiCheckResponse } from '../src/sui/check'
 import { authorityOf, KNOWN_PACKAGES } from '../src/sui/facts'
 import { isSuiBody, MAX_SUI_TX_BASE64, parseSuiTx } from '../src/sui/parse'
 import { coinAmount, knownCoin, shortAddress } from '../src/sui/plain'
-import { resetSuiRpcCache, SUI_MAINNET, SUI_MAINNET_HEX, SUI_PUBLIC_GRAPHQL } from '../src/sui/rpc'
+import { MAX_QUERY_BYTES, resetSuiRpcCache, SUI_MAINNET, SUI_MAINNET_HEX, SUI_PUBLIC_GRAPHQL } from '../src/sui/rpc'
 import { parseTransactionData, SuiParseError } from '../src/sui/tx'
 import { counterKey, normalizeChains, readUsage, recordCheck } from '../src/telemetry'
 import type { AppEnv } from '../src/types'
@@ -121,6 +121,12 @@ interface Node {
   balanceChanges?: unknown
   objects?: unknown[]
   more?: boolean
+  /** Pages of changed objects after the first. */
+  pages?: unknown[][]
+  /** Errors about fields inside an answer that is there. */
+  nestedErrors?: unknown[]
+  /** True for a balance query that fails. */
+  failBalances?: (types: string[]) => boolean
   /** The whole effects object. */
   effects?: unknown
   /** Wallet balances. A type that is not here is left out of the answer. */
@@ -145,6 +151,8 @@ function install(node: Node = {}, goplus: GoPlus = {}): void {
       const type = new URL(url).searchParams.get('contract_addresses') as string
       goplusCalls.push(type)
       const answer = goplus[type]
+      // Tomcat's own limit, seen on 23 Dec 2026.
+      if (url.length > 7_000) return new Response('<h1>HTTP Status 400</h1>', { status: 400 })
       if (answer === 'down') return new Response('down', { status: 503 })
       if (answer === undefined || answer === 'none') return Response.json({ code: 7014, message: 'Not coin address', result: null })
       return Response.json({ code: 1, message: 'ok', result: { [type]: answer === 'stub' ? { ...record(), holder_count: undefined } : answer } })
@@ -154,9 +162,20 @@ function install(node: Node = {}, goplus: GoPlus = {}): void {
     queries.push({ url, query, variables })
     if (node.down) return new Response('down', { status: 503 })
     if (query.includes('chainIdentifier')) return Response.json({ data: { chainIdentifier: node.chainId ?? SUI_MAINNET } })
+    // The endpoint counts the transaction apart from the rest of the query.
+    if (!query.includes('simulateTransaction') && Buffer.byteLength(String(init?.body)) > MAX_QUERY_BYTES) {
+      return Response.json({ data: null, errors: [{ message: 'Query payload too large', extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } }] })
+    }
     if (query.includes('multiGetBalances')) {
+      if (node.failBalances?.(variables.k as string[])) return Response.json({ data: { address: null }, errors: [{ message: 'no', path: ['address', 'multiGetBalances'] }] })
       const list = (variables.k as string[]).filter((type) => node.balances?.[type] !== undefined)
       return Response.json({ data: { address: { multiGetBalances: list.map((type) => ({ coinType: { repr: type }, totalBalance: String(node.balances?.[type]) })) } } })
+    }
+    if (variables.c !== undefined) {
+      const page = Number(variables.c)
+      const nodes = node.pages?.[page]
+      if (!nodes) return new Response('down', { status: 503 })
+      return Response.json({ data: { simulateTransaction: { effects: { objectChanges: { pageInfo: { hasNextPage: page + 1 < (node.pages?.length ?? 0), endCursor: String(page + 1) }, nodes } } } } })
     }
     if (node.errors) return Response.json({ data: null, errors: node.errors })
     const effects = node.effects !== undefined ? node.effects : {
@@ -164,9 +183,9 @@ function install(node: Node = {}, goplus: GoPlus = {}): void {
       executionError: node.error === undefined ? null : { message: node.error },
       gasEffects: { gasSummary: { computationCost: Number(node.computation ?? 1_000_000n), storageCost: 1_500_000, storageRebate: 500_000 } },
       balanceChangesJson: node.balanceChanges ?? [flow(SENDER, -GAS)],
-      objectChanges: { pageInfo: { hasNextPage: node.more ?? false }, nodes: node.objects ?? [] },
+      objectChanges: { pageInfo: { hasNextPage: node.more ?? node.pages !== undefined, endCursor: '0' }, nodes: node.objects ?? [] },
     }
-    return Response.json({ data: { simulateTransaction: { effects } } })
+    return Response.json({ data: { simulateTransaction: { effects } }, ...(node.nestedErrors ? { errors: node.nestedErrors } : {}) })
   }
 }
 
@@ -398,7 +417,6 @@ describe('Sui simulation', () => {
       { effects: { status: 'SUCCESS' } },
       { balanceChanges: null as unknown as undefined, effects: { status: 'SUCCESS', gasEffects: { gasSummary: { computationCost: 1, storageCost: 1, storageRebate: 1 } }, balanceChangesJson: null, objectChanges: { nodes: [] } } },
       { balanceChanges: [{ address: SENDER, coinType: SUI_TYPE, amount: 'lots' }] },
-      { objects: [{ address: '0x1', inputState: { owner: { __typename: 'NewOwnerKind' } }, outputState: null }] },
     ]
     for (const [i, node] of bad.entries()) {
       resetSuiRpcCache()
@@ -1186,13 +1204,13 @@ describe('Sui stake that is redeemed', () => {
     }
   })
 
-  it('still counts SUI that an app pays when nothing is redeemed', async () => {
+  it('says how much SUI an app pays, and that there is no price to compare it with', async () => {
     install({
       balanceChanges: [flow(SENDER, 100n * SUI - GAS), flow(SENDER, -500n * USDC, USDC_TYPE)], balances: { [USDC_TYPE]: 500n * USDC },
     }, { [USDC_TYPE]: record() })
     const out = await check(body(inputs, [app]))
-    expect(codes(out, 'danger')).toEqual([])
-    expect(JSON.stringify(out)).toContain('in exchange for something else')
+    expect(codes(out, 'danger')).toEqual(['balance_drain'])
+    expect(out.summary).toContain('you get 100 SUI back. Custos has no price to compare them with')
   })
 
   it('skips only the converted stake, so stake that is merged does not hide a drain', async () => {
@@ -1224,6 +1242,388 @@ describe('Sui stake that is redeemed', () => {
     const out = await check(body(inputs, []))
     expect(codes(out, 'danger')).toEqual(['balance_drain'])
     expect(out.summary).not.toContain('stakes 5 SUI')
+  })
+})
+
+describe('Sui drains that try to look like something else', () => {
+  const USDC = 10n ** 6n
+  const UPGRADE_CAP = `${TWO}::package::UpgradeCap`
+  const TREASURY = `${TWO}::coin::TreasuryCap<${COIN}>`
+  const DEEP = `${pad('0xdeeb')}::deep::DEEP`
+  const BOX = pad('0xb0c5')
+  const app = body([], [move(`${APP}::pool::swap`)])
+  const field = (value: string, key = 'u64') => `${TWO}::dynamic_field::Field<${key},${value}>`
+  const nfts = (count: number, after: Owner, before: Owner = by(SENDER)) => Array.from({ length: count }, () => change(NFT, before, after))
+  const some = (value: bigint): Bytes => [1, ...le(value, 32)]
+  /** Allowances, each on its own coin or on the same one. */
+  const allow = (...list: [type: string, cap: bigint][]) => body(
+    [pure(text('app')), pure(hex(STRANGER)), pure([0]), ...list.map(([, cap]) => pure(some(cap)))],
+    list.map(([type], i) => move('0x2::allowance::new', [`${TWO}::balance::Balance<${type}>`], [input(0), input(1), input(i + 3), input(2), input(2), input(2)])),
+  )
+  const moved = (type: string, amount: bigint, to?: string) => [flow(SENDER, -amount, type), ...(to ? [flow(to, amount, type)] : [])]
+  /** A name of about `length` characters inside a type that parses. */
+  const longCoin = (length: number, seed = '0x70c') => `${pad(seed)}::junk::${'J'.repeat(length)}`
+
+  describe('balance reads', () => {
+    it('never sends a query over the limit of the endpoint, and still sees the drain', async () => {
+      // Types as long as they can be in a transaction, next to a plain send of all SUI.
+      const wide = (i: number) => `${pad(`0x7${i}`)}::${'m'.repeat(120)}::${'N'.repeat(120)}<${pad('0x2')}::${'m'.repeat(120)}::${'N'.repeat(120)},${pad('0x3')}::${'m'.repeat(120)}::${'N'.repeat(120)}>`
+      const { transaction } = allow(...Array.from({ length: 12 }, (_, i): [string, bigint] => [wide(i), 1n]))
+      install({ balanceChanges: [flow(SENDER, -100n * SUI - GAS), flow(STRANGER, 100n * SUI)], balances: { [SUI_TYPE]: 100n * SUI } })
+      const out = await check({ chain: 'sui', transaction, sender: SENDER })
+      expect(out.verdict).toBe('danger')
+      expect(codes(out, 'danger')).toEqual(['balance_drain'])
+      const reads = queries.filter((item) => item.query.includes('multiGetBalances'))
+      expect(reads.length).toBeGreaterThan(2)
+      for (const { query, variables } of reads) expect(Buffer.byteLength(JSON.stringify({ query, variables }))).toBeLessThanOrEqual(MAX_QUERY_BYTES)
+      // Every allowance type was asked for, in one query or another.
+      expect(new Set(reads.flatMap((item) => item.variables.k as string[])).size).toBe(13)
+    })
+
+    it('is not switched off by junk coins that leave too, however many or long', async () => {
+      const junk = [longCoin(5_000), longCoin(9_000), longCoin(4_000), ...Array.from({ length: 200 }, (_, i) => `${pad(`0x7${i.toString(16)}`)}::junk::JUNK`)]
+      for (const type of [USDC_TYPE, DEEP]) {
+        install({ balanceChanges: [flow(SENDER, -GAS), ...junk.flatMap((item) => moved(item, 1n)), ...moved(type, 500n * USDC)], balances: { [type]: 500n * USDC } })
+        const out = await check(app)
+        expect(out).toMatchObject({ verdict: 'danger', complete: false })
+        expect(codes(out, 'danger'), type).toEqual(['balance_drain'])
+      }
+    })
+
+    it('does not lose a balance because another one cannot be read', async () => {
+      const bad = `${pad('0x7bad')}::junk::JUNK`
+      const lost = [DEEP, bad, ...Array.from({ length: 20 }, (_, i) => `${pad(`0x7${i.toString(16)}`)}::junk::JUNK`)]
+      install({
+        balanceChanges: [flow(SENDER, -GAS), ...lost.flatMap((type) => moved(type, 500n, STRANGER))],
+        balances: Object.fromEntries(lost.map((type) => [type, type === DEEP ? 500n : 10_000n])), failBalances: (types) => types.includes(bad),
+      })
+      const kv = new Kv()
+      const out = await check(app, env(kv))
+      expect(out.reasons.find((reason) => reason.code === 'balance_drain')?.message).toContain(DEEP)
+      // A check that could not read everything is not kept.
+      expect([...kv.store.keys()].some((key) => key.startsWith('check:sui:'))).toBe(false)
+    })
+
+    it('reads a balance again after one failed answer, and is incomplete when it stays down', async () => {
+      let calls = 0
+      const drain = { balanceChanges: [flow(SENDER, -GAS), ...moved(USDC_TYPE, 500n * USDC, STRANGER)], balances: { [USDC_TYPE]: 500n * USDC } }
+      install({ ...drain, failBalances: () => ++calls === 1 })
+      expect(codes(await check(app), 'danger')).toEqual(['balance_drain'])
+      install({ ...drain, failBalances: () => true })
+      expect(await check(app)).toMatchObject({ verdict: 'warn', complete: false })
+      expect(queries.length).toBeLessThan(40)
+    })
+
+    it('does not take a balance that is out of date for an empty wallet', async () => {
+      // The node simulates on newer state than the balances it lists: 0, or less than what leaves.
+      for (const balance of [0n, 5n * USDC]) {
+        install({ balanceChanges: [flow(SENDER, -GAS), ...moved(USDC_TYPE, 500n * USDC, STRANGER)], balances: { [USDC_TYPE]: balance } })
+        expect(codes(await check(app), 'danger')).toEqual(['balance_drain'])
+      }
+    })
+  })
+
+  describe('what comes back', () => {
+    const run = async (changes: unknown[], goplus: GoPlus = {}, node: Node = {}) => {
+      install({ balances: { [USDC_TYPE]: 500n * USDC, [SUI_TYPE]: 100n * SUI, [DEEP]: 900n * USDC }, ...node, balanceChanges: [flow(SENDER, -GAS), ...changes] }, goplus)
+      return check(app)
+    }
+    const trusted = { [DEEP]: record({ trusted_token: '1', symbol: 'DEEP' }) }
+
+    it('does not count a coin with a type too long for GoPlus, and does not ask', async () => {
+      for (const length of [2_500, 9_000]) {
+        for (const amount of [1n, 10n ** 12n]) {
+          const type = longCoin(length)
+          const out = await run([...moved(USDC_TYPE, 500n * USDC), flow(SENDER, amount, type)], { [USDC_TYPE]: record() })
+          expect(out).toMatchObject({ verdict: 'danger', complete: false })
+          expect(codes(out, 'danger'), `${length} ${amount}`).toEqual(['balance_drain'])
+          expect(goplusCalls).not.toContain(type)
+          expect(out.providers.goplus).toBe('answered')
+        }
+      }
+    })
+
+    it('needs a real amount before a failed lookup counts', async () => {
+      const back = (amount: bigint) => run([...moved(USDC_TYPE, 500n * USDC), flow(SENDER, amount, COIN)], { [COIN]: 'down', [USDC_TYPE]: record() })
+      expect(codes(await back(1n), 'danger')).toEqual(['balance_drain'])
+      expect(codes(await back(999_999n), 'danger')).toEqual(['balance_drain'])
+      const real = await back(10n ** 9n)
+      expect(real).toMatchObject({ verdict: 'warn', complete: false })
+      expect(codes(real, 'warn')).toContain('large_outflow')
+    })
+
+    it('never lets SUI cancel a token drain or a sweep', async () => {
+      for (const sui of [1n, SUI / 10n, 50n * SUI]) {
+        const out = await run([...moved(USDC_TYPE, 500n * USDC), flow(SENDER, sui)], { [USDC_TYPE]: record() }, { objects: nfts(7, by(STRANGER)) })
+        expect(out.verdict).toBe('danger')
+        expect(codes(out, 'danger')).toEqual(['balance_drain', 'asset_sweep'])
+        for (const code of ['balance_drain', 'asset_sweep']) expect(out.reasons.find((reason) => reason.code === code)?.explanation).toContain('Custos has no price to compare')
+        expect(JSON.stringify(out)).not.toContain('in exchange for')
+      }
+      const small = await run([...moved(USDC_TYPE, 500n * USDC), flow(SENDER, SUI / 100n)], { [USDC_TYPE]: record() })
+      expect(small.summary).toContain('you get only 0.01 SUI back')
+    })
+
+    it('treats a plain swap as a warning, with what comes back in the text', async () => {
+      // All SUI into a pool for USDC, and all of a coin for a trusted one.
+      const sold = await run([...moved(SUI_TYPE, 100n * SUI), flow(SENDER, 350n * USDC, USDC_TYPE)], { [USDC_TYPE]: record() })
+      expect(sold).toMatchObject({ verdict: 'warn', complete: false })
+      expect(codes(sold, 'warn')).toEqual(['large_outflow', 'sui_unknown_package'])
+      expect(sold.summary).toContain('you get 350 USDC back')
+      expect(codes(await run([...moved(USDC_TYPE, 500n * USDC), flow(SENDER, 900n * USDC, DEEP)], { ...trusted, [USDC_TYPE]: record() }), 'danger')).toEqual([])
+      // Part of a balance for SUI is a normal sale too.
+      const half = await run([...moved(USDC_TYPE, 300n * USDC), flow(SENDER, 80n * SUI)], { [USDC_TYPE]: record() })
+      expect(codes(half, 'warn')).toEqual(['large_outflow', 'sui_unknown_package'])
+      expect(half.summary).toContain('you get 80 SUI back')
+      expect(codes(await run([...moved(USDC_TYPE, 50n * USDC), flow(SENDER, 14n * SUI)], { [USDC_TYPE]: record() }), 'warn')).toEqual(['sui_unknown_package'])
+    })
+
+    it('does not take a small or misplaced payment in a trusted coin for a price', async () => {
+      const lookups = { ...trusted, [USDC_TYPE]: record() }
+      // 0.1 USDC for 100 SUI.
+      const token = await run([...moved(SUI_TYPE, 100n * SUI), flow(SENDER, USDC / 10n, USDC_TYPE)], lookups)
+      expect(codes(token, 'danger')).toEqual(['balance_drain'])
+      expect(token.summary).toContain('you get 0.1 USDC back')
+      // Two balances emptied for one payment.
+      expect(codes(await run([...moved(SUI_TYPE, 100n * SUI), ...moved(DEEP, 900n * USDC), flow(SENDER, 350n * USDC, USDC_TYPE)], lookups), 'danger')).toEqual(['balance_drain', 'balance_drain'])
+      // Straight to an address, for a trusted coin or a clean one.
+      const direct = moved(SUI_TYPE, 100n * SUI, STRANGER)
+      expect(codes(await run([...direct, flow(SENDER, 350n * USDC, USDC_TYPE)], lookups), 'danger')).toEqual(['balance_drain'])
+      expect(codes(await run([...direct, flow(SENDER, 10n ** 9n, COIN)], { [COIN]: record() }), 'danger')).toEqual(['balance_drain'])
+      // A pool that keeps its coins as objects is still a pool.
+      const pool = change(`${TWO}::coin::Coin<${SUI_TYPE}>`, inside(BOX), inside(BOX))
+      expect(codes(await run([...moved(SUI_TYPE, 100n * SUI, BOX), flow(SENDER, 350n * USDC, USDC_TYPE)], lookups, { objects: [pool] }), 'danger')).toEqual([])
+      // A sweep to one address is one, whatever is paid for it.
+      expect(codes(await run([flow(SENDER, 350n * USDC, USDC_TYPE)], lookups, { objects: nfts(SWEEP_AT, by(STRANGER)) }), 'danger')).toEqual(['asset_sweep'])
+    })
+
+    it('does not count a coin that the app took out of the sender\'s own container', async () => {
+      const bag = change(`${TWO}::bag::Bag`, by(SENDER), by(SENDER), { address: BOX })
+      for (const after of [null, inside(BOX)]) {
+        const held = change(field(`${TWO}::balance::Balance<${USDC_TYPE}>`), inside(BOX), after)
+        const out = await run([...moved(SUI_TYPE, 100n * SUI), flow(SENDER, 350n * USDC, USDC_TYPE)], { [USDC_TYPE]: record() }, { objects: [bag, held] })
+        expect(codes(out, 'danger')).toEqual(['balance_drain'])
+      }
+    })
+  })
+
+  describe('sweeps', () => {
+    it('sees one that is split over a few addresses, and not gifts to many', async () => {
+      const others = [STRANGER, pad('0xbad2'), pad('0xbad3'), pad('0xbad4'), pad('0xbad5'), pad('0xbad6')]
+      install({ objects: [...nfts(4, by(STRANGER)), ...nfts(4, by(others[1] as string))] })
+      const out = await check(app)
+      expect(codes(out, 'danger')).toEqual(['asset_sweep'])
+      expect(out.summary).toContain('to only 2 other places')
+      install({ objects: others.flatMap((address) => nfts(1, by(address))) })
+      expect(codes(await check(app), 'danger')).toEqual([])
+    })
+
+    it('sees one that an app puts in an object of its own for someone else', async () => {
+      const box = (after: Owner) => change(`${APP}::vault::Box`, null, after)
+      install({ objects: [...nfts(SWEEP_AT, null), box(by(STRANGER))] })
+      expect(codes(await check(app), 'danger')).toEqual(['asset_sweep'])
+      // Out of the sender's kiosk, with the KioskOwnerCap passed to the app.
+      const kiosk = [change(`${TWO}::kiosk::Kiosk`, SHARED, SHARED, { address: BOX }), change(`${TWO}::kiosk::KioskOwnerCap`, by(SENDER), by(SENDER))]
+      const links = Array.from({ length: SWEEP_AT }, () => change(field(`${TWO}::object::ID`, `${TWO}::dynamic_object_field::Wrapper<${TWO}::kiosk::Item>`), inside(BOX), null, { idDeleted: true }))
+      install({ objects: [...kiosk, ...links, ...links.map((link) => change(NFT, inside(link.address), null)), box(by(STRANGER))] })
+      expect(codes(await check(app), 'danger')).toEqual(['asset_sweep'])
+      // A deposit, with a receipt for the sender, is not one.
+      install({ objects: [...nfts(SWEEP_AT, null), box(by(SENDER))] })
+      const stored = await check(app)
+      expect(stored.verdict).toBe('warn')
+      expect(codes(stored, 'warn')).toContain('object_outflow')
+    })
+  })
+
+  describe('control objects', () => {
+    it('calls a TreasuryCap or a DenyCap that an app uses up danger, not destroyed', async () => {
+      for (const cap of [TREASURY, `${TWO}::coin::DenyCap<${COIN}>`]) {
+        install({ objects: [change(cap, by(SENDER), null, { idDeleted: true })] })
+        const out = await check(app)
+        expect(out).toMatchObject({ verdict: 'danger', complete: false })
+        expect(codes(out, 'danger'), cap).toEqual(['authority_transfer'])
+        expect(JSON.stringify(out)).not.toContain('destroyed for good')
+      }
+      // With framework calls only there is nobody who could keep it.
+      install({ objects: [change(TREASURY, by(SENDER), null, { idDeleted: true })] })
+      const burned = await check(body([shared('0x20'), owned('0x21')], [move('0x2::coin_registry::make_supply_fixed', [COIN], [input(0), input(1)])]))
+      expect(burned.verdict).toBe('warn')
+      expect(burned.summary).toContain('destroyed for good')
+    })
+
+    it('sees one that goes from a container or a kiosk into an app, which the node does not list', async () => {
+      const bag = change(`${TWO}::bag::Bag`, by(SENDER), by(SENDER), { address: BOX })
+      const gone = change(field(UPGRADE_CAP), inside(BOX), null, { idDeleted: true })
+      const takeOut = move('0x2::bag::remove', ['u64', UPGRADE_CAP], [input(0), input(1)])
+      const withApp = (...commands: Bytes[]) => body([owned(BOX), pure(le(0n, 8))], [...commands, move(`${APP}::vault::lock`, [], [result(0)])])
+      // Taken out by a command, by the app itself, and with the Bag not listed.
+      for (const [objects, payload] of [[[bag, gone], withApp(takeOut)], [[bag, gone], app], [[], withApp(takeOut)]] as const) {
+        install({ objects: [...objects] })
+        const out = await check(payload)
+        expect(out).toMatchObject({ verdict: 'danger', complete: false })
+        expect(codes(out, 'danger')).toEqual(['authority_transfer'])
+      }
+      // It comes to the wallet, or goes into another Bag of the sender.
+      const other = change(`${TWO}::bag::Bag`, null, by(SENDER), { address: pad('0xb0c6') })
+      for (const objects of [[bag, gone, change(UPGRADE_CAP, null, by(SENDER), { idCreated: false })], [bag, gone, other, change(field(UPGRADE_CAP), null, inside(pad('0xb0c6')))]]) {
+        install({ objects })
+        expect(codes(await check(withApp(takeOut)), 'danger')).toEqual([])
+      }
+      // One of two that comes back does not stand for both.
+      install({ objects: [bag, gone, { ...gone, address: pad('0x7777') }, change(UPGRADE_CAP, null, by(SENDER), { idCreated: false })] })
+      expect(codes(await check(withApp(takeOut, takeOut)), 'danger')).toEqual(['authority_transfer'])
+    })
+
+    it('sees an UpgradeCap made here that an app keeps, and one in an app\'s wrapper', async () => {
+      install({ objects: [] })
+      expect(codes(await check(body([], [publish(), move(`${APP}::vault::lock`, [], [result(0)])])), 'danger')).toEqual(['authority_transfer'])
+      install({ objects: [change(UPGRADE_CAP, null, by(SENDER))] })
+      expect(codes(await check(body([], [publish(), move(`${APP}::m::f`)])), 'danger')).toEqual([])
+      const wrapper = `${APP}::vault::Box<${UPGRADE_CAP}>`
+      install({ objects: [change(wrapper, by(SENDER), by(STRANGER))] })
+      expect(codes(await check(sendObject(STRANGER, '0x11')), 'danger')).toEqual(['authority_transfer'])
+      install({ objects: [change(wrapper, by(SENDER), null, { idDeleted: true })] })
+      expect(codes(await check(app), 'danger')).toEqual(['authority_transfer'])
+      install({ objects: [change(wrapper, by(SENDER), null, { idDeleted: true }), change(UPGRADE_CAP, null, by(SENDER), { idCreated: false })] })
+      expect(codes(await check(app), 'danger')).toEqual([])
+    })
+
+    it('reads a handover from the commands when the simulation fails or is down', async () => {
+      const inputs = [owned('0x11'), pure(hex(STRANGER)), pure(hex(SENDER)), pure(le(0n, 8))]
+      const payloads = (to: Bytes) => [
+        body(inputs, [move('0x2::transfer::public_transfer', [UPGRADE_CAP], [input(0), to])]),
+        body(inputs, [publish(), transfer([result(0)], to)]),
+        body(inputs, [move('0x2::bag::remove', ['u64', TREASURY], [input(0), input(3)]), transfer([result(0)], to)]),
+      ]
+      for (const node of [{ down: true }, { status: 'FAILURE', error: 'x' }] as Node[]) {
+        for (const [i, payload] of payloads(input(1)).entries()) {
+          resetSuiRpcCache()
+          install(node)
+          const out = await check(payload)
+          expect(out, `case ${i}`).toMatchObject({ verdict: 'danger', complete: false })
+          expect(codes(out, 'danger')).toEqual(['authority_transfer'])
+        }
+        for (const payload of payloads(input(2))) {
+          resetSuiRpcCache()
+          expect(codes(await check(payload), 'danger')).toEqual([])
+        }
+      }
+    })
+
+    it('adds up allowances, and what is sent away next to them', async () => {
+      const balances = { [SUI_TYPE]: 100n * SUI }
+      install({ balances })
+      const two = await check(allow([SUI_TYPE, 50n * SUI], [SUI_TYPE, 45n * SUI]))
+      expect(two.simulation.approvals.map((item) => item.unlimited)).toEqual([true, true])
+      expect(codes(two, 'danger')).toEqual(['unlimited_approval'])
+      expect(codes(await check(allow([SUI_TYPE, 100n * SUI - 1n])), 'danger')).toEqual(['unlimited_approval'])
+      expect(codes(await check(allow([SUI_TYPE, 40n * SUI], [SUI_TYPE, 40n * SUI])), 'danger')).toEqual([])
+      install({ balances, balanceChanges: [flow(SENDER, -80n * SUI - GAS), flow(STRANGER, 80n * SUI)] })
+      expect(codes(await check(allow([SUI_TYPE, 20n * SUI])), 'danger')).toEqual(['unlimited_approval'])
+    })
+
+    it('says that an app mints or lists with a capability it was lent', async () => {
+      install({ objects: [change(TREASURY, by(SENDER), by(SENDER))], balanceChanges: [flow(SENDER, -GAS), flow(STRANGER, 5_000_000n, COIN)] }, { [COIN]: record() })
+      expect(codes(await check(app), 'warn')).toContain('sui_mint')
+      const listing = change(field('u64', `${TWO}::kiosk::Listing`), null, inside(BOX))
+      const kiosk = change(`${TWO}::kiosk::Kiosk`, SHARED, SHARED, { address: BOX })
+      install({ objects: [kiosk, change(`${TWO}::kiosk::KioskOwnerCap`, by(SENDER), by(SENDER)), listing] })
+      const listed = await check(app)
+      expect(codes(listed, 'warn')).toContain('sui_kiosk_listing')
+      expect(listed.summary).toContain('cannot see for how much')
+      // Someone else's kiosk is not the sender's business.
+      install({ objects: [kiosk, listing] })
+      expect(codes(await check(app))).not.toContain('sui_kiosk_listing')
+    })
+  })
+
+  describe('partial simulations', () => {
+    const cap = change(UPGRADE_CAP, by(SENDER), by(STRANGER))
+    const filler = (count: number) => nfts(count, by(SENDER))
+
+    it('reads the pages after the first, so padding hides nothing', async () => {
+      install({ objects: filler(3), pages: [filler(3), [cap]] })
+      const out = await check(app)
+      expect(codes(out, 'danger')).toEqual(['authority_transfer'])
+      expect(out.reasons.find((reason) => reason.code === 'token_data_unavailable')?.message).not.toContain('full mainnet simulation')
+      expect(queries.filter((item) => item.variables.c !== undefined).map((item) => item.variables.c)).toEqual(['0', '1'])
+    })
+
+    it('keeps what it has when a page fails or there are too many, and says that some is missing', async () => {
+      for (const node of [{ objects: [cap], more: true }, { objects: [cap], pages: Array.from({ length: 9 }, () => filler(1)) }] as Node[]) {
+        install(node)
+        const out = await check(app)
+        expect(codes(out, 'danger')).toEqual(['authority_transfer'])
+        expect(out.reasons.find((reason) => reason.code === 'token_data_unavailable')?.message).toContain('full mainnet simulation')
+      }
+      install({ more: true })
+      expect(codes(await check(body([owned('0x11'), pure(hex(STRANGER))], [move('0x2::transfer::public_transfer', [UPGRADE_CAP], [input(0), input(1)])])), 'danger')).toEqual(['authority_transfer'])
+    })
+
+    it('does not let an object it cannot read hide a drain', async () => {
+      const drain = { balanceChanges: [flow(SENDER, -GAS), ...moved(USDC_TYPE, 500n * USDC, STRANGER)], balances: { [USDC_TYPE]: 500n * USDC } }
+      const at = ['simulateTransaction', 'effects', 'objectChanges', 'nodes', 0, 'outputState', 'asMoveObject', 'contents', 'extract']
+      const cases: Node[] = [
+        { objects: [{ address: '0x1', inputState: { owner: { __typename: 'NewOwnerKind' } }, outputState: null }] },
+        { objects: [null] },
+        { nestedErrors: [{ message: 'type is too big', path: at, extensions: { code: 'BAD_USER_INPUT' } }] },
+      ]
+      for (const [i, node] of cases.entries()) {
+        install({ ...drain, ...node })
+        const kv = new Kv()
+        const out = await check(app, env(kv))
+        expect(out, `case ${i}`).toMatchObject({ verdict: 'danger', complete: false, simulation: { success: true } })
+        expect(codes(out, 'danger')).toEqual(['balance_drain'])
+        expect([...kv.store.keys()].some((key) => key.startsWith('check:sui:'))).toBe(false)
+        install(node)
+        expect(await check(app)).toMatchObject({ verdict: 'warn', complete: false })
+      }
+      // An error about the balance changes themselves is no result at all, and not a refusal by the network.
+      install({ ...drain, nestedErrors: [{ message: 'no', path: ['simulateTransaction', 'effects', 'balanceChangesJson'], extensions: { code: 'BAD_USER_INPUT' } }] })
+      expect(await check(app)).toMatchObject({ verdict: 'warn', complete: false, coverage: { simulation: 'unavailable' } })
+      // A control object whose new owner cannot be read is not the sender's any more.
+      install({ objects: [{ ...cap, outputState: { ...state(UPGRADE_CAP, by(STRANGER)), owner: { __typename: 'NewOwnerKind' } } }] })
+      expect(codes(await check(app), 'danger')).toEqual(['authority_transfer'])
+    })
+  })
+
+  it('warns about what an issuer or a validator does, by name', async () => {
+    const cases: [target: string, types: string[], code: string, words: string][] = [
+      ['0x2::coin_regulation::permanently_freeze_address', [COIN], 'sui_issuer_action', 'cannot be undone'],
+      ['0x2::coin_regulation::enable_global_pause', [COIN], 'sui_issuer_action', 'for everyone who holds it'],
+      ['0x2::coin::deny_list_v2_enable_global_pause', [COIN], 'sui_issuer_action', 'for everyone who holds it'],
+      ['0x2::coin::deny_list_v2_add', [COIN], 'sui_issuer_action', 'freezes an address'],
+      ['0x3::sui_system::request_remove_validator', [], 'sui_validator_action', 'cannot be undone'],
+      ['0x3::sui_system::update_validator_next_epoch_protocol_pubkey', [], 'sui_validator_action', 'changes the keys'],
+    ]
+    for (const [target, types, code, words] of cases) {
+      install({}, { [COIN]: record() })
+      const out = await check(body([], [move(target, types)]))
+      expect(out, target).toMatchObject({ verdict: 'warn', complete: true })
+      expect(codes(out)).toEqual([code])
+      expect(out.reasons[0]?.message).toContain(target.replace(/^0x\w+::/, ''))
+      expect(out.summary).toContain(words)
+    }
+    // Anyone can stake, and an app's function of the same name is not the framework's.
+    install()
+    for (const target of ['0x3::sui_system::request_add_stake', `${APP}::sui_system::request_remove_validator`]) expect(codes(await check(body([], [move(target)])))).not.toContain('sui_validator_action')
+  })
+
+  it('keeps the warning in the summary, and first in the list, whatever the names are', async () => {
+    const long = 'a'.repeat(128)
+    const type = `${pad('0xc0de')}::${long}::${long}AdminCap`.slice(0, 66 + 2 + 128 + 2) + `${'b'.repeat(120)}Cap`
+    install({
+      objects: [change(UPGRADE_CAP, by(SENDER), by(STRANGER)), change(type, by(SENDER), by(STRANGER)), ...Array.from({ length: 4 }, (_, i) => change(`${pad('0xf7')}::${long}::${long.slice(1)}${i}`, by(SENDER), by(STRANGER)))],
+      balanceChanges: [flow(SENDER, -SUI - GAS), flow(SENDER, -5n, longCoin(6_000))], balances: { [SUI_TYPE]: 100n * SUI },
+    })
+    const out = await check(body([], Array.from({ length: 6 }, (_, i) => move(`${APP}::${long}::${long.slice(1)}${i}`))))
+    expect(out.verdict).toBe('danger')
+    expect(out.summary).toMatch(/^Danger: do not sign this\. This can hand over control/)
+    expect(out.summary).toContain('this result is incomplete')
+    expect(out.summary.length).toBeLessThanOrEqual(700)
+    const severities = out.reasons.map((reason) => reason.severity)
+    expect(severities).toEqual([...severities].sort((a, b) => ['danger', 'warn', 'info'].indexOf(a) - ['danger', 'warn', 'info'].indexOf(b)))
+    for (const reason of out.reasons) expect(Math.max(reason.message.length, reason.explanation.length)).toBeLessThanOrEqual(900)
   })
 })
 

@@ -25,9 +25,21 @@ export const FUNGIBLE_STAKED_SUI = `${SUI_SYSTEM}::staking_pool::FungibleStakedS
 const FIELD = `${SUI_FRAMEWORK}::dynamic_field::Field<`
 /** Framework containers. Whoever holds one can take out what is inside, and anyone can when it is shared. A kiosk is not one: it is shared by design and only its KioskOwnerCap opens it. */
 const CONTAINERS = ['bag::Bag', 'object_bag::ObjectBag', 'table::Table<', 'object_table::ObjectTable<', 'linked_table::LinkedTable<', 'versioned::Versioned'].map((name) => `${SUI_FRAMEWORK}::${name}`)
-const TREASURY_CAP = `${SUI_FRAMEWORK}::coin::TreasuryCap<`
+const UPGRADE_CAP = `${SUI_FRAMEWORK}::package::UpgradeCap`
+export const TREASURY_CAP = `${SUI_FRAMEWORK}::coin::TreasuryCap<`
+/** Capability objects that a public framework call deletes and turns into another object with the same rights. An app can make that call and keep the new object, and nothing in the effects shows it. */
+const CONVERTS: readonly [prefix: string, call: string][] = [[TREASURY_CAP, 'treasury_into_supply'], [`${SUI_FRAMEWORK}::coin::DenyCap<`, 'migrate_regulated_currency_to_v2']]
+/** Framework calls that use up a capability object for good, by the start of its type. */
+const ENDS: Readonly<Record<string, string>> = {
+  'package::make_immutable': UPGRADE_CAP, 'package::burn_publisher': `${SUI_FRAMEWORK}::package::Publisher`,
+  'coin_registry::delete_metadata_cap': `${SUI_FRAMEWORK}::coin_registry::MetadataCap<`,
+}
+const KIOSK = `${SUI_FRAMEWORK}::kiosk::Kiosk`
+const KIOSK_CAP = `${SUI_FRAMEWORK}::kiosk::KioskOwnerCap`
+/** The field a kiosk keeps the price of a listed item in. */
+const LISTING_FIELD = `${FIELD}${SUI_FRAMEWORK}::kiosk::Listing,`
 /** Framework calls that create new units of a coin. The first type argument is the coin. */
-const MINTS = new Set(['coin::mint', 'coin::mint_balance', 'coin::mint_and_transfer', 'balance::increase_supply'])
+const MINTS = new Set(['coin::mint', 'coin::mint_balance', 'coin::mint_and_transfer', 'balance::increase_supply', 'token::mint'])
 /** Framework calls that hand something to an address, by the index of that address in the arguments. */
 const FRAMEWORK_SENDS: Readonly<Record<string, number>> = {
   'transfer::public_transfer': 1, 'coin::send_funds': 1, 'balance::send_funds': 1, 'token::transfer': 1,
@@ -36,6 +48,8 @@ const FRAMEWORK_SENDS: Readonly<Record<string, number>> = {
 }
 /** System calls that turn stake back into SUI. */
 const REDEEMS = new Set(['request_withdraw_stake', 'request_withdraw_stake_non_entry', 'redeem_fungible_staked_sui'])
+/** Kiosk calls that offer an item for sale. */
+export const KIOSK_LISTS: ReadonlySet<string> = new Set(['list', 'place_and_list', 'list_with_purchase_cap'])
 /** Kiosk calls that put something in a kiosk, or open it up, under the KioskOwnerCap in their second argument. */
 const KIOSK_WRITES = new Set(['place', 'lock', 'place_and_list', 'profits_mut', 'uid_mut_as_owner', 'borrow_mut', 'borrow_val'])
 /** Framework modules whose structs are records, not something a wallet can own. */
@@ -85,9 +99,15 @@ export function authorityOf(type: string): Authority | null {
   return CAP_NAME.test(name ?? '') ? { power: 'control an app or its assets', framework: KNOWN_PACKAGES.has(address as string), open: true } : null
 }
 
-/** The same for a container whose type says that it holds capability objects, such as Table<u64, UpgradeCap>. */
+/** The same for a container or an app's wrapper whose type says that it holds capability objects, such as Table<u64, UpgradeCap> or app::Box<UpgradeCap>. */
 export function authorityIn(type: string): Authority | null {
-  return authorityOf(type) ?? (isContainer(type) ? authorityOf(storedType(type)) : null)
+  return authorityOf(type) ?? (isContainer(type) ? authorityOf(storedType(type)) : authorityOf(wrappedCaps(type)[0] ?? ''))
+}
+
+/** The framework capability types named in the type arguments of an app's object, at any depth. */
+function wrappedCaps(type: string): string[] {
+  if (isFramework(type)) return []
+  return typeArguments(type).flatMap((inner) => (authorityOf(inner)?.framework ? [inner] : wrappedCaps(inner)))
 }
 
 export type Call = Extract<SuiCommand, { kind: 'moveCall' }>
@@ -131,6 +151,13 @@ export interface Gain {
   amount: bigint
 }
 
+/** A capability object that a command hands over, by the type the command names. */
+export interface NamedCap {
+  type: string
+  how: 'sent' | 'shared'
+  to: string | null
+}
+
 export interface Facts {
   calls: Call[]
   /** Packages called that are not part of the Sui framework. */
@@ -154,6 +181,14 @@ export interface Facts {
    * mints. Getting them is not a return for what leaves.
    */
   released: Set<string>
+  /** Coin types in a kiosk or a container of the sender that an app changes. What it pays in them may be the sender's own. */
+  reached: Set<string>
+  /** Capability objects that commands hand over. For when the simulation does not show what they do. */
+  namedCaps: NamedCap[]
+  /** Addresses that receive an app's object. What the app took from the wallet may be inside. */
+  boxesTo: string[]
+  /** Listings in the sender's kiosk that no command asks for, so an app made them. */
+  hiddenListings: number
   /** Other addresses that own a changed object afterwards, whether or not a command names them. */
   recipients: string[]
   /** Change in the SUI the sender holds as StakedSui: positive when they stake, negative when stake is redeemed or goes away. */
@@ -198,6 +233,10 @@ export function collectFacts(tx: SuiTransactionData, outcome: SuiOutcome): Facts
     gains: [],
     losses: new Map(),
     released: new Set(),
+    reached: new Set(),
+    namedCaps: readNamedCaps(tx),
+    boxesTo: [],
+    hiddenListings: 0,
     recipients: [],
     stakeDelta: 0n,
     stakeBefore: 0n,
@@ -216,11 +255,23 @@ export function collectFacts(tx: SuiTransactionData, outcome: SuiOutcome): Facts
 
 function readEffects(tx: SuiTransactionData, effects: SuiEffects, facts: Facts): void {
   const { sender } = tx
+  if (facts.packages.length > 0) {
+    // An app that gets a TreasuryCap to work with can mint. No call shows it, but the cap is listed as used.
+    for (const { before } of effects.objects) {
+      const coinType = before?.owner.address === sender && before.type?.startsWith(TREASURY_CAP) ? lastArgument(before.type) : null
+      if (!coinType || facts.minted.includes(coinType)) continue
+      facts.minted.push(coinType)
+      facts.released.add(coinType)
+    }
+  }
   /** What the calls themselves take out, before stake that only changes form is added. */
   const taken = [...facts.released]
+  let fee = effects.gas
   for (const change of effects.balances) {
     // The gas owner's SUI change includes the fee. Without it, what is left is what the transaction moved.
-    const amount = change.coinType === SUI_TYPE && change.owner === tx.gas.owner ? change.amount + effects.gas : change.amount
+    const isPayer = change.coinType === SUI_TYPE && change.owner === tx.gas.owner
+    const amount = isPayer ? change.amount + fee : change.amount
+    if (isPayer) fee = 0n
     if (amount === 0n) continue
     if (change.owner === sender) facts.flows.set(change.coinType, (facts.flows.get(change.coinType) ?? 0n) + amount)
     else if (amount > 0n) facts.gains.push({ owner: change.owner, coinType: change.coinType, amount })
@@ -264,12 +315,105 @@ function readEffects(tx: SuiTransactionData, effects: SuiEffects, facts: Facts):
   // A coin from the wallet balance is listed by amount, unless something else made up for it in the balance.
   facts.leaving = facts.leaving.filter((item) => !ownCoins.has(item) || outflow(facts, coinTypeOf(item.type) ?? '') === 0n)
   for (const change of effects.objects) readStored(change, trace, wrapped, facts)
-  if (facts.packages.length > 0) return
+  if (facts.packages.length > 0) {
+    readApp(tx, effects.objects, trace, facts)
+    return
+  }
   for (const type of taken) {
     if (facts.minted.includes(type) || (facts.flows.get(type) ?? 0n) + (type === SUI_TYPE ? facts.stakeDelta : 0n) > 0n) continue
     const isSeen = outflow(facts, type) + pulled(facts, type) > 0n || facts.packed.some((item) => item.coinType === type) || facts.leaving.some((item) => coinTypeOf(item.type) === type)
     if (!isSeen) facts.unplaced.push(type)
   }
+}
+
+/**
+ * What an app does with the sender's things where the node lists no object for it: something that was inside a kiosk or
+ * a container, or was made here, and goes into an object of the app is at most seen as a field that is gone.
+ */
+function readApp(tx: SuiTransactionData, objects: ObjectChange[], trace: Trace, facts: Facts): void {
+  const { sender } = tx
+  const hasKioskCap = objects.some(({ before }) => before?.type === KIOSK_CAP && before.owner.address === sender)
+  const kiosks = new Set(hasKioskCap ? objects.filter((change) => (change.before ?? change.after)?.type === KIOSK).map((change) => change.id) : [])
+  /** Things taken out, by type, and how many of a type are seen again somewhere. */
+  const taken = new Map<string, string[]>()
+  const seen = new Map<string, number>()
+  const take = (type: string, id: string) => taken.set(type, [...(taken.get(type) ?? []), id])
+  const see = (type: string) => seen.set(type, (seen.get(type) ?? 0) + 1)
+  const boxes = new Set<string>()
+  let listings = 0
+  for (const change of objects) {
+    const { id, before, after } = change
+    const owner = after?.owner.address
+    if (owner && owner !== sender && owner !== before?.owner.address && after.type && !isFramework(after.type)) boxes.add(owner)
+    const top = before?.owner.kind === 'object' ? trace.holderBefore(change) : null
+    const isInside = top !== null && (top === sender || kiosks.has(top))
+    const isField = (before ?? after)?.type?.startsWith(FIELD) ?? false
+    if (isInside && before?.type) {
+      const value = isField ? storedType(lastArgument(before.type)) : before.type
+      const coinType = coinTypeOf(value)
+      if (coinType) (after === null ? facts.released : facts.reached).add(coinType)
+      else if (after === null && change.deleted && !isField && !canConvert(value)) {
+        // Used up. Only a capability object is worth saying, as for one the wallet holds directly.
+        if (authorityOf(value)) facts.leaving.push({ id, type: value, how: 'destroyed', to: null, via: null, principal: 0n, mine: false })
+      } else if (after === null && (authorityOf(value) || isValue(value) || (isStructType(value) && !isFramework(value)))) take(value, id)
+    }
+    // Opening an app's wrapper around a capability object takes it out too.
+    if (before?.type && after === null && change.deleted && (before.owner.address === sender || isInside)) for (const cap of wrappedCaps(before.type)) take(cap, id)
+    if (after?.type && !isField && before?.owner.address !== sender && (!change.created || after.type === UPGRADE_CAP)) see(after.type)
+    if (after?.type && isField && before === null) {
+      if (after.type.startsWith(LISTING_FIELD) && after.owner.parent !== null && kiosks.has(after.owner.parent)) listings++
+      const { how, own } = trace.where(change)
+      if (own || how !== 'stored') see(storedType(lastArgument(after.type)))
+    }
+  }
+  // The commands name what they take out, also when the container itself is not listed. Publishing makes an UpgradeCap.
+  const named = new Map<string, number>()
+  const name = (type: string) => named.set(type, (named.get(type) ?? 0) + 1)
+  for (const command of tx.commands) if (command.kind === 'publish') name(UPGRADE_CAP)
+  for (const call of facts.calls) takenCaps(call).forEach(name)
+  for (const [type, count] of named) while ((taken.get(type)?.length ?? 0) < count) take(type, '(not listed)')
+  for (const call of facts.calls) {
+    if (call.package !== SUI_FRAMEWORK) continue
+    if (call.module === 'kiosk' && KIOSK_LISTS.has(call.function)) listings--
+    const ended = ENDS[`${call.module}::${call.function}`]
+    if (ended) for (const type of taken.keys()) if (type.startsWith(ended)) see(type)
+  }
+  for (const [type, ids] of taken) {
+    const lost = ids.length - (seen.get(type) ?? 0)
+    // A capability object is judged on its own and needs saying once.
+    for (const id of ids.slice(0, authorityOf(type) ? Math.min(lost, 1) : Math.max(lost, 0))) if (lost > 0) facts.leaving.push({ id, type, how: 'stored', to: null, via: null, principal: 0n, mine: false })
+  }
+  facts.boxesTo = [...boxes]
+  facts.hiddenListings = Math.max(listings, 0)
+}
+
+const isFramework = (type: string) => KNOWN_PACKAGES.has(type.split('::')[0] as string)
+const canConvert = (type: string) => CONVERTS.some(([prefix]) => type.startsWith(prefix))
+
+/** Capability types that a framework call takes out of a kiosk or a container. */
+function takenCaps(call: Call): string[] {
+  if (call.package !== SUI_FRAMEWORK || !STORES.has(call.module) || !TAKES.test(call.function)) return []
+  return call.typeArguments.map(storedType).filter((type) => authorityOf(type) !== null)
+}
+
+/** Capability objects that a command sends to someone else or shares, as far as the commands name their type. */
+function readNamedCaps(tx: SuiTransactionData): NamedCap[] {
+  const out: NamedCap[] = []
+  const add = (type: string | null | undefined, how: NamedCap['how'], to: string | null) => {
+    if (type && authorityIn(type) && to !== tx.sender) out.push({ type, how, to })
+  }
+  const typeOf = (argument: SuiArgument): string | null => {
+    const source = argument.kind === 'result' ? tx.commands[argument.index] : undefined
+    if (source?.kind === 'publish') return UPGRADE_CAP
+    return source?.kind === 'moveCall' ? takenCaps(source)[0] ?? null : null
+  }
+  for (const command of tx.commands) {
+    if (command.kind === 'transfer') for (const object of command.objects) add(typeOf(object), 'sent', recipientOf(tx, command.recipient))
+    if (command.kind !== 'moveCall' || command.package !== SUI_FRAMEWORK || command.module !== 'transfer') continue
+    if (command.function === 'public_share_object') add(command.typeArguments[0], 'shared', null)
+    if (command.function === 'public_transfer' || command.function === 'public_party_transfer') add(command.typeArguments[0], 'sent', recipientOf(tx, command.arguments[1]))
+  }
+  return out
 }
 
 /** How much of a coin leaves the wallet, or 0. SUI the sender stakes for themselves is still theirs, and stake they lose is SUI that leaves. */
@@ -381,6 +525,8 @@ interface Trace {
   where(change: ObjectChange): Spot
   /** True when the same address or top object controls it before and after. */
   unmoved(change: ObjectChange): boolean
+  /** The address, or the id of the top object, that controlled it before. Null when it was not there. */
+  holderBefore(change: ObjectChange): string | null
 }
 
 const spotKey = (item: { type: string; how: string; to: string | null }) => `${item.type}|${item.how}|${item.to}`
@@ -464,6 +610,7 @@ function tracer(objects: ObjectChange[], sender: string, kiosks: ReadonlySet<str
       const top = topOf(change, 'after')
       return top !== null && top === topOf(change, 'before')
     },
+    holderBefore: (change) => topOf(change, 'before'),
   }
 }
 
@@ -487,9 +634,10 @@ function leavingObject(change: ObjectChange, sender: string, facts: Facts, trace
   if (after === null && change.deleted) {
     // Using up a receipt or a position is normal. Destroying a capability is worth saying.
     if (!authority || !(mine || frameworkOnly)) return null
-    const supply = type.startsWith(TREASURY_CAP) && facts.calls.some((call) => call.package === SUI_FRAMEWORK && call.function === 'treasury_into_supply')
-    // A Supply still mints. An app that is called may now hold it.
-    return { id: change.id, type, how: !supply ? 'destroyed' : frameworkOnly ? 'converted' : 'stored', to: null, via: null, principal, mine }
+    // A Supply still mints. An app that is called may have made one out of the TreasuryCap, and may now hold it.
+    const into = CONVERTS.find(([prefix]) => type.startsWith(prefix))?.[1]
+    const isConverted = into !== undefined && facts.calls.some((call) => call.package === SUI_FRAMEWORK && call.function === into)
+    return { id: change.id, type, how: into && !frameworkOnly ? 'stored' : isConverted ? 'converted' : 'destroyed', to: null, via: null, principal, mine }
   }
   // Counted by balance when it goes to an address, and by its field or as a stored coin when it goes into something.
   if (isCoinObject(type) && (after === null || (after.owner.kind !== 'shared' && after.owner.kind !== 'immutable'))) return null
@@ -555,15 +703,27 @@ function storedType(type: string): string {
   return value
 }
 
+/** The type arguments of a type, each as it is written. */
+function typeArguments(type: string): string[] {
+  const out: string[] = []
+  const open = type.indexOf('<')
+  if (open < 0 || !type.endsWith('>')) return out
+  let depth = 0
+  let from = open + 1
+  for (let i = from; i < type.length; i++) {
+    if (type[i] === '<') depth++
+    else if (type[i] === '>') depth--
+    if (depth < 0 || (depth === 0 && type[i] === ',')) {
+      out.push(type.slice(from, i))
+      from = i + 1
+    }
+  }
+  return out
+}
+
 /** The last type argument, which is V of 0x2::dynamic_field::Field<K,V>. */
 function lastArgument(type: string): string {
-  let depth = 0
-  for (let i = type.length - 2; i > 0; i--) {
-    if (type[i] === '>') depth++
-    else if (type[i] === '<') depth--
-    if (depth < 0 || (depth === 0 && type[i] === ',')) return type.slice(i + 1, -1)
-  }
-  return type
+  return typeArguments(type).at(-1) ?? type
 }
 
 /** The address a transfer names, given as a value or as 0x2::party::single_owner. 0x2::tx_context::sender is always the sender. */

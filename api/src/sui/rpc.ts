@@ -12,6 +12,17 @@ export const SUI_MAINNET = '4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S'
 export const SUI_MAINNET_HEX = '0x35834a8ac17ca48fb14ac8f99c17c98747e95dd07294ae41a46b382246a4499b'
 const CALL_MS = 4_000
 const SIMULATE_MS = 8_000
+/** All further pages of a long object list together. The balance reads still have to fit in the deadline. */
+const PAGES_MS = 2_500
+/** The endpoint lists 1,024 changed objects a page, and a transaction can change a few thousand. */
+const EXTRA_PAGES = 4
+/** The endpoint refuses a query of more than 5,000 bytes, variables included (maxQueryPayloadSize, read 23 Dec 2026). */
+export const MAX_QUERY_BYTES = 5_000
+/** Room to spare under that limit. */
+const BALANCE_BODY_BYTES = 4_800
+/** Most balance queries for one group of coin types, and how many more a failed one may add. */
+const BATCHES_PER_GROUP = 15
+const RETRIES = 10
 
 /** chainIdentifier is mainnet, per URL, for the life of the isolate. Only a definite answer is kept. */
 const chainCache = new Map<string, boolean>()
@@ -28,11 +39,17 @@ export function suiGraphqlUrl(env: AppEnv): string {
 interface GraphQLError {
   message?: unknown
   extensions?: { code?: unknown; chain?: unknown }
+  path?: unknown
 }
 
 /** A request the endpoint understood and refused. `text` is untrusted. */
 export class SuiGraphqlError extends Error {
-  constructor(readonly text: string, readonly code: string | undefined) {
+  constructor(
+    readonly text: string,
+    readonly code: string | undefined,
+    /** Set when every error is about a field below the first one. The rest of the answer is then in `data`. */
+    readonly partial: { data: Record<string, unknown>; paths: string[] } | null = null,
+  ) {
     super('sui graphql error')
     this.name = 'SuiGraphqlError'
   }
@@ -47,12 +64,14 @@ async function graphql(url: string, query: string, variables: Record<string, unk
   })
   if (!response.ok) throw new Error(`sui graphql http ${response.status}`)
   const body = (await response.json()) as { data?: unknown; errors?: GraphQLError[] } | null
-  // Partial data is not used: a field that failed would read as "nothing happened".
+  // Partial data is an error: a field that failed would read as "nothing happened". Only simulateSui looks at what is left.
   if (Array.isArray(body?.errors) && body.errors.length > 0) {
     const first = body.errors[0]
     const chain = Array.isArray(first?.extensions?.chain) ? first.extensions.chain.filter((item) => typeof item === 'string').join(' ') : ''
     const code = first?.extensions?.code
-    throw new SuiGraphqlError(`${typeof first?.message === 'string' ? first.message : ''} ${chain}`.trim(), typeof code === 'string' ? code : undefined)
+    const paths = body.errors.map((error) => (Array.isArray(error?.path) ? error.path.join('.') : ''))
+    const partial = body.data && typeof body.data === 'object' && paths.every((path) => path.includes('.')) ? { data: body.data as Record<string, unknown>, paths } : null
+    throw new SuiGraphqlError(`${typeof first?.message === 'string' ? first.message : ''} ${chain}`.trim(), typeof code === 'string' ? code : undefined, partial)
   }
   if (!body?.data || typeof body.data !== 'object') throw new Error('sui graphql returned no data')
   return body.data as Record<string, unknown>
@@ -105,7 +124,7 @@ export interface SuiEffects {
   gas: bigint
   balances: BalanceChange[]
   objects: ObjectChange[]
-  /** More objects changed than one page lists. */
+  /** Some changed objects are not listed, or could not be read. */
   truncated: boolean
 }
 
@@ -115,6 +134,16 @@ export type SuiOutcome =
   | { kind: 'rejected'; reason: string }
   | { kind: 'wrong_chain' }
   | { kind: 'unavailable' }
+
+const CHANGES = `fragment Changes on ObjectChangeConnection {
+  pageInfo { hasNextPage endCursor }
+  nodes { address idCreated idDeleted inputState { ...State } outputState { ...State } }
+}
+fragment State on Object {
+  owner { __typename ... on AddressOwner { address { address } } ... on ObjectOwner { address { address } } ... on ConsensusAddressOwner { address { address } } }
+  asMovePackage { address }
+  asMoveObject { contents { type { repr } extract(path: "principal") { json } } }
+}`
 
 /**
  * balanceChangesJson has the whole list; the balanceChanges connection stops at 50 a page. Any address, object or
@@ -127,55 +156,137 @@ export const SIMULATE_QUERY = `query ($t: JSON!) {
       executionError { message }
       gasEffects { gasSummary { computationCost storageCost storageRebate } }
       balanceChangesJson
-      objectChanges(first: 1024) {
-        pageInfo { hasNextPage }
-        nodes { address idCreated idDeleted inputState { ...State } outputState { ...State } }
-      }
+      objectChanges(first: 1024) { ...Changes }
     }
   }
 }
-fragment State on Object {
-  owner { __typename ... on AddressOwner { address { address } } ... on ObjectOwner { address { address } } ... on ConsensusAddressOwner { address { address } } }
-  asMovePackage { address }
-  asMoveObject { contents { type { repr } extract(path: "principal") { json } } }
-}`
+${CHANGES}`
 
-const BALANCE_QUERY = `query ($s: SuiAddress!, $k: [String!]!) {
-  address(address: $s) { multiGetBalances(keys: $k) { coinType { repr } totalBalance } }
-}`
+/** The same simulation again, for the next page of changed objects. */
+export const PAGE_QUERY = `query ($t: JSON!, $c: String!) {
+  simulateTransaction(transaction: $t, checksEnabled: false, doGasSelection: false) {
+    effects { objectChanges(first: 1024, after: $c) { ...Changes } }
+  }
+}
+${CHANGES}`
+
+const BALANCE_QUERY = 'query ($s: SuiAddress!, $k: [String!]!) { address(address: $s) { multiGetBalances(keys: $k) { coinType { repr } totalBalance } } }'
+
+type Effects = { effects?: unknown } | null
 
 /** Simulates the exact bytes the agent would sign. Needs no signature and commits nothing. Never throws. */
 export async function simulateSui(env: AppEnv, transaction: string, signal?: AbortSignal): Promise<SuiOutcome> {
   const url = suiGraphqlUrl(env)
+  const t = { bcs: { value: transaction } }
   try {
     if (!(await isMainnet(url, signal))) return { kind: 'wrong_chain' }
-    const data = await graphql(url, SIMULATE_QUERY, { t: { bcs: { value: transaction } } }, SIMULATE_MS, signal)
-    const effects = parseEffects((data.simulateTransaction as { effects?: unknown } | null)?.effects)
-    return effects ? { kind: 'ok', effects } : { kind: 'unavailable' }
+    let data: Record<string, unknown>
+    let isPartial = false
+    try {
+      data = await graphql(url, SIMULATE_QUERY, { t }, SIMULATE_MS, signal)
+    } catch (err) {
+      // An object the endpoint cannot read must not hide the balance changes, or anyone could add one to hide a drain.
+      const partial = err instanceof SuiGraphqlError ? err.partial : null
+      if (!partial?.paths.every((path) => path.startsWith('simulateTransaction.effects.objectChanges.'))) throw err
+      data = partial.data
+      isPartial = true
+    }
+    const raw = (data.simulateTransaction as Effects)?.effects
+    const effects = parseEffects(raw)
+    if (!effects) return { kind: 'unavailable' }
+    if (isPartial) effects.truncated = true
+    else if (effects.success && effects.truncated) await readPages(url, t, raw, effects, signal)
+    return { kind: 'ok', effects }
   } catch (err) {
-    if (err instanceof SuiGraphqlError && (err.code === 'BAD_USER_INPUT' || /transaction expired/i.test(err.text))) {
+    // An error inside the answer is about the answer, not about the transaction.
+    if (err instanceof SuiGraphqlError && !err.partial && (err.code === 'BAD_USER_INPUT' || /transaction expired/i.test(err.text))) {
       return { kind: 'rejected', reason: err.text }
     }
     return { kind: 'unavailable' }
   }
 }
 
-/** What the wallet holds of each coin type, coins and address balance together. A type that could not be read is left out. */
-export async function readSuiBalances(env: AppEnv, owner: string, coinTypes: string[], signal?: AbortSignal): Promise<Map<string, bigint>> {
-  const out = new Map<string, bigint>()
-  if (coinTypes.length === 0) return out
+/** Adds the objects past the first page, so that padding a transaction cannot hide one. What cannot be read stays a gap. */
+async function readPages(url: string, t: unknown, first: unknown, effects: SuiEffects, signal?: AbortSignal): Promise<void> {
+  const limit = linked(signal, PAGES_MS)
+  let last = record(record(first)?.objectChanges)
+  let isWhole = parseObjects(last).isWhole
   try {
-    const url = suiGraphqlUrl(env)
-    if (!(await isMainnet(url, signal))) return out
-    const data = await graphql(url, BALANCE_QUERY, { s: owner, k: coinTypes }, CALL_MS, signal)
-    const list = (data.address as { multiGetBalances?: unknown } | null)?.multiGetBalances
-    if (!Array.isArray(list)) return out
-    for (const item of list as { coinType?: { repr?: unknown }; totalBalance?: unknown }[]) {
-      const total = integer(item?.totalBalance)
-      if (typeof item?.coinType?.repr === 'string' && total !== null) out.set(normalizeType(item.coinType.repr), total)
+    for (let page = 0; page < EXTRA_PAGES; page++) {
+      const info = record(last?.pageInfo)
+      if (info?.hasNextPage !== true || typeof info.endCursor !== 'string') return
+      const data = await graphql(url, PAGE_QUERY, { t, c: info.endCursor }, PAGES_MS, limit)
+      last = record(record((data.simulateTransaction as Effects)?.effects)?.objectChanges)
+      const more = parseObjects(last)
+      effects.objects.push(...more.objects)
+      isWhole &&= more.isWhole
+      if (record(last?.pageInfo)?.hasNextPage === false) {
+        effects.truncated = !isWhole
+        return
+      }
     }
   } catch {
-    // A missing balance is a coverage gap, reported by the caller.
+    // `truncated` is still set.
+  }
+}
+
+const balanceBody = (owner: string, keys: string[]) => ({ s: owner, k: keys })
+const bodyBytes = (owner: string, keys: string[]) => new TextEncoder().encode(JSON.stringify({ query: BALANCE_QUERY, variables: balanceBody(owner, keys) })).length
+
+/** Coin types in lists that each fit in one query. A type that is too long for a query of its own is left out. */
+function balanceBatches(owner: string, coinTypes: string[]): string[][] {
+  const out: string[][] = []
+  const empty = bodyBytes(owner, [])
+  let size = Infinity
+  for (const type of coinTypes) {
+    // The type, two quotes and a comma.
+    const bytes = new TextEncoder().encode(type).length + 3
+    if (empty + bytes > BALANCE_BODY_BYTES) continue
+    if (size + bytes > BALANCE_BODY_BYTES) {
+      out.push([])
+      size = empty
+    }
+    ;(out[out.length - 1] as string[]).push(type)
+    size += bytes
+  }
+  return out.slice(0, BATCHES_PER_GROUP)
+}
+
+/**
+ * What the wallet holds of each coin type, coins and address balance together. A type that could not be read is left out.
+ *
+ * Each group gets queries of its own, and a query that fails is read again in halves. So neither a long list nor a type
+ * the endpoint cannot read takes the balance of another coin with it.
+ */
+export async function readSuiBalances(env: AppEnv, owner: string, groups: string[][], signal?: AbortSignal): Promise<Map<string, bigint>> {
+  const out = new Map<string, bigint>()
+  const batches = groups.flatMap((group) => balanceBatches(owner, group))
+  if (batches.length === 0) return out
+  const url = suiGraphqlUrl(env)
+  let retries = RETRIES
+  const read = async (keys: string[], isRetry = false): Promise<void> => {
+    try {
+      const data = await graphql(url, BALANCE_QUERY, balanceBody(owner, keys), CALL_MS, signal)
+      const list = (data.address as { multiGetBalances?: unknown } | null)?.multiGetBalances
+      if (!Array.isArray(list)) throw new Error('sui graphql returned no balances')
+      for (const item of list as { coinType?: { repr?: unknown }; totalBalance?: unknown }[]) {
+        const total = integer(item?.totalBalance)
+        if (typeof item?.coinType?.repr === 'string' && total !== null) out.set(normalizeType(item.coinType.repr), total)
+      }
+    } catch {
+      // What is still missing is a coverage gap, reported by the caller.
+      if (signal?.aborted || (keys.length === 1 && isRetry)) return
+      const half = Math.ceil(keys.length / 2)
+      const parts = keys.length === 1 ? [keys] : [keys.slice(0, half), keys.slice(half)]
+      if (retries < parts.length) return
+      retries -= parts.length
+      await Promise.all(parts.map((part) => read(part, true)))
+    }
+  }
+  try {
+    if (await isMainnet(url, signal)) await Promise.all(batches.map((keys) => read(keys)))
+  } catch {
+    // The same: every balance is missing.
   }
   return out
 }
@@ -188,7 +299,10 @@ function integer(raw: unknown): bigint | null {
 type Raw = Record<string, unknown>
 const record = (value: unknown): Raw | null => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Raw) : null)
 
-/** The effects of a simulation, or null when any part is missing or malformed. A half-read result is not a result. */
+/**
+ * The effects of a simulation, or null when the status, the fee or the balance changes are missing or malformed. Those
+ * are never read in part. An object that cannot be read is left out, and `truncated` says so.
+ */
 export function parseEffects(raw: unknown): SuiEffects | null {
   const effects = record(raw)
   if (!effects || (effects.status !== 'SUCCESS' && effects.status !== 'FAILURE')) return null
@@ -206,16 +320,7 @@ export function parseEffects(raw: unknown): SuiEffects | null {
     balances.push({ owner, coinType: normalizeType(change.coinType), amount })
   }
   const connection = record(effects.objectChanges)
-  if (!connection || !Array.isArray(connection.nodes)) return null
-  const objects: ObjectChange[] = []
-  for (const item of connection.nodes as unknown[]) {
-    const change = record(item)
-    const id = normalizeAddress(change?.address)
-    const before = parseState(change?.inputState)
-    const after = parseState(change?.outputState)
-    if (!change || !id || before === undefined || after === undefined) return null
-    objects.push({ id, created: change.idCreated === true, deleted: change.idDeleted === true, before, after })
-  }
+  const { objects, isWhole } = parseObjects(connection)
   const message = record(effects.executionError)?.message
   return {
     success,
@@ -223,26 +328,51 @@ export function parseEffects(raw: unknown): SuiEffects | null {
     gas: computation + storage - rebate,
     balances,
     objects,
-    truncated: record(connection.pageInfo)?.hasNextPage !== false,
+    truncated: !isWhole || record(connection?.pageInfo)?.hasNextPage !== false,
   }
+}
+
+function parseObjects(connection: Raw | null): { objects: ObjectChange[]; isWhole: boolean } {
+  const objects: ObjectChange[] = []
+  if (!Array.isArray(connection?.nodes)) return { objects, isWhole: false }
+  let isWhole = true
+  for (const item of connection.nodes as unknown[]) {
+    const change = record(item)
+    const id = normalizeAddress(change?.address)
+    if (!change || !id) {
+      isWhole = false
+      continue
+    }
+    const [before, after] = [parseState(change.inputState), parseState(change.outputState)]
+    if (before?.isPartial || after?.isPartial) isWhole = false
+    objects.push({ id, created: change.idCreated === true, deleted: change.idDeleted === true, before: before?.state ?? null, after: after?.state ?? null })
+  }
+  return { objects, isWhole }
 }
 
 const OWNER_KINDS: Record<string, ObjectState['owner']['kind']> = {
   AddressOwner: 'address', ConsensusAddressOwner: 'address', ObjectOwner: 'object', Shared: 'shared', Immutable: 'immutable',
 }
 
-/** Null when the object is not there on that side. Undefined when it is there but cannot be read. */
-function parseState(raw: unknown): ObjectState | null | undefined {
+/**
+ * Null when the object is not there on that side. An owner that cannot be read is taken for an object Custos does not
+ * know, so what was the sender's still counts as gone.
+ */
+function parseState(raw: unknown): { state: ObjectState; isPartial: boolean } | null {
   if (raw === null || raw === undefined) return null
   const state = record(raw)
   const owner = record(state?.owner)
-  const kind = OWNER_KINDS[String(owner?.__typename)]
-  if (!state || !kind) return undefined
   const holder = normalizeAddress(record(owner?.address)?.address)
-  const address = kind === 'address' ? holder : null
-  if (kind === 'address' && !address) return undefined
-  const contents = record(record(state.asMoveObject)?.contents)
+  const named = OWNER_KINDS[String(owner?.__typename)]
+  const kind = named === undefined || (named === 'address' && !holder) ? 'object' : named
+  const contents = record(record(state?.asMoveObject)?.contents)
   const repr = record(contents?.type)?.repr
-  if (typeof repr !== 'string' && !record(state.asMovePackage)) return undefined
-  return { owner: { kind, address, parent: kind === 'object' ? holder : null }, type: typeof repr === 'string' ? normalizeType(repr) : null, principal: integer(record(contents?.extract)?.json) }
+  return {
+    state: {
+      owner: { kind, address: kind === 'address' ? holder : null, parent: named === 'object' ? holder : null },
+      type: typeof repr === 'string' ? normalizeType(repr) : null,
+      principal: integer(record(contents?.extract)?.json),
+    },
+    isPartial: kind !== named || (typeof repr !== 'string' && !record(state?.asMovePackage)),
+  }
 }

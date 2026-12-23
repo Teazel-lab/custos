@@ -15,6 +15,12 @@ import { shortType } from './plain'
 const TOKEN_URL = 'https://api.gopluslabs.io/api/v1/sui/token_security'
 /** "Address format error!" and "Not coin address": an answer that there is no record, not an outage. */
 const NO_RECORD_CODES = new Set([7013, 7014])
+/**
+ * GoPlus refuses a request line of about 7,000 characters with a plain HTTP 400. A coin type can be longer than that, and
+ * whoever made the coin chose it, so it counts as a coin without a record and not as an outage.
+ */
+export const MAX_LOOKUP_CHARS = 2_000
+const TOO_LONG_STATUS = new Set([400, 413, 414, 431])
 const SWITCHES = ['blacklist', 'contract_upgradeable', 'metadata_modifiable', 'mintable'] as const
 
 type TokenRecord = Record<string, unknown>
@@ -49,6 +55,10 @@ export function suiTokenRecordComplete(record: TokenRecord | null): record is To
 export async function loadSuiTokens(env: AppEnv, coinTypes: string[], signal?: AbortSignal): Promise<SuiTokenRead> {
   const read: SuiTokenRead = { records: new Map(), absent: new Set(), failed: new Set(), detail: null }
   await Promise.all(coinTypes.map(async (type) => {
+    if (encodeURIComponent(type).length > MAX_LOOKUP_CHARS) {
+      read.absent.add(type)
+      return
+    }
     const key = `goplus:sui:token:${type}`
     const hit = await cacheGet(env.CACHE, key)
     if (hit === 'none') {
@@ -71,6 +81,10 @@ export async function loadSuiTokens(env: AppEnv, coinTypes: string[], signal?: A
         return
       }
     } catch (err) {
+      if (err instanceof ProviderError && err.status !== undefined && TOO_LONG_STATUS.has(err.status)) {
+        read.absent.add(type)
+        return
+      }
       if (!(err instanceof ProviderError) || err.code === undefined || !NO_RECORD_CODES.has(Number(err.code))) {
         read.detail ??= providerDetail(err, 'GoPlus')
         read.failed.add(type)
