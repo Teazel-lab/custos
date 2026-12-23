@@ -314,6 +314,8 @@ test("chain detection", () => {
     "https://api.avax.network/ext/bc/X/../C/rpc",
   ]) assert.equal(detectChain({ rpcUrl }), 43114, rpcUrl);
   assert.equal(detectChain({ rpcUrl: "https://avax-pokt.nodies.app/v1/abc" }), null);
+  // An encoded API key does not make a testnet unclear.
+  assert.equal(detectChain({ rpcUrl: "https://eth-sepolia.g.alchemy.com/v2/ab%2Fcd%3D" }), null);
   for (const chain of ["10", "optimism", "OP", "Optimism-Mainnet", "0xa"]) assert.equal(detectChain({ chain }), 10, chain);
   for (const chain of ["11155420", "optimism-sepolia", "op-sepolia"]) assert.equal(detectChain({ chain }), null, chain);
   assert.equal(detectChain({ rpcUrl: "https://mainnet.optimism.io" }), 10);
@@ -953,6 +955,13 @@ test("a host that only claims to be another network is checked, not skipped", as
     "https://rpc.ankr.com/eth/x/..%2F..%2Fbsc_testnet",
     "https://1rpc.io/base%2F..%2Fopbnb",
     "https://api.avax.network/ext/bc/C%2F..%2FX/rpc",
+    // The host names another network, but the path as it stands a covered one, or none.
+    "https://avax-pokt.nodies.app/bsc%2f..",
+    "https://avax-pokt.nodies.app/bsc/..",
+    "https://subnets.avax.network/bnb/..",
+    "https://nova.arbitrum.io/bnb/..",
+    "https://1rpc.io/test%6eet",
+    "https://rpc.ankr.com/%6fpbnb",
     // Encoded twice, or wrongly.
     "https://api.avax.network/ext/bc/%2543/rpc",
     "https://api.avax.network/%zz/ext/bc/%43/rpc",

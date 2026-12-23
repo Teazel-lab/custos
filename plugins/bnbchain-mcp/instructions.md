@@ -82,5 +82,5 @@ for an explicit yes before calling any of them, and tell them Custos did not che
 
 - BLOCK: "Custos returned BLOCK (verdict `danger`): `<reasons>`. I did not request the transfer."
 - WARN: "Custos returned WARN: `<reasons>`. Do you want to continue? You will still see the preview before anything is sent."
-- ALLOW: "Custos found no blocking risk (ALLOW). Here is the preview; reply yes to confirm it."
+- ALLOW: "Custos found no risk signals (ALLOW). Here is the preview; reply yes to confirm it."
 - Unchecked: "Custos does not cover opBNB, so this transfer is unchecked by Custos. Do you want to continue?"

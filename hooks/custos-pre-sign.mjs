@@ -458,12 +458,21 @@ function pathParts(path) {
   return parts;
 }
 
-/** Matches whole host labels and path words, so `coinbase` is not `base`. */
+/**
+ * The chain a literal name or URL says. A path that is written oddly can be read as it stands or as `pathParts` does, so the
+ * check is only skipped when both readings name a network that is not covered.
+ */
 function chainFromLiteral(raw) {
+  const chain = readLiteral(raw, pathParts);
+  return chain === null && readLiteral(raw, (path) => path.split("/")) !== null ? UNRESOLVED : chain;
+}
+
+/** Matches whole host labels and path words, so `coinbase` is not `base`. */
+function readLiteral(raw, split) {
   const text = raw.toLowerCase();
   // Only the host and short path parts. A long path part is usually an API key.
   const match = /^[a-z]+:\/\/(?:[^/@]*@)?([^/?#]*)([^?#]*)/.exec(text);
-  const parts = match ? [match[1], ...pathParts(match[2]).filter((part) => part.length <= 20)] : text.split("/");
+  const parts = match ? [match[1], ...split(match[2]).filter((part) => part.length <= 20)] : text.split("/");
   const name = parts.filter((part) => !isUnexpanded(part)).join("/");
   // Where the path chooses the network, a part of the URL that names a covered one contradicts the word that names another.
   const unclear = match !== null && isUnclearPath(match[2]);

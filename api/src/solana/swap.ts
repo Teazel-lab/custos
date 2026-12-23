@@ -91,27 +91,57 @@ function diverted(flow: CallFlow, asset: string, amount: bigint): boolean {
   return elsewhere * 10n > amount
 }
 
+/** What everyone but the signer pays out of an asset in a call, with what is minted. */
+const paidOut = (flow: CallFlow, asset: string): bigint =>
+  [...flow.others.values()].reduce((total, side) => {
+    const net = side.get(asset) ?? 0n
+    return net < 0n ? total - net : total
+  }, flow.minted.get(asset) ?? 0n)
+
+/** A pool supplies at least this part of an asset, one in 200, so that a leg with one percent of a route still counts. */
+const POOL_PART = 200n
+
 /**
- * A call that takes `sold` also pays somebody who gives nothing for it: more than a tenth of what it pays out in any one
- * asset, whatever the signer gets. What the signer put in (rent, a tip) is not an output. The asset sold is left out, because
- * some markets keep each token under a key of its own, which then looks like an address that only gains.
+ * The pools that turn `sold` into `got`, found backwards: whoever supplies a meaningful part of `got`, then of what those
+ * pools take in for it. A pool that takes `sold` itself needs nothing else, so what somebody hands it on the side (a lamport,
+ * a unit of some token) makes nobody a pool.
  */
-function paysBystander(flow: CallFlow, sold: string): boolean {
-  const others = [...flow.others.values()]
+function poolsBetween(flow: CallFlow, sold: string, got: string): Set<string> {
+  const pools = new Set<string>()
+  const assets = new Set([got])
+  // A Set also visits what is added while it is walked.
+  for (const asset of assets) {
+    const total = paidOut(flow, asset)
+    for (const [holder, side] of flow.others) {
+      const supplied = -(side.get(asset) ?? 0n)
+      if (supplied <= 0n || supplied * POOL_PART < total) continue
+      pools.add(holder)
+      if ((side.get(sold) ?? 0n) > 0n) continue
+      for (const [other, net] of side) if (net > 0n) assets.add(other)
+    }
+  }
+  return pools
+}
+
+/**
+ * A call that takes `sold` and pays the signer in `got` also pays somebody who is no pool between the two: more than a tenth
+ * of what it pays out in any one asset, whatever the signer gets. What the signer put in (rent, a tip) is not an output. The
+ * asset sold is left out, because some markets keep each token under a key of its own, which then looks like an address that
+ * only gains.
+ */
+function paysBystander(flow: CallFlow, sold: string, got: string): boolean {
+  const pools = poolsBetween(flow, sold, got)
   const gained = new Map<string, bigint>()
-  for (const side of others) {
-    if ([...side.values()].some((net) => net < 0n)) continue
-    for (const [asset, net] of side) gained.set(asset, (gained.get(asset) ?? 0n) + net)
+  for (const [holder, side] of flow.others) {
+    if (pools.has(holder)) continue
+    for (const [asset, net] of side) if (net > 0n) gained.set(asset, (gained.get(asset) ?? 0n) + net)
   }
   for (const [asset, amount] of gained) {
     if (asset === sold) continue
     const net = flow.signer.get(asset) ?? 0n
     const fromSigner = net < 0n ? -net : 0n
-    const paidOut = others.reduce((total, side) => {
-      const given = side.get(asset) ?? 0n
-      return given < 0n ? total - given : total
-    }, flow.minted.get(asset) ?? 0n)
-    if (paidOut > 0n && (amount - fromSigner) * 10n > paidOut) return true
+    const total = paidOut(flow, asset)
+    if (total > 0n && (amount - fromSigner) * 10n > total) return true
   }
   return false
 }
@@ -121,10 +151,9 @@ export function paymentFor(asset: string, flows: Map<number, CallFlow>, rules: P
   let worst: Payment | null = null
   for (const [at, flow] of flows) {
     if ((flow.signer.get(asset) ?? 0n) >= 0n) continue
-    if (paysBystander(flow, asset)) return null
     let best: Payment | null = null
     for (const [got, amount] of flow.signer) {
-      if (got === asset || amount <= 0n || seen.includes(got) || diverted(flow, got, amount)) continue
+      if (got === asset || amount <= 0n || seen.includes(got) || diverted(flow, got, amount) || paysBystander(flow, asset, got)) continue
       const paid = sum(flows, got, 1n)
       const payment = rules.kept(got, paid) ? rules.rate(got, at)
         // A route in several calls: what the first one pays is what the next one sells.
