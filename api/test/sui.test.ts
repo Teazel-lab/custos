@@ -833,6 +833,7 @@ describe('Sui containers', () => {
 
 describe('Sui stake', () => {
   const STAKE = `${THREE}::staking_pool::StakedSui`
+  const FUNGIBLE = `${THREE}::staking_pool::FungibleStakedSui`
   const stake = (before: Owner, after: Owner, principal: bigint, kept = principal) => change(STAKE, before, after, {
     inputState: before && state(STAKE, before, principal), outputState: after && state(STAKE, after, kept), idDeleted: after === null,
   })
@@ -892,7 +893,7 @@ describe('Sui stake', () => {
     install({ balanceChanges: [flow(SENDER, 51n * SUI - GAS)], objects: [stake(by(SENDER), null, 50n * SUI)] })
     expect(await check(sendSui(SENDER))).toMatchObject({ verdict: 'safe', complete: true })
     const convert = body([shared('0x5'), owned('0x11'), pure(hex(SENDER))], [move('0x3::sui_system::convert_to_fungible_staked_sui', [], [input(0), input(1)]), transfer([result(0)], input(2))])
-    install({ objects: [stake(by(SENDER), null, 50n * SUI), change(`${THREE}::staking_pool::FungibleStakedSui`, null, by(SENDER))] })
+    install({ objects: [{ ...stake(by(SENDER), null, 50n * SUI), address: pad('0x11') }, change(FUNGIBLE, null, by(SENDER))] })
     expect(await check(convert)).toMatchObject({ verdict: 'safe', complete: true })
   })
 })

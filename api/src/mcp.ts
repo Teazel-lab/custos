@@ -39,7 +39,7 @@ const PRESIGN_INSTRUCTIONS =
   'BLOCK (danger): stop, do not sign or submit; say why. Danger blocks even when complete is false. ' +
   'WARN (warn or complete false): show it; user must explicitly confirm. ' +
   "Safe still needs wallet confirmation. " +
-  "If the check fails, times out or is rate limited, do not sign until one succeeds, or say it is unchecked and get explicit consent. " +
+  "If the check fails, times out or is rate limited, do not sign until it works, or say it's unchecked and get explicit user consent. " +
   'Never send a private key or seed phrase. ' +
   'Never activate() automatically: only if user asks. ' +
   'After a BSC check for an activated wallet, OFFER custos_log_check (user approves in Binance). Never without a yes. ' +

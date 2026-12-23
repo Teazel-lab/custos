@@ -20,42 +20,70 @@ export const SUI_SYSTEM = system('3')
 export const KNOWN_PACKAGES: ReadonlySet<string> = new Set([MOVE_STDLIB, SUI_FRAMEWORK, SUI_SYSTEM])
 
 export const STAKED_SUI = `${SUI_SYSTEM}::staking_pool::StakedSui`
-const FUNGIBLE_STAKED_SUI = `${SUI_SYSTEM}::staking_pool::FungibleStakedSui`
+export const FUNGIBLE_STAKED_SUI = `${SUI_SYSTEM}::staking_pool::FungibleStakedSui`
 /** A dynamic field: what a bag or a table stores is held in one of these, or owned by one. */
 const FIELD = `${SUI_FRAMEWORK}::dynamic_field::Field<`
 /** Framework containers. Whoever holds one can take out what is inside, and anyone can when it is shared. A kiosk is not one: it is shared by design and only its KioskOwnerCap opens it. */
-const CONTAINERS = ['bag::Bag', 'object_bag::ObjectBag', 'table::Table<', 'object_table::ObjectTable<', 'linked_table::LinkedTable<'].map((name) => `${SUI_FRAMEWORK}::${name}`)
+const CONTAINERS = ['bag::Bag', 'object_bag::ObjectBag', 'table::Table<', 'object_table::ObjectTable<', 'linked_table::LinkedTable<', 'versioned::Versioned'].map((name) => `${SUI_FRAMEWORK}::${name}`)
+const TREASURY_CAP = `${SUI_FRAMEWORK}::coin::TreasuryCap<`
 /** Framework calls that create new units of a coin. The first type argument is the coin. */
 const MINTS = new Set(['coin::mint', 'coin::mint_balance', 'coin::mint_and_transfer', 'balance::increase_supply'])
 /** Framework calls that hand something to an address, by the index of that address in the arguments. */
 const FRAMEWORK_SENDS: Readonly<Record<string, number>> = {
   'transfer::public_transfer': 1, 'coin::send_funds': 1, 'balance::send_funds': 1, 'token::transfer': 1,
-  'pay::split_and_transfer': 2, 'pay::join_vec_and_transfer': 1, 'coin::mint_and_transfer': 2,
+  'pay::split_and_transfer': 2, 'pay::join_vec_and_transfer': 1, 'coin::mint_and_transfer': 2, 'sui::transfer': 1,
+  'transfer::public_party_transfer': 1, 'coin_regulation::transfer_seize_auth': 1,
 }
+/** System calls that turn stake back into SUI. */
+const REDEEMS = new Set(['request_withdraw_stake', 'request_withdraw_stake_non_entry', 'redeem_fungible_staked_sui'])
+/** Framework calls that pay out SUI held by a kiosk or a transfer policy of the caller. */
+const PAYOUTS = new Set(['kiosk::withdraw', 'kiosk::close_and_withdraw', 'transfer_policy::withdraw', 'transfer_policy::destroy_and_withdraw'])
+/** Framework modules that store values, and the calls that take one out. The value is one of the type arguments. */
+const STORES = new Set(['bag', 'object_bag', 'table', 'object_table', 'table_vec', 'linked_table', 'versioned', 'borrow', 'dynamic_field', 'dynamic_object_field', 'kiosk'])
+const TAKES = /^(?:remove|pop|swap_remove|destroy|take)/
 /** Framework modules whose first type argument is a coin type. */
 const COIN_MODULES = new Set(['coin', 'balance', 'pay', 'token', 'coin_registry'])
 
-/** Framework objects that carry rights over a package, a coin or a kiosk. */
-const FRAMEWORK_CAPS: readonly [prefix: string, power: string][] = [
-  [`${SUI_FRAMEWORK}::package::UpgradeCap`, 'replace the code of a package you control'],
-  [`${SUI_FRAMEWORK}::package::Publisher`, 'act as the publisher of a package you control'],
-  [`${SUI_FRAMEWORK}::coin::TreasuryCap<`, 'mint new coins without limit'],
-  [`${SUI_FRAMEWORK}::coin::DenyCap`, 'block addresses from using a coin'],
-  [`${SUI_FRAMEWORK}::coin_registry::MetadataCap<`, 'change the name and details of a coin'],
-  [`${SUI_FRAMEWORK}::kiosk::KioskOwnerCap`, 'take or sell everything in your kiosk'],
-  [`${SUI_FRAMEWORK}::kiosk::PurchaseCap<`, 'buy an item from your kiosk at the price set here'],
-  [`${SUI_FRAMEWORK}::token::TokenPolicyCap<`, 'change the rules of a token you control'],
-  [`${SUI_FRAMEWORK}::transfer_policy::TransferPolicyCap<`, 'change the trading rules and take the fees of an NFT collection'],
+/**
+ * Framework objects that carry rights over a package, a coin or a kiosk. `open` marks the ones that work by reference:
+ * a frozen object can be read by anyone, so freezing one of these hands its rights to everyone.
+ */
+const FRAMEWORK_CAPS: readonly [prefix: string, power: string, open: boolean][] = [
+  [`${SUI_FRAMEWORK}::package::UpgradeCap`, 'replace the code of a package you control', false],
+  [`${SUI_FRAMEWORK}::package::Publisher`, 'act as the publisher of a package you control', true],
+  [`${SUI_FRAMEWORK}::coin::TreasuryCap<`, 'mint new coins without limit', false],
+  [`${SUI_FRAMEWORK}::balance::Supply<`, 'mint new coins without limit', false],
+  [`${SUI_FRAMEWORK}::coin::DenyCap`, 'block addresses from using a coin', false],
+  [`${SUI_FRAMEWORK}::coin_regulation::ComplianceCap<`, 'freeze addresses and seize a coin from them', false],
+  [`${SUI_FRAMEWORK}::coin_regulation::SeizeAuth<`, 'seize a coin from a frozen address', false],
+  [`${SUI_FRAMEWORK}::coin_registry::MetadataCap<`, 'change the name and details of a coin', true],
+  [`${SUI_FRAMEWORK}::display_registry::DisplayCap<`, 'change how your objects are shown', true],
+  [`${SUI_FRAMEWORK}::kiosk::KioskOwnerCap`, 'take or sell everything in your kiosk', true],
+  [`${SUI_FRAMEWORK}::kiosk::PurchaseCap<`, 'buy an item from your kiosk at the price set here', false],
+  [`${SUI_FRAMEWORK}::token::TokenPolicyCap<`, 'change the rules of a token you control', true],
+  [`${SUI_FRAMEWORK}::transfer_policy::TransferPolicyCap<`, 'change the trading rules and take the fees of an NFT collection', true],
 ]
 /** AdminCap, OwnerCap, TreasuryCapability... By Sui convention a capability object is named this way. */
 const CAP_NAME = /(?:Cap|Capability)(?:V?\d+)?$/
 
+export interface Authority {
+  power: string
+  framework: boolean
+  /** Anyone can use it once it is frozen. */
+  open: boolean
+}
+
 /** What holding the object lets someone do, or null when it is not a capability object. */
-export function authorityOf(type: string): { power: string; framework: boolean } | null {
+export function authorityOf(type: string): Authority | null {
   const known = FRAMEWORK_CAPS.find(([prefix]) => type.startsWith(prefix))
-  if (known) return { power: known[1], framework: true }
-  const name = (type.split('<')[0] as string).split('::')[2] ?? ''
-  return CAP_NAME.test(name) ? { power: 'control an app or its assets', framework: false } : null
+  if (known) return { power: known[1], framework: true, open: known[2] }
+  const [address, , name] = (type.split('<')[0] as string).split('::')
+  return CAP_NAME.test(name ?? '') ? { power: 'control an app or its assets', framework: KNOWN_PACKAGES.has(address as string), open: true } : null
+}
+
+/** The same for a container whose type says that it holds capability objects, such as Table<u64, UpgradeCap>. */
+export function authorityIn(type: string): Authority | null {
+  return authorityOf(type) ?? (isContainer(type) ? authorityOf(storedType(type)) : null)
 }
 
 export type Call = Extract<SuiCommand, { kind: 'moveCall' }>
@@ -64,6 +92,8 @@ export interface Allowance {
   coinType: string | null
   /** Null when it is computed inside the transaction. */
   spender: string | null
+  /** Set for propose_for_app: the type that names the app. The app can change the spender later. */
+  app: string | null
   /** The lifetime cap in base units. Null when there is none, or it could not be read. */
   cap: bigint | null
   capKnown: boolean
@@ -72,13 +102,22 @@ export interface Allowance {
 export interface Leaving {
   id: string
   type: string
-  how: 'sent' | 'shared' | 'frozen' | 'stored' | 'destroyed'
+  how: 'sent' | 'shared' | 'frozen' | 'stored' | 'destroyed' | 'converted'
   /** Set when `how` is `sent`. */
   to: string | null
   /** The type of the container it went out in, or null when it went out on its own. */
   via: string | null
   /** SUI held by a 0x3::staking_pool::StakedSui. Zero for anything else. */
   principal: bigint
+  /** The wallet held it directly. False when it came out of a kiosk, a container or another object, or was made here. */
+  mine: boolean
+}
+
+/** Coins put in a container or another object that the sender does not end up with. */
+export interface Packed {
+  coinType: string
+  how: 'sent' | 'shared' | 'stored'
+  to: string | null
 }
 
 export interface Gain {
@@ -103,13 +142,21 @@ export interface Facts {
   flows: Map<string, bigint>
   /** Coins that arrive at any other address. */
   gains: Gain[]
+  /** What other addresses pay, per coin type: a sponsor, or the funder of an allowance. */
+  losses: Map<string, bigint>
+  /**
+   * Coin types this transaction takes out of something the sender already controls (stake, a kiosk, a container), or
+   * mints. Getting them is not a return for what leaves.
+   */
+  released: Set<string>
+  /** Other addresses that own a changed object afterwards, whether or not a command names them. */
+  recipients: string[]
   /** Change in the SUI the sender holds as StakedSui: positive when they stake, negative when stake is redeemed or goes away. */
   stakeDelta: bigint
   /** SUI the sender held before in the StakedSui objects this transaction touches. */
   stakeBefore: bigint
   leaving: Leaving[]
-  /** Coins put in a container that goes to another address, or that is shared (`to` is null). */
-  packed: { coinType: string; to: string | null }[]
+  packed: Packed[]
   /** Coin types a framework call mints. */
   minted: string[]
   /** Coin types that need a GoPlus record, most important first. SUI is the native coin and is not listed. */
@@ -142,6 +189,9 @@ export function collectFacts(tx: SuiTransactionData, outcome: SuiOutcome): Facts
     effects,
     flows: new Map(),
     gains: [],
+    losses: new Map(),
+    released: new Set(),
+    recipients: [],
     stakeDelta: 0n,
     stakeBefore: 0n,
     leaving: [],
@@ -150,6 +200,7 @@ export function collectFacts(tx: SuiTransactionData, outcome: SuiOutcome): Facts
     coinTypes: [],
     maybeCoins: [],
   }
+  facts.released = releasedCoins(calls, facts.minted)
   if (effects?.success) readEffects(tx, effects, facts)
   collectCoinTypes(tx, facts)
   return facts
@@ -163,23 +214,38 @@ function readEffects(tx: SuiTransactionData, effects: SuiEffects, facts: Facts):
     if (amount === 0n) continue
     if (change.owner === sender) facts.flows.set(change.coinType, (facts.flows.get(change.coinType) ?? 0n) + amount)
     else if (amount > 0n) facts.gains.push({ owner: change.owner, coinType: change.coinType, amount })
+    else facts.losses.set(change.coinType, (facts.losses.get(change.coinType) ?? 0n) - amount)
   }
-  const where = tracer(effects.objects, sender)
-  const converted = stakeConverted(effects.objects, facts.calls, sender)
+  const trace = tracer(effects.objects, sender, openKiosks(tx, facts.calls, effects.objects))
+  const converted = convertedStake(tx, effects.objects)
+  const recipients = new Set<string>()
+  /** Objects that went into a container by value, so that the field that holds one is not counted again. */
+  const wrapped = new Map<string, number>()
   for (const change of effects.objects) {
-    const leaving = leavingObject(change, sender, facts.sendsTo, where)
-    if (leaving) facts.leaving.push(leaving)
     const { before, after } = change
+    const owner = after?.owner.address
+    if (owner && owner !== sender && owner !== before?.owner.address) recipients.add(owner)
+    const leaving = leavingObject(change, sender, facts, trace)
+    if (leaving) {
+      facts.leaving.push(leaving)
+      if (after === null) wrapped.set(spotKey(leaving), (wrapped.get(spotKey(leaving)) ?? 0) + 1)
+    }
+    if (before?.owner.address === sender && (before.type === FUNGIBLE_STAKED_SUI || (before.type === STAKED_SUI && after === null))) facts.released.add(SUI_TYPE)
     if (before?.type === STAKED_SUI && before.owner.address === sender) {
-      if (!(change.deleted && converted)) facts.stakeBefore += before.principal ?? 0n
+      if (!converted.has(change.id)) facts.stakeBefore += before.principal ?? 0n
     } else if (leaving && !change.created) {
       // Stake taken out of the sender's kiosk or container and sent away was theirs too.
       facts.stakeBefore += leaving.principal
+    } else if (!change.created && facts.packages.length === 0 && after?.type === STAKED_SUI && owner === sender) {
+      // So was stake that only moves from there to the wallet. It is not newly staked.
+      facts.stakeBefore += after.principal ?? 0n
     }
-    if (after?.type === STAKED_SUI && after.owner.address === sender) facts.stakeDelta += after.principal ?? 0n
+    if (after?.type === STAKED_SUI && owner === sender) facts.stakeDelta += after.principal ?? 0n
   }
+  facts.recipients = [...recipients]
   facts.stakeDelta -= facts.stakeBefore
-  for (const change of effects.objects) readStored(change, where, facts)
+  if (facts.stakeDelta < 0n) facts.released.add(SUI_TYPE)
+  for (const change of effects.objects) readStored(change, trace, wrapped, facts)
 }
 
 /** How much of a coin leaves the wallet, or 0. SUI the sender stakes for themselves is still theirs, and stake they lose is SUI that leaves. */
@@ -188,16 +254,80 @@ export function outflow(facts: Facts, type: string): bigint {
   return net < 0n ? -net : 0n
 }
 
-export function outflows(facts: Facts): [type: string, amount: bigint][] {
-  return [...new Set([...facts.flows.keys(), SUI_TYPE])].map((type): [string, bigint] => [type, outflow(facts, type)]).filter(([, amount]) => amount > 0n)
+/**
+ * Coins that reach other addresses and that neither the wallet balance nor another payer accounts for. With framework
+ * calls only, they can only come out of something the sender controls: kiosk profits, a container, staking rewards. An
+ * app moves its own funds too, so there this needs a call that takes the coin out.
+ */
+export function pulled(facts: Facts, type: string): bigint {
+  if (facts.minted.includes(type) || (facts.packages.length > 0 && !facts.released.has(type))) return 0n
+  const gained = facts.gains.reduce((sum, gain) => (gain.coinType === type ? sum + gain.amount : sum), 0n)
+  const rest = gained - outflow(facts, type) - (facts.losses.get(type) ?? 0n)
+  return rest > 0n ? rest : 0n
 }
 
-/** StakedSui turned into FungibleStakedSui that the sender keeps is not a loss. It has no `principal` to count. */
-function stakeConverted(objects: ObjectChange[], calls: Call[], sender: string): boolean {
-  const system = calls.filter((call) => call.package === SUI_SYSTEM).map((call) => call.function)
-  if (!system.includes('convert_to_fungible_staked_sui') || system.some((name) => name.startsWith('request_withdraw_stake'))) return false
-  const after = objects.filter((change) => change.after?.type === FUNGIBLE_STAKED_SUI)
-  return after.length > 0 && after.every((change) => change.after?.owner.address === sender)
+/** Every coin the sender loses, out of the wallet balance or out of something else they control. */
+export function outflows(facts: Facts): [type: string, amount: bigint][] {
+  const types = new Set([...facts.flows.keys(), SUI_TYPE, ...facts.gains.map((gain) => gain.coinType)])
+  return [...types].map((type): [string, bigint] => [type, outflow(facts, type) + pulled(facts, type)]).filter(([, amount]) => amount > 0n)
+}
+
+function releasedCoins(calls: Call[], minted: string[]): Set<string> {
+  const out = new Set(minted)
+  for (const call of calls) {
+    if (call.package === SUI_SYSTEM && REDEEMS.has(call.function)) out.add(SUI_TYPE)
+    if (call.package !== SUI_FRAMEWORK) continue
+    if (PAYOUTS.has(`${call.module}::${call.function}`)) out.add(SUI_TYPE)
+    if (call.module === 'token' && call.function === 'to_coin' && call.typeArguments[0]) out.add(call.typeArguments[0])
+    if (!STORES.has(call.module) || !TAKES.test(call.function)) continue
+    for (const type of call.typeArguments) {
+      const coinType = coinTypeOf(storedType(type))
+      if (coinType) out.add(coinType)
+    }
+  }
+  return out
+}
+
+/** The object an argument passes in, or null when it is not an object input. */
+function inputObject(tx: SuiTransactionData, argument: SuiArgument | undefined): string | null {
+  const input = argument?.kind === 'input' ? tx.inputs[argument.index] : undefined
+  return input && 'id' in input ? input.id : null
+}
+
+/**
+ * StakedSui objects turned into FungibleStakedSui that the sender keeps. That is not a loss, and FungibleStakedSui has no
+ * `principal` to count instead. Stake merged into a converted object goes with it. Any other object is counted as usual.
+ */
+function convertedStake(tx: SuiTransactionData, objects: ObjectChange[]): Set<string> {
+  const converted = new Set<string>()
+  const fungible = objects.filter(({ after }) => after?.type && (after.type === FUNGIBLE_STAKED_SUI || mentions(after.type, FUNGIBLE_STAKED_SUI)))
+  if (fungible.length === 0 || !fungible.every(({ after }) => after?.type === FUNGIBLE_STAKED_SUI && after.owner.address === tx.sender)) return converted
+  for (const command of [...tx.commands].reverse()) {
+    if (command.kind !== 'moveCall' || command.package !== SUI_SYSTEM) continue
+    const first = inputObject(tx, command.arguments[0])
+    const second = inputObject(tx, command.arguments[1])
+    if (command.function === 'redeem_fungible_staked_sui') return new Set()
+    if (command.function === 'convert_to_fungible_staked_sui' && second) converted.add(second)
+    if (command.function === 'join_staked_sui' && first && second && converted.has(first)) converted.add(second)
+    // Only part of it was converted, so count it in full.
+    if ((command.function === 'split' || command.function === 'split_staked_sui') && first) converted.delete(first)
+  }
+  return converted
+}
+
+/**
+ * Kiosks that items go into under a KioskOwnerCap that is not the sender's. The call only works when that cap is shared
+ * or frozen, and then anyone can take the items out again. An owned cap that is used is always listed as a change.
+ */
+function openKiosks(tx: SuiTransactionData, calls: Call[], objects: ObjectChange[]): Set<string> {
+  const open = new Set<string>()
+  for (const call of calls) {
+    if (call.package !== SUI_FRAMEWORK || call.module !== 'kiosk' || !['place', 'lock', 'place_and_list'].includes(call.function)) continue
+    const kiosk = inputObject(tx, call.arguments[0])
+    const cap = inputObject(tx, call.arguments[1])
+    if (kiosk && cap && !objects.some((change) => change.id === cap && change.before?.owner.address === tx.sender)) open.add(kiosk)
+  }
+  return open
 }
 
 /** Where an object is after the transaction. */
@@ -205,10 +335,16 @@ interface Spot {
   how: 'sent' | 'shared' | 'frozen' | 'stored'
   to: string | null
   via: string | null
-  /** The container it is in was made here, or was the sender's. */
-  fresh: boolean
+  /** It is inside an object that the sender holds. */
+  own: boolean
 }
-type Trace = (change: ObjectChange) => Spot
+interface Trace {
+  where(change: ObjectChange): Spot
+  /** True when the same address or top object controls it before and after. */
+  unmoved(change: ObjectChange): boolean
+}
+
+const spotKey = (item: { type: string; how: string; to: string | null }) => `${item.type}|${item.how}|${item.to}`
 
 export function isContainer(type: string | null): boolean {
   return type !== null && CONTAINERS.some((name) => (name.endsWith('<') ? type.startsWith(name) : type === name))
@@ -226,15 +362,18 @@ function mentions(type: string, inner: string): boolean {
  * Follows an object to the address or shared object that controls it in the end. An object in an ObjectBag is owned by
  * a field that the bag owns. An object in a Bag is wrapped: it disappears, and a field with its type inside appears.
  */
-function tracer(objects: ObjectChange[], sender: string): Trace {
+function tracer(objects: ObjectChange[], sender: string, kiosks: ReadonlySet<string>): Trace {
   const byId = new Map(objects.map((change) => [change.id, change]))
   const byType = new Map<string, ObjectChange | null>()
   const isForeign = (root: ObjectChange) => root.after?.owner.kind === 'address' && root.after.owner.address !== sender
-  const isOpen = (root: ObjectChange) => root.after?.owner.kind === 'shared' && isContainer(root.after.type)
-  const isFresh = (root: ObjectChange) => root.created || root.before?.owner.address === sender
-  const worst = (roots: (ObjectChange | null)[]) => {
+  const isOpen = (root: ObjectChange) => root.after?.owner.kind === 'shared' && (isContainer(root.after.type) || kiosks.has(root.id))
+  const isOwn = (root: ObjectChange) => root.after?.owner.address === sender
+  /** The root that is worst for the sender. Null, for not known, is worse than one of their own. */
+  const worst = (roots: (ObjectChange | null)[]): ObjectChange | null => {
     const found = roots.filter((root): root is ObjectChange => root !== null)
-    return found.find(isForeign) ?? found.find(isOpen) ?? found[0] ?? null
+    const bad = found.find(isForeign) ?? found.find(isOpen)
+    if (bad || found.length < roots.length) return bad ?? null
+    return found.find((root) => !isOwn(root)) ?? found[0] ?? null
   }
   // A container inside another container is not listed by the node, so the trail ends there. If the transaction touches a
   // container that someone else ends up with, or that is shared, that is where the trail is taken to lead.
@@ -261,56 +400,96 @@ function tracer(objects: ObjectChange[], sender: string): Trace {
     byType.set(type, root)
     return root
   }
+  /** The address, or the id of the last object in the chain of owners. Null when it is not there on that side. */
+  const topOf = (change: ObjectChange, side: 'before' | 'after'): string | null => {
+    let id = change.id
+    let owner = change[side]?.owner
+    for (const seen = new Set<string>(); owner?.kind === 'object'; owner = byId.get(id)?.[side]?.owner) {
+      if (owner.parent === null || seen.has(id)) return null
+      seen.add(id)
+      id = owner.parent
+    }
+    return change[side] === null ? null : owner?.address ?? id
+  }
 
-  return (change) => {
-    const root = rootOf(change)
-    const via = root && root !== change ? root.after?.type ?? null : null
-    const fresh = root !== null && isFresh(root)
-    if (root && isForeign(root)) return { how: 'sent', to: root.after?.owner.address ?? null, via, fresh }
-    if (root && (root === change ? root.after?.owner.kind === 'shared' : isOpen(root))) return { how: 'shared', to: null, via, fresh }
-    return { how: root === change && change.after?.owner.kind === 'immutable' ? 'frozen' : 'stored', to: null, via: null, fresh }
+  return {
+    where(change) {
+      const root = rootOf(change)
+      const via = root && root !== change ? root.after?.type ?? null : null
+      if (root && isForeign(root)) return { how: 'sent', to: root.after?.owner.address ?? null, via, own: false }
+      if (root && (root === change ? root.after?.owner.kind === 'shared' : isOpen(root))) return { how: 'shared', to: null, via, own: false }
+      return { how: root === change && change.after?.owner.kind === 'immutable' ? 'frozen' : 'stored', to: null, via: null, own: root !== null && isOwn(root) }
+    },
+    unmoved(change) {
+      const top = topOf(change, 'after')
+      return top !== null && top === topOf(change, 'before')
+    },
   }
 }
 
-/** An object the sender had, or took out of something they control, that is not theirs afterwards. Coins are counted by balance instead. */
-function leavingObject(change: ObjectChange, sender: string, sendsTo: (string | null)[], where: Trace): Leaving | null {
+/**
+ * An object the sender had, or that came out of something they control, that is not theirs afterwards. This goes by who
+ * controls it before and after, not by which command moved it.
+ */
+function leavingObject(change: ObjectChange, sender: string, facts: Facts, trace: Trace): Leaving | null {
   const { before, after } = change
   const type = before?.type ?? after?.type ?? null
-  if (type === null || isCoinObject(type) || type.startsWith(FIELD) || after?.owner.address === sender) return null
-  const principal = type === STAKED_SUI ? after?.principal ?? before?.principal ?? 0n : 0n
   const mine = before?.owner.address === sender
+  if (type === null || type.startsWith(FIELD) || after?.owner.address === sender || (!mine && trace.unmoved(change))) return null
+  const authority = authorityOf(type)
+  const frameworkOnly = facts.packages.length === 0
+  const principal = type === STAKED_SUI ? after?.principal ?? before?.principal ?? 0n : 0n
   if (after === null && change.deleted) {
     // Using up a receipt or a position is normal. Destroying a capability is worth saying.
-    return mine && authorityOf(type) ? { id: change.id, type, how: 'destroyed', to: null, via: null, principal } : null
+    if (!authority || !(mine || frameworkOnly)) return null
+    const supply = type.startsWith(TREASURY_CAP) && facts.calls.some((call) => call.package === SUI_FRAMEWORK && call.function === 'treasury_into_supply')
+    // A Supply still mints. An app that is called may now hold it.
+    return { id: change.id, type, how: !supply ? 'destroyed' : frameworkOnly ? 'converted' : 'stored', to: null, via: null, principal, mine }
   }
-  const { how, to, via, fresh } = where(change)
-  const item: Leaving = { id: change.id, type, how, to, via, principal }
+  if (isCoinObject(type)) {
+    // Counted by balance when it goes to an address, by its field when it is stored, and by the wallet's own balance when
+    // it came from there. What is left is a coin out of a container that is shared or frozen.
+    if (after === null || (after.owner.kind !== 'shared' && after.owner.kind !== 'immutable')) return null
+    if ((mine || change.created) && (facts.flows.get(coinTypeOf(type) ?? '') ?? 0n) < 0n) return null
+  }
+  const { how, to, via, own } = trace.where(change)
+  const item: Leaving = { id: change.id, type, how, to, via, principal, mine }
   if (mine) return item
-  if (how !== 'sent' && how !== 'shared') return null
-  // A capability or stake made here and given away.
-  if (change.created) return authorityOf(type)?.framework === true || type === STAKED_SUI ? item : null
-  // Taken out of a kiosk or another object, and then sent or put in a container that goes out.
-  if (before !== null && before.owner.kind !== 'object') return null
-  const moved = fresh || after?.owner.kind !== 'object' || before?.owner.parent !== after.owner.parent
-  const named = how === 'shared' ? via !== null : sendsTo.includes(to) || sendsTo.includes(null)
-  return moved && named ? item : null
+  // Made here. Only rights and value count, not a new receipt or an empty container.
+  if (change.created && !authority?.framework && type !== STAKED_SUI && type !== FUNGIBLE_STAKED_SUI && !coinTypeOf(type)) return null
+  if (change.created && how === 'frozen' && authority && !authority.open) return null
+  // Apps move things between their own objects all the time. With framework calls only, it was the sender's.
+  if (how === 'stored') return !own && frameworkOnly ? item : null
+  return item
 }
 
-/** What a field or a stored coin says about a container that goes out: which coins are in it, and any capability made here, which the node does not list on its own. */
-function readStored(change: ObjectChange, where: Trace, facts: Facts): void {
+/**
+ * What a field or a stored coin says about the container it is in. The node does not list an object that was wrapped
+ * before and still is, or that was made and wrapped here, so its field is the only trace of it.
+ */
+function readStored(change: ObjectChange, trace: Trace, wrapped: Map<string, number>, facts: Facts): void {
   const type = change.after?.type
   if (!type || change.after?.owner.kind !== 'object') return
   const isField = type.startsWith(FIELD)
-  const value = isField ? storedType(lastArgument(type)) : type
+  const held = isField ? lastArgument(type) : type
+  const value = storedType(held)
   const coinType = coinTypeOf(value)
-  const isCap = isField && authorityOf(value)?.framework === true
-  if (!coinType && !isCap) return
-  const { how, to, via, fresh } = where(change)
-  if (how !== 'sent' && how !== 'shared') return
-  if (coinType && (fresh || how === 'shared') && !facts.packed.some((item) => item.coinType === coinType && item.to === to)) facts.packed.push({ coinType, to })
-  if (isCap && (change.created || (fresh && how === 'sent')) && !facts.leaving.some((item) => item.type === value && item.how === how && item.to === to)) {
-    facts.leaving.push({ id: change.id, type: value, how, to, via, principal: 0n })
+  if (!isField && !coinType) return
+  const authority = authorityOf(value)
+  const isAppObject = isStructType(value) && !KNOWN_PACKAGES.has(value.split('::')[0] as string) && !isContainer(held)
+  if (!coinType && !authority && !isAppObject && value !== STAKED_SUI && value !== FUNGIBLE_STAKED_SUI) return
+  const { how, to, via, own } = trace.where(change)
+  const frameworkOnly = facts.packages.length === 0
+  const isNew = isField ? change.created : !trace.unmoved(change)
+  if (own || how === 'frozen' || (how !== 'sent' && !isNew) || (how === 'stored' && !frameworkOnly)) return
+  if (coinType) {
+    if (!facts.packed.some((item) => item.coinType === coinType && item.how === how && item.to === to)) facts.packed.push({ coinType, how, to })
+    return
   }
+  const item: Leaving = { id: change.id, type: value, how, to, via, principal: 0n, mine: false }
+  const listed = wrapped.get(spotKey(item)) ?? 0
+  if (listed > 0) wrapped.set(spotKey(item), listed - 1)
+  else if (how !== 'shared' || frameworkOnly || authority?.framework) facts.leaving.push(item)
 }
 
 /** What a stored value holds, past the vectors, options and list nodes of the framework around it. */
@@ -331,11 +510,17 @@ function lastArgument(type: string): string {
   return type
 }
 
-/** The address a transfer names. 0x2::tx_context::sender called in the transaction is always the sender. */
-function recipientOf(tx: SuiTransactionData, argument: SuiArgument): string | null {
-  const source = argument.kind === 'result' && !argument.nested ? tx.commands[argument.index] : undefined
-  if (source?.kind === 'moveCall' && source.package === SUI_FRAMEWORK && source.module === 'tx_context' && source.function === 'sender') return tx.sender
-  return pureAddress(tx, argument)
+/** The address a transfer names, given as a value or as 0x2::party::single_owner. 0x2::tx_context::sender is always the sender. */
+function recipientOf(tx: SuiTransactionData, argument: SuiArgument | undefined): string | null {
+  const source = argument?.kind === 'result' && !argument.nested ? tx.commands[argument.index] : undefined
+  if (source?.kind !== 'moveCall' || source.package !== SUI_FRAMEWORK) return pureAddress(tx, argument)
+  if (source.module === 'tx_context' && source.function === 'sender') return tx.sender
+  // A result can only come from an earlier command, but the bytes are not checked for that. An address is one step away.
+  if (source.module !== 'party' || source.function !== 'single_owner') return null
+  const owner = source.arguments[0]
+  const inner = owner?.kind === 'result' && !owner.nested ? tx.commands[owner.index] : undefined
+  if (inner?.kind === 'moveCall' && inner.package === SUI_FRAMEWORK && inner.module === 'tx_context' && inner.function === 'sender') return tx.sender
+  return pureAddress(tx, owner)
 }
 
 function collectCoinTypes(tx: SuiTransactionData, facts: Facts): void {
@@ -369,9 +554,10 @@ function collectCoinTypes(tx: SuiTransactionData, facts: Facts): void {
 function readAllowance(tx: SuiTransactionData, call: Call): Allowance[] {
   if (call.package !== SUI_FRAMEWORK || call.module !== 'allowance' || (call.function !== 'new' && call.function !== 'propose_for_app')) return []
   const spender = pureAddress(tx, call.arguments[1])
-  if (spender === tx.sender) return []
+  const app = call.function === 'propose_for_app' ? call.typeArguments[1] ?? 'unknown' : null
+  if (spender === tx.sender && !app) return []
   const cap = readOption(tx, call.arguments[2])
-  return [{ coinType: coinTypeOf(call.typeArguments[0] ?? ''), spender, cap: cap ?? null, capKnown: cap !== undefined }]
+  return [{ coinType: coinTypeOf(call.typeArguments[0] ?? ''), spender, app, cap: cap ?? null, capKnown: cap !== undefined }]
 }
 
 /** An Option<u256> argument, sent as a pure value or built with 0x1::option. Null is none. Undefined could not be read. */

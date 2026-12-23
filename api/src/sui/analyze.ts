@@ -2,7 +2,7 @@ import { providerReason } from '../messages'
 import { sanitizeRevert } from '../rpc'
 import type { Approval, AssetChange, Reason, Severity } from '../types'
 import { SUI_TYPE, USDC_TYPE } from './address'
-import { authorityOf, isContainer, outflow, outflows, STAKED_SUI, SUI_FRAMEWORK, type Call, type Facts, type Leaving } from './facts'
+import { authorityIn, isContainer, outflow, outflows, pulled, STAKED_SUI, SUI_FRAMEWORK, type Call, type Facts, type Leaving, type Packed } from './facts'
 import { coinAmount, coinLabel, partyLabel, shortAddress, shortType, type CoinMeta } from './plain'
 import { isTrustedCoin, recordDecimals, recordSymbol, suiTokenReasons, type SuiTokenRead } from './reputation'
 import type { SuiOutcome } from './rpc'
@@ -60,9 +60,10 @@ export function analyze(input: AnalyzeInput): Analysis {
   mintRules(input, out, meta)
   gasRules(input, out)
   objectRules(input.tx, facts, out)
+  finalRules(facts, out)
   sweepRules(input, out)
   packageRules(input.tx.sender, facts, out)
-  for (const address of new Set([...facts.sendsTo, ...facts.gains.map((gain) => gain.owner)])) {
+  for (const address of new Set([...facts.sendsTo, ...facts.gains.map((gain) => gain.owner), ...facts.recipients])) {
     out.gaps.push(address ? { kind: 'address', subject: address } : { kind: 'address' })
   }
   for (const [type, record] of tokens.records) out.reasons.push(...suiTokenReasons(type, record))
@@ -142,6 +143,23 @@ const LISTINGS = new Set(['list', 'place_and_list', 'list_with_purchase_cap'])
 
 /** A kiosk listing is a sale at a fixed price. At price zero it gives the item away without any transfer. */
 function kioskRules(tx: SuiTransactionData, call: Call, out: Analysis): void {
+  if (call.function === 'purchase' || call.function === 'purchase_with_cap') {
+    // The payment may come out of the sender's own kiosk, where no wallet balance shows it.
+    const bought = shortType(call.typeArguments[0] ?? 'an item')
+    out.actions.push(`buys an item from a kiosk (${bought})`)
+    out.gaps.push({ kind: 'address' })
+    out.reasons.push(reason('sui_kiosk_purchase', 'info', `kiosk::${call.function} pays a kiosk for an item (${bought}).`,
+      `This buys the item ${bought} from a kiosk. Custos cannot check the seller or what the item is worth.`))
+    return
+  }
+  if (call.function === 'set_allow_extensions') {
+    const allow = pureBytes(tx, call.arguments[2])
+    if (allow?.length === 1 && allow[0] === 0) return
+    out.actions.push('opens a kiosk to changes by anyone')
+    out.reasons.push(reason('sui_kiosk_access', 'warn', 'kiosk::set_allow_extensions lets anyone change the data attached to the kiosk.',
+      'This lets anyone attach data to your kiosk, or take what was sent to its address. Few apps need it, so only sign it if you asked for that.'))
+    return
+  }
   if (!LISTINGS.has(call.function)) return
   const bytes = pureBytes(tx, call.arguments[3])
   const price = bytes?.length === 8 ? littleEndian(bytes) : null
@@ -157,10 +175,11 @@ function kioskRules(tx: SuiTransactionData, call: Call, out: Analysis): void {
 
 /** 0x2::allowance is Sui's ERC-20 approval. No source covers spenders on Sui, so every one is unknown. */
 function allowanceRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => CoinMeta): void {
-  for (const { coinType, spender, cap, capKnown } of input.facts.allowances) {
+  for (const { coinType, spender, app, cap, capKnown } of input.facts.allowances) {
     const balance = coinType === null ? undefined : input.balances.get(coinType)
     const unlimited = cap === null || (balance === undefined ? cap >= HUGE_ALLOWANCE : cap >= balance)
-    const who = partyLabel(spender, input.tx.sender)
+    // The app can hand the allowance to another spender, so naming the sender as the spender does not make it theirs.
+    const who = app && spender === input.tx.sender ? `the app ${shortType(app)}` : partyLabel(spender, input.tx.sender)
     const coin = coinType === null ? 'your funds' : coinLabel(coinType, meta(coinType))
     out.approvals.push({ token: coinType ?? 'unknown', owner: input.tx.sender, spender: spender ?? 'unknown', amount: cap?.toString() ?? null, operator: false, unlimited })
     out.gaps.push(spender ? { kind: 'address', subject: spender } : { kind: 'address' })
@@ -170,9 +189,9 @@ function allowanceRules(input: AnalyzeInput, out: Analysis, meta: (type: string)
     out.actions.push(`lets ${who} spend ${coin}, ${limit}`)
     out.reasons.push(unlimited
       ? reason('unlimited_approval', 'danger', `Spending allowance on ${coinType ?? 'an unread type'} to unknown spender ${spender ?? 'unknown'}, ${cap === null ? limit : 'for as much as the wallet holds or more'}.`,
-        `This lets ${who}, an address Custos cannot check on Sui, keep taking ${coin} from your wallet, ${limit}, without asking again.${rateOnly ? ' The rate limit only sets how much can be taken in each period, not how much in total.' : ''} It could empty your balance.`)
+        `This lets ${who}, which Custos cannot check on Sui, keep taking ${coin} from your wallet, ${limit}, without asking again.${rateOnly ? ' The rate limit only sets how much can be taken in each period, not how much in total.' : ''} It could empty your balance.`)
       : reason('approval', 'warn', `Spending allowance of ${cap} on ${coinType ?? 'an unread type'} to spender ${spender ?? 'unknown'}, which Custos cannot check on Sui.`,
-        `This lets ${who} take ${coin} from your wallet later, ${limit}. Custos cannot check that address on Sui, so make sure you trust it.`))
+        `This lets ${who} take ${coin} from your wallet later, ${limit}. Custos cannot check who that is on Sui, so make sure you trust it.`))
   }
 }
 
@@ -188,14 +207,17 @@ type Return = 'known' | 'unknown' | 'none'
 
 /**
  * What the wallet gets back. As on Solana, a clean but unlisted coin, or one GoPlus could not answer for, only lowers
- * a drain to a warning. A coin GoPlus has no record for, one it warns about, or an object, counts as nothing. Neither
- * does the sender's own SUI: staking it brings nothing in, and redeeming their stake only returns what was theirs.
+ * a drain to a warning. A coin GoPlus has no record for, one it warns about, or an object, counts as nothing.
+ *
+ * Neither does anything that was the sender's already. No framework call trades one coin for another, so only an app
+ * can bring something in, and a coin that this transaction also redeems from stake, takes out of a kiosk or a container,
+ * or mints, is never counted, whatever the amount.
  */
 function whatComesBack({ facts, tokens }: AnalyzeInput): Return {
+  if (facts.packages.length === 0) return 'none'
   let back: Return = 'none'
-  for (const [type, flow] of facts.flows) {
-    const amount = type === SUI_TYPE && facts.stakeDelta < 0n ? flow + facts.stakeDelta : flow
-    if (amount <= 0n) continue
+  for (const [type, amount] of facts.flows) {
+    if (amount <= 0n || facts.released.has(type)) continue
     if (countsAsReturn(type, amount, tokens)) return 'known'
     const record = tokens.records.get(type)
     const clean = record !== undefined && !suiTokenReasons(type, record).some((item) => item.severity !== 'info')
@@ -203,6 +225,14 @@ function whatComesBack({ facts, tokens }: AnalyzeInput): Return {
     if ((clean && real && !DUST.has(type)) || tokens.failed.has(type)) back = 'unknown'
   }
   return back
+}
+
+function boxFact({ how, to }: Packed): string {
+  return how === 'sent' ? `a container that goes to ${to}` : how === 'shared' ? 'a container that is shared with everyone' : 'an object that the sender does not hold'
+}
+
+function boxLabel({ how, to }: Packed): string {
+  return how === 'sent' && to ? `a container that goes to ${shortAddress(to)}` : how === 'shared' ? 'a container that anyone can open' : 'an object that is not yours'
 }
 
 /** Coins that leave the wallet, by balance. */
@@ -223,6 +253,8 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
   for (const [type, sent] of outflows(facts)) {
     const label = coinAmount(type, sent, meta(type))
     const gains = facts.gains.filter((gain) => gain.coinType === type)
+    const extra = pulled(facts, type)
+    const source = extra > 0n ? ' Some or all of it does not come from your wallet balance but from something else you control, such as a kiosk, a container or stake.' : ''
     // Stake that goes away is listed with the objects. Here it only counts toward the share that leaves.
     let rest = sent - (type === SUI_TYPE ? facts.leaving.reduce((sum, item) => sum + item.principal, 0n) : 0n)
     for (const gain of gains) {
@@ -235,7 +267,7 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
       if (++listed > CHANGE_CAP) continue
       out.actions.push(`sends ${text} to ${shortAddress(gain.owner)}`)
       out.reasons.push(reason('sui_transfer', 'info', `${amount} units of ${type} leave the wallet toward ${gain.owner}.`,
-        `This sends ${text} to ${shortAddress(gain.owner)}. Check the recipient yourself: Custos cannot check addresses on Sui.`))
+        `This sends ${text} to ${shortAddress(gain.owner)}. Check the recipient yourself: Custos cannot check addresses on Sui.${source}`))
     }
     if (rest > 0n) {
       // Into a pool, a contract or an object. Without an app call to explain it the destination is a gap of its own.
@@ -244,10 +276,9 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
       out.assetChanges.push({ asset: type, from: tx.sender, to: box?.to ?? 'unknown', amount: rest.toString() })
       out.gaps.push(box?.to ? { kind: 'address', subject: box.to } : { kind: 'address' })
       if (box) {
-        const who = box.to ? `goes to ${shortAddress(box.to)}` : 'anyone can open'
-        out.actions.push(`puts ${text} into a container that ${who}`)
-        out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet inside a container that ${box.to ? `goes to ${box.to}` : 'is shared with everyone'}.`,
-          `This puts ${text} into a container that ${who}. Whoever opens it can take the coins.`))
+        out.actions.push(`puts ${text} into ${boxLabel(box)}`)
+        out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet inside ${boxFact(box)}.`,
+          `This puts ${text} into ${boxLabel(box)}. Whoever controls it can take the coins.`))
       } else {
         out.actions.push(`puts ${text} into a contract`)
         out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet into a contract or an object, not to an address.`,
@@ -260,12 +291,16 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
       continue
     }
     const share = (part: bigint, whole: bigint) => (whole === 0n || whole < (DUST.get(type) ?? 0n) ? 0n : part >= whole ? 100n : (part * 100n) / whole)
-    // Stake in the transaction counts as SUI held. The liquid SUI is also judged alone, so stake cannot hide a drain of it.
+    // Stake in the transaction counts as SUI held, and so does what comes out of a kiosk or a container. What leaves the
+    // wallet balance is also judged alone, so neither can hide a drain of it.
+    const flow = facts.flows.get(type) ?? 0n
     const stake = type === SUI_TYPE ? facts.stakeBefore : 0n
-    const liquid = stake > 0n && facts.stakeDelta < 0n ? sent + facts.stakeDelta : sent
-    const percent = [share(sent, balance + stake), share(liquid, balance)].reduce((a, b) => (a > b ? a : b))
+    const staked = type === SUI_TYPE && facts.stakeDelta > 0n && extra === 0n ? facts.stakeDelta : 0n
+    const held = balance + stake + extra + (extra > 0n && stake === 0n && flow > 0n ? flow : 0n)
+    const liquid = -flow - staked
+    const percent = [share(sent, held), share(liquid > 0n ? liquid : 0n, balance)].reduce((a, b) => (a > b ? a : b))
     const fact = `${sent} units of ${type} (${percent}% of the balance) leave the wallet`
-    const what = `${label}${stake > 0n ? ' (staked SUI included)' : ''}, ${percent}% of what ${stake > 0n ? 'Custos can see you hold' : 'you hold'}`
+    const what = `${label}${stake > 0n ? ' (staked SUI included)' : ''}, ${percent}% of what ${stake > 0n || extra > 0n ? 'Custos can see you hold' : 'you hold'}`
     if (percent >= DRAIN_PERCENT && back === 'none') {
       out.reasons.push(reason('balance_drain', 'danger', `${fact} and nothing Custos can value comes back.`,
         `This sends out ${what}, and Custos sees nothing of known value coming back. That looks like a drain.`))
@@ -276,6 +311,16 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
       out.reasons.push(reason('large_outflow', 'warn', `${fact}.`,
         `This sends out ${what}${back === 'known' ? ', in exchange for something else' : ''}. Make sure that is what you intend.`))
     }
+  }
+  for (const box of facts.packed) {
+    // Out of one container and into another. The amount is not listed, and no balance shows it.
+    if (outflow(facts, box.coinType) > 0n || facts.minted.includes(box.coinType)) continue
+    out.gaps.push(box.to ? { kind: 'address', subject: box.to } : { kind: 'address' })
+    if (facts.packages.length > 0 && !facts.released.has(box.coinType)) continue
+    const label = coinLabel(box.coinType, meta(box.coinType))
+    out.actions.push(`puts ${label} into ${boxLabel(box)}`)
+    out.reasons.push(reason('sui_transfer', 'warn', `An amount of ${box.coinType} that was not in the wallet balance ends up inside ${boxFact(box)}.`,
+      `This moves ${label} from something you control, such as a kiosk or a container, into ${boxLabel(box)}. The simulation does not list how much.`))
   }
   for (const [type, amount] of facts.flows) {
     if (amount <= 0n) continue
@@ -300,7 +345,7 @@ function mintRules({ facts }: AnalyzeInput, out: Analysis, meta: (type: string) 
       out.assetChanges.push({ asset: type, from: 'unknown', to: gain.owner, amount: (gain.amount - covered).toString() })
     }
     // In a container the amount is not listed, so only say that they are new.
-    if (outflow(facts, type) === 0n) for (const item of facts.packed) if (item.coinType === type) owners.add(item.to)
+    if (outflow(facts, type) === 0n) for (const item of facts.packed) if (item.coinType === type && item.how !== 'stored') owners.add(item.to)
     if (owners.size === 0) continue
     const what = total > 0n ? coinAmount(type, total, meta(type)) : `new units of ${coinLabel(type, meta(type))}`
     const [first] = owners
@@ -344,35 +389,40 @@ function gasRules({ tx, facts, balances }: AnalyzeInput, out: Analysis): void {
 
 const HOW_TEXT: Record<Exclude<Leaving['how'], 'sent'>, string> = {
   shared: 'made public, so anyone may be able to use it',
-  frozen: 'frozen for good, so it can never be moved or used again',
+  frozen: 'frozen for good, so it can never be moved or changed again',
   stored: 'put inside another object, which then controls it',
   destroyed: 'destroyed for good',
+  converted: 'turned into a Supply object, which carries the same right to mint',
 }
 
 /** Objects that leave the wallet. A capability object is judged on its own, the rest once per destination. */
 function objectRules(tx: SuiTransactionData, facts: Facts, out: Analysis): void {
   const plain = new Map<string, Leaving[]>()
   for (const item of facts.leaving) {
-    if (item.how !== 'destroyed') out.assetChanges.push({ asset: item.type, from: tx.sender, to: item.to ?? item.how, amount: '1' })
+    // An app may move its own objects too. Only what was the wallet's, or can only have been, is listed as coming from it.
+    if (item.how !== 'destroyed' && item.how !== 'converted') out.assetChanges.push({ asset: item.type, from: item.mine || facts.packages.length === 0 ? tx.sender : 'unknown', to: item.to ?? item.how, amount: '1' })
     if (item.to) out.gaps.push({ kind: 'address', subject: item.to })
-    const authority = authorityOf(item.type)
+    const authority = authorityIn(item.type)
     if (!authority) {
       const key = item.to ?? item.how
       plain.set(key, [...(plain.get(key) ?? []), item])
       continue
     }
     const name = shortType(item.type)
-    if (item.how === 'sent' || item.how === 'shared' || (item.how === 'stored' && facts.packages.length > 0)) {
+    // Most capabilities work by reference, and anyone can read a frozen object.
+    const opened = item.how === 'frozen' && authority.open
+    if (item.how === 'sent' || item.how === 'shared' || opened || (item.how === 'stored' && facts.packages.length > 0)) {
       const inside = item.via ? ` inside ${shortType(item.via)}` : ''
-      const where = item.how === 'sent' ? `goes to ${item.to}${inside}` : item.how === 'shared' ? `is shared with everyone${inside}` : 'goes into an object of a package Custos cannot check'
-      const who = item.how === 'sent' ? shortAddress(item.to as string) : item.how === 'shared' ? 'anyone' : 'code Custos cannot check'
+      const where = item.how === 'sent' ? `goes to ${item.to}${inside}` : item.how === 'shared' ? `is shared with everyone${inside}` : opened ? 'is frozen, and anyone can use a frozen object' : 'goes into an object of a package Custos cannot check'
+      const who = item.how === 'sent' ? shortAddress(item.to as string) : item.how === 'shared' || opened ? 'anyone' : 'code Custos cannot check'
       out.actions.push(`hands the control object ${name} to ${who}`)
       out.reasons.push(reason('authority_transfer', 'danger', `Capability object ${item.id} (${item.type}) ${where}.`,
         `This can hand over control of a package or coins: it gives ${who} your ${name}, which lets its holder ${authority.power}. Do not sign it unless you mean to give that control away.`))
     } else {
-      out.actions.push(`gives up the control object ${name}`)
+      if (item.how === 'stored') out.gaps.push({ kind: 'address' })
+      out.actions.push(`${item.how === 'converted' ? 'converts' : 'gives up'} the control object ${name}`)
       out.reasons.push(reason('authority_change', 'warn', `Capability object ${item.id} (${item.type}) is ${HOW_TEXT[item.how as 'frozen']}.`,
-        `Your ${name}, which lets its holder ${authority.power}, is ${HOW_TEXT[item.how as 'frozen']}. Only sign it if you mean to give that up.`))
+        `Your ${name}, which lets its holder ${authority.power}, is ${HOW_TEXT[item.how as 'frozen']}. ${item.how === 'converted' ? 'Make sure you know who ends up with it.' : 'Only sign it if you mean to give that up.'}`))
     }
   }
   for (const [key, items] of plain) {
@@ -383,16 +433,48 @@ function objectRules(tx: SuiTransactionData, facts: Facts, out: Analysis): void 
     const value = items.every((item) => item.type === STAKED_SUI && item.principal > 0n) ? '' : ' or put a value on the objects'
     const contents = items.some((item) => isContainer(item.type)) ? ' Anything already stored inside goes with it, and Custos did not list what that is.' : ''
     const box = items.some((item) => item.via) ? ', inside a container that goes there' : ''
+    const from = items.every((item) => item.mine) ? ' from your wallet' : ', which were not all held by your wallet directly (they were in a kiosk or another object, or are new),'
     if (first.to) {
       out.actions.push(`sends ${what} to ${shortAddress(first.to)}`)
-      out.reasons.push(reason('object_outflow', 'warn', `${what} leave the wallet toward ${key}.`,
-        `This gives ${what} from your wallet to ${shortAddress(first.to)}${box}. Custos cannot check that address${value}.${contents}`))
+      out.reasons.push(reason('object_outflow', 'warn', `${what} ${items.every((item) => item.mine) ? 'leave the wallet toward' : 'go to'} ${key}.`,
+        `This gives ${what}${from} to ${shortAddress(first.to)}${box}. Custos cannot check that address${value}.${contents}`))
     } else {
       const how = HOW_TEXT[first.how as 'shared']
       out.actions.push(`gives up ${what}`)
       out.gaps.push({ kind: 'address' })
-      out.reasons.push(reason('object_outflow', 'warn', `${what} from the wallet: ${how}.`, `You no longer hold ${what} after this: ${how}.${contents}`))
+      out.reasons.push(reason('object_outflow', 'warn', `${what}${items.every((item) => item.mine) ? ' from the wallet' : ''}: ${how}.`, `You do not hold ${what} after this: ${how}.${contents}`))
     }
+  }
+}
+
+/**
+ * Framework calls that destroy coins, or limit or end the rights of a capability object for good. The object may have
+ * been inside a container, where the node does not list it, so this goes by the call.
+ */
+const FINAL_CALLS: Readonly<Record<string, string>> = {
+  'coin::burn': 'destroys coins', 'coin_registry::burn': 'destroys coins', 'coin_registry::burn_balance': 'destroys coins',
+  'balance::decrease_supply': 'destroys coins', 'token::burn': 'destroys tokens', 'token::spend': 'uses up tokens',
+  'package::make_immutable': 'makes a package impossible to upgrade',
+  'package::only_additive_upgrades': 'limits a package to upgrades that add code',
+  'package::only_dep_upgrades': 'limits a package to upgrades that change its dependencies',
+  'package::burn_publisher': 'destroys the Publisher object of a package',
+  'coin_registry::make_supply_fixed': 'ends the right to mint a coin', 'coin_registry::make_supply_fixed_init': 'ends the right to mint a coin',
+  'coin_registry::make_supply_burn_only': 'ends the right to mint a coin', 'coin_registry::make_supply_burn_only_init': 'ends the right to mint a coin',
+  'coin_registry::delete_metadata_cap': 'ends the right to change the details of a coin',
+}
+
+function finalRules(facts: Facts, out: Analysis): void {
+  const destroyed = facts.leaving.some((item) => item.how === 'destroyed')
+  for (const call of facts.calls) {
+    const name = `${call.module}::${call.function}`
+    const what = call.package === SUI_FRAMEWORK ? FINAL_CALLS[name] : undefined
+    if (!what) continue
+    const isCoin = what.includes('coins') || what.includes('tokens')
+    // Already said when the object was the wallet's own.
+    if (!isCoin && destroyed) continue
+    out.actions.push(what)
+    out.reasons.push(reason(isCoin ? 'sui_burn' : 'authority_change', 'warn', `${name} ${what}. It cannot be undone.`,
+      `This ${what}, and that cannot be undone. Only sign it if you mean to do that.`))
   }
 }
 
@@ -403,8 +485,10 @@ function sweepRules(input: AnalyzeInput, out: Analysis): void {
   const assets = new Map<string | null, Set<string>>()
   const add = (to: string | null, asset: string) => assets.set(to, (assets.get(to) ?? new Set()).add(asset))
   for (const item of facts.leaving) if (item.how === 'sent' || item.how === 'shared') add(item.to, item.id)
-  for (const { coinType, to } of [...facts.gains.map((gain) => ({ coinType: gain.coinType, to: gain.owner })), ...facts.packed]) {
-    if (outflow(facts, coinType) > 0n) add(to, coinType)
+  const lost = new Set(outflows(facts).map(([type]) => type))
+  for (const gain of facts.gains) if (lost.has(gain.coinType)) add(gain.owner, gain.coinType)
+  for (const { coinType, how, to } of facts.packed) {
+    if (how !== 'stored' && (lost.has(coinType) || (facts.packages.length === 0 && !facts.minted.includes(coinType)))) add(to, coinType)
   }
   if (whatComesBack(input) === 'known') return
   for (const [to, set] of assets) {
