@@ -206,6 +206,7 @@ describe('FAQ', () => {
     expect(text).toMatch(/BNB Smart Chain \(56\), BSC testnet \(97\), Base \(8453\), Ethereum \(1\), Arbitrum One \(42161\), Polygon \(137\), Arc \(5042\), Elysium \(99901\), Robinhood Chain \(4663\), HyperEVM \(999\), Avalanche \(43114\), Optimism \(10\), World Chain \(480\), and peaq \(3338\)/)
     expect(text).toContain('Solana mainnet')
     expect(text).toContain('Starknet mainnet')
+    expect(text).toContain('Sui mainnet')
     expect(text).toMatch(/custosprotocol-mcp/)
   })
 

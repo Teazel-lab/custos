@@ -1,0 +1,364 @@
+import { providerReason } from '../messages'
+import { sanitizeRevert } from '../rpc'
+import type { Approval, AssetChange, Reason, Severity } from '../types'
+import { SUI_TYPE, USDC_TYPE } from './address'
+import { authorityOf, SUI_FRAMEWORK, type Call, type Facts, type Leaving } from './facts'
+import { coinAmount, coinLabel, partyLabel, shortAddress, shortType, type CoinMeta } from './plain'
+import { isTrustedCoin, recordDecimals, recordSymbol, suiTokenReasons, type SuiTokenRead } from './reputation'
+import type { SuiOutcome } from './rpc'
+import { littleEndian, pureAddress, pureAddresses, pureBytes, type SuiTransactionData } from './tx'
+
+/** Same thresholds as the Solana and Starknet checks: this share of a balance leaving is a drain, or a large outflow. */
+const DRAIN_PERCENT = 90n
+const LARGE_PERCENT = 50n
+/** Below these a known coin is dust: too little to be drained, or to count as something coming back. 0.1 SUI, 0.1 USDC. */
+const DUST: ReadonlyMap<string, bigint> = new Map([[SUI_TYPE, 10n ** 8n], [USDC_TYPE, 10n ** 5n]])
+/** Without a known balance, an allowance this large is treated as unlimited, as for a Solana delegate. */
+const HUGE_ALLOWANCE = 1n << 53n
+/** This many different coins and objects going to one address, with nothing coming back, is a sweep of the wallet. */
+export const SWEEP_AT = 5
+const CHANGE_CAP = 20
+
+export type GapKind = 'token' | 'address' | 'package' | 'simulation' | 'balance'
+export type ExplainedReason = Reason & { explanation: string }
+
+export interface Analysis {
+  reasons: ExplainedReason[]
+  approvals: Approval[]
+  assetChanges: AssetChange[]
+  /** `subject` is the address, package or coin type that could not be checked. */
+  gaps: { kind: GapKind; subject?: string }[]
+  /** What the transaction does, as verb phrases for the summary. */
+  actions: string[]
+  success: boolean
+  revertReason: string | null
+}
+
+export interface AnalyzeInput {
+  tx: SuiTransactionData
+  outcome: SuiOutcome
+  facts: Facts
+  tokens: SuiTokenRead
+  /** The wallet's balance per coin type. A type missing from it is a gap. */
+  balances: ReadonlyMap<string, bigint>
+}
+
+function reason(code: string, severity: Severity, message: string, explanation: string): ExplainedReason {
+  return { code, severity, message, explanation }
+}
+
+/** Every rule over what the transaction does. Pure: no network. */
+export function analyze(input: AnalyzeInput): Analysis {
+  const { facts, tokens } = input
+  const out: Analysis = { reasons: [], approvals: [], assetChanges: [], gaps: [], actions: [], success: false, revertReason: null }
+  const meta = (type: string): CoinMeta => ({ symbol: recordSymbol(tokens.records.get(type)), decimals: recordDecimals(tokens.records.get(type)) })
+  simulationRules(input.outcome, out)
+  accountRules(input.tx, facts, out)
+  allowanceRules(input, out, meta)
+  flowRules(input, out, meta)
+  objectRules(input.tx, facts, out)
+  sweepRules(input, out)
+  packageRules(input.tx.sender, facts, out)
+  for (const address of new Set([...facts.sendsTo, ...facts.gains.map((gain) => gain.owner)])) {
+    out.gaps.push(address ? { kind: 'address', subject: address } : { kind: 'address' })
+  }
+  for (const [type, record] of tokens.records) out.reasons.push(...suiTokenReasons(type, record))
+  for (const type of facts.coinTypes) if (!tokens.records.has(type)) out.gaps.push({ kind: 'token', subject: type })
+  return out
+}
+
+function simulationRules(outcome: SuiOutcome, out: Analysis): void {
+  if (outcome.kind === 'ok' && outcome.effects.success) {
+    out.success = true
+    if (outcome.effects.truncated) out.gaps.push({ kind: 'simulation' })
+    return
+  }
+  // From here the effects were not seen, so whatever the commands do not show is missing.
+  out.gaps.push({ kind: 'simulation' })
+  if (outcome.kind === 'ok' || outcome.kind === 'rejected') {
+    const text = sanitizeRevert(outcome.kind === 'ok' ? outcome.effects.error : refusal(outcome.reason)) ?? 'execution failed'
+    out.revertReason = text
+    out.reasons.push(reason('reverted', 'warn',
+      outcome.kind === 'ok' ? `Simulation failed: ${text}` : `Sui would not run this transaction as built: ${text}`,
+      'The simulation says this transaction would fail on Sui mainnet as sent, so it would not do what it was built to do. If it expired or an object changed, build it again and check the new one.'))
+    return
+  }
+  out.revertReason = 'simulation unavailable'
+  if (outcome.kind === 'wrong_chain') {
+    out.reasons.push(reason('sui_rpc_wrong_chain', 'info',
+      'The Sui endpoint did not report Sui mainnet, so its answer was not used and the transaction was not simulated.',
+      'The Sui endpoint Custos reached is not on Sui mainnet, so it was not trusted and the transaction was not simulated.'))
+    return
+  }
+  out.reasons.push({ ...providerReason('Sui simulation'), explanation: 'The Sui endpoint did not answer the simulation, so Custos could not see what this transaction would do.' })
+}
+
+/** The part of a refusal that says why, without the node's own prefixes. */
+function refusal(text: string): string {
+  if (/transaction expired/i.test(text)) return 'the transaction has expired'
+  return text.replace(/^(?:Invalid argument: )?(?:Error checking transaction input objects: )?/, '')
+}
+
+const ALIAS_TEXT =
+  'This changes who controls your wallet: it lets another address sign as you and move everything you own, now and later. Do not sign it unless you started this change yourself.'
+
+/** Framework calls that change who can act for the wallet, or give its items away without a transfer. */
+function accountRules(tx: SuiTransactionData, facts: Facts, out: Analysis): void {
+  for (const call of facts.calls) {
+    if (call.package !== SUI_FRAMEWORK) continue
+    if (call.module === 'address_alias') aliasRules(tx, call, out)
+    else if (call.module === 'kiosk') kioskRules(tx, call, out)
+  }
+  for (const funder of facts.foreignFunders) {
+    out.actions.push(`takes funds from ${shortAddress(funder)}`)
+    out.reasons.push(reason('sui_allowance_spend', 'warn',
+      `The transaction withdraws from the balance of ${funder}, which is not the sender.`,
+      `This pulls funds out of another wallet (${shortAddress(funder)}) using rights it gave earlier.`))
+  }
+}
+
+/** 0x2::address_alias: an alias can sign as the wallet. Live on mainnet (protocol flag address_aliases). */
+function aliasRules(tx: SuiTransactionData, call: Call, out: Analysis): void {
+  if (call.function === 'add' || call.function === 'replace_all') {
+    const added = call.function === 'add' ? [pureAddress(tx, call.arguments[1])] : pureAddresses(tx, call.arguments[1])
+    if (added?.every((address) => address === tx.sender)) return
+    const who = added?.filter((address) => address !== tx.sender).map((address) => address ?? 'an unread address').join(', ') || 'an unread address'
+    out.actions.push('lets another address sign as your wallet')
+    out.reasons.push(reason('sui_account_control', 'danger', `address_alias::${call.function} lets ${who} sign as the sender ${tx.sender}.`, ALIAS_TEXT))
+    for (const address of added ?? [null]) if (address !== tx.sender) out.gaps.push(address ? { kind: 'address', subject: address } : { kind: 'address' })
+  } else if (call.function === 'enable' || call.function === 'remove') {
+    out.actions.push(call.function === 'enable' ? 'turns on address aliases for your wallet' : 'removes an address that can sign as your wallet')
+    out.reasons.push(reason('sui_alias_change', 'warn', `address_alias::${call.function} changes the alias settings of the sender ${tx.sender}.`,
+      call.function === 'enable'
+        ? 'This turns on a setting that later lets other addresses sign as your wallet. Only sign it if you asked for that.'
+        : 'This changes which addresses can sign as your wallet. If your own address is removed you lose access, so check it carefully.'))
+  }
+}
+
+const LISTINGS = new Set(['list', 'place_and_list', 'list_with_purchase_cap'])
+
+/** A kiosk listing is a sale at a fixed price. At price zero it gives the item away without any transfer. */
+function kioskRules(tx: SuiTransactionData, call: Call, out: Analysis): void {
+  if (!LISTINGS.has(call.function)) return
+  const bytes = pureBytes(tx, call.arguments[3])
+  const price = bytes?.length === 8 ? littleEndian(bytes) : null
+  const item = shortType(call.typeArguments[0] ?? 'an item')
+  const cost = price === null ? 'a price Custos could not read' : coinAmount(SUI_TYPE, price)
+  out.actions.push(`lists an item for sale for ${cost}`)
+  out.reasons.push(price === 0n
+    ? reason('sui_kiosk_listing', 'danger', `kiosk::${call.function} offers an item (${item}) for 0 SUI.`,
+      `This offers your item ${item} for nothing, so anyone could take it. That is a known way to steal NFTs.`)
+    : reason('sui_kiosk_listing', 'warn', `kiosk::${call.function} offers an item (${item}) for ${cost}.`,
+      `This puts your item ${item} up for sale for ${cost}. Someone can buy it right away, so make sure the price is right.`))
+}
+
+/** 0x2::allowance is Sui's ERC-20 approval. No source covers spenders on Sui, so every one is unknown. */
+function allowanceRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => CoinMeta): void {
+  for (const { coinType, spender, cap, capKnown } of input.facts.allowances) {
+    const balance = coinType === null ? undefined : input.balances.get(coinType)
+    const unlimited = cap === null || (balance === undefined ? cap >= HUGE_ALLOWANCE : cap >= balance)
+    const who = partyLabel(spender, input.tx.sender)
+    const coin = coinType === null ? 'your funds' : coinLabel(coinType, meta(coinType))
+    out.approvals.push({ token: coinType ?? 'unknown', owner: input.tx.sender, spender: spender ?? 'unknown', amount: cap?.toString() ?? null, operator: false, unlimited })
+    out.gaps.push(spender ? { kind: 'address', subject: spender } : { kind: 'address' })
+    if (coinType === null) out.gaps.push({ kind: 'token' })
+    const limit = cap === null ? (capKnown ? 'with no total cap' : 'with a cap Custos could not read') : `up to ${coinType === null ? `${cap} raw units` : coinAmount(coinType, cap, meta(coinType))}`
+    out.actions.push(`lets ${who} spend ${coin}, ${limit}`)
+    out.reasons.push(unlimited
+      ? reason('unlimited_approval', 'danger', `Spending allowance on ${coinType ?? 'an unread type'} to unknown spender ${spender ?? 'unknown'}, ${cap === null ? limit : 'for as much as the wallet holds or more'}.`,
+        `This lets ${who}, an address Custos cannot check on Sui, keep taking ${coin} from your wallet, ${limit}, without asking again. It could empty your balance.`)
+      : reason('approval', 'warn', `Spending allowance of ${cap} on ${coinType ?? 'an unread type'} to spender ${spender ?? 'unknown'}, which Custos cannot check on Sui.`,
+        `This lets ${who} take ${coin} from your wallet later, ${limit}. Custos cannot check that address on Sui, so make sure you trust it.`))
+  }
+}
+
+/** True when `type` coming back is worth something: SUI, USDC or a trusted coin above dust. */
+function countsAsReturn(type: string, amount: bigint, tokens: SuiTokenRead): boolean {
+  const dust = DUST.get(type)
+  if (dust !== undefined) return amount >= dust
+  const record = tokens.records.get(type)
+  return isTrustedCoin(type, record) && amount >= 10n ** BigInt(Math.max((recordDecimals(record) ?? 9) - 3, 0))
+}
+
+type Return = 'known' | 'unknown' | 'none'
+
+/**
+ * What the wallet gets back. As on Solana, a clean but unlisted coin, or one GoPlus could not answer for, only lowers
+ * a drain to a warning. A coin GoPlus has no record for, one it warns about, or an object, counts as nothing.
+ */
+function whatComesBack({ facts, tokens }: AnalyzeInput): Return {
+  if (facts.staked >= (DUST.get(SUI_TYPE) as bigint)) return 'known'
+  let back: Return = 'none'
+  for (const [type, amount] of facts.flows) {
+    if (amount <= 0n) continue
+    if (countsAsReturn(type, amount, tokens)) return 'known'
+    const record = tokens.records.get(type)
+    const clean = record !== undefined && !suiTokenReasons(type, record).some((item) => item.severity !== 'info')
+    const real = amount >= 10n ** BigInt(Math.max((recordDecimals(record) ?? 0) - 3, 0))
+    if ((clean && real && !DUST.has(type)) || tokens.failed.has(type)) back = 'unknown'
+  }
+  return back
+}
+
+/** Coins that leave the wallet, by balance. */
+function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => CoinMeta): void {
+  const { facts, balances, tx } = input
+  if (!out.success) {
+    if (facts.sendsTo.length > 0) {
+      const who = facts.sendsTo.map((address) => partyLabel(address, tx.sender)).join(', ')
+      out.actions.push(`sends coins or objects to ${who}`)
+      out.reasons.push(reason('sui_transfer', 'warn', `The transaction sends coins or objects to ${facts.sendsTo.map((address) => address ?? 'an unread address').join(', ')}, and the simulation did not show which.`,
+        `This sends coins or objects to ${who}, but the simulation did not show what or how much.`))
+    }
+    return
+  }
+  const back = whatComesBack(input)
+  let listed = 0
+  for (const [type, flow] of facts.flows) {
+    if (flow >= 0n) continue
+    const sent = -flow
+    const label = coinAmount(type, sent, meta(type))
+    const gains = facts.gains.filter((gain) => gain.coinType === type)
+    const staked = type === SUI_TYPE ? facts.staked : 0n
+    let rest = sent - staked
+    for (const gain of gains) {
+      const amount = gain.amount < rest ? gain.amount : rest
+      if (amount <= 0n) break
+      rest -= amount
+      const text = coinAmount(type, amount, meta(type))
+      out.assetChanges.push({ asset: type, from: tx.sender, to: gain.owner, amount: amount.toString() })
+      // A long payout list is not repeated line by line. Each recipient is still a gap.
+      if (++listed > CHANGE_CAP) continue
+      out.actions.push(`sends ${text} to ${shortAddress(gain.owner)}`)
+      out.reasons.push(reason('sui_transfer', 'info', `${amount} units of ${type} leave the wallet toward ${gain.owner}.`,
+        `This sends ${text} to ${shortAddress(gain.owner)}. Check the recipient yourself: Custos cannot check addresses on Sui.`))
+    }
+    if (staked > 0n) out.actions.push(`stakes ${coinAmount(SUI_TYPE, staked)}`)
+    if (rest > 0n) {
+      // Into a pool, a contract or an object. Without an app call to explain it the destination is a gap of its own.
+      const text = coinAmount(type, rest, meta(type))
+      out.assetChanges.push({ asset: type, from: tx.sender, to: 'unknown', amount: rest.toString() })
+      out.actions.push(`puts ${text} into a contract`)
+      out.gaps.push({ kind: 'address' })
+      out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet into a contract or an object, not to an address.`,
+        `This puts ${text} into a contract or an object that Custos cannot check on Sui.`))
+    }
+    const balance = balances.get(type)
+    if (balance === undefined) {
+      out.gaps.push({ kind: 'balance' })
+      continue
+    }
+    if (balance === 0n || balance < (DUST.get(type) ?? 0n)) continue
+    const percent = sent >= balance ? 100n : (sent * 100n) / balance
+    const fact = `${sent} units of ${type} (${percent}% of the balance) leave the wallet`
+    const what = `${label}, ${percent}% of what you hold`
+    if (percent >= DRAIN_PERCENT && back === 'none') {
+      out.reasons.push(reason('balance_drain', 'danger', `${fact} and nothing Custos can value comes back.`,
+        `This sends out ${what}, and Custos sees nothing of known value coming back. That looks like a drain.`))
+    } else if (percent >= DRAIN_PERCENT && back === 'unknown') {
+      out.reasons.push(reason('large_outflow', 'warn', `${fact} for a coin that is not on a trusted list.`,
+        `This sends out ${what}, and what you get back is a coin Custos does not recognise as trusted. Make sure that is what you intend.`))
+    } else if (percent >= LARGE_PERCENT) {
+      out.reasons.push(reason('large_outflow', 'warn', `${fact}.`,
+        `This sends out ${what}${back === 'known' ? ', in exchange for something else' : ''}. Make sure that is what you intend.`))
+    }
+  }
+  for (const [type, amount] of facts.flows) {
+    if (amount <= 0n) continue
+    out.assetChanges.push({ asset: type, from: 'unknown', to: tx.sender, amount: amount.toString() })
+    out.actions.push(`brings in ${coinAmount(type, amount, meta(type))}`)
+  }
+}
+
+const HOW_TEXT: Record<Exclude<Leaving['how'], 'sent'>, string> = {
+  shared: 'made public, so anyone may be able to use it',
+  frozen: 'frozen for good, so it can never be moved or used again',
+  stored: 'put inside another object, which then controls it',
+  destroyed: 'destroyed for good',
+}
+
+/** Objects that leave the wallet. A capability object is judged on its own, the rest once per destination. */
+function objectRules(tx: SuiTransactionData, facts: Facts, out: Analysis): void {
+  const plain = new Map<string, Leaving[]>()
+  for (const item of facts.leaving) {
+    if (item.how !== 'destroyed') out.assetChanges.push({ asset: item.type, from: tx.sender, to: item.to ?? item.how, amount: '1' })
+    if (item.to) out.gaps.push({ kind: 'address', subject: item.to })
+    const authority = authorityOf(item.type)
+    if (!authority) {
+      const key = item.to ?? item.how
+      plain.set(key, [...(plain.get(key) ?? []), item])
+      continue
+    }
+    const name = shortType(item.type)
+    if (item.how === 'sent' || item.how === 'shared' || (item.how === 'stored' && facts.packages.length > 0)) {
+      const where = item.how === 'sent' ? `goes to ${item.to}` : item.how === 'shared' ? 'is shared with everyone' : 'goes into an object of a package Custos cannot check'
+      const who = item.how === 'sent' ? shortAddress(item.to as string) : item.how === 'shared' ? 'anyone' : 'code Custos cannot check'
+      out.actions.push(`hands the control object ${name} to ${who}`)
+      out.reasons.push(reason('authority_transfer', 'danger', `Capability object ${item.id} (${item.type}) ${where}.`,
+        `This can hand over control of a package or coins: it gives ${who} your ${name}, which lets its holder ${authority.power}. Do not sign it unless you mean to give that control away.`))
+    } else {
+      out.actions.push(`gives up the control object ${name}`)
+      out.reasons.push(reason('authority_change', 'warn', `Capability object ${item.id} (${item.type}) is ${HOW_TEXT[item.how as 'frozen']}.`,
+        `Your ${name}, which lets its holder ${authority.power}, is ${HOW_TEXT[item.how as 'frozen']}. Only sign it if you mean to give that up.`))
+    }
+  }
+  for (const [key, items] of plain) {
+    const first = items[0] as Leaving
+    const types = [...new Set(items.map((item) => shortType(item.type)))]
+    const what = `${items.length} object${items.length === 1 ? '' : 's'} (${types.slice(0, 3).join(', ')}${types.length > 3 ? ', and more' : ''})`
+    if (first.to) {
+      out.actions.push(`sends ${what} to ${shortAddress(first.to)}`)
+      out.reasons.push(reason('object_outflow', 'warn', `${what} leave the wallet toward ${key}.`,
+        `This gives ${what} from your wallet to ${shortAddress(first.to)}. Custos cannot check that address or put a value on the objects.`))
+    } else {
+      const how = HOW_TEXT[first.how as 'shared']
+      out.actions.push(`gives up ${what}`)
+      out.gaps.push({ kind: 'address' })
+      out.reasons.push(reason('object_outflow', 'warn', `${what} from the wallet: ${how}.`, `You no longer hold ${what} after this: ${how}.`))
+    }
+  }
+}
+
+/** Many different assets to one address with nothing back: the shape of a wallet drainer. */
+function sweepRules(input: AnalyzeInput, out: Analysis): void {
+  const { facts } = input
+  const assets = new Map<string, Set<string>>()
+  const add = (to: string, asset: string) => assets.set(to, (assets.get(to) ?? new Set()).add(asset))
+  for (const item of facts.leaving) if (item.to) add(item.to, item.id)
+  for (const gain of facts.gains) if ((facts.flows.get(gain.coinType) ?? 0n) < 0n) add(gain.owner, gain.coinType)
+  if (whatComesBack(input) === 'known') return
+  for (const [to, set] of assets) {
+    if (set.size < SWEEP_AT) continue
+    out.reasons.push(reason('asset_sweep', 'danger', `${set.size} different coins and objects leave the wallet toward one address, ${to}, and nothing of known value comes back.`,
+      `This moves ${set.size} different coins and objects from your wallet to one address, ${shortAddress(to)}. That is what a wallet drainer does.`))
+  }
+}
+
+function packageRules(sender: string, facts: Facts, out: Analysis): void {
+  if (facts.publishes) {
+    out.actions.push('publishes a Move package')
+    out.gaps.push({ kind: 'package' })
+    out.reasons.push(reason('sui_publish', 'warn', 'The transaction publishes a Move package. Custos does not read its code.',
+      'This puts new code on Sui from your wallet, and the code runs once when it is published. Only sign it if you built this package.'))
+  }
+  for (const id of facts.upgrades) {
+    out.actions.push(`upgrades the package ${shortAddress(id)}`)
+    out.gaps.push({ kind: 'package', subject: id })
+    out.reasons.push(reason('sui_upgrade', 'warn', `The transaction upgrades the Move package ${id}. Custos does not read the new code.`,
+      `This replaces the code of the package ${shortAddress(id)}, which can affect everyone who uses it. Only sign it if you built the new version.`))
+  }
+  if (facts.packages.length === 0) return
+  for (const id of facts.packages) out.gaps.push({ kind: 'package', subject: id })
+  const calls = [...new Set(facts.calls.filter((call) => facts.packages.includes(call.package)).map((call) => `${call.module}::${call.function}`))]
+  out.actions.push(`calls ${calls.length > 2 ? `${calls.slice(0, 2).join(', ')} and ${calls.length - 2} more functions` : calls.join(' and ')}`.replace('and 1 more functions', 'and 1 more function'))
+  const one = facts.packages.length === 1
+  const moves = out.assetChanges.some((change) => change.from === sender) || out.approvals.length > 0
+  out.reasons.push(reason('sui_unknown_package', moves ? 'warn' : 'info',
+    `The transaction calls ${one ? 'a package' : `${facts.packages.length} packages`} Custos has no verified name for (${facts.packages.slice(0, 3).join(', ')}).`,
+    `This runs code from ${one ? `the package ${shortAddress(facts.packages[0] as string)}` : `${facts.packages.length} packages`} that Custos cannot check on Sui. That is normal for swaps and apps, but make sure you trust the app that built this.`))
+}
+
+/** Only the first changes are listed in the response. Every one of them was judged. */
+export function capChanges(changes: AssetChange[]): AssetChange[] {
+  return changes.slice(0, CHANGE_CAP)
+}

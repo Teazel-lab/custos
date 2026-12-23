@@ -288,6 +288,39 @@ Known tokens are ETH, STRK, native USDC, USDC.e, USDT, WBTC, DAI and wstETH. The
 
 An RPC is used only after `starknet_chainId` answers `SN_MAIN` (`0x534e5f4d41494e`, remembered per isolate). Custos tries `RPC_URL_STARKNET`, then `https://api.zan.top/public/starknet-mainnet`, then `https://starknet-rpc.publicnode.com`. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `starknet` beside the chain ids); a check whose simulation was unavailable is not cached. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports and `log-check` answer 400 for Starknet. On the hosted and stdio MCP servers `custos_check` accepts the Starknet shape and every other tool rejects Starknet with a plain message.
 
+### Sui (API and MCP only)
+
+`POST /check` also takes a Sui mainnet transaction. Like Solana and Starknet it is a different body, not a chain id, and Sui is not in the EVM `chainId` list:
+
+```json
+{
+  "chain": "sui",
+  "transaction": "<base64 BCS TransactionData>",
+  "sender": "<0x address that sends it>"
+}
+```
+
+`transaction` is the unsigned bytes from `await tx.build({ client })` in `@mysten/sui`, as standard base64 with padding, with no intent prefix and no signature. Custos reads at most 48,000 bytes (64,000 characters), which fits the API's 64 KiB body limit. Sui itself allows 128 KiB, which only large package publishes need. `sender` is 0x and 1 to 64 hex digits, is normalised to 0x and 64 lowercase digits, and must be the sender inside the transaction. Unknown fields are rejected, including the EVM, Solana and Starknet fields and any key or seed. So are system transactions, and a transaction whose expiration is bound to another Sui network. The response is a `CheckResponse` plus:
+
+| Field | On Sui |
+| --- | --- |
+| `chain`, `sender` | `sui` and the normalised sender |
+| `simulation.mode` | `simulate` (GraphQL `simulateTransaction` on the exact bytes, no signature needed) |
+| `simulation.assetChanges` / `approvals` | coins and objects that leave or reach the wallet, with the gas fee taken out; allowances created with `0x2::allowance` |
+| `providers` | `goplus` for coins; `honeypot`, `scamSniffer` and `registry` are always `skipped` |
+| `coverage` | `tokenReputation` (`ok`, `missing` or `not_needed`), `addressReputation` (`unavailable`), `simulation` (`ok`, `reverted`, `unavailable` or `wrong_chain`), `unchecked` (recipients, spenders, packages and coin types that could not be checked) and `notes` |
+
+Custos decodes every command and input from the BCS bytes (`api/src/sui/tx.ts`), then reads balance and object ownership changes from the simulation. What it flags:
+
+| Verdict | Signals |
+| --- | --- |
+| `danger` | An `UpgradeCap`, `Publisher`, `TreasuryCap`, `DenyCap`, `KioskOwnerCap` or any other object whose type is named like a capability (`AdminCap`) that goes to another address, is shared, or goes into an object of an app package. `address_alias::add` or `replace_all`, which let another address sign as the wallet. A spending allowance with no total cap, or for as much as the wallet holds. 90% or more of a coin balance leaving with nothing of known value coming back. Five or more different coins and objects going to one address. A kiosk listing at 0 SUI. |
+| `warn` | Any other object leaving the wallet. A limited allowance. A kiosk listing. `Publish` and `Upgrade`. A withdrawal from another wallet's balance. Other alias changes. 50% or more of a balance leaving. An app package that runs while funds move. A capability object that is destroyed or frozen. A coin whose issuer can block addresses, mint more, or upgrade the code. A transaction that would fail. |
+
+GoPlus covers Sui for coins only (`/api/v1/sui/token_security`, one call per coin type, at most 5). SUI is the native coin and is not looked up. Native USDC (`0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC`, from Circle's docs) is looked up, but its issuer powers are not flagged. GoPlus address security does not list Sui, Honeypot.is and ScamSniffer do not cover it, and the Custos registry is on BNB Chain, so nothing can check a recipient, a spender or a package. The only known packages are the framework: `0x1`, `0x2` and `0x3`. Any other recipient, spender or package, a coin with no GoPlus record, a balance that could not be read, and a missing or failed simulation are coverage gaps: the info reason `token_data_unavailable` says which, `complete` is false and the verdict is never better than `warn`. That includes a plain transfer to another address. Splitting or merging your own coins, or staking part of your SUI, can be `safe` and complete.
+
+The endpoint is used only after its `chainIdentifier` is the mainnet one (remembered per isolate). The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `sui` beside the chain ids); a check whose simulation or GoPlus lookup was unavailable is not cached. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports and `log-check` answer 400 for Sui. On the hosted and stdio MCP servers `custos_check` accepts the Sui shape and every other tool rejects Sui with a plain message.
+
 ### Token scanner
 
 `GET /token/:chainId/:address` (chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338) scans one token and returns `{ chainId, address, score, verdict, reasons, signals, sources, updatedAt }`. `score` is 0 to 100, higher is riskier. `verdict` is `safe`, `warn`, or `danger`. Each reason is `{ code, severity, message }`. It is read-only, has its own smaller `TOKEN_LIMIT` (20 per minute per IP, because a new address costs a GoPlus call), skips GoPlus while its rate-limit breaker is open, and a repeat scan is served from KV for 10 minutes (60 seconds when a source was down).
@@ -636,7 +669,7 @@ The positive points add up to exactly 50, so a perfect record is 100. Tiers: `tr
 ```json
 {
   "verified": { "count": 0, "users": [], "indexing": false },
-  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0 } },
+  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0, "sui": 0 } },
   "agents": { "clients": [], "clientsCapped": false, "uniqueWallets": 0, "uniqueWalletsCapped": false, "updatedAt": null },
   "degraded": false,
   "updatedAt": null
@@ -720,6 +753,7 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `TRACE_RPC_URL_4663` | No | `debug_traceCall` for Robinhood Chain (the public RPC does not offer it). If empty, the check uses `eth_simulateV1` on `RPC_URL_4663`, then `eth_call`. |
 | `RPC_URL_SOLANA` | Recommended for Solana | Solana mainnet JSON-RPC (`simulateTransaction`, `getMultipleAccounts`). If empty, Solana uses `https://api.mainnet-beta.solana.com` (rate limited, not for production). |
 | `RPC_URL_STARKNET` | Recommended for Starknet | Starknet mainnet JSON-RPC, spec 0.9 or 0.10, with `starknet_simulateTransactions`. Used only when its `starknet_chainId` is `SN_MAIN`. If empty, on another chain or down, Starknet uses `https://api.zan.top/public/starknet-mainnet`, then `https://starknet-rpc.publicnode.com`. |
+| `SUI_GRAPHQL_URL` | No | Sui mainnet GraphQL RPC with `simulateTransaction`. Used only when its `chainIdentifier` is the mainnet one (`4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S`). If empty, Sui uses the official `https://graphql.mainnet.sui.io/graphql`. If the endpoint in use is on another network or down, the check is incomplete. Sui JSON-RPC endpoints do not work here. |
 | `RPC_URL_999` | Recommended for HyperEVM | Plain JSON-RPC for HyperEVM mainnet (chain 999). Alchemy looks like `https://hyperliquid-mainnet.g.alchemy.com/v2/<key>`. If empty, HyperEVM uses `https://rpc.hyperliquid.xyz/evm`, which has no `eth_simulateV1`, so the check falls back to `eth_call`. |
 | `TRACE_RPC_URL_999` | No | `debug_traceCall` for HyperEVM (the public RPC does not offer it). If empty, the check uses `eth_simulateV1` on `RPC_URL_999`, then `eth_call`. |
 | `RPC_URL_43114` | Recommended for Avalanche | Plain JSON-RPC for Avalanche C-Chain (chain 43114). Alchemy looks like `https://avax-mainnet.g.alchemy.com/v2/<key>`. If empty, Avalanche uses `https://api.avax.network/ext/bc/C/rpc`. Never Fuji (43113). |
@@ -792,7 +826,7 @@ The hosted connector has the new text once the API is deployed. The local npm se
 
 ```text
 ## Custos pre-sign rule
-- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, or Starknet transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
+- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, or Sui transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
 - BLOCK (verdict danger): stop. Do not sign or submit. Explain why.
 - WARN (verdict warn, or complete false): show the warning and wait for my explicit confirmation.
 - If the check fails, times out, or is rate limited: do not sign until a check succeeds, or tell me it is unchecked and wait for my explicit confirmation.

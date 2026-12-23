@@ -27,7 +27,7 @@ Add Custos: pre-sign transaction check for AI agents (EVM chains and Solana)
 ```markdown
 Adds [Custos](https://github.com/Teazel-lab/custos) to the Security section.
 
-Custos is an MCP server that checks a transaction before an AI agent signs it, on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana mainnet, and Starknet mainnet, and returns a safe, warn, or danger verdict with reasons. Other tools scan tokens, list approvals with unsigned revoke transactions, read owner-signed spending policies, and score agent reputation. Custos never signs, never broadcasts, and never accepts private keys or seed phrases.
+Custos is an MCP server that checks a transaction before an AI agent signs it, on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana mainnet, Starknet mainnet, and Sui mainnet, and returns a safe, warn, or danger verdict with reasons. Other tools scan tokens, list approvals with unsigned revoke transactions, read owner-signed spending policies, and score agent reputation. Custos never signs, never broadcasts, and never accepts private keys or seed phrases.
 
 - npm: `custosprotocol-mcp` (stdio, `npx -y custosprotocol-mcp`)
 - Hosted Streamable HTTP connector: https://api.custosprotocol.com/mcp

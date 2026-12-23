@@ -38,7 +38,7 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const instructions = session.client.getInstructions() ?? "";
-      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically", "OFFER custos_log_check"]) {
+      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically", "OFFER custos_log_check"]) {
         expect(instructions).toContain(phrase);
       }
       expect(instructions.length).toBeLessThanOrEqual(1200);
@@ -214,7 +214,7 @@ describe("stdio tools", () => {
         const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
         const properties = (check?.inputSchema.properties ?? {}) as Record<string, { enum?: string[]; items?: { required?: string[] } }>;
         expect(Object.keys(properties)).toEqual(expect.arrayContaining(["chainId", "chain", "transaction", "signer", "account", "calls"]));
-        expect(properties.chain?.enum).toEqual(["solana", "starknet"]);
+        expect(properties.chain?.enum).toEqual(["solana", "starknet", "sui"]);
         expect(properties.calls?.items?.required).toEqual(["contract_address", "entrypoint", "calldata"]);
         expect(check?.description).toContain("Starknet");
       } finally {
@@ -261,6 +261,94 @@ describe("stdio tools", () => {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
           expect(result.isError, name).toBe(true);
           expect(result.content[0]?.text, name).toContain("not supported on Starknet yet");
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
+  describe("Sui", () => {
+    const SENDER = `0x${"a11ce".padStart(64, "0")}`;
+    const good = { chain: "sui", transaction: "AAAACACB", sender: SENDER };
+
+    it("accepts the Sui shape and posts exactly chain, transaction and sender", async () => {
+      const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({
+        chain: "sui", sender: SENDER, verdict: "warn", score: 85, complete: false,
+        providers: { goplus: "skipped", honeypot: "skipped", scamSniffer: "skipped", registry: "skipped" },
+        reasons: [{ code: "sui_transfer", severity: "info", message: "Transfer.", explanation: "This sends 1 SUI." }],
+        simulation: { mode: "simulate", success: true, revertReason: null, assetChanges: [], approvals: [] },
+        coverage: { simulation: "ok", unchecked: [], notes: [] },
+        explanation: "Verdict: warn.", summary: "Check it.", checkedAt: "2026-12-23T00:00:00.000Z",
+      }));
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      try {
+        const result = await session.client.callTool({ name: "custos_check", arguments: { ...good, sender: "0xA11CE" } }) as ToolResult;
+        expect(result.isError).toBeUndefined();
+        expect(result.structuredContent).toMatchObject({ verdict: "warn", complete: false, summary: "Check it." });
+        expect(result.structuredContent).not.toHaveProperty("coverage");
+        expect(fetchMock).toHaveBeenCalledOnce();
+        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(good);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("lists the Sui fields beside the others", async () => {
+      const session = await connect(vi.fn());
+      try {
+        const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
+        const properties = (check?.inputSchema.properties ?? {}) as Record<string, { enum?: string[]; maxLength?: number }>;
+        expect(Object.keys(properties)).toEqual(expect.arrayContaining(["chainId", "chain", "transaction", "signer", "sender", "account", "calls"]));
+        expect(properties.chain?.enum).toContain("sui");
+        expect(properties.transaction?.maxLength).toBe(64_000);
+        expect(check?.description).toContain("Sui mainnet");
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("rejects a mixed or incomplete Sui call before any request, and keeps the Solana size limit", async () => {
+      const fetchMock = vi.fn();
+      const session = await connect(fetchMock);
+      try {
+        for (const args of [
+          { ...good, from: FROM },
+          { ...good, signer: "11111111111111111111111111111112" },
+          { chain: "sui", transaction: good.transaction },
+          { chain: "sui", sender: SENDER },
+          { ...good, sender: "0x0" },
+          { ...good, sender: "a11ce" },
+          { ...good, transaction: "" },
+          { ...good, transaction: "AAA" },
+          { ...good, transaction: "A".repeat(64_004) },
+          { chain: "solana", transaction: good.transaction, sender: SENDER },
+          { chain: "solana", transaction: "A".repeat(1648), signer: "11111111111111111111111111111112" },
+        ]) {
+          const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
+          expect(result.isError, JSON.stringify(args).slice(0, 100)).toBe(true);
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("refuses chainId sui on the EVM-only tools with a plain message", async () => {
+      const fetchMock = vi.fn();
+      const session = await connect(fetchMock);
+      try {
+        for (const [name, args] of [
+          ["custos_scan_token", { address: FROM, chainId: "sui" }],
+          ["custos_list_approvals", { owner: FROM, chainId: "sui" }],
+          ["custos_get_policy", { address: FROM, chainId: "sui" }],
+          ["custos_get_reputation", { address: FROM, chainId: "sui" }],
+          ["custos_report", { address: FROM, chainId: "sui" }],
+        ] as const) {
+          const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
+          expect(result.isError, name).toBe(true);
+          expect(result.content[0]?.text, name).toContain("not supported on Sui yet");
         }
         expect(fetchMock).not.toHaveBeenCalled();
       } finally {

@@ -124,6 +124,11 @@ TRACE_RPC_URL_3338=
 # https://api.zan.top/public/starknet-mainnet, then https://starknet-rpc.publicnode.com. Never used for an EVM chain.
 RPC_URL_STARKNET=
 
+# Sui mainnet GraphQL RPC (simulateTransaction). Its chainIdentifier must be the mainnet one
+# (4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S) or it is not used and the check is incomplete. Empty uses the
+# official https://graphql.mainnet.sui.io/graphql. Sui JSON-RPC endpoints do not work here.
+SUI_GRAPHQL_URL=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 

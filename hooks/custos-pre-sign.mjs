@@ -310,7 +310,7 @@ const WORLD_NAMES = new Set(["480", "0x1e0", "world", "worldchain", "world-chain
 /** peaq mainnet (3338). Its agung testnet (9990) stays uncovered. */
 const PEAQ_NAMES = new Set(["3338", "0xd0a", "peaq", "peaq-mainnet", "peaq_mainnet"]);
 const TESTNET = /testnet|sepolia|goerli|holesky|chapel|prebsc|fuji|avax-test|amoy|mumbai|agung/;
-const OTHER_NETWORK = /(?:^|[^a-z])(?:solana|starknet|linea|scroll|zksync)(?:[^a-z]|$)/;
+const OTHER_NETWORK = /(?:^|[^a-z])(?:solana|starknet|sui|linea|scroll|zksync)(?:[^a-z]|$)/;
 const BSC_TOKENS = ["bsc", "bnb", "binance", "bnbchain"];
 const ARB_TOKENS = ["arb", "arb1", "arbitrum"];
 const POLYGON_TOKENS = ["polygon", "matic"];
