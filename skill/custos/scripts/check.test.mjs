@@ -154,3 +154,16 @@ test("log refuses other chains, a bad verdict, and secrets, without a request", 
     assert.deepEqual(requests, []);
   });
 });
+
+test("refuses a plain http API address and makes no request", async () => {
+  for (const url of ["http://api.custosprotocol.example", "http://localhost.example.com", "nonsense"]) {
+    for (const args of [["--chain", "56", "--from", FROM, "--to", TO], LOG_ARGS]) {
+      const child = spawn(process.execPath, [script, ...args], { env: { ...process.env, CUSTOS_API_URL: url } });
+      let stderr = "";
+      child.stderr.on("data", (chunk) => { stderr += chunk; });
+      const code = await new Promise((resolve) => child.on("close", resolve));
+      assert.equal(code, 1, url);
+      assert.match(stderr, /must be https/, url);
+    }
+  }
+});

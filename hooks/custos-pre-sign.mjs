@@ -11,8 +11,12 @@
  *
  *   danger                  exit 2, the reason goes to stderr, Claude Code blocks the call
  *   warn, or complete false stdout JSON with permissionDecision "ask"
- *   unresolved chain, or    "ask", or exit 2 with CUSTOS_FAIL_CLOSED=1
- *   more than 8 targets
+ *   unresolved chain, no    "ask", or exit 2 with CUSTOS_FAIL_CLOSED=1
+ *   known sender, an EIP-7702
+ *   authorization, more than
+ *   8 targets, or a
+ *   CUSTOS_API_URL that is
+ *   not https
  *   safe and complete       exit 0, no output
  *   could not check         exit 0 with a stderr warning, or exit 2 with CUSTOS_FAIL_CLOSED=1
  *
@@ -23,7 +27,7 @@
  *         x402-payment sign, prediction trade place-order|redeem, and generic
  *         send|transfer|approve|swap layouts
  *   cast  send, mktx, publish, erc20-token transfer|approve|mint|burn|permit, batch-send,
- *         batch-mktx, rpc eth_send*
+ *         batch-mktx, rpc eth_send*, wallet sign-auth
  * `approvals revoke`, `wallet cancel`, and `limit-order cancel` only withdraw something and pass.
  *
  * /check requires chainId, from, to, data, and value. What the command does not say is sent
@@ -384,6 +388,40 @@ function chainFromRpc(url) {
   return hint === UNRESOLVED || hint === literal ? literal : UNRESOLVED;
 }
 
+/**
+ * RPC providers and network operators whose host names say which network they serve. Anyone can put the word
+ * `testnet` in a host name of their own, so only these are believed when they name a chain that is not checked.
+ */
+const NAMED_HOSTS = [
+  "alchemy.com", "infura.io", "publicnode.com", "drpc.org", "quiknode.pro", "nodereal.io", "nodies.app", "ankr.com", "blastapi.io",
+  "onfinality.io", "llamarpc.com", "1rpc.io", "pokt.network", "bnbchain.org", "binance.org", "base.org", "arbitrum.io", "optimism.io",
+  "polygon.technology", "zkevm-rpc.com", "avax.network", "avax-test.network", "arc.network", "arc.io", "kinetiq.xyz", "robinhood.com",
+  "hyperliquid.xyz", "hyperliquid-testnet.xyz", "peaq.network", "peaq.xyz", "linea.build", "scroll.io", "zksync.io", "solana.com", "starknet.io",
+];
+/** Of those, the ones that choose the network by the path. */
+const PATH_HOSTS = ["ankr.com", "nodies.app", "1rpc.io"];
+
+/** The host of an encrypted RPC URL, or null. Read with the URL parser, so user info cannot pass for a host. */
+function rpcHost(raw) {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" || url.protocol === "wss:" ? url.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+const isUnder = (host, domains) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+
+/** Null (not covered, so nothing to check) only when the name can be believed. Otherwise the chain is unresolved. */
+function uncovered(raw, isUrl, word) {
+  // A name from foundry.toml, such as bsc_testnet. It is the user's own setting.
+  if (!isUrl) return null;
+  const host = rpcHost(raw);
+  if (host === null || !isUnder(host, NAMED_HOSTS)) return UNRESOLVED;
+  return !word || word.test(host) || isUnder(host, PATH_HOSTS) ? null : UNRESOLVED;
+}
+
 /** Matches whole host labels and path words, so `coinbase` is not `base`. */
 function chainFromLiteral(raw) {
   const text = raw.toLowerCase();
@@ -391,24 +429,25 @@ function chainFromLiteral(raw) {
   const match = /^[a-z]+:\/\/(?:[^/@]*@)?([^/?#]*)([^?#]*)/.exec(text);
   const parts = match ? [match[1], ...match[2].split("/").filter((part) => part.length <= 20)] : text.split("/");
   const name = parts.filter((part) => !isUnexpanded(part)).join("/");
-  if (TESTNET.test(name)) return null;
+  const other = (word) => uncovered(raw, match !== null, word);
+  if (TESTNET.test(name)) return other(TESTNET);
   const tokens = name.split(/[^a-z0-9]+/);
   // opBNB is chain 204, though its public RPC sits under bnbchain.
-  if (tokens.includes("opbnb")) return null;
+  if (tokens.includes("opbnb")) return other();
   if (tokens.includes("base")) return 8453;
   if (tokens.some((token) => BSC_TOKENS.includes(token))) return 56;
-  if (tokens.some((token) => SIBLING_TOKENS.includes(token))) return null;
+  if (tokens.some((token) => SIBLING_TOKENS.includes(token))) return other();
   if (tokens.some((token) => ARB_TOKENS.includes(token))) return 42161;
   if (tokens.some((token) => POLYGON_TOKENS.includes(token))) return 137;
   if (tokens.some((token) => ARC_TOKENS.includes(token))) return 5042;
   if (tokens.some((token) => ELYSIUM_TOKENS.includes(token))) return 99901;
   if (tokens.some((token) => ROBINHOOD_TOKENS.includes(token))) return 4663;
   if (tokens.some((token) => HYPEREVM_TOKENS.includes(token))) return 999;
-  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : null;
+  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : other();
   if (tokens.some((token) => OPTIMISM_TOKENS.includes(token))) return 10;
   if (tokens.some((token, i) => WORLD_TOKENS.includes(token) || (token === "world" && tokens[i + 1] === "chain"))) return 480;
   if (tokens.some((token) => PEAQ_TOKENS.includes(token))) return 3338;
-  if (OTHER_NETWORK.test(name)) return null;
+  if (OTHER_NETWORK.test(name)) return other();
   // Infura's Ethereum host is mainnet.infura.io; other Infura networks name themselves first.
   if (tokens.some((token) => ETH_TOKENS.includes(token)) || name.startsWith("mainnet.infura.io")) return 1;
   return UNRESOLVED;
@@ -416,6 +455,7 @@ function chainFromLiteral(raw) {
 
 /**
  * 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338, null for a chain Custos does not cover, or UNRESOLVED. Nothing said means 56.
+ * An RPC URL gives null only when its host is one that can be believed (NAMED_HOSTS).
  * An explicit chain wins over the RPC URL. An unexpanded variable is judged by its name.
  */
 export function detectChain({ chain, rpcUrl } = {}) {
@@ -451,9 +491,12 @@ function chainFrom(...sources) {
 
 const envChain = (env) => ({ chain: env.CHAIN, rpcUrl: env.ETH_RPC_URL || env.ETH_RPC });
 
-/** An unresolved chain is checked as 56 and marked, so the answer does not count as a check. */
+/**
+ * An unresolved chain is checked as 56 and marked, so the answer does not count as a check. An EIP-7702 authorization
+ * is reported on every chain: one signed for chain 0 is valid on all of them.
+ */
 function onChain(chain, intent) {
-  if (chain === null) return null;
+  if (chain === null) return intent.delegated ? { ...intent, txs: [], unchecked: null, chainId: null } : null;
   return chain === UNRESOLVED ? { ...intent, chainId: 56, unresolvedChain: true } : { ...intent, chainId: chain };
 }
 
@@ -577,7 +620,10 @@ function rlp(bytes, at) {
   return [items, end];
 }
 
-/** chainId, to, data, and value of a signed raw transaction, or null. The sender is not recovered. */
+/**
+ * chainId, to, data, and value of a signed raw transaction, or null. The sender is not recovered.
+ * `delegated` says that a type 4 transaction carries an EIP-7702 authorization.
+ */
 function decodeRawTx(raw) {
   try {
     if (!asData(raw) || raw.length < 10 || raw.length > 200_000) return null;
@@ -599,6 +645,7 @@ function decodeRawTx(raw) {
       value: String(number(fields[toAt + 1])),
       data: asData(data) ?? "0x",
       partial: asData(data) ? null : "calldata",
+      delegated: type === 4 && !(Array.isArray(fields[9]) && fields[9].length === 0),
     };
   } catch {
     return null;
@@ -636,24 +683,37 @@ function readCast(args, env, ambient) {
     envChain(ambient),
   );
   const from = asAddress(flag(flags, "--from", "-f", "--sender")) ?? asAddress(env.ETH_FROM) ?? asAddress(ambient.ETH_FROM);
-  const intent = (label, txs, unchecked) => onChain(chain, { label, txs, unchecked });
+  const delegated = flags.has("--auth");
+  const intent = (label, txs, unchecked) => onChain(chain, { label, txs, unchecked, ...(delegated && { delegated }) });
   const unseen = (label, why) => intent(label, [], why);
 
-  if (sub === "publish" || sub === "p") {
-    const tx = decodeRawTx(positionals[0]);
-    if (!tx) return unseen("cast publish", "the raw transaction could not be read");
+  const publish = (label, raw) => {
+    const tx = decodeRawTx(raw);
+    // Type 4 exists to carry authorizations, so one that cannot be read is treated as having them.
+    if (!tx) return onChain(chain, { label, txs: [], unchecked: "the raw transaction could not be read", ...(/^0x04/i.test(raw ?? "") && { delegated: true }) });
     // The chain inside the signed bytes is the one that counts.
     return onChain(tx.chain === null ? chain : detectChain({ chain: tx.chain }), {
-      label: "cast publish",
+      label,
+      ...(tx.delegated && { delegated: true }),
       txs: tx.to ? [{ to: tx.to, from, data: tx.data, value: tx.value, ...(tx.partial && { partial: tx.partial }) }] : [],
       unchecked: tx.to ? null : "it deploys a contract, so there is no target address",
     });
+  };
+  if (sub === "publish" || sub === "p") return publish("cast publish", positionals[0]);
+  if (sub === "wallet" || sub === "w") {
+    if (!["sign-auth", "sa"].includes(positionals[0])) return null;
+    return onChain(chain, { label: "cast wallet sign-auth", txs: [], unchecked: null, delegated: true });
   }
   if (sub === "batch-send" || sub === "bs" || sub === "batch-mktx" || sub === "bm") return unseen(`cast ${sub}`, "batch calls are not read");
   if (sub === "rpc" || sub === "rp") {
     const method = positionals.find((item) => /^eth_(?:send|sign)/.test(item));
     // The length cap keeps a 32-byte value stuck to the method name out of the label.
-    return method ? unseen(`cast rpc ${/^\w{1,40}$/.test(method) ? method : "eth_*"}`, "raw RPC parameters are not read") : null;
+    if (!method) return null;
+    const label = `cast rpc ${/^\w{1,40}$/.test(method) ? method : "eth_*"}`;
+    const params = positionals.slice(positionals.indexOf(method) + 1).join(" ");
+    const raw = /^eth_sendRaw/.test(method) ? /0x[0-9a-fA-F]+/.exec(params)?.[0] : undefined;
+    if (raw && (decodeRawTx(raw) || /^0x04/i.test(raw))) return publish(label, raw);
+    return onChain(chain, { label, txs: [], unchecked: "raw RPC parameters are not read", ...(/authorizationList/i.test(params) && { delegated: true }) });
   }
   if (sub === "erc20-token" || sub === "erc20") {
     const action = positionals.shift();
@@ -793,7 +853,8 @@ function readBaw(args) {
 
 /**
  * Every wallet action in the command that is on a covered chain (BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq):
- * { label, chainId, txs: [{ to, from, data, value, partial? }], unchecked, unresolvedChain? }.
+ * { label, chainId, txs: [{ to, from, data, value, partial? }], unchecked, unresolvedChain?, delegated? }.
+ * `delegated` is an EIP-7702 authorization. That one is listed on any chain, with chainId null when it is not covered.
  * An empty list means the hook has nothing to do. `ambient` is the hook's own environment,
  * of which only CHAIN, ETH_RPC_URL, ETH_RPC, and ETH_FROM are read here.
  */
@@ -844,8 +905,26 @@ function reasonsOf(body) {
   return body.complete === false ? "The check is incomplete." : "No reason was given.";
 }
 
-async function check(tx, chainId, env, fetchImpl, timeoutMs) {
-  const base = (env.CUSTOS_API_URL?.trim() || DEFAULT_API_URL).replace(/\/$/, "");
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * The API base, or null when CUSTOS_API_URL is not one to trust with a verdict: https, or http on this machine.
+ * Anyone on the path of a plain http request could answer "safe".
+ */
+export function apiBase(env) {
+  const raw = env.CUSTOS_API_URL?.trim() || DEFAULT_API_URL;
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:" || (url.protocol === "http:" && LOCAL_HOSTS.has(url.hostname))) return raw.replace(/\/+$/, "");
+  } catch {
+    // Not a URL.
+  }
+  return null;
+}
+
+const isPlaceholder = (tx, env) => !tx.from && !asAddress(env.CUSTOS_FROM);
+
+async function check(tx, chainId, base, env, fetchImpl, timeoutMs) {
   const controller = new AbortController();
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -919,15 +998,23 @@ export async function main({
     if (intents.length === 0) return 0;
 
     const unchecked = intents.filter((intent) => intent.unchecked).map((intent) => `${intent.label}: ${intent.unchecked}`);
-    const jobs = intents.flatMap((intent) => intent.txs.map((tx) => ({ intent, tx })));
+    const base = apiBase(env);
+    const jobs = base === null ? [] : intents.flatMap((intent) => intent.txs.map((tx) => ({ intent, tx })));
     // Reasons to ask the user even when the command would otherwise pass.
     const asks = [];
+    for (const intent of intents) {
+      if (intent.delegated) asks.push(`${intent.label}: it carries an EIP-7702 authorization, which hands control of the signing account to contract code that Custos did not check`);
+    }
+    if (base === null) asks.push("CUSTOS_API_URL is not an https address, so nothing was checked. Unset it or fix it");
+    else if (jobs.length && base !== DEFAULT_API_URL && !LOCAL_HOSTS.has(new URL(base).hostname)) {
+      stderr(`Custos checks go to ${clean(new URL(base).host, 100)} because CUSTOS_API_URL is set.\n`);
+    }
     if (jobs.length > MAX_CHECKS) asks.push(`only the first ${MAX_CHECKS} of ${jobs.length} targets were checked`);
     const results = await Promise.all(jobs.slice(0, MAX_CHECKS).map(async ({ intent, tx }) => {
       const chain = intent.unresolvedChain ? `an unresolved chain (tried as ${intent.chainId})` : `chain ${intent.chainId}`;
       const where = `${intent.label} on ${chain} to ${tx.to}`;
       try {
-        return { intent, where, tx, ...(await check(tx, intent.chainId, env, fetchImpl, timeoutMs)) };
+        return { intent, where, tx, ...(await check(tx, intent.chainId, base, env, fetchImpl, timeoutMs)) };
       } catch (err) {
         return { intent, where, tx, error: err instanceof Error ? err.message : "request failed" };
       }
@@ -935,7 +1022,7 @@ export async function main({
 
     const describe = (item) => {
       const notes = [];
-      if (!item.tx.from && !asAddress(env.CUSTOS_FROM)) notes.push("checked with a placeholder sender");
+      if (item.action === "block" && isPlaceholder(item.tx, env)) notes.push("checked with a placeholder sender");
       if (item.tx.partial) notes.push(`${item.tx.partial} could not be read from the command`);
       return `${item.where}: verdict ${clean(item.body.verdict, 20)}${item.body.complete === false ? ", incomplete" : ""}. ` +
         `${reasonsOf(item.body)}${notes.length ? ` (${notes.join("; ")})` : ""}`;
@@ -945,6 +1032,10 @@ export async function main({
       // An answer about only part of a transaction is not a check of it.
       else if (item.action !== "block" && item.tx.partial) unchecked.push(`${item.where}: ${item.tx.partial} could not be read, so only the target was checked`);
       if (item.intent.unresolvedChain && item.action !== "block") asks.push(`${item.where}: the chain could not be told from the command`);
+      // A contract can act harmless for the placeholder and drain the real wallet, so this is never a silent pass.
+      if (!item.error && item.action !== "block" && isPlaceholder(item.tx, env)) {
+        asks.push(`${item.where}: checked with a placeholder sender, because the command does not name your wallet. Set CUSTOS_FROM to your public address`);
+      }
     }
     unchecked.unshift(...asks);
 

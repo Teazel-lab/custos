@@ -34,7 +34,9 @@ function mockFetch(reply = () => SAFE) {
 
 const payload = (command) => JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } });
 
-async function run(command, { reply, env = {}, input, timeoutMs } = {}) {
+/** CUSTOS_FROM is set unless a test says otherwise: without a known sender the hook always asks. */
+async function run(command, { reply, env: extra = {}, input, timeoutMs } = {}) {
+  const env = { CUSTOS_FROM: FROM, ...extra };
   const mock = mockFetch(reply);
   let stdout = "";
   let stderr = "";
@@ -121,7 +123,7 @@ test("request has the client header and the five fields /check requires", async 
 });
 
 test("missing or invalid from, data, and value get documented defaults", async () => {
-  const bare = await run(`cast send ${TO}`);
+  const bare = await run(`cast send ${TO}`, { env: { CUSTOS_FROM: undefined } });
   assert.deepEqual(bare.calls[0].body, { chainId: 56, from: PLACEHOLDER_FROM, to: TO, data: "0x", value: "0" });
   const owned = await run(`cast send ${TO} --from alice.eth`, { env: { CUSTOS_FROM: FROM } });
   assert.equal(owned.calls[0].body.from, FROM);
@@ -269,7 +271,7 @@ test("chain detection", () => {
   assert.equal(detectChain({ rpcUrl: "https://avax-mainnet.g.alchemy.com/v2/abc" }), 43114);
   assert.equal(detectChain({ rpcUrl: "https://api.avax-test.network/ext/bc/C/rpc" }), null);
   // Starknet and Solana are not EVM. This hook reads EVM wallet commands, so neither may be taken for a covered chain.
-  for (const rpcUrl of ["https://eth-starknet.example.com", "https://starknet-mainnet.g.alchemy.com/v2/abc", "https://solana-mainnet.g.alchemy.com/v2/abc"]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
+  for (const rpcUrl of ["https://starknet-mainnet.g.alchemy.com/v2/abc", "https://solana-mainnet.g.alchemy.com/v2/abc"]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
   assert.equal(detectChain({ rpcUrl: "https://avalanche-c-chain-rpc.publicnode.com" }), 43114);
   assert.equal(detectChain({ rpcUrl: "https://api.avax.network/ext/bc/C/rpc/" }), 43114);
   // Other Avalanche networks are not C-Chain: DFK, Beam, other subnets and L1s stay uncovered.
@@ -766,7 +768,7 @@ async function endToEnd(handler, command, env = {}, entry = script) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const child = spawn(process.execPath, [entry], {
-      env: { PATH: process.env.PATH, CUSTOS_API_URL: `http://127.0.0.1:${server.address().port}`, ...env },
+      env: { PATH: process.env.PATH, CUSTOS_API_URL: `http://127.0.0.1:${server.address().port}`, CUSTOS_FROM: FROM, ...env },
     });
     let stdout = "";
     let stderr = "";
@@ -820,4 +822,112 @@ test("end to end: runs through a symlink", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------- security review regressions
+
+const asked = (result) => {
+  assert.equal(result.code, 0);
+  const output = JSON.parse(result.stdout).hookSpecificOutput;
+  assert.equal(output.permissionDecision, "ask");
+  return output.permissionDecisionReason;
+};
+const closed = { env: { CUSTOS_FAIL_CLOSED: "1" } };
+
+/** Minimal RLP for building raw transactions. */
+const rlpItem = (item) => {
+  const body = Array.isArray(item) ? Buffer.concat(item.map(rlpItem)) : Buffer.from(item.replace(/^0x/, ""), "hex");
+  const base = Array.isArray(item) ? 0xc0 : 0x80;
+  if (!Array.isArray(item) && body.length === 1 && body[0] < 0x80) return body;
+  if (body.length < 56) return Buffer.concat([Buffer.from([base + body.length]), body]);
+  const size = Buffer.from(body.length.toString(16).padStart(body.length > 255 ? 4 : 2, "0"), "hex");
+  return Buffer.concat([Buffer.from([base + 55 + size.length]), size, body]);
+};
+const type4 = (authorizations, chain = "0x38") =>
+  "0x04" + rlpItem([chain, "0x", "0x01", "0x01", "0x5208", FROM, "0x", "0x", [], authorizations, "0x", "0x01", "0x01"]).toString("hex");
+const AUTH = ["0x38", SPENDER, "0x01", "0x", "0x01", "0x01"];
+
+test("an EIP-7702 authorization always asks, and blocks when failing closed", async () => {
+  for (const command of [
+    `cast send --auth ${SPENDER} ${FROM} --value 0 --from ${FROM}`,
+    `cast send ${FROM} --auth=${SPENDER} --from ${FROM}`,
+    `cast mktx --auth ${SPENDER} ${FROM} --from ${FROM}`,
+    `cast send --auth ${SPENDER} ${FROM} --chain sepolia`,
+    `cast publish ${type4([AUTH])}`,
+    `cast publish ${type4([AUTH], "0x01")}`,
+    "cast publish 0x04c0",
+    `cast rpc eth_sendRawTransaction ${type4([AUTH])}`,
+    `cast rpc eth_sendRawTransaction --raw '["${type4([AUTH])}"]'`,
+    `cast rpc eth_sendTransaction '{"authorizationList":[]}'`,
+    `cast wallet sign-auth ${SPENDER} --private-key ${KEY}`,
+    `cast wallet sa ${SPENDER} --chain 11155111`,
+  ]) {
+    assert.match(asked(await run(command)), /EIP-7702 authorization/, command);
+    assert.equal((await run(command, closed)).code, 2, command);
+    assert.equal((await run(command, { reply: () => { throw new TypeError("down"); } })).stdout.includes('"ask"'), true, command);
+  }
+});
+
+test("a type 4 transaction without authorizations, and other cast wallet commands, are left as they were", async () => {
+  const plain = await run(`cast publish ${type4([])} --from ${FROM}`);
+  assert.deepEqual([plain.code, plain.stdout, plain.calls[0].body.to], [0, "", FROM]);
+  assert.deepEqual(parseCommand("cast wallet new; cast wallet address --keystore x; cast wallet list"), []);
+});
+
+test("a safe answer for a placeholder sender asks, and names CUSTOS_FROM", async () => {
+  const unknown = { CUSTOS_FROM: undefined };
+  for (const command of [`cast send ${TO} --private-key ${KEY}`, `cast send ${TO} --account main`, `baw wallet send --recipient ${TO} --amount 1`]) {
+    for (const reply of [() => SAFE, () => WARN]) assert.match(asked(await run(command, { env: unknown, reply })), /placeholder sender.*CUSTOS_FROM/, command);
+    assert.equal((await run(command, { env: { ...unknown, CUSTOS_FAIL_CLOSED: "1" } })).code, 2, command);
+    // A failed check stays on the documented default: it lets the command through with a warning.
+    const failed = await run(command, { env: unknown, reply: () => new Response("no", { status: 429 }) });
+    assert.deepEqual([failed.code, failed.stdout], [0, ""], command);
+  }
+  for (const env of [{ CUSTOS_FROM: FROM }, { ...unknown, ETH_FROM: FROM }]) assert.equal((await run(`cast send ${TO}`, { env })).stdout, "");
+});
+
+test("a host that only claims to be another network is checked, not skipped", async () => {
+  for (const url of [
+    "https://bsc-testnet.example.com",
+    "https://testnet.example.com/bsc",
+    "https://rpc.example.com/testnet",
+    "https://sepolia.infura.io.example.com/v3/k",
+    "https://sepolia.infura.io@rpc.example.com/v3/k",
+    "https://rpc.example.com/?x=.infura.io/sepolia",
+    "http://bsc-testnet.publicnode.com",
+    "https://bsc-dataseed.bnbchain.org/testnet",
+    "https://opbnb.example.com",
+    "https://solana.example.com",
+    "https://eth-starknet.example.com",
+    "https://avax-dfk.example.com",
+    "https://testnet-alchemy.com",
+  ]) {
+    assert.equal(detectChain({ rpcUrl: url }), UNRESOLVED, url);
+    const command = `cast send ${TO} --rpc-url "${url}"`;
+    assert.match(asked(await run(command)), /chain could not be told/, url);
+    assert.equal((await run(command, closed)).code, 2, url);
+    assert.equal((await run(command, { reply: () => DANGER })).code, 2, url);
+    assert.equal((await run(`cast send ${TO}`, { env: { ETH_RPC_URL: url, CUSTOS_FAIL_CLOSED: "1" } })).code, 2, url);
+  }
+  for (const url of ["https://bsc-testnet.publicnode.com", "https://eth-sepolia.g.alchemy.com/v2/$KEY", "https://rpc.ankr.com/eth_sepolia", "https://sepolia.base.org"]) {
+    assert.equal(detectChain({ rpcUrl: url }), null, url);
+    assert.equal((await run(`cast send ${TO} --rpc-url "${url}"`, closed)).code, 0, url);
+  }
+});
+
+test("CUSTOS_API_URL must be https, or http on this machine", async () => {
+  for (const url of ["http://api.custosprotocol.com", "http://localhost.example.com", "http://127.0.0.1.example.com", "ftp://x", "not a url", "http://user@example.com"]) {
+    const open = await run(`cast send ${TO}`, { env: { CUSTOS_API_URL: url } });
+    assert.match(asked(open), /CUSTOS_API_URL is not an https address/, url);
+    assert.equal(open.calls.length, 0, url);
+    assert.equal((await run(`cast send ${TO}`, { env: { CUSTOS_API_URL: url, CUSTOS_FAIL_CLOSED: "1" } })).code, 2, url);
+  }
+  for (const url of ["http://localhost:8787", "http://127.0.0.1:8787/", "http://[::1]:8787"]) {
+    const local = await run(`cast send ${TO}`, { env: { CUSTOS_API_URL: url } });
+    assert.deepEqual([local.code, local.stderr, local.calls.length], [0, "", 1], url);
+  }
+  const other = await run(`cast send ${TO}`, { env: { CUSTOS_API_URL: "https://custos.example.com" } });
+  assert.deepEqual([other.code, other.stdout, other.calls[0].url], [0, "", "https://custos.example.com/check"]);
+  assert.match(other.stderr, /checks go to custos\.example\.com/);
+  assert.equal((await run("git status", { env: { CUSTOS_API_URL: "http://x.example" } })).stderr, "");
 });

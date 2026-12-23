@@ -180,7 +180,7 @@ From this skill folder:
 node scripts/check.mjs --chain 56 --from 0x0000000000000000000000000000000000000001 --to 0x0000000000000000000000000000000000000002 --data 0x --value 0
 ```
 
-The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` is allow, `2` is warn, `3` is block, and `1` is a failed check. A failed check means the transaction is unchecked: do not sign. `CUSTOS_API_URL` overrides the API base. The default is `https://api.custosprotocol.com`.
+The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` is allow, `2` is warn, `3` is block, and `1` is a failed check. A failed check means the transaction is unchecked: do not sign. `CUSTOS_API_URL` overrides the API base. The default is `https://api.custosprotocol.com`. It must be https, or http on `localhost`.
 
 ## MCP
 

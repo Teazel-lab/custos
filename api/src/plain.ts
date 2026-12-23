@@ -1,4 +1,4 @@
-import { addressAt, isAddress, selectorOf, wordAt } from './abi'
+import { addressAt, isAddress, isUnlimitedAmount, selectorOf, wordAt } from './abi'
 import { decodeCalldata } from './calldata'
 import {
   ARB_DAI, ARB_USDC, ARB_USDCE, ARB_USDT, ARB_WETH, CHAINS, ETH_DAI, ETH_USDC, ETH_USDT, ETH_WETH,
@@ -16,8 +16,6 @@ import type { Approval, AssetChange, ChainId, CheckResponse, Reason, Tx, Verdict
 
 const ZERO = '0x' + '0'.repeat(40)
 const ADDRESS_RE = /0x[0-9a-fA-F]{40}/g
-/** At or above this an amount is shown as unlimited (matches the decoder's NEAR_UNLIMITED). */
-const UNLIMITED_AT = 1n << 128n
 const MAX_DECIMALS_SHOWN = 6
 const NATIVE_DECIMALS = 18
 const INCREASE_ALLOWANCE = '39509351'
@@ -174,7 +172,7 @@ function allOf(chainId: ChainId, token: string | null | undefined): string {
 export function formatTokenAmount(chainId: ChainId, token: string, raw: string | bigint | null | undefined, unlimited = false): string | null {
   const amount = toBig(raw)
   const meta = tokenMeta(chainId, token)
-  if (unlimited || (amount !== null && amount >= UNLIMITED_AT)) return meta ? `an unlimited amount of ${meta.symbol}` : `an unlimited amount of ${tokenName(chainId, token)}`
+  if (unlimited || (amount !== null && isUnlimitedAmount(amount))) return meta ? `an unlimited amount of ${meta.symbol}` : `an unlimited amount of ${tokenName(chainId, token)}`
   if (amount === null) return null
   if (meta) return `${formatUnits(amount, meta.decimals)} ${meta.symbol}`
   return `${amount.toString()} raw units of ${tokenName(chainId, token)}`
@@ -206,7 +204,6 @@ export interface PlainContext {
   approvals: Approval[]
   /** Simulated movements that leave the sender. */
   outflows: AssetChange[]
-  revertReason: string | null
   /** Address to a short "why it is flagged" phrase, from danger reasons on the same check. */
   flags: Map<string, string>
 }
@@ -238,7 +235,6 @@ export function checkContext(tx: Tx, result: Pick<CheckResponse, 'reasons' | 'si
     data: tx.data,
     approvals,
     outflows,
-    revertReason: result.simulation?.revertReason ?? null,
     flags: flagsFrom(result.reasons),
   }
 }
@@ -468,10 +464,9 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
     }
     case 'unknown_calldata':
       return `Custos does not recognize this call to ${party(ctx, ctx.to)}, so it cannot tell what it will do.`
-    case 'reverted': {
-      const why = ctx.revertReason ? oneLine(ctx.revertReason, 80) : ''
-      return `This transaction would fail if you sent it${why ? ` ("${why}")` : ''}, and you could still pay gas.`
-    }
+    case 'reverted':
+      // The contract writes its own revert text, and an agent reads this one. It stays in simulation.revertReason.
+      return 'This transaction would fail if you sent it, and you could still pay gas.'
     case 'nested_revert':
       return 'Part of this transaction fails internally, but the transaction as a whole still goes through.'
     case 'provider_failed': {
@@ -581,6 +576,7 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
       return `${cap(listAddresses(addresses))} ${addresses.length === 1 ? 'is' : 'are'} not on your policy allowlist.`
     }
     case 'POLICY_UNVERIFIED_CALLDATA':
+      if (/blocklist/.test(message)) return 'Your policy blocks some addresses, but Custos cannot read every spender and token in this call to check them.'
       return 'Your policy only allows listed addresses, but Custos cannot decode this call to see where it goes.'
     case 'POLICY_MAX_VALUE': {
       const [value, limit] = weiPair(message)
@@ -589,6 +585,7 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
       return sent && max ? `This sends ${sent}, above your per-transaction limit of ${max}.` : 'This sends more than your per-transaction limit.'
     }
     case 'POLICY_UNLIMITED_APPROVAL':
+      if (/could not be read/.test(message)) return 'Your policy does not allow unlimited approvals, and not every approval in this transaction could be read.'
       return 'Your policy does not allow unlimited approvals, and this transaction grants one.'
     case 'POLICY_DAILY_CAP': {
       const [total, limit] = weiPair(message)
@@ -710,7 +707,7 @@ export function withTokenPlainEnglish<T extends Pick<TokenReport, 'chainId' | 'a
   try {
     const ctx: PlainContext = {
       chainId: report.chainId, from: ZERO, to: report.address.toLowerCase(), value: 0n, data: '0x',
-      approvals: [], outflows: [], revertReason: null, flags: new Map(),
+      approvals: [], outflows: [], flags: new Map(),
     }
     const options = { token: report.address.toLowerCase() }
     const reasons = report.reasons.map((reason) => ({ ...reason, explanation: explainReason(reason, ctx, new Map(), options) }))

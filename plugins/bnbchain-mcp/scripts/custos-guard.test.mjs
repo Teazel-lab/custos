@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   actionFor,
+  apiBase,
   combine,
   encodeApprove,
   encodeErc1155Transfer,
@@ -17,6 +18,7 @@ import {
   parseArgs,
   plan,
   resolveChain,
+  run,
   toBaseUnits,
   tokenActionFor,
 } from "./custos-guard.mjs";
@@ -383,4 +385,13 @@ test("cli: a private key flag exits 1 without calling the API", async () => {
     assert.match(r.stderr, /never accepts/);
     assert.equal(requests.length, 0);
   });
+});
+
+test("the API address must be https, or http on this machine", async () => {
+  for (const raw of ["http://api.custosprotocol.com", "http://localhost.example.com", "ftp://x", "nonsense"]) {
+    assert.throws(() => apiBase(raw), /must be https/, raw);
+    await assert.rejects(run("tx", { chain: "56", from: FROM, to: TO }, { api: raw, fetchImpl: () => assert.fail("no request") }), /must be https/, raw);
+  }
+  assert.equal(apiBase("http://127.0.0.1:8787/"), "http://127.0.0.1:8787");
+  assert.equal(apiBase(), "https://api.custosprotocol.com");
 });

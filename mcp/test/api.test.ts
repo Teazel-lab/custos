@@ -47,6 +47,19 @@ describe("api base", () => {
   });
 });
 
+describe("security review regressions", () => {
+  it("sends nothing to a CUSTOS_API_URL that is not https, except on this machine", async () => {
+    for (const url of ["http://api.custosprotocol.com", "http://localhost.example.com", "ftp://x", "nonsense"]) {
+      expect(() => apiBase({ CUSTOS_API_URL: url })).toThrow("must be https");
+      const fetchMock = vi.fn();
+      const input = { chainId: 56, from: FROM, to: TO, data: "0x", value: 0 };
+      await expect(checkTransaction(input, { fetch: fetchMock as unknown as typeof fetch, env: { CUSTOS_API_URL: url } })).rejects.toThrow("must be https");
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+    for (const url of ["http://localhost:8787", "http://127.0.0.1:1", "http://[::1]:1"]) expect(apiBase({ CUSTOS_API_URL: `${url}/` })).toBe(url);
+  });
+});
+
 describe("custos_check", () => {
   it("posts the five fields and returns verdict, complete, reasons, and providers", async () => {
     const fetchMock = vi.fn(async (_input: Parameters<typeof fetch>[0], _init?: RequestInit) => Response.json(CHECK));

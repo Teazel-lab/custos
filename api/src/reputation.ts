@@ -19,7 +19,10 @@ export const GOPLUS_EMPTY_TTL = 90
 export { GOPLUS_TIMEOUT_MS } from './goplus'
 const SCAM_TTL = 21_600
 const SCAM_FAIL_TTL = 300
-const SCAM_READY = 'scam:ready'
+/** Shards outlive the ready marker, so a set marked ready is never missing one because it expired first. */
+const SCAM_SHARD_TTL = SCAM_TTL + 3_600
+/** Versioned: sets written under the old `scam:ready` left out empty shards, which now count as missing. */
+const SCAM_READY = 'scam:ready:2'
 const SCAM_FAIL = 'scam:fail'
 const MAX_LIST_BYTES = 5_000_000
 
@@ -334,8 +337,9 @@ async function scamReasons(env: AppEnv, addresses: string[], signal?: AbortSigna
 }
 
 /**
- * The blacklist is stored one shard per first address byte. A fetch failure is
- * cached for a few minutes so the next check does not download it again.
+ * The blacklist is stored one shard per first address byte, empty ones included, so a missing shard is a
+ * failed read and never "not listed". A fetch failure is cached for a few minutes so the next check does not
+ * download it again.
  */
 async function scamHits(env: AppEnv, addresses: string[], signal?: AbortSignal): Promise<Set<string> | string> {
   const failed = await cacheGet(env.CACHE, SCAM_FAIL)
@@ -360,13 +364,9 @@ async function scamHits(env: AppEnv, addresses: string[], signal?: AbortSignal):
       .filter((item): item is string => typeof item === 'string' && isAddress(item))
       .map((item) => item.toLowerCase())
     const shards = new Map<string, string[]>()
-    for (const address of list) {
-      const byte = address.slice(2, 4)
-      const bucket = shards.get(byte) ?? []
-      bucket.push(address)
-      shards.set(byte, bucket)
-    }
-    const writes = [...shards].map(([byte, bucket]) => cachePut(env.CACHE, `scam:${byte}`, JSON.stringify(bucket), SCAM_TTL))
+    for (let byte = 0; byte < 256; byte++) shards.set(byte.toString(16).padStart(2, '0'), [])
+    for (const address of list) shards.get(address.slice(2, 4))?.push(address)
+    const writes = [...shards].map(([byte, bucket]) => cachePut(env.CACHE, `scam:${byte}`, JSON.stringify(bucket), SCAM_SHARD_TTL))
     const wrote = await Promise.all(writes)
     if (wrote.some((ok) => !ok)) throw new ProviderError('ScamSniffer cache error')
     const ready = await cachePut(env.CACHE, SCAM_READY, '1', SCAM_TTL)
@@ -403,14 +403,23 @@ async function hitsFromShards(env: AppEnv, addresses: string[]): Promise<Set<str
     const byte = address.slice(2, 4)
     let bucket = seen.get(byte)
     if (!bucket) {
-      const raw = await cacheGet(env.CACHE, `scam:${byte}`)
-      const list = raw ? (JSON.parse(raw) as string[]) : []
-      bucket = new Set(list)
+      bucket = new Set(readShard(await cacheGet(env.CACHE, `scam:${byte}`)))
       seen.set(byte, bucket)
     }
     if (bucket.has(address)) hits.add(address)
   }
   return hits
+}
+
+function readShard(raw: string | null): string[] {
+  let list: unknown = null
+  try {
+    list = raw === null ? null : JSON.parse(raw)
+  } catch {
+    // A corrupt shard is a missing one.
+  }
+  if (!Array.isArray(list)) throw new ProviderError('ScamSniffer cache error')
+  return list as string[]
 }
 
 async function goplusAddress(

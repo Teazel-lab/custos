@@ -24,6 +24,10 @@ export const REVERTED = 'Simulation reverted.'
 export const NESTED_REVERT = 'An inner call reverted and was caught by the transaction.'
 export const UNKNOWN_CALLDATA =
   'Calldata selector was not recognized, and call mode cannot see its effects.'
+export const UNKNOWN_CALLDATA_SIMULATED =
+  'Calldata was not recognized, and the simulation showed something Custos could not decode or no effect at all. It may change who controls a contract or an account.'
+export const PERMIT_BATCH_UNREADABLE =
+  'This Permit2 batch is too large or malformed, so not every allowance in it could be read. It may grant unlimited allowances.'
 export const VALUE_UNSIMULATED = 'Native value was not simulated. Call mode cannot see where it goes.'
 export const UNSUPPORTED_TESTNET =
   'Honeypot.is and GoPlus do not cover this testnet. Those checks were skipped.'
@@ -108,5 +112,62 @@ export function valueToContract(to: string): Reason {
     code: 'value_to_unverified',
     severity: 'warn',
     message: `Value leaves the sender toward contract ${to}. This check did not verify that contract.`,
+  }
+}
+
+/* ---- control of a contract or an account. Built from the call or the simulated event with the same text, so `dedupe` keeps one. ---- */
+
+const ZERO = '0x' + '0'.repeat(40)
+
+export function ownershipTransfer(target: string, to: string): Reason {
+  if (to === ZERO) {
+    return { code: 'ownership_renounced', severity: 'warn', message: `Ownership of contract ${target} is given up for good. Nobody will be able to manage it.` }
+  }
+  return {
+    code: 'ownership_transfer',
+    severity: 'danger',
+    message: `Control of contract ${target} is handed to ${to}. That address could then change it or take what it holds.`,
+  }
+}
+
+export function operatorAuthorized(target: string, operator: string): Reason {
+  return {
+    code: 'operator_authorized',
+    severity: 'danger',
+    message: `${operator} is authorized to act for your whole account on contract ${target}, including moving what you hold there.`,
+  }
+}
+
+export function roleGranted(target: string, role: bigint, to: string): Reason {
+  return role === 0n
+    ? { code: 'role_granted', severity: 'danger', message: `${to} gets the admin role on contract ${target}. It could then grant itself every other role.` }
+    : { code: 'role_granted', severity: 'warn', message: `${to} gets a privileged role on contract ${target}. Check that you trust it.` }
+}
+
+export function contractUpgrade(target: string, implementation: string): Reason {
+  return {
+    code: 'contract_upgrade',
+    severity: 'warn',
+    message: `The code of contract ${target} is replaced by ${implementation}. Custos did not verify the new code, which could take everything the contract holds.`,
+  }
+}
+
+export function voteDelegation(target: string, to: string): Reason {
+  return { code: 'vote_delegation', severity: 'warn', message: `Your voting power on contract ${target} is delegated to ${to}.` }
+}
+
+export function creditDelegation(target: string, to: string, unlimited: boolean): Reason {
+  return {
+    code: 'credit_delegation',
+    severity: unlimited ? 'danger' : 'warn',
+    message: `${to} may borrow ${unlimited ? 'an unlimited amount' : 'a limited amount'} against your collateral through ${target}. You would owe the debt.`,
+  }
+}
+
+export function accountDelegation(to: string): Reason {
+  return {
+    code: 'eip7702_delegation',
+    severity: 'danger',
+    message: `An EIP-7702 authorization hands control of the signing account to the code at ${to}. That code could move everything in the account.`,
   }
 }

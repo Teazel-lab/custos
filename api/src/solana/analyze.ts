@@ -1,6 +1,6 @@
 import type { Approval, AssetChange, Reason } from '../types'
-import { decodeIx, innerInstructions, topLevel, type Ix, type Op } from './instructions'
-import { knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, SYSTEM_PROGRAM } from './programs'
+import { decodeIx, innerInstructions, isDecodedProgram, isUndecoded, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
+import { knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
 import { shortKey, solText, tokenText } from './plain'
 import type { RpcAccount, SimulationValue } from './rpc'
 import type { ParsedTransaction } from './tx'
@@ -12,8 +12,14 @@ const UNLIMITED_AT = 1n << 63n
  * 2^53 base units is more than any real spending allowance for a token with 9 or fewer decimals.
  */
 const HUGE_APPROVAL = 1n << 53n
-/** A return of at least this many lamports (0.001 SOL) of SOL or wSOL counts as getting something back. */
-const MIN_SOL_RETURN = 1_000_000n
+/**
+ * A return of at least this many lamports of SOL or wSOL counts as getting something back for a token: 0.001 SOL when
+ * Jupiter made the swap, 0.01 SOL otherwise, because an attacker can add a small refund to any other transaction.
+ */
+const MIN_SWAP_RETURN = 1_000_000n
+const MIN_SOL_RETURN = 10_000_000n
+/** Rent of a standard token account, used when a closed account's balance was not returned. */
+const TOKEN_ACCOUNT_RENT = 2_039_280n
 /** A balance is only called drained above this many lamports; below it the account is dust. 0.01 SOL. */
 const SOL_DRAIN_FLOOR = 10_000_000n
 const DRAIN_PERCENT = 90n
@@ -119,16 +125,21 @@ export function analyze(input: AnalyzeInput): Analysis {
 
   // ---- instructions: top level and inner (CPI)
   const top = topLevel(tx.instructions, accounts)
-  const inner = innerInstructions(sim?.innerInstructions, accounts)
+  const inner = innerInstructions(sim?.innerInstructions, accounts, () => gaps.push('inner_unavailable'))
   if (sim && sim.err === null && (sim.innerInstructions === null || sim.innerInstructions === undefined)) {
     if (top.some((ix) => !knownProgram(ix.programId))) gaps.push('inner_unavailable')
   }
   const ixs: Ix[] = [...top, ...inner]
   const ops: Op[] = []
+  const undecoded: Ix[] = []
   for (const ix of ixs) {
     const op = decodeIx(ix)
     if (op) ops.push(op)
+    // A top-level program gets the signer's signature whenever the signer is among its accounts. Unknown programs
+    // that a known one calls (the pools behind a Jupiter swap) are its business; the programs read here are not.
+    else if (usesKey(ix, signer) && isUndecoded(ix) && (!ix.inner || isDecodedProgram(ix.programId))) undecoded.push(ix)
   }
+  if (undecoded.length > 0) gaps.push('undecoded_instruction')
 
   // ---- balances
   const bals = tokenBalances(sim, accounts, preBy, postBy, index, gaps)
@@ -141,7 +152,7 @@ export function analyze(input: AnalyzeInput): Analysis {
     const at = index.get(account)
     return (at === undefined ? undefined : bals.get(at)?.mint) ?? str(parsedInfo(preBy.get(account), 'account')?.mint) ?? str(parsedInfo(postBy.get(account), 'account')?.mint)
   }
-  const mine = (authority: string, account: string) => authority === signer || ownerOf(account) === signer
+  const mine = (authority: string, account: string, cosigners: string[] = []) => authority === signer || cosigners.includes(signer) || ownerOf(account) === signer
 
   // ---- danger and warn from instructions
   const approvals = new Map<string, Pending>()
@@ -153,12 +164,12 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
   for (const op of ops) {
     if (op.kind === 'approve') {
-      if (op.delegate === signer || op.amount === 0n || !mine(op.authority, op.source)) continue
+      if (op.delegate === signer || op.amount === 0n || !mine(op.authority, op.source, op.cosigners)) continue
       approvals.set(`${op.source}|${op.delegate}`, { source: op.source, delegate: op.delegate, amount: op.amount, mint: op.mint ?? mintOf(op.source) })
     } else if (op.kind === 'setAuthority') {
       authorityChange(op, signer, mine, add, sensitive, flagAddress)
     } else if (op.kind === 'closeAccount') {
-      if (!mine(op.authority, op.account) || op.destination === signer) continue
+      if (!mine(op.authority, op.account, op.cosigners) || op.destination === signer) continue
       add(`close:${op.account}`, {
         code: 'close_account_to_other',
         severity: 'danger',
@@ -170,6 +181,19 @@ export function analyze(input: AnalyzeInput): Analysis {
       if (op.account !== signer || op.owner === SYSTEM_PROGRAM) continue
       add(`assign:${signer}`, assignedReason(signer, op.owner))
       flagAddress(sensitive, op.owner)
+    } else if (op.kind === 'handover') {
+      if (!heldBy(op.authority, signer) || op.newAuthority === signer) continue
+      add(`handover:${op.target}:${op.newAuthority}`, handoverReason(op.what, op.target, op.newAuthority))
+      flagAddress(sensitive, op.newAuthority)
+    } else if (op.kind === 'withdraw') {
+      if (!heldBy(op.authority, signer) || op.destination === signer) continue
+      add(`withdraw:${op.account}`, {
+        code: 'withdraw_to_other',
+        severity: 'danger',
+        message: `SOL in your ${CONTROLLED[op.what].name} ${op.account} is withdrawn to ${op.destination}, not to you.`,
+        explanation: `This takes SOL out of your ${CONTROLLED[op.what].name} ${shortKey(op.account)} and sends it to ${shortKey(op.destination)} instead of back to you.`,
+      })
+      flagAddress(sensitive, op.destination)
     }
   }
 
@@ -267,6 +291,7 @@ export function analyze(input: AnalyzeInput): Analysis {
   let solOut = 0n
   let solPre = 0n
   let solIn = 0n
+  let solNet = 0n
   let solSeen = false
   if (signerIndex !== undefined) {
     const before = sim?.preBalances?.[signerIndex] ?? lamportsOf(preBy.get(signer))
@@ -277,6 +302,7 @@ export function analyze(input: AnalyzeInput): Analysis {
       const fee = signerIndex === 0 ? BigInt(sim.fee ?? Number(BASE_FEE) * tx.signatureCount) : 0n
       const delta = BigInt(after) - BigInt(before)
       const net = delta + fee
+      solNet = net
       if (net < 0n) solOut = -net
       else solIn = net
     } else if (sim && sim.err === null) {
@@ -293,19 +319,57 @@ export function analyze(input: AnalyzeInput): Analysis {
     sum.post += bal.post
     perMint.set(bal.mint, sum)
   }
+  // The signer's own SOL coming home (rent of a closed token account, a stake or nonce withdrawal) is not a payment.
+  const heldLamports = (account: string): { pre: bigint; post: bigint } | null => {
+    const at = index.get(account)
+    const before = (at === undefined ? undefined : sim?.preBalances?.[at]) ?? lamportsOf(preBy.get(account))
+    const after = (at === undefined ? undefined : sim?.postBalances?.[at]) ?? lamportsOf(postBy.get(account)) ?? 0
+    return before === null || before === undefined ? null : { pre: BigInt(before), post: BigInt(after) }
+  }
+  const ownAccounts = new Set<string>()
+  for (const [at, bal] of bals) if (bal.owner === signer && accounts[at] !== undefined) ownAccounts.add(accounts[at] as string)
+  let ownSol = 0n
+  for (const op of ops) {
+    if (op.kind === 'closeAccount' && op.destination === signer && mine(op.authority, op.account, op.cosigners)) {
+      if (heldLamports(op.account) === null) ownSol += TOKEN_ACCOUNT_RENT
+      else ownAccounts.add(op.account)
+    } else if (op.kind === 'withdraw' && op.destination === signer && heldBy(op.authority, signer)) {
+      const held = heldLamports(op.account)
+      ownSol += op.lamports ?? (held && held.pre > held.post ? held.pre - held.post : 0n)
+    }
+  }
+  for (const account of ownAccounts) {
+    const held = heldLamports(account)
+    if (!held || held.pre <= held.post) continue
+    // The lamports of a wSOL account are also its token balance, which the per-mint sums already count.
+    const at = index.get(account)
+    const bal = at === undefined ? undefined : bals.get(at)
+    const wrapped = bal?.mint === NATIVE_MINT && bal.pre > bal.post ? bal.pre - bal.post : 0n
+    const rent = held.pre - held.post - wrapped
+    if (rent > 0n) ownSol += rent
+  }
+  const wsol = perMint.get(NATIVE_MINT)
+  const wsolNet = wsol ? wsol.post - wsol.pre : 0n
+  const positive = (value: bigint) => (value > 0n ? value : 0n)
+  const unknown = [...new Set(top.map((ix) => ix.programId).filter((program) => !knownProgram(program)))]
+  const minReturn = unknown.length === 0 && top.some((ix) => ix.programId === JUPITER_V6_PROGRAM) ? MIN_SWAP_RETURN : MIN_SOL_RETURN
+  /** SOL that came back for this outflow. Wrapping and unwrapping move the same SOL, so they are compared by amount. */
+  const solBack = (asset: string): bigint =>
+    asset === 'SOL' ? positive(wsolNet) : asset === NATIVE_MINT ? positive(solNet - ownSol) : positive(solNet - ownSol + wsolNet)
+  const paidInSol = (out: { asset: string; out: bigint }): boolean =>
+    out.asset === 'SOL' || out.asset === NATIVE_MINT ? solBack(out.asset) * 2n >= out.out : solBack(out.asset) >= minReturn
+
   // Only a meaningful return cancels a drain: SOL/wSOL above dust, or a mint GoPlus lists as trusted.
   // A real amount of a clean but untrusted mint, or of a mint GoPlus could not answer about, only downgrades the drain to a warning.
   // Junk mints, dust, mints with no record and mints GoPlus flags as risky still count as nothing coming back.
-  let gotSomething = solIn >= MIN_SOL_RETURN
+  let gotTrusted = false
   let gotUntrusted = false
   let gotUnchecked = false
   for (const [mint, sum] of perMint) {
     if (sum.post > sum.pre) {
       const got = sum.post - sum.pre
-      if (mint === NATIVE_MINT) {
-        if (got >= MIN_SOL_RETURN) gotSomething = true
-      } else if (got >= 10n ** BigInt(Math.max(sum.decimals - 3, 0))) {
-        if (trustedMints.has(mint)) gotSomething = true
+      if (mint !== NATIVE_MINT && got >= 10n ** BigInt(Math.max(sum.decimals - 3, 0))) {
+        if (trustedMints.has(mint)) gotTrusted = true
         else if (cleanMints.has(mint)) gotUntrusted = true
         else if (failedMints.has(mint)) gotUnchecked = true
       }
@@ -315,14 +379,19 @@ export function analyze(input: AnalyzeInput): Analysis {
       if (mint !== NATIVE_MINT) sentMints.push(mint)
     }
   }
-  if (gotUnchecked && !gotSomething && !gotUntrusted) gaps.push('received_token_unchecked')
+  if (gotUnchecked && !gotTrusted && !gotUntrusted && (outs.length === 0 || !outs.every(paidInSol))) gaps.push('received_token_unchecked')
   const recipients = new Set<string>()
   for (const bal of bals.values()) {
     if (bal.owner && bal.owner !== signer && bal.post > bal.pre) recipients.add(bal.owner)
   }
-  for (const op of ops) if (op.kind === 'sysTransfer' && op.source === signer) recipients.add(op.destination)
+  for (const op of ops) {
+    if (op.kind === 'sysTransfer' && op.source === signer) recipients.add(op.destination)
+    // A new token account shows up in the token balances above. One owned by a program Custos does not read does not.
+    if (op.kind === 'create' && op.source === signer && !knownProgram(op.owner) && !isDecodedProgram(op.owner)) recipients.add(op.account)
+  }
   const recipientList = [...recipients].filter((address) => address !== signer && !knownProgram(address))
   for (const out of outs) {
+    const gotSomething = gotTrusted || paidInSol(out)
     if (assetChanges.length < CHANGE_CAP) {
       assetChanges.push({ asset: out.asset, from: signer, to: recipientList[0] ?? 'unknown', amount: out.out.toString() })
     }
@@ -331,11 +400,12 @@ export function analyze(input: AnalyzeInput): Analysis {
     const amount = out.asset === 'SOL' ? solText(out.out) : tokenText(out.asset, out.out, out.decimals)
     const share = out.pre > 0n ? `${pct(out.out, out.pre)}%` : 'most'
     if (nearAll && !gotSomething && !gotUntrusted && !gotUnchecked) {
+      const back = solBack(out.asset)
       add(`drain:${out.asset}`, {
         code: 'balance_drain',
         severity: 'danger',
-        message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet and nothing comes back.`,
-        explanation: `This sends out ${amount}, ${share} of what you hold, and you get nothing back. That looks like a drain.`,
+        message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet and ${back > 0n ? `only ${solText(back)}` : 'nothing'} comes back.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold, and you get ${back > 0n ? `only ${solText(back)}` : 'nothing'} back. That looks like a drain.`,
       })
     } else if (nearAll && !gotSomething) {
       add(`large:${out.asset}`, {
@@ -362,8 +432,7 @@ export function analyze(input: AnalyzeInput): Analysis {
     if (solIn > 0n && assetChanges.length < CHANGE_CAP) assetChanges.push({ asset: 'SOL', from: 'unknown', to: signer, amount: solIn.toString() })
   }
 
-  // ---- unknown programs, only when value leaves
-  const unknown = [...new Set(top.map((ix) => ix.programId).filter((program) => !knownProgram(program)))]
+  // ---- programs and instructions Custos cannot read, when value leaves or the signer's authority is used
   const valueMoves = outs.length > 0 || approvalList.length > 0
   if (unknown.length > 0 && valueMoves) {
     add('unknown_program', {
@@ -371,6 +440,26 @@ export function analyze(input: AnalyzeInput): Analysis {
       severity: 'warn',
       message: `The transaction calls ${unknown.length === 1 ? 'a program' : 'programs'} Custos does not recognise (${unknown.slice(0, 3).join(', ')}) while funds leave the wallet.`,
       explanation: `This calls ${unknown.length === 1 ? `a program (${shortKey(unknown[0])})` : `${unknown.length} programs`} that Custos has no verified name for while your funds move. That is common for swaps and apps, but make sure you trust it.`,
+    })
+  }
+
+  const blind = [...new Set(undecoded.map((ix) => ix.programId))]
+  const blindUnknown = blind.filter((program) => !isDecodedProgram(program))
+  if (blindUnknown.length > 0 && !valueMoves) {
+    add('unknown_program', {
+      code: 'unknown_program',
+      severity: 'warn',
+      message: `The transaction gives your signature to ${blindUnknown.length === 1 ? 'a program' : 'programs'} Custos does not recognise (${blindUnknown.slice(0, 3).join(', ')}). No funds move now, but it may change who controls something you own.`,
+      explanation: `This lets ${blindUnknown.length === 1 ? `a program (${shortKey(blindUnknown[0])})` : `${blindUnknown.length} programs`} that Custos has no verified name for act with your signature. No funds move now, but it may hand over control of something you own. Make sure you trust it.`,
+    })
+  }
+  const blindKnown = blind.filter(isDecodedProgram)
+  if (blindKnown.length > 0) {
+    add('undecoded_instruction', {
+      code: 'undecoded_instruction',
+      severity: 'warn',
+      message: `The transaction uses your signature in an instruction of ${blindKnown.map(programName).join(', ')} that Custos does not read.`,
+      explanation: `This uses your signature for a ${blindKnown.map(programName).join(' and ')} action that Custos cannot explain. It may change who controls an account you own, so make sure you know what it does.`,
     })
   }
 
@@ -394,6 +483,40 @@ function lamportsOf(account: RpcAccount | null | undefined): number | null {
   return account && typeof account.lamports === 'number' ? account.lamports : null
 }
 
+const CONTROLLED: Record<ControlledKind, { name: string; risk: string }> = {
+  stake: { name: 'stake account', risk: 'They could then withdraw the stake.' },
+  vote: { name: 'vote account', risk: 'They could then withdraw its balance or vote for you.' },
+  nonce: { name: 'nonce account', risk: 'They could then withdraw its balance.' },
+  program: { name: 'program or buffer', risk: 'They could then replace its code or close it.' },
+}
+
+/** An authority the RPC did not name may be the signer's. */
+function heldBy(authority: string, signer: string): boolean {
+  return authority === signer || authority === ''
+}
+
+function programName(program: string): string {
+  return knownProgram(program) ?? (program === STAKE_PROGRAM ? 'Stake Program' : program === VOTE_PROGRAM ? 'Vote Program' : 'Upgradeable Loader')
+}
+
+function handoverReason(what: ControlledKind, target: string, to: string | null): Reason {
+  const { name, risk } = CONTROLLED[what]
+  if (to === null) {
+    return {
+      code: 'authority_change',
+      severity: 'warn',
+      message: `The authority of ${name} ${target} is removed for good.`,
+      explanation: `This removes your authority over the ${name} ${shortKey(target)}. Nobody could change it after that, and it cannot be undone.`,
+    }
+  }
+  return {
+    code: 'authority_transfer',
+    severity: 'danger',
+    message: `Control of ${name} ${target} is handed to ${to}.`,
+    explanation: `This hands control of your ${name} ${shortKey(target)} to ${shortKey(to)}. ${risk}`,
+  }
+}
+
 function assignedReason(signer: string, owner: string): Reason {
   return {
     code: 'account_assigned',
@@ -415,12 +538,12 @@ function ownerReason(account: string, owner: string): Reason {
 function authorityChange(
   op: Extract<Op, { kind: 'setAuthority' }>,
   signer: string,
-  mine: (authority: string, account: string) => boolean,
+  mine: (authority: string, account: string, cosigners?: string[]) => boolean,
   add: (key: string, reason: Reason) => void,
   sensitive: string[],
   flagAddress: (list: string[], address: string | null | undefined) => void,
 ): void {
-  if (op.authority !== signer && !mine(op.authority, op.target)) return
+  if (!mine(op.authority, op.target, op.cosigners)) return
   if (op.newAuthority === null || op.newAuthority === signer) return
   flagAddress(sensitive, op.newAuthority)
   if (op.authorityKind === 'accountOwner') {

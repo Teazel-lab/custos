@@ -1,6 +1,6 @@
 import { CLIENT_HEADERS, USER_AGENT } from "./version.js";
 
-/** Live Custos API. Override with CUSTOS_API_URL for a local worker. */
+/** Live Custos API. Override with CUSTOS_API_URL for a local worker. It must be https, or http on this machine. */
 export const PRODUCTION_API_URL = "https://api.custosprotocol.com";
 
 /** On every request to the API. */
@@ -202,8 +202,18 @@ export interface RequestOptions {
 }
 
 export function apiBase(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.CUSTOS_API_URL?.trim();
-  return (configured && configured.length > 0 ? configured : PRODUCTION_API_URL).replace(/\/$/, "");
+  const configured = env.CUSTOS_API_URL?.trim() || PRODUCTION_API_URL;
+  let url: URL | undefined;
+  try {
+    url = new URL(configured);
+  } catch {
+    // Not a URL.
+  }
+  // Anyone between this process and a plain http server could answer "safe".
+  if (url?.protocol !== "https:" && !(url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) {
+    throw new Error("CUSTOS_API_URL must be https. Nothing was checked.");
+  }
+  return configured.replace(/\/$/, "");
 }
 
 export async function checkTransaction(input: unknown, options: RequestOptions = {}): Promise<CheckResult> {

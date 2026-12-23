@@ -7,12 +7,11 @@
  * node scripts/check.mjs log --chain 56 --from 0x... --to 0x... --data 0x --value 0 --verdict safe [--complete false]
  *   Prints the unsigned CustosHub logCheck() transaction and a ready `baw contract-call preview` command that
  *   record the check on-chain. It only prints. It never runs baw, never signs, and never sends.
- * CUSTOS_API_URL overrides the default https://api.custosprotocol.com
+ * CUSTOS_API_URL overrides the default https://api.custosprotocol.com. It must be https, or http on this machine.
  */
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const API = (process.env.CUSTOS_API_URL || "https://api.custosprotocol.com").replace(/\/$/, "");
 const FIELDS = new Set(["chainId", "from", "to", "data", "value"]);
 const LOG_FIELDS = new Set([...FIELDS, "verdict", "complete"]);
 const SECRET = new Set([
@@ -28,6 +27,20 @@ const SECRET = new Set([
 function fail(message) {
   console.error(message);
   process.exit(1);
+}
+
+/** Refuses a base that is not https (or http on this machine): anyone in between could answer "safe". */
+function apiBase() {
+  const raw = process.env.CUSTOS_API_URL || "https://api.custosprotocol.com";
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    // Not a URL.
+  }
+  const local = url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url?.protocol !== "https:" && !local) fail("CUSTOS_API_URL must be https. Nothing was checked. Do not sign.");
+  return raw.replace(/\/$/, "");
 }
 
 function parseArgs(argv) {
@@ -92,7 +105,7 @@ async function log(argv) {
   const args = parseArgs(argv);
   const payload = logBody(args);
   assertBody(payload, LOG_FIELDS);
-  const response = await fetch(`${API}/log-check`, {
+  const response = await fetch(`${apiBase()}/log-check`, {
     method: "POST",
     headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill" },
     body: JSON.stringify(payload),
@@ -135,7 +148,7 @@ async function main() {
     }
   }
   assertBody(payload);
-  const response = await fetch(`${API}/check`, {
+  const response = await fetch(`${apiBase()}/check`, {
     method: "POST",
     headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill" },
     body: JSON.stringify(payload),

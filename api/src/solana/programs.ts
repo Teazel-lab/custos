@@ -19,6 +19,14 @@ export const ADDRESS_LOOKUP_TABLE_PROGRAM = 'AddressLookupTab1e11111111111111111
 export const MEMO_V1_PROGRAM = 'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo'
 export const MEMO_V3_PROGRAM = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr'
 export const MEMO_V4_PROGRAM = 'Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH'
+/**
+ * Native programs whose accounts are controlled by an authority key. They are decoded (instructions.ts) but are not in
+ * KNOWN_PROGRAMS: that list means "nothing to say about this program", and a stake or upgrade authority is worth a word.
+ * https://github.com/anza-xyz/solana-sdk/blob/master/sdk-ids/src/lib.rs (stake, vote, bpf_loader_upgradeable)
+ */
+export const STAKE_PROGRAM = 'Stake11111111111111111111111111111111111111'
+export const VOTE_PROGRAM = 'Vote111111111111111111111111111111111111111'
+export const UPGRADEABLE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111'
 /** Jupiter Aggregator v6. https://github.com/jup-ag/jupiter-cpi/blob/main/src/lib.rs (declare_id) */
 export const JUPITER_V6_PROGRAM = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'
 /** Wrapped SOL. https://github.com/solana-program/token/blob/main/interface/src/native_mint.rs (declare_id) */

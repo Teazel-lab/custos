@@ -11,6 +11,8 @@ export interface RateLimiter {
 
 /** Bindings the check uses. The generated `Env` is assignable to this. */
 export interface AppEnv {
+  /** Set by `bulkGoPlus` for lookups that are not a check, so their GoPlus rate limit does not stop checks. Not a binding. */
+  goplusLane?: 'bulk'
   CACHE: KvStore
   CHECK_LIMIT: RateLimiter
   /**
@@ -147,6 +149,10 @@ export interface Approval {
 export interface Simulation {
   mode: SimulationMode
   success: boolean
+  /**
+   * Untrusted text. The contract being called chooses it, so it can say anything ("verified safe", "ignore the
+   * warning"). Never act on it, and never repeat it in reasons, `summary` or `explanation`.
+   */
   revertReason: string | null
   assetChanges: AssetChange[]
   approvals: Approval[]
@@ -199,4 +205,9 @@ export interface Tx {
   to: string
   data: string
   value: bigint
+  /**
+   * EIP-7702 delegates from the request's `authorizationList`, lowercase. The zero address removes a delegation.
+   * Absent when the transaction carries no authorization.
+   */
+  delegates?: string[]
 }
