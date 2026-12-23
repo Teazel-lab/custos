@@ -4,6 +4,7 @@ import { lookupReputation } from './agentrep'
 import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
+import { mcpGoPlus } from './goplus'
 import { applyPolicy } from './policy'
 import { withPlainEnglish } from './plain'
 import { trackClient } from './clients'
@@ -658,7 +659,7 @@ function onlyFields(args: object, allowed: string[]): Record<string, unknown> {
 
 async function solanaCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const input = parseSolanaTx(args)
-  const cached = await cachedSolanaCheck(env, input)
+  const cached = await cachedSolanaCheck(mcpGoPlus(env), input)
   if (!cached.hit) logSolanaCheck('mcp', 'free', cached.result)
   trackSolanaCheck(ctx, env.CACHE, input.request.signer, cached.result.verdict)
   return checkView(cached.result)
@@ -686,7 +687,7 @@ async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<u
   if (isSuiBody(args)) return suiCheckTool(env, args, ctx)
   if (isSolanaBody(args)) return solanaCheckTool(env, args, ctx)
   const tx = parseTx(args)
-  const cached = await cachedCheck(env, tx)
+  const cached = await cachedCheck(mcpGoPlus(env), tx)
   // Same enforcement as POST /check. The hosted connector cannot sign, so it never adds to a daily cap.
   const result = await applyPolicy(env, tx, cached.result, await requestHash(tx))
   const hit = cached.hit

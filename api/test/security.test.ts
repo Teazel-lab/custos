@@ -50,6 +50,8 @@ interface World {
   decimals?: bigint
   supply?: bigint
   callMode?: boolean
+  /** The call reverts, with no events. */
+  reverts?: boolean
 }
 
 class Kv {
@@ -80,7 +82,7 @@ function install(world: World = {}): void {
       const body = JSON.parse(String(init?.body)) as { method: string; params: [{ data?: string }] & unknown[] }
       if (body.method === 'eth_chainId') return ok('0x38')
       if (body.method === 'eth_getCode') return ok(world.eoas?.includes(String(body.params[0])) ? '0x' : '0x6001')
-      if (body.method === 'eth_simulateV1' && !world.callMode) return ok([{ calls: [{ status: '0x1', returnData: '0x', logs: world.logs ?? [] }] }])
+      if (body.method === 'eth_simulateV1' && !world.callMode) return ok([{ calls: [{ status: world.reverts ? '0x0' : '0x1', returnData: '0x', logs: world.reverts ? [] : world.logs ?? [] }] }])
       if (body.method === 'eth_estimateGas') return ok('0x5208')
       if (body.method === 'eth_call') {
         const data = body.params[0].data ?? ''
@@ -199,6 +201,40 @@ describe('calls that move nothing but hand over control', () => {
     const result = await check(tx('0xdeadbeef'))
     expect(result.verdict).toBe('warn')
     expect(result.complete).toBe(false)
+  })
+})
+
+describe('unknown calls that showed nothing', () => {
+  it('warns and is incomplete for unknown calldata to the sender itself, with or without code there', async () => {
+    for (const eoas of [[USER], []]) {
+      install({ eoas })
+      for (const data of [BATCH, '0xe9ae5c53', '0x12']) {
+        const result = await check(tx(data, { to: USER }))
+        expect(result.verdict).toBe('warn')
+        expect(result.complete).toBe(false)
+        expect(result.reasons.find((reason) => reason.code === 'unknown_calldata')?.message).toContain('EIP-7702')
+      }
+      // Cancelling a pending transaction sends nothing to yourself.
+      const cancel = await check(tx('0x', { to: USER }))
+      expect(cancel.verdict).toBe('safe')
+      expect(cancel.complete).toBe(true)
+    }
+    install({ eoas: [USER] })
+    const post = await handle(new Request('https://custos.test/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chainId: 56, from: USER, to: '0x' + USER.slice(2).toUpperCase(), data: BATCH, value: '0' }) }), env())
+    expect(await post.json()).toMatchObject({ verdict: 'warn', complete: false })
+  })
+
+  it('is incomplete when an unknown call reverts, also at a router, but not when a known call does', async () => {
+    install({ reverts: true })
+    for (const input of [tx('0xdeadbeef'), tx(call('3593564c', 1n), { to: ROUTER })]) {
+      const result = await check(input)
+      expect(result.verdict).toBe('warn')
+      expect(result.complete).toBe(false)
+      expect(codes(result)).toEqual(expect.arrayContaining(['reverted', 'unknown_calldata']))
+    }
+    const known = await check(tx(call('f2fde38b', USER)))
+    expect(known.verdict).toBe('warn')
+    expect(known.complete).toBe(true)
   })
 })
 
@@ -475,6 +511,30 @@ describe('missing reputation data', () => {
     const before = goplusCalls
     await expect(fetchGoPlus(bulkGoPlus(other), 'https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=x')).rejects.toThrow('rate limited')
     expect(goplusCalls).toBe(before)
+  })
+
+  it('keeps a rate limit on POST /check away from hosted MCP checks, and the other way round', async () => {
+    const url = 'https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses=x'
+    const post = (e: AppEnv) => handle(new Request('https://custos.test/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...transfer, value: '0' }) }), e)
+    const mcp = (e: AppEnv) => handle(new Request('https://custos.test/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: { ...transfer, value: '0' } } }),
+    }), e)
+    for (const [flooded, other, key, open] of [[post, mcp, GOPLUS_RATE_LIMIT_KEY, `${GOPLUS_RATE_LIMIT_KEY}:mcp`], [mcp, post, `${GOPLUS_RATE_LIMIT_KEY}:mcp`, GOPLUS_RATE_LIMIT_KEY]] as const) {
+      clearGoPlusRateLimitForTests()
+      const e = env()
+      install({ eoas: [ATTACKER], flagged: [ATTACKER], addressLimited: true })
+      expect(await (await flooded(e)).text()).toMatch(/complete[\\"]*:false/)
+      expect(e.CACHE.store.has(key)).toBe(true)
+      expect(e.CACHE.store.has(open)).toBe(false)
+      // Lookups that are not a check stop whichever route was limited.
+      await expect(fetchGoPlus(bulkGoPlus(e), url)).rejects.toThrow('rate limited')
+      install({ eoas: [ATTACKER], flagged: [ATTACKER] })
+      const result = await (await other(e)).text()
+      expect(result).toContain('address_malicious')
+      expect(result).toMatch(/verdict[\\"]*:[\\"]*danger/)
+    }
   })
 
   it('writes every ScamSniffer shard, longer than the ready marker', async () => {

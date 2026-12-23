@@ -369,7 +369,7 @@ describe("stdio tools", () => {
       ],
       simulation: { mode: "simulate", success: true, revertReason: null, assetChanges: [], approvals: [] },
       explanation: "Verdict: danger.",
-      summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos blocks this.",
+      summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos returns a danger verdict.",
       futureField: "dropped",
       checkedAt: "2026-12-17T00:00:00.000Z",
     }));
@@ -397,7 +397,7 @@ describe("stdio tools", () => {
         ],
         providers: { goplus: "answered", honeypot: "answered", scamSniffer: "answered", registry: "skipped" },
         explanation: "Verdict: danger.",
-        summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos blocks this.",
+        summary: "This gives 0x0000…0002 unlimited access to all your USDT. Custos returns a danger verdict.",
       });
       expect(JSON.parse(result.content[0]?.text ?? "{}").summary).toBe(result.structuredContent?.summary);
     } finally {

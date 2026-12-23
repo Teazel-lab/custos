@@ -239,7 +239,7 @@ export function withCustosGuard(action: Action, options: GuardActionOptions): Ac
         return {
           success: false,
           text,
-          error: err.status === "block" ? "Blocked by Custos." : "Held: needs the user's explicit confirmation.",
+          error: err.status === "block" ? "Custos returned a danger verdict." : "Held: needs the user's explicit confirmation.",
           values: { custosStatus: err.outcome.status, custosVerdict: err.outcome.verdict ?? null, custosHeld: true },
           data: { actionName: action.name, outcome: JSON.parse(JSON.stringify(err.outcome)) as Bag },
         };

@@ -11,6 +11,7 @@ import {
   ownershipTransfer,
   roleGranted,
   UNKNOWN_CALLDATA,
+  UNKNOWN_CALLDATA_SELF,
   UNKNOWN_CALLDATA_SIMULATED,
   unlimitedApproval,
   VALUE_UNSIMULATED,
@@ -86,7 +87,7 @@ export function callModeReasons(tx: Tx): Reason[] {
     reasons.push({ code: 'value_unsimulated', severity: 'warn', message: VALUE_UNSIMULATED })
   }
   if (!isDecodedCall(tx)) {
-    reasons.push({ code: 'unknown_calldata', severity: 'warn', message: UNKNOWN_CALLDATA })
+    reasons.push({ code: 'unknown_calldata', severity: 'warn', message: toSelf(tx) ? UNKNOWN_CALLDATA_SELF : UNKNOWN_CALLDATA })
   }
   return reasons
 }
@@ -280,7 +281,7 @@ async function resultFromAcc(
   await flagCounterparties(env, tx, acc, reasons, signal)
   reasons.push(...acc.controls)
   const undecoded = await unexplained(env, tx, acc, reasons, signal)
-  if (undecoded) reasons.push({ code: 'unknown_calldata', severity: 'warn', message: UNKNOWN_CALLDATA_SIMULATED })
+  if (undecoded) reasons.push({ code: 'unknown_calldata', severity: 'warn', message: toSelf(tx) ? UNKNOWN_CALLDATA_SELF : UNKNOWN_CALLDATA_SIMULATED })
   return {
     simulation: {
       mode,
@@ -303,12 +304,19 @@ async function resultFromAcc(
  * sender, or send them one wei. Another warning does not explain it either.
  * Two exceptions: data sent to a plain wallet runs no code, and a well-known router can only spend what the sender gave
  * it, so a call to one that already has a warning of its own (a swap) is not a gap. Permit2 is no router.
+ * Neither holds for a call to the sender's own address: that is a smart account batch, and an account without code yet may
+ * get it from an EIP-7702 authorization the caller left out. A call that reverted showed nothing, so nothing explains it.
  */
 async function unexplained(env: AppEnv, tx: Tx, acc: Acc, reasons: Reason[], signal: AbortSignal): Promise<boolean> {
-  if (acc.reverted || isDecodedCall(tx)) return false
+  if (isDecodedCall(tx)) return false
+  if (toSelf(tx)) return true
   const router = knownSpender(tx.chainId, tx.to) !== null && !isPermit2(tx.to)
-  if (router && reasons.some((reason) => reason.severity !== 'info')) return false
+  if (router && !acc.reverted && reasons.some((reason) => reason.severity !== 'info')) return false
   return codeKind(await getCode(env, tx.chainId, tx.to, signal)) !== 'eoa'
+}
+
+function toSelf(tx: Tx): boolean {
+  return tx.to.toLowerCase() === tx.from.toLowerCase()
 }
 
 function revertedReason(): Reason {

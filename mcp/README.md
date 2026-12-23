@@ -52,7 +52,7 @@ Custos does not sign, broadcast, or accept a private key, seed phrase, or keysto
 
 | Result | What the agent should do |
 | --- | --- |
-| `verdict` `danger` | Do not sign. Tell the owner. Danger blocks even when complete is false. |
+| `verdict` `danger` | Do not sign. Tell the owner. Danger means do not sign, even when complete is false. |
 | `verdict` `warn`, or `complete: false` | Stop and ask the owner to confirm. This does not apply when `verdict` is `danger`. |
 | `verdict` `safe` and `complete: true` | Hand the transaction to the owner's wallet. The wallet still confirms it. |
 | Tool error | Do not sign until a check succeeds, or tell the owner it is unchecked and ask for explicit confirmation. |

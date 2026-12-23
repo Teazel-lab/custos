@@ -11,8 +11,11 @@ export interface RateLimiter {
 
 /** Bindings the check uses. The generated `Env` is assignable to this. */
 export interface AppEnv {
-  /** Set by `bulkGoPlus` for lookups that are not a check, so their GoPlus rate limit does not stop checks. Not a binding. */
-  goplusLane?: 'bulk'
+  /**
+   * Which GoPlus breaker the request answers to (goplus.ts). Set by `bulkGoPlus` for lookups that are not a check and by
+   * `mcpGoPlus` for hosted MCP checks. Absent for POST /check. Not a binding.
+   */
+  goplusLane?: 'bulk' | 'mcp'
   CACHE: KvStore
   CHECK_LIMIT: RateLimiter
   /**

@@ -157,7 +157,8 @@ test("block exits 2 with the reasons, also when incomplete", async () => {
   const result = await run(`cast send ${TO}`, { reply: () => DANGER });
   assert.equal(result.code, 2);
   assert.equal(result.stdout, "");
-  assert.match(result.stderr, /Custos BLOCK/);
+  assert.match(result.stderr, /Custos returned a danger verdict/);
+  assert.doesNotMatch(result.stderr, /block/i);
   assert.match(result.stderr, /verdict danger/);
   assert.match(result.stderr, /Token looks like a honeypot\./);
   assert.match(result.stderr, /Do not sign\. Tell the user\./);
@@ -303,6 +304,14 @@ test("chain detection", () => {
     "https://avalanche-foo.example.com/ext/bc/C/rpc",
     "https://avax-bar-baz.example.com/EXT/BC/C/rpc",
     "https://avax-something.example.com/ext/bc/C",
+    // The same path by the blockchain ID, percent-encoded, or with segments a server drops.
+    "https://api.avax.network/ext/bc/2q9e4r6Mu3U68nU1fYjgbR6JvwrRx36CohpAX5UQxse55x1Q5/rpc",
+    "https://avax-pokt.nodies.app/ext/bc/2q9e4r6Mu3U68nU1fYjgbR6JvwrRx36CohpAX5UQxse55x1Q5/rpc",
+    "https://api.avax.network/ext/bc/%43/rpc",
+    "https://api.avax.network/ext/bc/%63/rpc",
+    "https://api.avax.network/ext%2Fbc%2FC%2Frpc",
+    "https://api.avax.network/ext//bc/C/rpc",
+    "https://api.avax.network/ext/bc/X/../C/rpc",
   ]) assert.equal(detectChain({ rpcUrl }), 43114, rpcUrl);
   assert.equal(detectChain({ rpcUrl: "https://avax-pokt.nodies.app/v1/abc" }), null);
   for (const chain of ["10", "optimism", "OP", "Optimism-Mainnet", "0xa"]) assert.equal(detectChain({ chain }), 10, chain);
@@ -928,6 +937,17 @@ test("a host that only claims to be another network is checked, not skipped", as
     "https://eth-starknet.example.com",
     "https://avax-dfk.example.com",
     "https://testnet-alchemy.com",
+    // The path names a covered network and another word.
+    "https://rpc.ankr.com/bsc/testnet",
+    "https://rpc.ankr.com/bsc%2Ftestnet",
+    "https://rpc.ankr.com/eth/sepolia",
+    "https://1rpc.io/bnb/opbnb",
+    "https://1rpc.io/eth/linea",
+    "https://bsc-pokt.nodies.app/testnet",
+    // Encoded twice, or wrongly.
+    "https://api.avax.network/ext/bc/%2543/rpc",
+    "https://api.avax.network/%zz/ext/bc/%43/rpc",
+    "https://rpc.ankr.com/avalanche/ext/bc/%2543/rpc",
   ]) {
     assert.equal(detectChain({ rpcUrl: url }), UNRESOLVED, url);
     const command = `cast send ${TO} --rpc-url "${url}"`;

@@ -1,7 +1,8 @@
 import type { Approval, AssetChange, Reason } from '../types'
-import { decodeIx, innerInstructions, isDecodedProgram, isPlainTokenOut, isUndecoded, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
+import { decodeIx, innerInstructions, isDecodedProgram, isPlainTokenOut, isUndecoded, tokenFlow, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
 import { isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
 import { shortKey, solText, tokenText } from './plain'
+import { callFlows, paymentFor, takenBy, type Payment } from './swap'
 import type { RpcAccount, SimulationValue } from './rpc'
 import type { ParsedTransaction } from './tx'
 
@@ -17,6 +18,8 @@ const HUGE_APPROVAL = 1n << 53n
  * so SOL that comes back in any other transaction cannot be compared with the token and never cancels a drain.
  */
 const MIN_SWAP_RETURN = 1_000_000n
+/** Tips and the rent of somebody else's account that a swap transaction may cost on top of the swap. 0.005 SOL. */
+const SIDE_COST = 5_000_000n
 /** A return below this is called "only" in the text. 0.01 SOL. */
 const SMALL_RETURN = 10_000_000n
 /** Rent of a standard token account, used when a closed account's balance was not returned. */
@@ -54,10 +57,8 @@ export interface Analysis {
   approvals: Approval[]
   /** Mints worth a token check, most important first. */
   mints: string[]
-  /** Addresses that must have a GoPlus answer for the check to be complete. */
+  /** Addresses that get rights or funds, most important first. Each needs a GoPlus answer for the check to be complete. */
   sensitive: string[]
-  /** Addresses worth a GoPlus look, but whose miss is not a gap. */
-  optional: string[]
   /** Why the analysis could not see everything. Any entry makes the check incomplete. */
   gaps: string[]
 }
@@ -128,14 +129,14 @@ export function analyze(input: AnalyzeInput): Analysis {
   const top = topLevel(tx.instructions, accounts)
   const inner = innerInstructions(sim?.innerInstructions, accounts, () => gaps.push('inner_unavailable'))
   if (sim && sim.err === null && (sim.innerInstructions === null || sim.innerInstructions === undefined)) {
-    if (top.some((ix) => !knownProgram(ix.programId))) gaps.push('inner_unavailable')
+    if (top.some((ix) => !knownProgram(ix.programId) || ix.programId === JUPITER_V6_PROGRAM)) gaps.push('inner_unavailable')
   }
   const ixs: Ix[] = [...top, ...inner]
-  const ops: Op[] = []
+  const ops: (Op & { inner: boolean })[] = []
   const undecoded: Ix[] = []
   for (const ix of ixs) {
     const op = decodeIx(ix)
-    if (op) ops.push(op)
+    if (op) ops.push({ ...op, inner: ix.inner })
     // A top-level program gets the signer's signature whenever the signer is among its accounts. Unknown programs
     // that a known one calls (the pools behind a Jupiter swap) are its business; the programs read here are not.
     else if (usesKey(ix, signer) && isUndecoded(ix) && (!ix.inner || isDecodedProgram(ix.programId))) undecoded.push(ix)
@@ -158,7 +159,6 @@ export function analyze(input: AnalyzeInput): Analysis {
   // ---- danger and warn from instructions
   const approvals = new Map<string, Pending>()
   const sensitive: string[] = []
-  const optional: string[] = []
   const flagAddress = (list: string[], address: string | null | undefined) => {
     if (!address || address === signer || knownProgram(address) || list.includes(address)) return
     list.push(address)
@@ -353,71 +353,123 @@ export function analyze(input: AnalyzeInput): Analysis {
   const wsolNet = wsol ? wsol.post - wsol.pre : 0n
   const positive = (value: bigint) => (value > 0n ? value : 0n)
   const unknown = [...new Set(top.map((ix) => ix.programId).filter((program) => !knownProgram(program)))]
-  const jupiter = top.some((ix) => ix.programId === JUPITER_V6_PROGRAM)
-  /** Mints the transaction also sends or burns outside the swap. Null stands for one that could not be told. */
-  const sentBeside = new Set(top.filter((ix) => isPlainTokenOut(ix)).map((ix) => mintOf(ix.accounts[0] ?? '')))
-  const soldOnJupiter = (mint: string): boolean =>
-    jupiter && unknown.length === 0 && !accounts.includes(undefined) && !sentBeside.has(mint) && !sentBeside.has(null)
   /** SOL that came back for this outflow. Wrapping and unwrapping move the same SOL, so they are compared by amount. */
   const solBack = (asset: string): bigint =>
     asset === 'SOL' ? positive(wsolNet) : asset === NATIVE_MINT ? positive(solNet - ownSol) : positive(solNet - ownSol + wsolNet)
-  const paidInSol = (out: { asset: string; out: bigint }): boolean =>
-    out.asset === 'SOL' || out.asset === NATIVE_MINT ? solBack(out.asset) * 2n >= out.out : soldOnJupiter(out.asset) && solBack(out.asset) >= MIN_SWAP_RETURN
 
-  // Only a meaningful return cancels a drain: SOL/wSOL (see paidInSol), or a mint GoPlus lists as trusted.
+  // Only a meaningful return cancels a drain: SOL sold through Jupiter, or a mint GoPlus lists as trusted.
   // A real amount of a clean but untrusted mint, or of a mint GoPlus could not answer about, only downgrades the drain to a warning.
   // Junk mints, dust, mints with no record and mints GoPlus flags as risky still count as nothing coming back.
-  let gotTrusted = false
-  let gotUntrusted = false
-  let gotUnchecked = false
+  const got = new Map<string, Payment>()
   for (const [mint, sum] of perMint) {
     if (sum.post > sum.pre) {
-      const got = sum.post - sum.pre
-      if (mint !== NATIVE_MINT && got >= 10n ** BigInt(Math.max(sum.decimals - 3, 0))) {
-        if (trustedMints.has(mint)) gotTrusted = true
-        else if (cleanMints.has(mint)) gotUntrusted = true
-        else if (failedMints.has(mint)) gotUnchecked = true
-      }
-      if (mint !== NATIVE_MINT) receivedMints.push(mint)
+      if (mint === NATIVE_MINT) continue
+      receivedMints.push(mint)
+      if (sum.post - sum.pre < 10n ** BigInt(Math.max(sum.decimals - 3, 0))) continue
+      if (trustedMints.has(mint)) got.set(mint, 'trusted')
+      else if (cleanMints.has(mint)) got.set(mint, 'untrusted')
+      else if (failedMints.has(mint)) got.set(mint, 'unchecked')
     } else if (sum.pre > sum.post) {
       outs.push({ asset: mint, out: sum.pre - sum.post, pre: sum.pre, decimals: sum.decimals })
       if (mint !== NATIVE_MINT) sentMints.push(mint)
     }
   }
-  if (gotUnchecked && !gotTrusted && !gotUntrusted && (outs.length === 0 || !outs.every(paidInSol))) gaps.push('received_token_unchecked')
-  const recipients = new Set<string>()
-  for (const bal of bals.values()) {
-    if (bal.owner && bal.owner !== signer && bal.post > bal.pre) recipients.add(bal.owner)
-  }
-  // SOL that funds a new account belongs to whoever controls that account, so they are recipients like any other.
-  const funded = new Map<string, string | null>()
-  for (const op of ops) {
-    if (op.kind === 'sysTransfer' && op.source === signer) {
-      recipients.add(op.destination)
-      if (!funded.has(op.destination)) funded.set(op.destination, null)
-    } else if (op.kind === 'create' && op.source === signer) {
-      funded.set(op.account, op.owner)
-    } else if (op.kind === 'assign' && funded.has(op.account)) {
-      // Transfer, Allocate and Assign are createAccount in three steps.
-      funded.set(op.account, op.owner)
-    }
-  }
+
+  // And only when a swap paid it: the program call that took the asset must have paid the return to the signer itself.
   const controllers = new Map<string, string[]>()
-  for (const op of ops) if (op.kind === 'init' && funded.has(op.account)) controllers.set(op.account, [...(controllers.get(op.account) ?? []), ...op.authorities])
-  for (const [account, owner] of funded) {
-    const known = controllers.get(account) ?? []
-    const holder = owner !== null && isTokenProgram(owner) ? ownerOf(account) : null
-    if (known.length === 0 && holder) known.push(holder)
-    known.forEach((authority) => recipients.add(authority))
-    if (owner === null) continue
-    // A token account is only a container: its owner, added above, is who gets the SOL in it.
-    if (known.length === 0 || !isTokenProgram(owner)) recipients.add(account)
-    // Anyone could set the account up later, and then own what is in it.
-    if (known.length === 0 && owner !== SYSTEM_PROGRAM && isDecodedProgram(owner)) gaps.push('new_account_control')
+  for (const op of ops) if (op.kind === 'init') controllers.set(op.account, [...(controllers.get(op.account) ?? []), ...op.authorities])
+  /** Also for a token account that is opened and closed in this transaction, which no balance or state shows. */
+  const holderOf = (account: string): string | null => {
+    const set = new Set(controllers.get(account))
+    return ownerOf(account) ?? (set.size === 1 ? ([...set][0] as string) : null)
   }
+  const swapCalls = new Map<number, string>()
+  for (const ix of top) if (ix.programId === JUPITER_V6_PROGRAM || (!knownProgram(ix.programId) && !isDecodedProgram(ix.programId) && usesKey(ix, signer))) swapCalls.set(ix.at, ix.programId)
+  const flows = callFlows(inner, new Set(swapCalls.keys()), { signer, ownerOf: holderOf, mintOf })
+  /** An instruction outside the swap that Custos cannot read may have moved the asset. */
+  const blindMove = undecoded.some((ix) => !ix.inner && isDecodedProgram(ix.programId))
+  /** Mints the transaction also sends or burns outside the swap. Null stands for one that could not be told. */
+  const sentBeside = new Set(top.filter((ix) => isPlainTokenOut(ix)).map((ix) => mintOf(ix.accounts[0] ?? '')))
+  /** SOL is only taken as a return for a token sold through Jupiter and nothing else. There is no price to judge any other sale by. */
+  const soldOnJupiter = (mint: string): boolean =>
+    unknown.length === 0 && !accounts.includes(undefined) && !sentBeside.has(mint) && !sentBeside.has(null)
+  let ownRent = 0n
+  for (const account of ownAccounts) {
+    const held = heldLamports(account)
+    const bal = bals.get(index.get(account) ?? -1)
+    if (held) ownRent += positive(held.post - held.pre - (bal?.mint === NATIVE_MINT ? positive(bal.post - bal.pre) : 0n))
+  }
+  const most = (a: bigint, b: bigint) => (a > b ? a : b)
+  const paymentOf = (out: { asset: string; out: bigint }): Payment | null => {
+    const native = out.asset === 'SOL' || out.asset === NATIVE_MINT
+    if (native && solBack(out.asset) * 2n >= out.out) return 'sol'
+    if (blindMove) return null
+    const asset = native ? NATIVE_MINT : out.asset
+    // SOL and wSOL leave together when SOL is wrapped for the swap.
+    const left = native ? positive(-(solNet + wsolNet)) : out.out
+    if (left - takenBy(flows, asset) > (native ? most(left / 10n, SIDE_COST + ownRent) : left / 10n)) return null
+    return paymentFor(asset, flows, {
+      rate: (mint, at) => (mint === NATIVE_MINT ? (swapCalls.get(at) === JUPITER_V6_PROGRAM && soldOnJupiter(asset) ? 'sol' : null) : got.get(mint) ?? null),
+      kept: (mint, paid) => {
+        if (mint !== NATIVE_MINT) return positive((perMint.get(mint)?.post ?? 0n) - (perMint.get(mint)?.pre ?? 0n)) * 10n >= paid * 9n
+        const now = positive(solNet - ownSol + wsolNet)
+        return now >= MIN_SWAP_RETURN && paid - now <= most(paid / 10n, SIDE_COST + ownRent)
+      },
+    })
+  }
+  const kinds = new Set(got.values())
+  if (kinds.has('unchecked') && kinds.size === 1 && (outs.length === 0 || !outs.every((out) => paymentOf(out) === 'sol'))) gaps.push('received_token_unchecked')
+
+  // ---- who receives it
+  // SOL sent by a System Program transfer, or that funds a new account, is the sender's own choice of recipient. It belongs to
+  // the account, to whoever controls it, and to the program that owns it. The largest amounts are looked up first.
+  const funded = new Map<string, { lamports: bigint; inner: boolean; owners: Set<string> }>()
+  for (const op of ops) {
+    if (op.kind !== 'sysTransfer' && op.kind !== 'create') continue
+    if (op.source !== signer && !(op.kind === 'sysTransfer' && op.base === signer)) continue
+    const account = op.kind === 'sysTransfer' ? op.destination : op.account
+    const entry = funded.get(account) ?? { lamports: 0n, inner: op.inner, owners: new Set<string>() }
+    entry.lamports += op.lamports
+    entry.inner &&= op.inner
+    funded.set(account, entry)
+  }
+  // Transfer, Allocate and Assign are createAccount in three steps, which may come in any order.
+  for (const op of ops) if (op.kind === 'create' || op.kind === 'assign') funded.get(op.account)?.owners.add(op.owner)
+  const recipients = new Set<string>()
+  const byAmount = [...funded].sort(([, a], [, b]) => (a.inner !== b.inner ? (a.inner ? 1 : -1) : a.lamports === b.lamports ? 0 : a.lamports > b.lamports ? -1 : 1))
+  for (const [account, { inner: viaProgram, owners }] of byAmount) {
+    const program = [...owners].find((owner) => owner !== SYSTEM_PROGRAM) ?? (owners.size > 0 ? SYSTEM_PROGRAM : null)
+    const states = [preBy.get(account), postBy.get(account)]
+    const token = states.map((state) => parsedInfo(state, 'account')).filter((info): info is Parsed => info !== null)
+    const known = new Set(controllers.get(account))
+    const holder = ownerOf(account)
+    if (known.size === 0 && holder && (program === null || isTokenProgram(program))) known.add(holder)
+    for (const info of token) {
+      const closer = str(info.closeAuthority)
+      if (closer) known.add(closer)
+    }
+    // A token account is only a container: its owner is who gets the SOL in it. The address of one that was only paid is
+    // still looked up, unless it is seen to be the signer's own (wrapping SOL).
+    const container = (program !== null && isTokenProgram(program)) || (token.length > 0 && [...known].every((key) => key === signer))
+    if (known.size === 0 || !container) recipients.add(account)
+    known.forEach((authority) => recipients.add(authority))
+    for (const owner of [...owners, ...states.map((state) => state?.owner)]) if (owner && !isDecodedProgram(owner)) recipients.add(owner)
+    // Anyone could set the account up later, and then own what is in it. A program Custos does not know may already do so.
+    // Accounts a program opens on the way (a pool's bookkeeping behind Jupiter) are not the user's choice.
+    if (known.size === 0 && program !== null && program !== SYSTEM_PROGRAM && (isDecodedProgram(program) || (!viaProgram && !knownProgram(program)))) gaps.push('new_account_control')
+  }
+  // Then plain token transfers, then whoever only gains tokens, then those who also give some (pools).
+  for (const ix of top) {
+    const flow = tokenFlow(ix)
+    if (flow?.from && flow.to && flow.amount > 0n && holderOf(flow.from) === signer) recipients.add(holderOf(flow.to) ?? flow.to)
+  }
+  const gives = new Set([...bals.values()].filter((bal) => bal.pre > bal.post).map((bal) => bal.owner))
+  const gains = [...bals.values()].filter((bal) => bal.owner && bal.post > bal.pre).map((bal) => bal.owner as string)
+  for (const owner of [...gains.filter((owner) => !gives.has(owner)), ...gains]) recipients.add(owner)
   const recipientList = [...recipients].filter((address) => address !== signer && !knownProgram(address))
   for (const out of outs) {
-    const gotSomething = gotTrusted || paidInSol(out)
+    const payment = paymentOf(out)
+    const gotSomething = payment === 'trusted' || payment === 'sol'
     if (assetChanges.length < CHANGE_CAP) {
       assetChanges.push({ asset: out.asset, from: signer, to: recipientList[0] ?? 'unknown', amount: out.out.toString() })
     }
@@ -427,33 +479,34 @@ export function analyze(input: AnalyzeInput): Analysis {
     const share = out.pre > 0n ? `${pct(out.out, out.pre)}%` : 'most'
     const back = solBack(out.asset)
     const isToken = out.asset !== 'SOL' && out.asset !== NATIVE_MINT
-    if (nearAll && !gotSomething && !gotUntrusted && !gotUnchecked && isToken && back >= SMALL_RETURN) {
+    const other = receivedMints.length > 0
+    if (nearAll && !payment && isToken && back >= SMALL_RETURN) {
       add(`drain:${out.asset}`, {
         code: 'balance_drain',
         severity: 'danger',
         message: `${amount} (${share} of the wallet's balance of ${out.asset}) leaves the wallet and ${solText(back)} comes back. Custos has no price for this token, so it cannot tell whether that is a fair return.`,
         explanation: `This sends out ${amount}, ${share} of what you hold, and you get ${solText(back)} back. Custos has no price for this token, so that could be far less than it is worth.`,
       })
-    } else if (nearAll && !gotSomething && !gotUntrusted && !gotUnchecked) {
+    } else if (nearAll && !payment) {
       add(`drain:${out.asset}`, {
         code: 'balance_drain',
         severity: 'danger',
-        message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet and ${back > 0n ? `only ${solText(back)}` : 'nothing'} comes back.`,
-        explanation: `This sends out ${amount}, ${share} of what you hold, and you get ${back > 0n ? `only ${solText(back)}` : 'nothing'} back. That looks like a drain.`,
+        message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet and ${back > 0n ? `only ${solText(back)} comes back` : other ? 'the tokens that come back do not look like payment for it' : 'nothing comes back'}.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold, and ${back > 0n ? `you get only ${solText(back)} back` : other ? 'the tokens you get do not look like payment for it' : 'you get nothing back'}. That looks like a drain.`,
       })
     } else if (nearAll && !gotSomething) {
       add(`large:${out.asset}`, {
         code: 'large_outflow',
         severity: 'warn',
         message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet for a token Custos does not recognise as trusted.`,
-        explanation: `This sends out ${amount}, ${share} of what you hold, and what you get back is a token Custos does not recognise as trusted${gotUntrusted ? '' : ' (its security record could not be checked)'}. Make sure that is what you intend.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold, and what you get back is a token Custos does not recognise as trusted${payment === 'untrusted' ? '' : ' (its security record could not be checked)'}. Make sure that is what you intend.`,
       })
     } else if (large) {
       add(`large:${out.asset}`, {
         code: 'large_outflow',
         severity: 'warn',
         message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet.`,
-        explanation: `This sends out ${amount}, ${share} of what you hold${isToken && back > 0n && !gotTrusted ? `, and ${solText(back)} comes back. Custos has no price for this token, so check that this is a fair return` : gotSomething ? ' in exchange for something else' : ''}. Make sure that is what you intend.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold${isToken && back > 0n && payment !== 'trusted' ? `, and ${solText(back)} comes back. Custos has no price for this token, so check that this is a fair return` : gotSomething ? ' in exchange for something else' : ''}. Make sure that is what you intend.`,
       })
     }
   }
@@ -498,10 +551,7 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
 
   // ---- who needs a reputation answer
-  // A plain transfer names its recipient. Through a router (Jupiter or an unknown program) the vaults and pools
-  // that receive funds are not the user's choice, so a missing answer for them is not a gap.
-  const direct = unknown.every(isDecodedProgram) && !jupiter
-  for (const address of recipientList) flagAddress(direct ? sensitive : optional, address)
+  for (const address of recipientList) flagAddress(sensitive, address)
 
   // ---- tokens worth a check
   const approvedMints = [...approvals.values()].map((approval) => approval.mint)
@@ -510,7 +560,7 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
 
   if (sim && sim.err === null && solSeen === false && signerIndex === undefined) gaps.push('balances_unavailable')
-  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, optional, gaps: [...new Set(gaps)] }
+  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, gaps: [...new Set(gaps)] }
 }
 
 function lamportsOf(account: RpcAccount | null | undefined): number | null {

@@ -463,6 +463,7 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
       return `Custos could not trace where the ${amount ?? 'native coins'} sent with this transaction would end up.`
     }
     case 'unknown_calldata':
+      if (ctx.to === ctx.from) return 'This sends your own address a call Custos does not recognize. A smart account runs a batch of actions that way, so it may do more than Custos can see.'
       return `Custos does not recognize this call to ${party(ctx, ctx.to)}, so it cannot tell what it will do.`
     case 'reverted':
       // The contract writes its own revert text, and an agent reads this one. It stays in simulation.revertReason.
@@ -669,7 +670,7 @@ export function summarizeCheck(verdict: Verdict | string, complete: boolean, rea
     const ranked = reasons.filter((reason) => reason.severity === severity).concat(reasons.filter((reason) => reason.severity !== severity && reason.severity !== 'info'))
     const extra = ranked.filter((reason) => !covered(reason, act, ctx))
     const top = extra[0]
-    const lead = severity === 'danger' ? 'Custos blocks this.' : 'Check it carefully before signing.'
+    const lead = severity === 'danger' ? 'Custos returns a danger verdict.' : 'Check it carefully before signing.'
     const more = extra.length > 1 ? ` (${plural(extra.length - 1, 'more finding')})` : ''
     parts.push(top ? `${lead} ${(top.explanation ?? top.message).replace(/\.$/, '')}${more}.` : lead)
   } else {

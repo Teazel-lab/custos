@@ -280,7 +280,7 @@ describe('hosted MCP', () => {
       // Plain-English text reaches policy reasons too, and the text content mirrors structuredContent.
       const blocked = body.result.structuredContent.reasons.find((r) => r.code === 'POLICY_BLOCKLISTED')
       expect(blocked?.explanation).toMatch(/^Your policy blocks 0x[0-9a-f]{4}…[0-9a-f]{4}, which this transaction touches\.$/)
-      expect(body.result.structuredContent.summary).toContain('Custos blocks this.')
+      expect(body.result.structuredContent.summary).toContain('Custos returns a danger verdict.')
       expect(JSON.parse(body.result.content[0]!.text).summary).toBe(body.result.structuredContent.summary)
     } finally {
       calls.restore()
