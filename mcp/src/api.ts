@@ -12,6 +12,8 @@ const API_HEADERS = {
 
 const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value"]);
 const SOLANA_FIELDS = new Set(["chain", "transaction", "signer"]);
+const STARKNET_FIELDS = new Set(["chain", "account", "calls"]);
+const STARKNET_CALL_FIELDS = new Set(["contract_address", "entrypoint", "calldata"]);
 const SECRET_FIELDS = new Set([
   "privatekey",
   "private_key",
@@ -36,6 +38,20 @@ export interface SolanaCheckInput {
   chain: "solana";
   transaction: string;
   signer: string;
+}
+
+/** One call of a Starknet invoke. `calldata` is compiled felts, 0x hex or decimal. */
+export interface StarknetCall {
+  contract_address: string;
+  entrypoint: string;
+  calldata: string[];
+}
+
+/** The Starknet request: the account contract that sends the invoke, and its calls. */
+export interface StarknetCheckInput {
+  chain: "starknet";
+  account: string;
+  calls: StarknetCall[];
 }
 
 export interface CheckInput {
@@ -486,9 +502,46 @@ function parseSolanaInput(record: Record<string, unknown>): SolanaCheckInput {
   return { chain: "solana", transaction, signer };
 }
 
-export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput {
+function rejectUnknown(record: Record<string, unknown>, allowed: ReadonlySet<string>): void {
+  for (const key of Object.keys(record)) {
+    if (SECRET_FIELDS.has(key.toLowerCase().replaceAll("-", "_"))) throw new Error("Custos does not accept a key or a seed, and it never signs.");
+    if (!allowed.has(key)) throw new Error(`Unknown field ${key}.`);
+  }
+}
+
+/** Shape only. The API checks each felt against the Stark prime and normalises it. */
+function parseStarknetInput(record: Record<string, unknown>): StarknetCheckInput {
+  rejectUnknown(record, STARKNET_FIELDS);
+  const calls = record.calls;
+  if (!Array.isArray(calls) || calls.length === 0 || calls.length > 20) throw new Error("calls must be an array of 1 to 20 calls.");
+  return {
+    chain: "starknet",
+    account: starknetAddress(record.account, "account"),
+    calls: calls.map((item: unknown, index) => {
+      const where = `calls[${index}]`;
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`${where} must be an object.`);
+      const call = item as Record<string, unknown>;
+      rejectUnknown(call, STARKNET_CALL_FIELDS);
+      const { entrypoint, calldata } = call;
+      if (typeof entrypoint !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(entrypoint)) throw new Error(`${where}.entrypoint must be a Cairo function name.`);
+      if (!Array.isArray(calldata) || calldata.length > 256 || !calldata.every((felt) => typeof felt === "string" && /^(?:0x[0-9a-fA-F]{1,64}|\d{1,77})$/.test(felt))) {
+        throw new Error(`${where}.calldata must be an array of at most 256 felts (0x hex or decimal strings).`);
+      }
+      return { contract_address: starknetAddress(call.contract_address, `${where}.contract_address`), entrypoint, calldata: calldata as string[] };
+    }),
+  };
+}
+
+function starknetAddress(value: unknown, name: string): string {
+  if (typeof value !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(value)) throw new Error(`${name} must be a Starknet address (0x hex, up to 64 digits).`);
+  if (/^0x0+$/.test(value)) throw new Error(`${name} is the zero address.`);
+  return value.toLowerCase();
+}
+
+export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Body must be a JSON object.");
   const record = input as Record<string, unknown>;
+  if (record.chain === "starknet") return parseStarknetInput(record);
   if (Object.prototype.hasOwnProperty.call(record, "chain")) return parseSolanaInput(record);
   for (const key of Object.keys(record)) {
     const normalized = key.toLowerCase().replaceAll("-", "_");

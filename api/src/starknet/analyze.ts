@@ -1,28 +1,38 @@
 import { providerReason } from '../messages'
 import { sanitizeRevert } from '../rpc'
 import type { Approval, AssetChange, Reason, Severity } from '../types'
-import { feltHex, NEAR_UNLIMITED, rpcFelt, selectorFromName, u256 } from './felt'
-import type { StarknetCall, StarknetTx } from './parse'
+import { feltHex, rpcFelt, selectorFromName, u256 } from './felt'
+import { entrypointOf, type StarknetCall, type StarknetTx } from './parse'
 import { ACCOUNT_CONTROL_TEXT, amountLabel, fallbackExplanation, partyLabel, shortFelt, tokenLabel } from './plain'
 import type { SimulationOutcome } from './rpc'
-import { starkgateBridge, starknetToken } from './tokens'
+import { isUnlimited, starkgateBridge, starknetToken } from './tokens'
 
 /**
  * Entrypoints that change who controls a Starknet account (Argent, Braavos, OpenZeppelin and multisig accounts).
- * Called on the account itself they are danger. `escape_*` and `trigger_escape_*` are matched by prefix.
+ * Called on the account itself they are danger. `escape_*` and `trigger_escape_*` are matched by prefix, and any
+ * other non-read function about owners, guardians, signers, public keys or thresholds is matched by CONTROL_WORDS.
  */
 export const ACCOUNT_CONTROL = new Set([
   'upgrade', 'change_owner', 'set_public_key', 'setPublicKey', 'change_signer', 'change_guardian', 'change_guardian_backup',
-  'add_owners', 'remove_owners', 'add_signers', 'remove_signers', 'replace_signer', 'set_threshold',
+  'add_owners', 'remove_owners', 'add_signers', 'remove_signers', 'replace_signer', 'set_threshold', 'change_owners', 'change_guardians',
 ])
+const CONTROL_WORDS = /owner|guardian|signer|public_?key|threshold|^upgrade/i
+const READ_ONLY = /^(?:get|is|has|supports|assert)(?:_|[A-Z])/
 const APPROVE = new Set(['approve', 'increaseAllowance', 'increase_allowance'])
 const TRANSFER_FROM = new Set(['transferFrom', 'transfer_from'])
+const APPROVE_ALL = new Set(['set_approval_for_all', 'setApprovalForAll'])
 const TRANSFER_KEY = selectorFromName('Transfer')
 const APPROVAL_KEY = selectorFromName('Approval')
+const APPROVAL_FOR_ALL_KEY = selectorFromName('ApprovalForAll')
+/** Same thresholds as the Solana check: this share of a balance leaving is a drain, or a large outflow. */
+const DRAIN_PERCENT = 90n
+const LARGE_PERCENT = 50n
+/** Most tokens whose balance is read for the outflow rule. */
+export const BALANCE_CAP = 5
 const MAX_NODES = 2_000
 const MAX_DEPTH = 64
 
-export type GapKind = 'token' | 'address' | 'contract' | 'simulation'
+export type GapKind = 'token' | 'address' | 'contract' | 'simulation' | 'balance'
 
 export interface Gap {
   kind: GapKind
@@ -49,6 +59,8 @@ interface Movement {
   from: string
   to: string
   amount: bigint
+  /** An ERC-721 transfer event: `amount` is then 1. */
+  nft?: boolean
 }
 
 const REVERTED_MESSAGE = 'Simulation reverted. The transaction would fail on Starknet as sent.'
@@ -56,36 +68,75 @@ const REVERTED_TEXT = 'The simulation says this transaction would fail on Starkn
 
 export function isAccountControl(entrypoint: string | null): boolean {
   if (!entrypoint) return false
-  return ACCOUNT_CONTROL.has(entrypoint) || /^(?:trigger_)?escape_/.test(entrypoint)
+  if (ACCOUNT_CONTROL.has(entrypoint) || /^(?:trigger_)?escape_/.test(entrypoint)) return true
+  return CONTROL_WORDS.test(entrypoint) && !READ_ONLY.test(entrypoint)
 }
 
 function reason(code: string, severity: Severity, message: string, explanation: string): ExplainedReason {
   return { code, severity, message, explanation }
 }
 
-/** Every rule over the calls and the simulation trace. Pure: no network. */
-export function analyze(tx: StarknetTx, outcome: SimulationOutcome): Analysis {
+/** Raises the largest amount seen for a key. True when `amount` is more than what was already judged. */
+function raises(seen: Map<string, bigint>, key: string, amount: bigint): boolean {
+  const before = seen.get(key)
+  if (before !== undefined && amount <= before) return false
+  seen.set(key, amount)
+  return true
+}
+
+/** The execute_invocation of a successful simulation, or null. */
+function executed(outcome: SimulationOutcome): Record<string, unknown> | null {
+  if (outcome.kind !== 'ok' || !outcome.trace || typeof outcome.trace !== 'object') return null
+  const execute = (outcome.trace as Record<string, unknown>).execute_invocation
+  return execute && typeof execute === 'object' ? (execute as Record<string, unknown>) : null
+}
+
+/** Tokens (not NFTs) with a net outflow from the account in the simulation: the balances the outflow rule needs. */
+export function outflowTokens(tx: StarknetTx, outcome: SimulationOutcome): string[] {
+  const execute = executed(outcome)
+  if (!execute || typeof execute.revert_reason === 'string') return []
+  return [...netFlows(tx.account, walkTrace(execute).movements)].filter(([, net]) => net < 0n).map(([token]) => token)
+}
+
+function netFlows(account: string, movements: Movement[]): Map<string, bigint> {
+  const net = new Map<string, bigint>()
+  for (const move of movements) {
+    if (move.nft || move.from === move.to) continue
+    const delta = move.to === account ? move.amount : move.from === account ? -move.amount : 0n
+    if (delta !== 0n) net.set(move.token, (net.get(move.token) ?? 0n) + delta)
+  }
+  return net
+}
+
+/**
+ * Every rule over the calls and the simulation trace. Pure: no network. `balances` holds the account's balance before
+ * the transaction for the tokens outflowTokens() named; a token missing from it is a gap.
+ */
+export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: ReadonlyMap<string, bigint> = new Map()): Analysis {
   const out: Analysis = { reasons: [], approvals: [], assetChanges: [], gaps: [], actions: [], simulated: false, success: false, revertReason: null }
-  const decodedApprovals = new Set<string>()
-  const decodedTransfers = new Set<string>()
+  const decodedApprovals = new Map<string, bigint>()
+  const decodedTransfers = new Map<string, bigint>()
   const decodedMovements: Movement[] = []
 
   for (const call of tx.calls) decodeCall(tx, call, out, decodedApprovals, decodedTransfers, decodedMovements)
 
   if (outcome.kind === 'ok') {
     out.simulated = true
-    const trace = outcome.trace && typeof outcome.trace === 'object' ? (outcome.trace as Record<string, unknown>) : {}
-    const execute = trace.execute_invocation && typeof trace.execute_invocation === 'object'
-      ? (trace.execute_invocation as Record<string, unknown>)
-      : null
+    const execute = executed(outcome)
     if (!execute) {
+      out.simulated = false
       unavailable(out)
     } else if (typeof execute.revert_reason === 'string') {
       out.revertReason = sanitizeRevert(execute.revert_reason) ?? 'execution reverted'
       out.reasons.push(reason('reverted', 'warn', REVERTED_MESSAGE, REVERTED_TEXT))
     } else {
       out.success = true
-      const walk = walkTrace(execute)
+      const walk = walkTrace(execute, tx.account)
+      const direct = new Set(tx.calls.filter((call) => call.to === tx.account).map((call) => call.selector))
+      for (const selector of walk.selfCalls) {
+        const name = entrypointOf(selector)
+        if (!direct.has(selector) && isAccountControl(name)) out.reasons.push(accountControl(name!, tx.account, true))
+      }
       if (walk.nestedRevert) {
         out.reasons.push(reason('nested_revert', 'warn', 'An inner call reverted and the transaction continued.',
           'One of the inner calls failed while the rest went ahead, so the result may not be what the app showed you.'))
@@ -93,9 +144,14 @@ export function analyze(tx: StarknetTx, outcome: SimulationOutcome): Analysis {
       if (walk.truncated) out.gaps.push({ kind: 'simulation' })
       for (const approval of walk.approvals) {
         if (approval.owner !== tx.account) continue
-        const key = `${approval.token}|${approval.spender}`
-        if (decodedApprovals.has(key)) continue
-        decodedApprovals.add(key)
+        if (approval.all) {
+          if (!raises(decodedApprovals, `${approval.token}|${approval.spender}|all`, 1n)) continue
+          out.approvals.push({ token: approval.token, owner: tx.account, spender: approval.spender, amount: null, operator: true, unlimited: true })
+          approveAllRules(tx, approval.token, approval.spender, out, true)
+          continue
+        }
+        // An event for no more than the call already judged (or what is left of it) adds nothing.
+        if (!raises(decodedApprovals, `${approval.token}|${approval.spender}`, approval.amount)) continue
         out.approvals.push(approvalRecord(approval.token, tx.account, approval.spender, approval.amount))
         approvalRules(tx, approval.token, approval.spender, approval.amount, out, true)
       }
@@ -103,11 +159,11 @@ export function analyze(tx: StarknetTx, outcome: SimulationOutcome): Analysis {
         if (move.from !== tx.account && move.to !== tx.account) continue
         out.assetChanges.push({ asset: move.token, from: move.from, to: move.to, amount: move.amount.toString() })
         if (move.from !== tx.account || move.to === tx.account) continue
-        const key = `${move.token}|${move.to}`
-        if (decodedTransfers.has(key)) continue
-        decodedTransfers.add(key)
-        transferRules(tx, move.token, move.to, move.amount, out, true)
+        if (!raises(decodedTransfers, `${move.token}|${move.to}`, move.amount)) continue
+        if (move.nft) nftTransfer(tx, move.token, move.to, out)
+        else transferRules(tx, move.token, move.to, move.amount, out, true)
       }
+      outflowRules(netFlows(tx.account, walk.movements), balances, out)
     }
   } else {
     if (outcome.kind === 'rejected') {
@@ -144,18 +200,20 @@ function decodeCall(
   tx: StarknetTx,
   call: StarknetCall,
   out: Analysis,
-  approvals: Set<string>,
-  transfers: Set<string>,
+  approvals: Map<string, bigint>,
+  transfers: Map<string, bigint>,
   movements: Movement[],
 ): void {
   const name = call.entrypoint
   if (call.to === tx.account) {
     if (isAccountControl(name)) {
       out.actions.push(`This calls ${name} on your own account`)
-      out.reasons.push(reason('starknet_account_control', 'danger',
-        `Call ${name} on the sending account ${tx.account} changes who controls the wallet.`, ACCOUNT_CONTROL_TEXT))
+      out.reasons.push(accountControl(name!, tx.account, false))
     } else {
       out.actions.push(`This calls ${name ?? 'an unknown function'} on your own account`)
+      out.reasons.push(reason('starknet_account_call', 'warn',
+        `Call ${name ?? call.selector} on the sending account ${tx.account} was not decoded. It may change the wallet's settings.`,
+        `This calls ${name ?? 'a function Custos does not know'} on your own wallet contract, which may change its settings. Only sign it if you started this change yourself.`))
       out.gaps.push({ kind: 'contract', address: call.to })
     }
     return
@@ -173,7 +231,7 @@ function decodeCall(
     const amount = felts.length === 3 ? u256(felts[1], felts[2]) : null
     if (amount === null) return malformed(call, out)
     const spender = feltHex(felts[0]!)
-    approvals.add(`${call.to}|${spender}`)
+    raises(approvals, `${call.to}|${spender}`, amount)
     out.approvals.push(approvalRecord(call.to, tx.account, spender, amount))
     out.actions.push(amount === 0n
       ? `This sets the ${tokenLabel(call.to)} allowance of ${partyLabel(spender, tx.account)} to zero`
@@ -181,11 +239,24 @@ function decodeCall(
     approvalRules(tx, call.to, spender, amount, out, false)
     return
   }
+  if (name && APPROVE_ALL.has(name)) {
+    if (felts.length !== 2 || felts[1]! > 1n) return malformed(call, out)
+    const operator = feltHex(felts[0]!)
+    const granted = felts[1] === 1n
+    if (granted) raises(approvals, `${call.to}|${operator}|all`, 1n)
+    out.approvals.push({ token: call.to, owner: tx.account, spender: operator, amount: null, operator: true, unlimited: granted })
+    out.actions.push(granted
+      ? `This lets ${partyLabel(operator, tx.account)} move every NFT you hold in ${shortFelt(call.to)}`
+      : `This removes the NFT operator rights of ${partyLabel(operator, tx.account)} on ${shortFelt(call.to)}`)
+    if (granted) approveAllRules(tx, call.to, operator, out, false)
+    else out.gaps.push({ kind: 'token', address: call.to })
+    return
+  }
   if (name === 'transfer') {
     const amount = felts.length === 3 ? u256(felts[1], felts[2]) : null
     if (amount === null) return malformed(call, out)
     const recipient = feltHex(felts[0]!)
-    transfers.add(`${call.to}|${recipient}`)
+    raises(transfers, `${call.to}|${recipient}`, amount)
     movements.push({ token: call.to, from: tx.account, to: recipient, amount })
     out.actions.push(`This sends ${amountLabel(call.to, amount)} to ${partyLabel(recipient, tx.account)}`)
     transferRules(tx, call.to, recipient, amount, out, false)
@@ -206,7 +277,7 @@ function decodeCall(
       if (!starknetToken(call.to)) out.gaps.push({ kind: 'token', address: call.to })
       return
     }
-    transfers.add(`${call.to}|${recipient}`)
+    raises(transfers, `${call.to}|${recipient}`, amount)
     out.actions.push(`This sends ${amountLabel(call.to, amount)} to ${partyLabel(recipient, tx.account)}`)
     transferRules(tx, call.to, recipient, amount, out, false)
     return
@@ -223,13 +294,13 @@ function decodeCall(
 function malformed(call: StarknetCall, out: Analysis): void {
   out.actions.push(`This calls ${call.entrypoint} on ${shortFelt(call.to)}`)
   out.reasons.push(reason('starknet_malformed_call', 'warn',
-    `Call ${call.entrypoint} on ${call.to} does not have the calldata an ERC-20 ${call.entrypoint} takes.`,
+    `Call ${call.entrypoint} on ${call.to} does not have the calldata a token ${call.entrypoint} takes.`,
     `The ${call.entrypoint} call on ${shortFelt(call.to)} does not look like a normal token ${call.entrypoint}, so Custos could not read what it does.`))
   out.gaps.push({ kind: 'contract', address: call.to })
 }
 
 function approvalRecord(token: string, owner: string, spender: string, amount: bigint): Approval {
-  return { token, owner, spender, amount: amount.toString(), operator: false, unlimited: amount >= NEAR_UNLIMITED }
+  return { token, owner, spender, amount: amount.toString(), operator: false, unlimited: isUnlimited(token, amount) }
 }
 
 /**
@@ -248,7 +319,7 @@ function approvalRules(tx: StarknetTx, token: string, spender: string, amount: b
   const bridge = starkgateBridge(spender)
   const who = partyLabel(spender, tx.account)
   if (!bridge) out.gaps.push({ kind: 'address', address: spender })
-  if (amount >= NEAR_UNLIMITED) {
+  if (isUnlimited(token, amount)) {
     out.reasons.push(bridge
       ? reason('unlimited_approval_known', 'warn',
         `${prefix}Unlimited allowance on ${token} to ${bridge} (${spender}). Prefer approving only the amount you need.`,
@@ -262,6 +333,60 @@ function approvalRules(tx: StarknetTx, token: string, spender: string, amount: b
       `${seen}lets ${who}, an official StarkGate bridge, spend up to ${amountLabel(token, amount)}.`)
     : reason('approval', 'warn', `${prefix}Allowance of ${amount} on ${token} to spender ${spender}, which Custos cannot check on Starknet.`,
       `${seen}lets ${who} spend up to ${amountLabel(token, amount)} from your wallet. Custos cannot check that address on Starknet, so make sure you trust it.`))
+}
+
+function accountControl(name: string, account: string, simulated: boolean): ExplainedReason {
+  return reason('starknet_account_control', 'danger',
+    `${simulated ? 'The simulation shows an inner call: ' : ''}Call ${name} on the sending account ${account} changes who controls the wallet.`, ACCOUNT_CONTROL_TEXT)
+}
+
+/** Operator approval for a whole collection: danger for any operator, as on EVM chains. */
+function approveAllRules(tx: StarknetTx, collection: string, operator: string, out: Analysis, simulated: boolean): void {
+  out.gaps.push({ kind: 'token', address: collection }, { kind: 'address', address: operator })
+  out.reasons.push(reason('approval_for_all', 'danger',
+    `${simulated ? 'The simulation shows an operator approval: ' : ''}Operator approval for the entire collection ${collection} to ${operator}.`,
+    `This lets ${partyLabel(operator, tx.account)} move every NFT you hold in ${shortFelt(collection)}, now and later, until you remove it.`))
+}
+
+function nftTransfer(tx: StarknetTx, collection: string, recipient: string, out: Analysis): void {
+  out.gaps.push({ kind: 'token', address: collection }, { kind: 'address', address: recipient })
+  out.reasons.push(reason('starknet_nft_transfer', 'warn',
+    `The simulation shows an NFT of ${collection} leaving the account toward ${recipient}.`,
+    `The simulation shows an NFT from ${shortFelt(collection)} leaving your wallet for ${partyLabel(recipient, tx.account)}. Custos cannot check either on Starknet.`))
+}
+
+/**
+ * Share of a balance that leaves, with the Solana check's thresholds. 90% or more with nothing coming back is danger;
+ * a known token above dust coming back cancels that, and an unknown token (which cannot be checked) lowers it to a
+ * warning. 50% or more is a warning.
+ */
+function outflowRules(net: Map<string, bigint>, balances: ReadonlyMap<string, bigint>, out: Analysis): void {
+  const incoming = [...net].filter(([, amount]) => amount > 0n)
+  const gotKnown = incoming.some(([token, amount]) => amount >= (starknetToken(token)?.dust ?? amount + 1n))
+  const gotUnknown = incoming.some(([token]) => !starknetToken(token))
+  for (const [token, amount] of net) {
+    if (amount >= 0n) continue
+    const balance = balances.get(token)
+    if (balance === undefined) {
+      out.gaps.push({ kind: 'balance' })
+      continue
+    }
+    if (balance === 0n || balance < (starknetToken(token)?.dust ?? 0n)) continue
+    const sent = -amount
+    const percent = sent >= balance ? 100n : (sent * 100n) / balance
+    const what = `${amountLabel(token, sent)}, ${percent}% of what you hold`
+    const fact = `${sent} units of ${token} (${percent}% of the balance) leave the account`
+    if (percent >= DRAIN_PERCENT && !gotKnown && !gotUnknown) {
+      out.reasons.push(reason('balance_drain', 'danger', `${fact} and nothing comes back.`,
+        `This sends out ${what}, and you get nothing back. That looks like a drain.`))
+    } else if (percent >= DRAIN_PERCENT && !gotKnown) {
+      out.reasons.push(reason('large_outflow', 'warn', `${fact} for a token Custos cannot check on Starknet.`,
+        `This sends out ${what}, and what you get back is a token Custos cannot check on Starknet. Make sure that is what you intend.`))
+    } else if (percent >= LARGE_PERCENT) {
+      out.reasons.push(reason('large_outflow', 'warn', `${fact}.`,
+        `This sends out ${what}${gotKnown ? ' in exchange for something else' : ''}. Make sure that is what you intend.`))
+    }
+  }
 }
 
 /**
@@ -286,31 +411,38 @@ function transferRules(tx: StarknetTx, token: string, recipient: string, amount:
 }
 
 interface Walk {
-  approvals: { token: string; owner: string; spender: string; amount: bigint }[]
+  /** `all` is an ERC-721 operator approval; `amount` is then 1. */
+  approvals: { token: string; owner: string; spender: string; amount: bigint; all?: boolean }[]
+  /** Selectors the account called on itself below the top level (a wrapped multicall, for example). */
+  selfCalls: string[]
   movements: Movement[]
   nestedRevert: boolean
   truncated: boolean
 }
 
-/** Every Transfer and Approval event in the invocation tree. Events take their emitter from the invocation. */
-export function walkTrace(root: Record<string, unknown>): Walk {
-  const walk: Walk = { approvals: [], movements: [], nestedRevert: false, truncated: false }
+/** Every Transfer and approval event in the invocation tree. Events take their emitter from the invocation. */
+export function walkTrace(root: Record<string, unknown>, account?: string): Walk {
+  const walk: Walk = { approvals: [], selfCalls: [], movements: [], nestedRevert: false, truncated: false }
   let nodes = 0
-  const visit = (node: unknown, depth: number): void => {
+  const visit = (node: unknown, depth: number, undone: boolean): void => {
     if (!node || typeof node !== 'object') return
     if (++nodes > MAX_NODES || depth > MAX_DEPTH) {
       walk.truncated = true
       return
     }
     const invocation = node as Record<string, unknown>
-    if (depth > 0 && invocation.is_reverted === true) walk.nestedRevert = true
+    if (depth > 0 && invocation.is_reverted === true) walk.nestedRevert = undone = true
     const emitter = rpcFelt(invocation.contract_address)
-    if (emitter !== null && Array.isArray(invocation.events)) {
+    const caller = rpcFelt(invocation.caller_address)
+    const selector = rpcFelt(invocation.entry_point_selector)
+    if (depth > 0 && emitter !== null && caller === emitter && selector !== null && feltHex(emitter) === account) walk.selfCalls.push(feltHex(selector))
+    // What a reverted call did was rolled back, so its events are not effects (and must not offset an outflow).
+    if (!undone && emitter !== null && Array.isArray(invocation.events)) {
       for (const event of invocation.events) readEvent(feltHex(emitter), event, walk)
     }
-    if (Array.isArray(invocation.calls)) for (const child of invocation.calls) visit(child, depth + 1)
+    if (Array.isArray(invocation.calls)) for (const child of invocation.calls) visit(child, depth + 1, undone)
   }
-  visit(root, 0)
+  visit(root, 0, false)
   return walk
 }
 
@@ -322,7 +454,19 @@ function readEvent(emitter: string, raw: unknown, walk: Walk): void {
   const data = event.data.map(rpcFelt)
   if (keys.some((k) => k === null) || data.some((d) => d === null)) return
   const key = keys[0] === undefined || keys[0] === null ? null : feltHex(keys[0])
+  if (key === APPROVAL_FOR_ALL_KEY) {
+    const [owner, spender, approved] = [...keys.slice(1), ...data] as bigint[]
+    if (keys.length + data.length === 4 && approved === 1n) walk.approvals.push({ token: emitter, owner: feltHex(owner!), spender: feltHex(spender!), amount: 1n, all: true })
+    return
+  }
   if (key !== TRANSFER_KEY && key !== APPROVAL_KEY) return
+  // ERC-721 (OpenZeppelin) indexes the token id too. A single-NFT Approval is read as an allowance of 1.
+  if (keys.length === 5 && data.length === 0) {
+    const [from, to] = [feltHex(keys[1]!), feltHex(keys[2]!)]
+    if (key === TRANSFER_KEY) walk.movements.push({ token: emitter, from, to, amount: 1n, nft: true })
+    else walk.approvals.push({ token: emitter, owner: from, spender: to, amount: 1n })
+    return
+  }
   // Cairo 1 (OpenZeppelin) indexes the two parties as keys; Cairo 0 puts everything in data.
   let parts: bigint[]
   if (keys.length === 3 && data.length === 2) parts = [keys[1]!, keys[2]!, data[0]!, data[1]!]

@@ -1,7 +1,6 @@
 import { formatUnits } from '../plain'
 import type { Reason, Verdict } from '../types'
-import { NEAR_UNLIMITED } from './felt'
-import { starkgateBridge, starknetToken } from './tokens'
+import { isUnlimited, starkgateBridge, starknetToken } from './tokens'
 
 /**
  * Plain-English text for Starknet checks. Templates only: no LLM and no network. Nothing here can change a verdict.
@@ -28,7 +27,7 @@ export function partyLabel(address: string, account: string): string {
 /** "1.5 STRK", "an unlimited amount of STRK", or "1000 raw units of the token 0x1234…abcd". */
 export function amountLabel(token: string, amount: bigint): string {
   const known = starknetToken(token)
-  if (amount >= NEAR_UNLIMITED) return `an unlimited amount of ${tokenLabel(token)}`
+  if (isUnlimited(token, amount)) return `an unlimited amount of ${tokenLabel(token)}`
   if (!known) return `${amount} raw units of ${tokenLabel(token)}`
   return `${formatUnits(amount, known.decimals)} ${known.symbol}`
 }
@@ -43,7 +42,8 @@ export function coverageMessage(kinds: Set<string>): string {
   if (kinds.has('address') || kinds.has('contract')) {
     missing.push('address and contract reputation (GoPlus and ScamSniffer do not cover Starknet)')
   }
-  if (kinds.has('simulation')) missing.push('a successful mainnet simulation')
+  if (kinds.has('simulation')) missing.push('a full mainnet simulation')
+  if (kinds.has('balance')) missing.push('the account balance before the transaction')
   const list = missing.length > 0 ? missing.join('; ') : 'some safety data'
   return `Starknet check is missing ${list}, so this result is incomplete.`
 }
@@ -54,7 +54,8 @@ export function coverageExplanation(kinds: Set<string>, unchecked: string[], acc
     const who = unchecked.length > 0 ? ` (${unchecked.slice(0, 3).map((a) => partyLabel(a, account)).join(', ')}${unchecked.length > 3 ? ', and more' : ''})` : ''
     parts.push(`Custos has no token or address reputation data on Starknet yet, so the tokens and addresses in this transaction${who} could not be checked for scams.`)
   }
-  if (kinds.has('simulation')) parts.push('The transaction could not be simulated on Starknet mainnet, so its real effects were not seen.')
+  if (kinds.has('simulation')) parts.push('The transaction could not be fully simulated on Starknet mainnet, so some of its real effects were not seen.')
+  if (kinds.has('balance')) parts.push('Your balance could not be read, so Custos could not tell how much of it leaves.')
   parts.push('Treat this result as incomplete.')
   return parts.join(' ')
 }
@@ -76,7 +77,7 @@ export function summarize(action: string, verdict: Verdict, complete: boolean, r
   if (severity) {
     const ranked = reasons.filter((r) => r.severity === severity).concat(reasons.filter((r) => r.severity !== severity && r.severity !== 'info'))
     const top = ranked[0]
-    const lead = severity === 'danger' ? 'Custos blocks this.' : 'Check it carefully before signing.'
+    const lead = severity === 'danger' ? 'Danger: do not sign this.' : 'Check it carefully before signing.'
     const more = ranked.length > 1 ? ` (${ranked.length - 1} more finding${ranked.length - 1 === 1 ? '' : 's'})` : ''
     parts.push(top ? `${lead} ${top.explanation.replace(/\.$/, '')}${more}.` : lead)
   } else {

@@ -5,16 +5,13 @@ import { STARKNET } from './parse'
 export const STARKNET_UNSUPPORTED =
   'This is not supported on Starknet yet. On Starknet, Custos covers transaction checks only: POST /check (or custos_check) with chain "starknet", account and calls.'
 
-/** The 400 for a /check body that names Starknet as a chainId instead of using the Starknet shape. */
-export const STARKNET_SHAPE =
-  'Starknet has no numeric chainId. Send { "chain": "starknet", "account": "0x...", "calls": [{ "contract_address": "0x...", "entrypoint": "approve", "calldata": ["0x..."] }] }.'
-
-const EVM_ROUTES = /^\/(?:token|approvals|reputation|policy|report|status)\/(?:[^/]*\/)?starknet(?:\/|$)/i
+const EVM_ROUTE = /^\/(?:token|approvals|reputation|policy|report|status|log-check)(?:\/|$)/
+const NAMED = /\/starknet(?:\/|$)/i
 
 /** True for a chain-keyed EVM route asked about Starknet: /token/starknet/..., /approvals/starknet/..., ?chainId=starknet. */
 export function starknetPath(url: URL): boolean {
-  if (url.pathname === '/check' || url.pathname === '/mcp') return false
-  if (EVM_ROUTES.test(url.pathname)) return true
+  if (!EVM_ROUTE.test(url.pathname)) return false
+  if (NAMED.test(url.pathname)) return true
   const chain = url.searchParams.get('chainId') ?? url.searchParams.get('chain')
   return chain !== null && chain.toLowerCase() === STARKNET
 }

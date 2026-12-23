@@ -13,8 +13,11 @@ import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { reportFor } from './registry'
 import { statusAddress, statusFor } from './status'
-import { trackCheck, trackSolanaCheck, type Background } from './telemetry'
+import { trackCheck, trackSolanaCheck, trackStarknetCheck, type Background } from './telemetry'
 import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
+import { cachedStarknetCheck, logStarknetCheck } from './starknet/check'
+import { isStarknetBody, MAX_CALLDATA_PER_CALL, MAX_CALLS, parseStarknetTx } from './starknet/parse'
+import { namesStarknet } from './starknet/unsupported'
 import { CHAIN_ERROR, isChainId } from './chains'
 import type { AppEnv, ChainId, CheckResponse } from './types'
 import { trackVerdict } from './verdicts'
@@ -28,23 +31,23 @@ const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
 
 /** Sent on initialize. mcp/src/server.ts has the same text. */
 const PRESIGN_INSTRUCTIONS =
-  'ALWAYS call custos_check BEFORE preparing, signing, or broadcasting any BNB Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), or Solana transaction, token approval (approve, permit, setApprovalForAll), or swap. ' +
-  'Pass exact chainId, from, to, data, value (Solana: chain solana, transaction, signer); recheck if any changes. ' +
+  'ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, or Starknet transaction, approval (approve, permit, setApprovalForAll) or swap. ' +
+  'Pass exact chainId, from, to, data, value (chain solana: transaction, signer; chain starknet: account, calls); recheck on change. ' +
   'BLOCK (danger): stop, do not sign or submit; say why. Danger blocks even when complete is false. ' +
-  'WARN (warn, or complete false): show it; user must explicitly confirm. ' +
+  'WARN (warn or complete false): show it; user must explicitly confirm. ' +
   "Safe and complete still needs wallet confirmation. " +
-  "If the check fails, times out, or is rate limited, do not sign until one succeeds, or say it is unchecked and get the user's explicit confirmation. " +
+  "If the check fails, times out or is rate limited, do not sign until one succeeds, or say it is unchecked and get explicit user confirmation. " +
   'Never send a private key or seed phrase. ' +
   'Never activate() automatically: only if user asks. ' +
   'After a BSC check for an activated wallet, OFFER custos_log_check (user approves in Binance). Never without a yes. ' +
   'Using Custos means accepting the Terms (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).'
 
 const CHECK_DESCRIPTION =
-  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) transaction, token approval, or swap. ' +
+  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, or Starknet transaction, token approval, or swap. ' +
   'On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. ' +
   'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338). Arc and World Chain have no spender reputation source, and Elysium, HyperEVM and peaq have no token or spender reputation source, so a check there with a token, spender or contract is incomplete. ' +
   'Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. ' +
-  'Solana mainnet is also supported with a different shape: send only chain "solana", transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not send chainId, from, to, data or value with it. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Every other tool is EVM only. ' +
+  'Solana mainnet is also supported with a different shape: send only chain "solana", transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not send chainId, from, to, data or value with it. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Starknet mainnet has a third shape: send only chain "starknet", account (the 0x address of the account contract that sends the invoke), and calls (1 to 20 of { contract_address, entrypoint, calldata }, calldata as felts in 0x hex or decimal strings, a u256 as low then high). Do not mix it with the EVM or Solana fields. A Starknet check simulates the calls and decodes approvals, transfers and account changes. GoPlus, Honeypot.is, ScamSniffer and the Custos registry do not cover Starknet, so a check with an unknown token, spender, recipient or contract is incomplete. Every other tool is EVM only. ' +
   'Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. ' +
   'Danger blocks even when complete is false: do not sign, and tell the owner. ' +
   'warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. ' +
@@ -89,6 +92,8 @@ const READ_ONLY = {
 
 const ADDRESS = '^0x[0-9a-fA-F]{40}$'
 const HEX_DATA = '^0x(?:[0-9a-fA-F]{2})*$'
+const FELT = '^(?:0x[0-9a-fA-F]{1,64}|\\d{1,77})$'
+const FELT_ADDRESS = '^0x[0-9a-fA-F]{1,64}$'
 const VALUE = '^(?:0x[0-9a-fA-F]+|\\d+)$'
 const CHAIN_ENUM = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338]
 const CHAIN = { type: 'number', enum: CHAIN_ENUM }
@@ -310,7 +315,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        chainId: { type: 'number', enum: CHAIN_ENUM, description: `EVM shape: ${CHAIN_NAMES} Send with from, to, data and value (all five required), and never with chain, transaction or signer.` },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: `EVM shape: ${CHAIN_NAMES} Send with from, to, data and value (all five required), and never with chain, transaction, signer, account or calls.` },
         from: { type: 'string', pattern: ADDRESS, description: 'EVM shape: simulated sender. Not a private key.' },
         to: { type: 'string', pattern: ADDRESS, description: 'EVM shape: transaction target.' },
         data: { type: 'string', pattern: HEX_DATA, description: 'EVM shape: calldata, or 0x when empty.' },
@@ -321,9 +326,26 @@ const TOOLS = [
           ],
           description: 'EVM shape: native value in wei, as a decimal string, hex string, or a safe integer.',
         },
-        chain: { type: 'string', enum: ['solana'], description: 'Solana shape: the string "solana". Send with transaction and signer (all three required), and never with chainId, from, to, data or value.' },
+        chain: { type: 'string', enum: ['solana', 'starknet'], description: 'Solana shape: the string "solana", with transaction and signer (all three required). Starknet shape: the string "starknet", with account and calls (all three required). Never with chainId, from, to, data or value.' },
         transaction: { type: 'string', maxLength: 1644, description: 'Solana: the base64 serialized transaction (legacy or v0, signed or unsigned, at most 1232 bytes).' },
         signer: { type: 'string', pattern: '^[1-9A-HJ-NP-Za-km-z]{32,44}$', description: 'Solana: the base58 public key of the fee payer or agent that signs. Must be one of the transaction signers. Not a private key.' },
+        account: { type: 'string', pattern: FELT_ADDRESS, description: 'Starknet: the address of the account contract that sends the invoke (0x hex, up to 64 digits). Not a private key.' },
+        calls: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_CALLS,
+          description: 'Starknet: the calls of the invoke in order, 1 to 20.',
+          items: {
+            type: 'object',
+            properties: {
+              contract_address: { type: 'string', pattern: FELT_ADDRESS, description: 'Contract the call goes to.' },
+              entrypoint: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]{0,63}$', description: 'Function name, for example approve or transfer.' },
+              calldata: { type: 'array', maxItems: MAX_CALLDATA_PER_CALL, items: { type: 'string', pattern: FELT }, description: 'Compiled calldata: felts as 0x hex or decimal strings. A u256 is two felts, low then high.' },
+            },
+            required: ['contract_address', 'entrypoint', 'calldata'],
+            additionalProperties: false,
+          },
+        },
       },
       required: [],
       additionalProperties: false,
@@ -581,9 +603,16 @@ function rejectSolana(args: object): void {
   if (record.chain === 'solana' || record.chainId === 'solana') throw new HttpError(400, SOLANA_EVM_ONLY)
 }
 
+const STARKNET_EVM_ONLY = 'This tool is not supported on Starknet yet. Starknet is only supported by custos_check. This tool works on EVM chains only.'
+
+function rejectStarknet(args: object): void {
+  if (namesStarknet(args)) throw new HttpError(400, STARKNET_EVM_ONLY)
+}
+
 async function runTool(name: string, env: AppEnv, args: object, request: Request, ctx?: Background): Promise<unknown> {
   if (name === 'custos_check') return checkTool(env, args, ctx)
   rejectSolana(args)
+  rejectStarknet(args)
   if (name === 'custos_report') return reportTool(env, args)
   if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
   if (name === 'custos_log_check') return logCheckPayload(env, parseLogCheck(args))
@@ -608,7 +637,17 @@ async function solanaCheckTool(env: AppEnv, args: object, ctx?: Background): Pro
   return checkView(cached.result)
 }
 
+async function starknetCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
+  const tx = parseStarknetTx(args)
+  const cached = await cachedStarknetCheck(env, tx)
+  if (!cached.hit) logStarknetCheck('mcp', 'free', cached.result)
+  trackStarknetCheck(ctx, env.CACHE, tx.account, cached.result.verdict)
+  return checkView(cached.result)
+}
+
 async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
+  // Before the Solana test, which claims every call with a `chain`.
+  if (isStarknetBody(args)) return starknetCheckTool(env, args, ctx)
   if (isSolanaBody(args)) return solanaCheckTool(env, args, ctx)
   const tx = parseTx(args)
   const cached = await cachedCheck(env, tx)

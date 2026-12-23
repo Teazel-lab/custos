@@ -1,3 +1,5 @@
+import { NEAR_UNLIMITED } from './felt'
+
 /**
  * Starknet mainnet tokens and the official StarkGate L2 bridges. From github.com/starknet-io/starknet-addresses
  * (bridged_tokens/mainnet.json) and Circle's docs for native USDC. Addresses are 0x + 64 lowercase hex.
@@ -10,6 +12,8 @@ export interface StarknetToken {
   symbol: string
   decimals: number
   address: string
+  /** Below this many base units an amount is dust: too small to count as something coming back in a trade. */
+  dust: bigint
 }
 
 export const SN_ETH = '0x049d36570d4e46f48e99674bd3fcc84644ddd6b96f7c741b1562b82f9e004dc7'
@@ -24,14 +28,14 @@ export const SN_DAI = '0x05574eb6b8789a91466f902c380d978e472db68170ff82a5b650b95
 export const SN_WSTETH = '0x0057912720381af14b0e5c87aa4718ed5e527eab60b3801ebf702ab09139e38b'
 
 export const STARKNET_TOKENS: readonly StarknetToken[] = [
-  { symbol: 'ETH', decimals: 18, address: SN_ETH },
-  { symbol: 'STRK', decimals: 18, address: SN_STRK },
-  { symbol: 'USDC', decimals: 6, address: SN_USDC },
-  { symbol: 'USDC.e', decimals: 6, address: SN_USDCE },
-  { symbol: 'USDT', decimals: 6, address: SN_USDT },
-  { symbol: 'WBTC', decimals: 8, address: SN_WBTC },
-  { symbol: 'DAI', decimals: 18, address: SN_DAI },
-  { symbol: 'wstETH', decimals: 18, address: SN_WSTETH },
+  { symbol: 'ETH', decimals: 18, address: SN_ETH, dust: 10n ** 14n },
+  { symbol: 'STRK', decimals: 18, address: SN_STRK, dust: 10n ** 17n },
+  { symbol: 'USDC', decimals: 6, address: SN_USDC, dust: 10n ** 5n },
+  { symbol: 'USDC.e', decimals: 6, address: SN_USDCE, dust: 10n ** 5n },
+  { symbol: 'USDT', decimals: 6, address: SN_USDT, dust: 10n ** 5n },
+  { symbol: 'WBTC', decimals: 8, address: SN_WBTC, dust: 10n ** 3n },
+  { symbol: 'DAI', decimals: 18, address: SN_DAI, dust: 10n ** 17n },
+  { symbol: 'wstETH', decimals: 18, address: SN_WSTETH, dust: 10n ** 14n },
 ]
 
 /** Official StarkGate L2 bridge contracts, by address. */
@@ -48,6 +52,13 @@ export const STARKGATE_BRIDGES: ReadonlyMap<string, string> = new Map([
 /** `address` must be normalised (0x + 64 lowercase hex). */
 export function starknetToken(address: string): StarknetToken | undefined {
   return STARKNET_TOKENS.find((token) => token.address === address)
+}
+
+/** 2^120 base units or more of any token, or a trillion whole units of a known one: more than any supply, so "unlimited". */
+export function isUnlimited(token: string, amount: bigint): boolean {
+  if (amount >= NEAR_UNLIMITED) return true
+  const known = starknetToken(token)
+  return known !== undefined && amount >= 10n ** BigInt(known.decimals + 12)
 }
 
 /** `address` must be normalised. */

@@ -268,6 +268,8 @@ test("chain detection", () => {
   assert.equal(detectChain({ rpcUrl: "https://api.avax.network/ext/bc/C/rpc" }), 43114);
   assert.equal(detectChain({ rpcUrl: "https://avax-mainnet.g.alchemy.com/v2/abc" }), 43114);
   assert.equal(detectChain({ rpcUrl: "https://api.avax-test.network/ext/bc/C/rpc" }), null);
+  // Starknet and Solana are not EVM. This hook reads EVM wallet commands, so neither may be taken for a covered chain.
+  for (const rpcUrl of ["https://eth-starknet.example.com", "https://starknet-mainnet.g.alchemy.com/v2/abc", "https://solana-mainnet.g.alchemy.com/v2/abc"]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
   assert.equal(detectChain({ rpcUrl: "https://avalanche-c-chain-rpc.publicnode.com" }), 43114);
   assert.equal(detectChain({ rpcUrl: "https://api.avax.network/ext/bc/C/rpc/" }), 43114);
   // Other Avalanche networks are not C-Chain: DFK, Beam, other subnets and L1s stay uncovered.

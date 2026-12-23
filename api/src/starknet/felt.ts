@@ -6,8 +6,11 @@ export const FELT_PRIME = (1n << 251n) + 17n * (1n << 192n) + 1n
 const MASK_250 = (1n << 250n) - 1n
 export const U128 = 1n << 128n
 export const MAX_U256 = (1n << 256n) - 1n
-/** At or above this a u256 amount counts as unlimited (matches the EVM decoder's NEAR_UNLIMITED). */
-export const NEAR_UNLIMITED = 1n << 128n
+/**
+ * At or above this a u256 amount counts as unlimited for any token. Lower than the EVM decoder's 2^128, because
+ * Starknet apps often send 2^128 - 1 (a full low half) as "max". No real supply is close to 2^120 base units.
+ */
+export const NEAR_UNLIMITED = 1n << 120n
 
 const HEX_FELT = /^0x[0-9a-fA-F]{1,64}$/
 const DECIMAL_FELT = /^(?:0|[1-9][0-9]{0,76})$/

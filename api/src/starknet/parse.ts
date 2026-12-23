@@ -37,7 +37,7 @@ export const KNOWN_ENTRYPOINTS = [
   'approve', 'increaseAllowance', 'increase_allowance', 'transfer', 'transferFrom', 'transfer_from', 'upgrade',
   'change_owner', 'set_public_key', 'setPublicKey', 'change_signer', 'change_guardian', 'change_guardian_backup',
   'add_owners', 'remove_owners', 'add_signers', 'remove_signers', 'replace_signer', 'set_threshold',
-  'escape_owner', 'escape_guardian', 'trigger_escape_owner', 'trigger_escape_guardian', 'escape_signer', 'trigger_escape_signer',
+  'change_owners', 'change_guardians', 'set_approval_for_all', 'setApprovalForAll', 'escape_owner', 'escape_guardian', 'trigger_escape_owner', 'trigger_escape_guardian', 'escape_signer', 'trigger_escape_signer',
 ] as const
 
 const BY_SELECTOR: ReadonlyMap<string, string> = new Map(KNOWN_ENTRYPOINTS.map((name) => [selectorFromName(name), name]))
@@ -47,9 +47,20 @@ export function entrypointOf(selector: string): string | null {
   return BY_SELECTOR.get(selector) ?? null
 }
 
-/** True when the body asks for a Starknet check, so /check and custos_check can route it before EVM parsing. */
+/** The 400 for a body that names Starknet but does not use the Starknet shape. */
+export const STARKNET_SHAPE =
+  'A Starknet check takes { "chain": "starknet", "account": "0x...", "calls": [{ "contract_address": "0x...", "entrypoint": "approve", "calldata": ["0x..."] }] } and no chainId.'
+
+const isStarknet = (value: unknown): boolean => typeof value === 'string' && value.toLowerCase() === STARKNET
+
+/**
+ * True when the body asks for a Starknet check: `chain` is Starknet, or there is no `chain` and `chainId` is.
+ * Route it before the Solana test, which claims every body with a `chain`. parseStarknetTx rejects a wrong shape.
+ */
 export function isStarknetBody(body: unknown): boolean {
-  return !!body && typeof body === 'object' && !Array.isArray(body) && (body as Record<string, unknown>).chain === STARKNET
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  const { chain, chainId } = body as Record<string, unknown>
+  return isStarknet(chain) || (chain === undefined && isStarknet(chainId))
 }
 
 /**
@@ -59,10 +70,10 @@ export function isStarknetBody(body: unknown): boolean {
 export function parseStarknetTx(body: unknown): StarknetTx {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object.')
   const record = body as Record<string, unknown>
+  if (record.chain !== STARKNET || record.chainId !== undefined) throw new HttpError(400, STARKNET_SHAPE)
   for (const key of Object.keys(record)) {
     if (!TOP_FIELDS.has(key)) throw new HttpError(400, `Unknown field ${key}. A Starknet check takes chain, account and calls.`)
   }
-  if (record.chain !== STARKNET) throw new HttpError(400, 'chain must be "starknet".')
   const account = addressFelt(record.account, 'account')
   if (!Array.isArray(record.calls) || record.calls.length === 0) {
     throw new HttpError(400, `calls must be a non-empty array of at most ${MAX_CALLS} calls.`)

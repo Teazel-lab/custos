@@ -1,5 +1,5 @@
 import type { AppEnv } from '../types'
-import { shortHex } from './felt'
+import { rpcFelt, selectorFromName, shortHex, u256 } from './felt'
 import type { StarknetTx } from './parse'
 
 /** starknet_chainId of mainnet: "SN_MAIN" as a short string. */
@@ -16,7 +16,7 @@ export const STARKNET_PUBLIC_RPCS: readonly string[] = [
   'https://starknet-rpc.publicnode.com',
 ]
 
-const ALLOWED = new Set(['starknet_chainId', 'starknet_getNonce', 'starknet_simulateTransactions'])
+const ALLOWED = new Set(['starknet_chainId', 'starknet_getNonce', 'starknet_simulateTransactions', 'starknet_call'])
 const CALL_MS = 4_000
 const SIMULATE_MS = 6_000
 /** Errors the Starknet JSON-RPC spec defines. */
@@ -159,7 +159,8 @@ export async function simulateInvoke(env: AppEnv, tx: StarknetTx, signal?: Abort
         signal,
         SIMULATE_MS,
       )
-      const first = Array.isArray(result) ? (result[0] as Record<string, unknown> | undefined) : undefined
+      const list = Array.isArray(result) ? result : (result as { simulated_transactions?: unknown } | null)?.simulated_transactions
+      const first = Array.isArray(list) ? (list[0] as Record<string, unknown> | undefined) : undefined
       if (!first || typeof first !== 'object' || !first.transaction_trace) continue
       return { kind: 'ok', trace: first.transaction_trace, url }
     } catch (err) {
@@ -175,6 +176,29 @@ export async function simulateInvoke(env: AppEnv, tx: StarknetTx, signal?: Abort
   }
   if (wrongChain && !reachable) return { kind: 'wrong_chain' }
   return { kind: 'unavailable' }
+}
+
+/**
+ * The account's balance of a token before the transaction, from the endpoint that ran the simulation (already verified
+ * as mainnet). Cairo 1 tokens may only have balance_of. Null when it cannot be read.
+ */
+export async function readBalance(url: string, token: string, account: string, signal?: AbortSignal): Promise<bigint | null> {
+  for (const name of ['balanceOf', 'balance_of']) {
+    try {
+      const request = {
+        contract_address: shortHex(BigInt(token)),
+        entry_point_selector: shortHex(BigInt(selectorFromName(name))),
+        calldata: [shortHex(BigInt(account))],
+      }
+      const result = await starknetRpc(url, 'starknet_call', [request, 'latest'], signal)
+      if (!Array.isArray(result) || result.length !== 2) return null
+      const [low, high] = result.map(rpcFelt)
+      return u256(low ?? undefined, high ?? undefined)
+    } catch (err) {
+      if (!(err instanceof StarknetRpcError)) return null
+    }
+  }
+  return null
 }
 
 /** execution_error is a string (spec 0.7) or a nested CONTRACT_EXECUTION_ERROR object (0.8+). Flattened, untrusted. */
