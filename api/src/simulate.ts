@@ -1,5 +1,5 @@
-import { dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, padAddress, strip0x, topicAddress } from './abi'
-import { nativeSymbol, wrappedNative } from './chains'
+import { dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, topicAddress } from './abi'
+import { nativeSymbol } from './chains'
 import { isDecodedCall, type DecodedCall } from './calldata'
 import {
   APPROVAL,
@@ -22,6 +22,7 @@ import {
   voteDelegation,
 } from './messages'
 import { codeKind, getCode, plainRpc, probe, rpc, rpcMatchesChain, sanitizeRevert, traceRpc, txCall, type CodeKind } from './rpc'
+import { isPermit2, knownSpender } from './spenders'
 import { withTimeout } from './time'
 import type { AppEnv, Approval, AssetChange, Reason, Simulation, Tx } from './types'
 
@@ -49,11 +50,6 @@ const DELEGATE_CHANGED_TOPIC = '0x3134e8a2e6d97e929a7e54011ea5485d7d196dd5f0ba4d
 const SET_AUTHORIZATION_TOPIC = '0xd5e969f01efe921d3f766bdebad25f0a05e3f237311f56482bf132d0326309c0'
 /** ERC-6909 OperatorSet(address owner, address spender, bool approved). */
 const OPERATOR_SET_TOPIC = '0xceb576d9f15e4e200fdb5096d64d5dfd667e16def20c1eefd14256d8e3faa267'
-/** Deposit(address,uint256) and Withdrawal(address,uint256), read only from the chain's wrapped native token. */
-const WRAP_TOPICS = new Set([
-  '0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c',
-  '0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65',
-])
 /** Address geth uses for synthetic native-transfer logs when traceTransfers is set. */
 const NATIVE_LOG = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
 const ZERO = '0x' + '0'.repeat(40)
@@ -211,7 +207,7 @@ async function traceSimulation(
     signal,
   )
   if (!result || typeof result !== 'object') throw new Error('empty trace')
-  return resultFromAcc(env, tx, walk(result as TraceFrame, tx.from.toLowerCase(), nativeSymbol(tx.chainId), wrappedNative(tx.chainId)), 'trace', signal)
+  return resultFromAcc(env, tx, walk(result as TraceFrame, tx.from.toLowerCase(), nativeSymbol(tx.chainId)), 'trace', signal)
 }
 
 interface SimCall {
@@ -242,7 +238,7 @@ async function ethSimulate(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<Si
     return Array.isArray(list) ? list : []
   })
   if (calls.length === 0) throw new Error('empty simulate')
-  const acc = emptyAcc(wrappedNative(tx.chainId))
+  const acc = emptyAcc()
   const user = tx.from.toLowerCase()
   for (const call of calls) {
     if (call.error || statusReverted(call.status)) {
@@ -302,13 +298,16 @@ async function resultFromAcc(
 }
 
 /**
- * A call Custos does not recognise, whose simulation gives no warning of its own, and that either did nothing visible
- * for the sender or left a log naming the sender that could not be read. Handing over a contract, a vault position or
- * a smart account often looks exactly like this. Data sent to a plain wallet runs no code.
+ * A call Custos does not recognise. Handing over a contract, a vault position or a smart account often shows nothing at
+ * all, so what the simulation does show never explains such a call: any contract in a batch can emit an event about the
+ * sender, or send them one wei. Another warning does not explain it either.
+ * Two exceptions: data sent to a plain wallet runs no code, and a well-known router can only spend what the sender gave
+ * it, so a call to one that already has a warning of its own (a swap) is not a gap. Permit2 is no router.
  */
 async function unexplained(env: AppEnv, tx: Tx, acc: Acc, reasons: Reason[], signal: AbortSignal): Promise<boolean> {
-  if (acc.reverted || isDecodedCall(tx) || reasons.some((reason) => reason.severity !== 'info')) return false
-  if (acc.gained && !acc.unread) return false
+  if (acc.reverted || isDecodedCall(tx)) return false
+  const router = knownSpender(tx.chainId, tx.to) !== null && !isPermit2(tx.to)
+  if (router && reasons.some((reason) => reason.severity !== 'info')) return false
   return codeKind(await getCode(env, tx.chainId, tx.to, signal)) !== 'eoa'
 }
 
@@ -328,14 +327,9 @@ interface Acc {
   spenders: Set<string>
   /** Rights over a contract or account that the sender gives away, from events. */
   controls: Reason[]
-  /** The sender received something, or took back an allowance. */
-  gained: boolean
-  /** Something about the sender was seen that this result does not explain on its own. */
-  unread: boolean
-  wrapped: string | undefined
 }
 
-function emptyAcc(wrapped?: string): Acc {
+function emptyAcc(): Acc {
   return {
     reverted: false,
     nested: false,
@@ -346,14 +340,11 @@ function emptyAcc(wrapped?: string): Acc {
     received: new Set(),
     spenders: new Set(),
     controls: [],
-    gained: false,
-    unread: false,
-    wrapped,
   }
 }
 
-function walk(frame: TraceFrame, user: string, native: string, wrapped?: string): Acc {
-  const acc = emptyAcc(wrapped)
+function walk(frame: TraceFrame, user: string, native: string): Acc {
+  const acc = emptyAcc()
   visit(frame, acc, true, user, native)
   return acc
 }
@@ -377,7 +368,6 @@ function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: 
           to: frame.to.toLowerCase(),
           amount: amount.toString(),
         })
-        noteMove(acc, user, frame.from.toLowerCase(), frame.to.toLowerCase())
       }
     } catch {
       // Ignore a trace value that is not a hex quantity.
@@ -387,24 +377,12 @@ function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: 
   for (const call of frame.calls ?? []) visit(call, acc, false, user, native)
 }
 
-function noteMove(acc: Acc, user: string, from: string, to: string): void {
-  if (from === user && to !== user) acc.unread = true
-  else if (to === user) acc.gained = true
-}
-
+/** Adds what an event says about the sender. An unknown or malformed event adds nothing. */
 function readLog(log: TraceLog, acc: Acc, user: string, nativeName: string): void {
-  if (decodeLog(log, acc, user, nativeName)) return
-  // An event Custos cannot read that names the sender, in a topic or in its data, is something done to or by them.
-  const word = padAddress(user)
-  if ([...(log.topics ?? []), log.data ?? ''].some((part) => strip0x(part).toLowerCase().includes(word))) acc.unread = true
-}
-
-/** True when the event was read. False for an unknown event, or a known one that is malformed. */
-function decodeLog(log: TraceLog, acc: Acc, user: string, nativeName: string): boolean {
   const topics = (log.topics ?? []).map((topic) => topic.toLowerCase())
   const token = log.address?.toLowerCase() ?? ''
   const kind = topics[0]
-  if (!isAddress(token) || kind === undefined) return false
+  if (!isAddress(token) || kind === undefined) return
   const party = (index: number) => topicAddress(topics[index] ?? '0x0')
   /** A right of the sender's that goes to someone else. */
   const giveAway = (to: string, reason: Reason) => {
@@ -414,18 +392,16 @@ function decodeLog(log: TraceLog, acc: Acc, user: string, nativeName: string): b
 
   if (kind === ADMIN_CHANGED_TOPIC) {
     const [before, after] = decodeWords(log.data ?? '')
-    if (before === undefined || after === undefined) return false
+    if (before === undefined || after === undefined) return
     const admin = topicAddress('0x' + after.toString(16))
     if (topicAddress('0x' + before.toString(16)) === user && admin !== user) giveAway(admin, ownershipTransfer(token, admin))
-    else if (admin === user) acc.gained = true
-    return true
+    return
   }
-  if (WRAP_TOPICS.has(kind)) return token === acc.wrapped
-  if (topics.length < 3) return false
+  if (topics.length < 3) return
 
   if (kind === TRANSFER) {
     const amount = topics.length >= 4 ? 1n : dataWord(log.data)
-    if (amount === null) return false
+    if (amount === null) return
     const from = party(1)
     const to = party(2)
     const native = token === NATIVE_LOG
@@ -435,25 +411,23 @@ function decodeLog(log: TraceLog, acc: Acc, user: string, nativeName: string): b
       to,
       amount: amount.toString(),
     })
-    noteMove(acc, user, from, to)
     if (!native && from === user) acc.tokens.add(token)
     // A bought or claimed token can be a honeypot whatever route it came through, so it is checked too. NFTs are not.
     else if (!native && to === user && topics.length < 4 && amount > 0n) acc.received.add(token)
     if (from === user && to !== user && isAddress(to)) acc.spenders.add(to)
-    return true
+    return
   }
   if (kind === TRANSFER_SINGLE_TOPIC) {
     const amount = decodeWords(log.data ?? '')[1]
-    if (topics.length < 4 || amount === undefined) return false
+    if (topics.length < 4 || amount === undefined) return
     const from = party(2)
     const to = party(3)
     acc.assets.push({ asset: token, from, to, amount: amount.toString() })
-    noteMove(acc, user, from, to)
     if (from === user && to !== user) {
       acc.tokens.add(token)
       acc.spenders.add(to)
     }
-    return true
+    return
   }
   if (kind === APPROVAL_TOPIC) {
     const owner = party(1)
@@ -461,72 +435,55 @@ function decodeLog(log: TraceLog, acc: Acc, user: string, nativeName: string): b
     // ERC-721 indexes the token id and has no data. It approves one NFT, and the zero address clears that.
     const nft = topics.length >= 4
     const amount = nft ? null : dataWord(log.data)
-    if (!nft && amount === null) return false
-    if (nft ? spender === ZERO : amount === 0n) {
-      if (owner === user) acc.gained = true
-      return true
-    }
+    if (nft ? spender === ZERO : amount === null || amount === 0n) return
     pushApproval(acc, user, { token, owner, spender, amount: amount === null ? null : amount.toString(), operator: false, unlimited: amount !== null && isUnlimitedAmount(amount) })
-    return true
+    return
   }
   if (kind === APPROVAL_FOR_ALL_TOPIC) {
     const approved = dataWord(log.data)
-    if (approved === null) return false
-    const owner = party(1)
-    if (approved === 0n) {
-      if (owner === user) acc.gained = true
-      return true
-    }
-    pushApproval(acc, user, { token, owner, spender: party(2), amount: null, operator: true, unlimited: true })
-    return true
+    if (approved === null || approved === 0n) return
+    pushApproval(acc, user, { token, owner: party(1), spender: party(2), amount: null, operator: true, unlimited: true })
+    return
   }
   if (OWNERSHIP_TOPICS.has(kind)) {
     const next = party(2)
     if (party(1) === user && next !== user) giveAway(next, ownershipTransfer(token, next))
-    else if (next === user) acc.gained = true
-    return true
+    return
   }
   if (topics.length < 4) {
-    if (kind !== OPERATOR_SET_TOPIC) return false
+    if (kind !== OPERATOR_SET_TOPIC) return
     const approved = dataWord(log.data)
-    if (approved === null) return false
+    if (approved === null) return
     if (party(1) === user && party(2) !== user && approved !== 0n) giveAway(party(2), operatorAuthorized(token, party(2)))
-    return true
+    return
   }
   if (kind === PERMIT2_APPROVAL_TOPIC || kind === PERMIT2_PERMIT_TOPIC) {
     const amount = dataWord(log.data)
-    if (amount === null) return false
-    const owner = party(1)
-    if (amount === 0n) {
-      if (owner === user) acc.gained = true
-      return true
-    }
-    pushApproval(acc, user, { token: party(2), owner, spender: party(3), amount: amount.toString(), operator: false, unlimited: isUnlimitedAmount(amount) })
-    return true
+    if (amount === null || amount === 0n) return
+    pushApproval(acc, user, { token: party(2), owner: party(1), spender: party(3), amount: amount.toString(), operator: false, unlimited: isUnlimitedAmount(amount) })
+    return
   }
   if (kind === ROLE_GRANTED_TOPIC) {
     const account = party(2)
     if (party(3) === user && account !== user) giveAway(account, roleGranted(token, BigInt(topics[1] ?? '0x0'), account))
-    return true
+    return
   }
   if (kind === DELEGATE_CHANGED_TOPIC) {
     const to = party(3)
     if (party(1) === user && to !== user && to !== ZERO) giveAway(to, voteDelegation(token, to))
-    return true
+    return
   }
   if (kind === SET_AUTHORIZATION_TOPIC) {
     const allowed = dataWord(log.data)
-    if (allowed === null) return false
+    if (allowed === null) return
     if (party(2) === user && party(3) !== user && allowed !== 0n) giveAway(party(3), operatorAuthorized(token, party(3)))
-    return true
+    return
   }
-  return false
 }
 
 function pushApproval(acc: Acc, user: string, approval: Approval): void {
   acc.approvals.push(approval)
   if (approval.owner !== user) return
-  acc.unread = true
   acc.tokens.add(approval.token)
   acc.spenders.add(approval.spender)
 }

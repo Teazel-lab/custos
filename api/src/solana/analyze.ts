@@ -1,6 +1,6 @@
 import type { Approval, AssetChange, Reason } from '../types'
-import { decodeIx, innerInstructions, isDecodedProgram, isUndecoded, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
-import { knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
+import { decodeIx, innerInstructions, isDecodedProgram, isPlainTokenOut, isUndecoded, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
+import { isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
 import { shortKey, solText, tokenText } from './plain'
 import type { RpcAccount, SimulationValue } from './rpc'
 import type { ParsedTransaction } from './tx'
@@ -13,11 +13,12 @@ const UNLIMITED_AT = 1n << 63n
  */
 const HUGE_APPROVAL = 1n << 53n
 /**
- * A return of at least this many lamports of SOL or wSOL counts as getting something back for a token: 0.001 SOL when
- * Jupiter made the swap, 0.01 SOL otherwise, because an attacker can add a small refund to any other transaction.
+ * Lamports of SOL or wSOL that count as getting something back for a token sold through Jupiter. There is no price data,
+ * so SOL that comes back in any other transaction cannot be compared with the token and never cancels a drain.
  */
 const MIN_SWAP_RETURN = 1_000_000n
-const MIN_SOL_RETURN = 10_000_000n
+/** A return below this is called "only" in the text. 0.01 SOL. */
+const SMALL_RETURN = 10_000_000n
 /** Rent of a standard token account, used when a closed account's balance was not returned. */
 const TOKEN_ACCOUNT_RENT = 2_039_280n
 /** A balance is only called drained above this many lamports; below it the account is dust. 0.01 SOL. */
@@ -352,14 +353,18 @@ export function analyze(input: AnalyzeInput): Analysis {
   const wsolNet = wsol ? wsol.post - wsol.pre : 0n
   const positive = (value: bigint) => (value > 0n ? value : 0n)
   const unknown = [...new Set(top.map((ix) => ix.programId).filter((program) => !knownProgram(program)))]
-  const minReturn = unknown.length === 0 && top.some((ix) => ix.programId === JUPITER_V6_PROGRAM) ? MIN_SWAP_RETURN : MIN_SOL_RETURN
+  const jupiter = top.some((ix) => ix.programId === JUPITER_V6_PROGRAM)
+  /** Mints the transaction also sends or burns outside the swap. Null stands for one that could not be told. */
+  const sentBeside = new Set(top.filter((ix) => isPlainTokenOut(ix)).map((ix) => mintOf(ix.accounts[0] ?? '')))
+  const soldOnJupiter = (mint: string): boolean =>
+    jupiter && unknown.length === 0 && !accounts.includes(undefined) && !sentBeside.has(mint) && !sentBeside.has(null)
   /** SOL that came back for this outflow. Wrapping and unwrapping move the same SOL, so they are compared by amount. */
   const solBack = (asset: string): bigint =>
     asset === 'SOL' ? positive(wsolNet) : asset === NATIVE_MINT ? positive(solNet - ownSol) : positive(solNet - ownSol + wsolNet)
   const paidInSol = (out: { asset: string; out: bigint }): boolean =>
-    out.asset === 'SOL' || out.asset === NATIVE_MINT ? solBack(out.asset) * 2n >= out.out : solBack(out.asset) >= minReturn
+    out.asset === 'SOL' || out.asset === NATIVE_MINT ? solBack(out.asset) * 2n >= out.out : soldOnJupiter(out.asset) && solBack(out.asset) >= MIN_SWAP_RETURN
 
-  // Only a meaningful return cancels a drain: SOL/wSOL above dust, or a mint GoPlus lists as trusted.
+  // Only a meaningful return cancels a drain: SOL/wSOL (see paidInSol), or a mint GoPlus lists as trusted.
   // A real amount of a clean but untrusted mint, or of a mint GoPlus could not answer about, only downgrades the drain to a warning.
   // Junk mints, dust, mints with no record and mints GoPlus flags as risky still count as nothing coming back.
   let gotTrusted = false
@@ -384,10 +389,31 @@ export function analyze(input: AnalyzeInput): Analysis {
   for (const bal of bals.values()) {
     if (bal.owner && bal.owner !== signer && bal.post > bal.pre) recipients.add(bal.owner)
   }
+  // SOL that funds a new account belongs to whoever controls that account, so they are recipients like any other.
+  const funded = new Map<string, string | null>()
   for (const op of ops) {
-    if (op.kind === 'sysTransfer' && op.source === signer) recipients.add(op.destination)
-    // A new token account shows up in the token balances above. One owned by a program Custos does not read does not.
-    if (op.kind === 'create' && op.source === signer && !knownProgram(op.owner) && !isDecodedProgram(op.owner)) recipients.add(op.account)
+    if (op.kind === 'sysTransfer' && op.source === signer) {
+      recipients.add(op.destination)
+      if (!funded.has(op.destination)) funded.set(op.destination, null)
+    } else if (op.kind === 'create' && op.source === signer) {
+      funded.set(op.account, op.owner)
+    } else if (op.kind === 'assign' && funded.has(op.account)) {
+      // Transfer, Allocate and Assign are createAccount in three steps.
+      funded.set(op.account, op.owner)
+    }
+  }
+  const controllers = new Map<string, string[]>()
+  for (const op of ops) if (op.kind === 'init' && funded.has(op.account)) controllers.set(op.account, [...(controllers.get(op.account) ?? []), ...op.authorities])
+  for (const [account, owner] of funded) {
+    const known = controllers.get(account) ?? []
+    const holder = owner !== null && isTokenProgram(owner) ? ownerOf(account) : null
+    if (known.length === 0 && holder) known.push(holder)
+    known.forEach((authority) => recipients.add(authority))
+    if (owner === null) continue
+    // A token account is only a container: its owner, added above, is who gets the SOL in it.
+    if (known.length === 0 || !isTokenProgram(owner)) recipients.add(account)
+    // Anyone could set the account up later, and then own what is in it.
+    if (known.length === 0 && owner !== SYSTEM_PROGRAM && isDecodedProgram(owner)) gaps.push('new_account_control')
   }
   const recipientList = [...recipients].filter((address) => address !== signer && !knownProgram(address))
   for (const out of outs) {
@@ -399,8 +425,16 @@ export function analyze(input: AnalyzeInput): Analysis {
     const large = out.pre > 0n && pct(out.out, out.pre) >= LARGE_PERCENT && (out.asset !== 'SOL' || out.pre >= SOL_DRAIN_FLOOR)
     const amount = out.asset === 'SOL' ? solText(out.out) : tokenText(out.asset, out.out, out.decimals)
     const share = out.pre > 0n ? `${pct(out.out, out.pre)}%` : 'most'
-    if (nearAll && !gotSomething && !gotUntrusted && !gotUnchecked) {
-      const back = solBack(out.asset)
+    const back = solBack(out.asset)
+    const isToken = out.asset !== 'SOL' && out.asset !== NATIVE_MINT
+    if (nearAll && !gotSomething && !gotUntrusted && !gotUnchecked && isToken && back >= SMALL_RETURN) {
+      add(`drain:${out.asset}`, {
+        code: 'balance_drain',
+        severity: 'danger',
+        message: `${amount} (${share} of the wallet's balance of ${out.asset}) leaves the wallet and ${solText(back)} comes back. Custos has no price for this token, so it cannot tell whether that is a fair return.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold, and you get ${solText(back)} back. Custos has no price for this token, so that could be far less than it is worth.`,
+      })
+    } else if (nearAll && !gotSomething && !gotUntrusted && !gotUnchecked) {
       add(`drain:${out.asset}`, {
         code: 'balance_drain',
         severity: 'danger',
@@ -419,7 +453,7 @@ export function analyze(input: AnalyzeInput): Analysis {
         code: 'large_outflow',
         severity: 'warn',
         message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet.`,
-        explanation: `This sends out ${amount}, ${share} of what you hold${gotSomething ? ' in exchange for something else' : ''}. Make sure that is what you intend.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold${isToken && back > 0n && !gotTrusted ? `, and ${solText(back)} comes back. Custos has no price for this token, so check that this is a fair return` : gotSomething ? ' in exchange for something else' : ''}. Make sure that is what you intend.`,
       })
     }
   }
@@ -466,7 +500,7 @@ export function analyze(input: AnalyzeInput): Analysis {
   // ---- who needs a reputation answer
   // A plain transfer names its recipient. Through a router (Jupiter or an unknown program) the vaults and pools
   // that receive funds are not the user's choice, so a missing answer for them is not a gap.
-  const direct = unknown.length === 0 && !top.some((ix) => ix.programId === JUPITER_V6_PROGRAM)
+  const direct = unknown.every(isDecodedProgram) && !jupiter
   for (const address of recipientList) flagAddress(direct ? sensitive : optional, address)
 
   // ---- tokens worth a check

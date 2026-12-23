@@ -25,7 +25,7 @@ export const NESTED_REVERT = 'An inner call reverted and was caught by the trans
 export const UNKNOWN_CALLDATA =
   'Calldata selector was not recognized, and call mode cannot see its effects.'
 export const UNKNOWN_CALLDATA_SIMULATED =
-  'Calldata was not recognized, and the simulation showed something Custos could not decode or no effect at all. It may change who controls a contract or an account.'
+  'Calldata was not recognized, so the simulated events may not show everything this call does. It may change who controls a contract or an account.'
 export const PERMIT_BATCH_UNREADABLE =
   'This Permit2 batch is too large or malformed, so not every allowance in it could be read. It may grant unlimited allowances.'
 export const VALUE_UNSIMULATED = 'Native value was not simulated. Call mode cannot see where it goes.'

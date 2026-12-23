@@ -15,6 +15,8 @@ const ATTACKER = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0002'
 const TARGET = '0xcccccccccccccccccccccccccccccccccccc0003'
 const TOKEN = '0xdddddddddddddddddddddddddddddddddddd0004'
 const WBNB = '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c'
+/** PancakeSwap Smart Router. */
+const ROUTER = '0x13f4ea83d0bd40e75c8222255bc855a974568dd4'
 const MAX = (1n << 256n) - 1n
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 const APPROVAL = '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925'
@@ -24,6 +26,8 @@ const OWNERSHIP = '0x8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6
 const ADMIN_CHANGED = '0x7e644d79422f17c01e4894b5f4f588d331ebfa28653d42ae832dc59e38c9798f'
 const ROLE_GRANTED = '0x2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d'
 const SET_AUTHORIZATION = '0xd5e969f01efe921d3f766bdebad25f0a05e3f237311f56482bf132d0326309c0'
+const APPROVAL_FOR_ALL = '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31'
+const TRANSFER_SINGLE = '0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62'
 const WITHDRAWAL = '0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65'
 const NATIVE_LOG = '0x' + 'e'.repeat(40)
 /** A smart account's execute(bytes): the sender runs a batch, and only the events say what happened. */
@@ -170,18 +174,16 @@ describe('calls that move nothing but hand over control', () => {
     expect(codes(await check(tx('0x0f15f4c0')))).toContain('unknown_calldata')
   })
 
-  it('passes a claim whose only trace is a token arriving, but not one with an event it cannot read', async () => {
+  it('never takes an event as the explanation of an unknown call', async () => {
     const arrives = { address: TOKEN, topics: [TRANSFER, word(TARGET), word(USER)], data: word(5n) }
-    install({ logs: [arrives] })
-    const claim = await check(tx('0x4e71d92d'))
-    expect(claim.verdict).toBe('safe')
-    expect(claim.complete).toBe(true)
-    // The decoy: one token unit arrives while something else is done in the sender's name.
-    install({ logs: [arrives, { address: TARGET, topics: [word(123n), word(USER), word(ATTACKER)], data: '0x' }] })
-    const decoy = await check(tx('0x4e71d92d'))
-    expect(decoy.verdict).toBe('warn')
-    expect(decoy.complete).toBe(false)
-    expect(codes(decoy)).toContain('unknown_calldata')
+    const unread = { address: TARGET, topics: [word(123n), word(USER), word(ATTACKER)], data: '0x' }
+    for (const logs of [[arrives], [arrives, unread], [unread], []]) {
+      install({ logs })
+      const claim = await check(tx('0x4e71d92d'))
+      expect(claim.verdict).toBe('warn')
+      expect(claim.complete).toBe(false)
+      expect(codes(claim)).toContain('unknown_calldata')
+    }
   })
 
   it('reads WBNB withdraw as unwrapping', async () => {
@@ -236,6 +238,65 @@ describe('events inside a batch', () => {
     expect((await check(tx(BATCH, { to: USER }))).simulation.approvals).toEqual([])
   })
 
+  describe('a junk event does not explain an unknown batch', () => {
+    /** An event Custos has no reading of. It names only the attacker, as a "manager changed" event would. */
+    const managerChanged = { address: TARGET, topics: [word(123n), word(ATTACKER)], data: '0x' }
+    const JUNK = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee0005'
+    it.each([
+      ['no other event', []],
+      ['a zero-value Transfer to the user', [{ address: JUNK, topics: [TRANSFER, word(ATTACKER), word(USER)], data: word(0n) }]],
+      ['a Transfer of a worthless token to the user', [{ address: JUNK, topics: [TRANSFER, word(ATTACKER), word(USER)], data: word(10n ** 30n) }]],
+      ['a zero Approval by the user', [{ address: JUNK, topics: [APPROVAL, word(USER), word(ATTACKER)], data: word(0n) }]],
+      ['a cleared operator approval', [{ address: JUNK, topics: [APPROVAL_FOR_ALL, word(USER), word(ATTACKER)], data: word(0n) }]],
+      ['a junk NFT', [{ address: JUNK, topics: [TRANSFER, word(ATTACKER), word(USER), word(1n)], data: '0x' }]],
+      ['a junk ERC-1155', [{ address: JUNK, topics: [TRANSFER_SINGLE, word(ATTACKER), word(ATTACKER), word(USER)], data: '0x' + hex(1n) + hex(0n) }]],
+      ['a fake OwnershipTransferred to the user', [{ address: JUNK, topics: [OWNERSHIP, word(ATTACKER), word(USER)], data: '0x' }]],
+      ['a fake AdminChanged to the user', [{ address: JUNK, topics: [ADMIN_CHANGED], data: '0x' + hex(ATTACKER) + hex(USER) }]],
+      ['a zero Permit2 Approval', [{ address: JUNK, topics: [PERMIT2_APPROVAL, word(USER), word(TOKEN), word(ATTACKER)], data: '0x' + hex(0n) + hex(1n) }]],
+      ['one wei of the native coin', [{ address: NATIVE_LOG, topics: [TRANSFER, word(ATTACKER), word(USER)], data: word(1n) }]],
+    ])('%s', async (_name, decoys) => {
+      for (const input of [tx(BATCH, { to: USER }), tx(BATCH)]) {
+        install({ logs: [managerChanged, ...decoys] })
+        const result = await check(input)
+        expect(result.verdict).toBe('warn')
+        expect(result.complete).toBe(false)
+        expect(codes(result)).toContain('unknown_calldata')
+      }
+    })
+  })
+
+  it('stays incomplete when an unknown call also sends value, or already has another warning', async () => {
+    const sent = { address: NATIVE_LOG, topics: [TRANSFER, word(USER), word(TARGET)], data: word(1n) }
+    for (const logs of [[sent], [{ address: TOKEN, topics: [APPROVAL, word(USER), word(TARGET)], data: word(5n) }]]) {
+      install({ logs })
+      const result = await check(tx(BATCH, { value: 1n }))
+      expect(result.verdict).toBe('warn')
+      expect(result.complete).toBe(false)
+      expect(codes(result)).toContain('unknown_calldata')
+    }
+    // Danger stays danger, and says that not everything was read.
+    install({ logs: [sent, { address: TARGET, topics: [OWNERSHIP, word(USER), word(ATTACKER)], data: '0x' }] })
+    const danger = await check(tx(BATCH, { value: 1n }))
+    expect(danger.verdict).toBe('danger')
+    expect(danger.complete).toBe(false)
+  })
+
+  it('keeps a swap through a router Custos knows at a complete warning, but not a call to Permit2', async () => {
+    const logs = [
+      { address: NATIVE_LOG, topics: [TRANSFER, word(USER), word(ROUTER)], data: word(5n) },
+      { address: TOKEN, topics: [TRANSFER, word(ROUTER), word(USER)], data: word(5n) },
+    ]
+    install({ logs })
+    const swap = await check(tx(call('3593564c', 1n), { to: ROUTER, value: 5n }))
+    expect(swap.verdict).toBe('warn')
+    expect(swap.complete).toBe(true)
+    // With nothing to show for it, the same call is not explained.
+    install()
+    expect((await check(tx(call('3593564c', 1n), { to: ROUTER }))).complete).toBe(false)
+    install({ logs: [{ address: TOKEN, topics: [TRANSFER, word(USER), word(TARGET)], data: word(5n) }] })
+    expect((await check(tx('0xdeadbeef', { to: PERMIT2_ADDRESS }))).complete).toBe(false)
+  })
+
   it('ignores the same events about somebody else', async () => {
     install({ logs: [
       { address: TARGET, topics: [OWNERSHIP, word(TOKEN), word(ATTACKER)], data: '0x' },
@@ -275,6 +336,33 @@ describe('EIP-7702 authorizationList', () => {
       const response = await post({ ...body, authorizationList })
       expect(response.status).toBe(400)
       expect(await response.text()).not.toContain('privateKey')
+    }
+  })
+
+  it('rejects an entry whose address and contractAddress differ', async () => {
+    install()
+    const zero = '0x' + '0'.repeat(40)
+    for (const entry of [
+      { address: zero, contractAddress: ATTACKER },
+      { address: ATTACKER, contractAddress: zero },
+      { address: TARGET, contractAddress: ATTACKER },
+      { address: ATTACKER, contractAddress: 'x' },
+      { address: 5, contractAddress: ATTACKER },
+      { address: '', contractAddress: ATTACKER },
+      { address: null, contractAddress: null },
+    ]) {
+      const response = await post({ ...body, authorizationList: [entry] })
+      expect(response.status).toBe(400)
+    }
+  })
+
+  it('reads either spelling of the address, or both when they agree', async () => {
+    install()
+    const upper = '0x' + ATTACKER.slice(2).toUpperCase()
+    for (const entry of [{ contractAddress: ATTACKER }, { address: null, contractAddress: ATTACKER }, { address: ATTACKER, contractAddress: null }, { address: upper, contractAddress: ATTACKER }]) {
+      const result = await (await post({ ...body, authorizationList: [entry] })).json() as CheckResponse
+      expect(result.verdict).toBe('danger')
+      expect(result.reasons.find((reason) => reason.code === 'eip7702_delegation')?.message).toContain(ATTACKER)
     }
   })
 

@@ -856,6 +856,11 @@ test("an EIP-7702 authorization always asks, and blocks when failing closed", as
     `cast publish ${type4([AUTH])}`,
     `cast publish ${type4([AUTH], "0x01")}`,
     "cast publish 0x04c0",
+    `cast publish ${type4([AUTH]).slice(2)}`,
+    `cast publish ${type4([AUTH]).slice(2).toUpperCase()}`,
+    "cast publish 04c0",
+    `cast rpc eth_sendRawTransaction ${type4([AUTH]).slice(2)}`,
+    `cast rpc eth_sendRawTransaction --raw '["${type4([AUTH]).slice(2)}"]'`,
     `cast rpc eth_sendRawTransaction ${type4([AUTH])}`,
     `cast rpc eth_sendRawTransaction --raw '["${type4([AUTH])}"]'`,
     `cast rpc eth_sendTransaction '{"authorizationList":[]}'`,
@@ -869,8 +874,13 @@ test("an EIP-7702 authorization always asks, and blocks when failing closed", as
 });
 
 test("a type 4 transaction without authorizations, and other cast wallet commands, are left as they were", async () => {
-  const plain = await run(`cast publish ${type4([])} --from ${FROM}`);
-  assert.deepEqual([plain.code, plain.stdout, plain.calls[0].body.to], [0, "", FROM]);
+  for (const raw of [type4([]), type4([]).slice(2)]) {
+    const plain = await run(`cast publish ${raw} --from ${FROM}`);
+    assert.deepEqual([plain.code, plain.stdout, plain.calls[0].body.to], [0, "", FROM]);
+  }
+  // Without 0x, 32 bytes may still be a key: it is neither sent nor printed.
+  const key = await run(`cast publish ${KEY.slice(2)}`);
+  assert.deepEqual([key.calls.length, key.stderr.includes(KEY.slice(2))], [0, false]);
   assert.deepEqual(parseCommand("cast wallet new; cast wallet address --keystore x; cast wallet list"), []);
 });
 
@@ -896,6 +906,15 @@ test("a host that only claims to be another network is checked, not skipped", as
     "https://rpc.example.com/?x=.infura.io/sepolia",
     "http://bsc-testnet.publicnode.com",
     "https://bsc-dataseed.bnbchain.org/testnet",
+    "https://bsc-dataseed.bnbchain.org/opbnb",
+    "https://eth-mainnet.g.alchemy.com/v2/solana",
+    "https://eth-mainnet.g.alchemy.com/v2/linea",
+    "https://arb1.arbitrum.io/nova",
+    "https://polygon-mainnet.g.alchemy.com/v2/zkevm",
+    "https://avax-mainnet.g.alchemy.com/v2/beam",
+    "https://avax-mainnet.g.alchemy.com/ext/bc/X/rpc",
+    "https://api.avax.network/beam",
+    "https://api.avax.network/ext/bc/C/rpc/dfk",
     "https://opbnb.example.com",
     "https://solana.example.com",
     "https://eth-starknet.example.com",
@@ -909,7 +928,8 @@ test("a host that only claims to be another network is checked, not skipped", as
     assert.equal((await run(command, { reply: () => DANGER })).code, 2, url);
     assert.equal((await run(`cast send ${TO}`, { env: { ETH_RPC_URL: url, CUSTOS_FAIL_CLOSED: "1" } })).code, 2, url);
   }
-  for (const url of ["https://bsc-testnet.publicnode.com", "https://eth-sepolia.g.alchemy.com/v2/$KEY", "https://rpc.ankr.com/eth_sepolia", "https://sepolia.base.org"]) {
+  for (const url of ["https://bsc-testnet.publicnode.com", "https://eth-sepolia.g.alchemy.com/v2/$KEY", "https://rpc.ankr.com/eth_sepolia", "https://sepolia.base.org",
+    "https://opbnb-mainnet-rpc.bnbchain.org", "https://1rpc.io/opbnb", "https://nova.arbitrum.io/rpc", "https://solana-mainnet.g.alchemy.com/v2/k", "https://api.avax.network/ext/bc/X/rpc"]) {
     assert.equal(detectChain({ rpcUrl: url }), null, url);
     assert.equal((await run(`cast send ${TO} --rpc-url "${url}"`, closed)).code, 0, url);
   }

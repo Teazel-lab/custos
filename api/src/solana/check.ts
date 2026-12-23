@@ -81,6 +81,7 @@ const GAP_TEXT: Record<string, string> = {
   lookup_state_unread: 'Accounts loaded through lookup tables could not be read, so changes to them may be missed.',
   inner_unavailable: 'The RPC did not return inner (CPI) instructions for an unrecognised program.',
   undecoded_instruction: 'An instruction that uses your signature could not be read, so what it does to accounts you control was not seen.',
+  new_account_control: 'The transaction pays for a new account but does not say who will control it.',
   balances_unavailable: 'Balances before and after were not available, so outflows could not be measured.',
   token_data_missing: 'GoPlus has no usable security record for a token in this transaction.',
   received_token_unchecked: 'GoPlus gave no answer for a token that comes back, so it could not be judged.',

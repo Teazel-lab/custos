@@ -24,6 +24,8 @@ export type Op =
   | { kind: 'assign'; account: string; owner: string }
   /** A new account, funded by `source` and owned by program `owner`. */
   | { kind: 'create'; source: string; account: string; owner: string }
+  /** A new account is set up, and these keys control it from then on. */
+  | { kind: 'init'; account: string; authorities: string[] }
   /** The authority over a stake, vote, nonce or program account changes. Null means nobody holds it any more. */
   | { kind: 'handover'; what: ControlledKind; target: string; authority: string; newAuthority: string | null }
   /** Lamports leave a stake, vote, nonce or program account. `lamports` is null when the instruction empties it. */
@@ -130,16 +132,16 @@ const range = (from: number, to: number): number[] => Array.from({ length: to - 
  * balances. Everything else that uses the signer's key and is not decoded is reported. Tags as in the raw decoders.
  */
 const HARMLESS: Record<string, { tags: Set<number>; names: Set<string> }> = {
-  // InitializeMint/Account/Multisig (all versions), Transfer, Revoke, Burn, TransferChecked, BurnChecked, SyncNative,
-  // GetAccountDataSize, InitializeImmutableOwner, the two UI amount helpers. Token-2022 adds Reallocate and CreateNativeMint.
+  // Transfer, Revoke, Burn, TransferChecked, BurnChecked, SyncNative, GetAccountDataSize, InitializeImmutableOwner,
+  // the two UI amount helpers. Token-2022 adds Reallocate and CreateNativeMint.
   token: {
-    tags: new Set([0, 1, 2, 3, 5, 8, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 29, 31]),
-    names: new Set(['initializeMint', 'initializeMint2', 'initializeMultisig', 'initializeMultisig2', 'initializeAccount', 'initializeAccount2', 'initializeAccount3', 'transfer', 'transferChecked', 'transferCheckedWithFee', 'revoke', 'burn', 'burnChecked', 'syncNative', 'getAccountDataSize', 'initializeImmutableOwner', 'amountToUiAmount', 'uiAmountToAmount', 'reallocate', 'createNativeMint']),
+    tags: new Set([3, 5, 8, 12, 15, 17, 21, 22, 23, 24, 29, 31]),
+    names: new Set(['transfer', 'transferChecked', 'transferCheckedWithFee', 'revoke', 'burn', 'burnChecked', 'syncNative', 'getAccountDataSize', 'initializeImmutableOwner', 'amountToUiAmount', 'uiAmountToAmount', 'reallocate', 'createNativeMint']),
   },
-  // AdvanceNonceAccount, InitializeNonceAccount, Allocate, AllocateWithSeed, UpgradeNonceAccount.
+  // AdvanceNonceAccount, Allocate, AllocateWithSeed, UpgradeNonceAccount.
   system: {
-    tags: new Set([4, 6, 8, 9, 12]),
-    names: new Set(['advanceNonce', 'initializeNonce', 'allocate', 'allocateWithSeed', 'upgradeNonce']),
+    tags: new Set([4, 8, 9, 12]),
+    names: new Set(['advanceNonce', 'allocate', 'allocateWithSeed', 'upgradeNonce']),
   },
   // DelegateStake, Split, Deactivate, Merge, GetMinimumDelegation, DeactivateDelinquent, Redelegate, MoveStake,
   // MoveLamports. The stake keeps its authorities in all of them.
@@ -147,8 +149,8 @@ const HARMLESS: Record<string, { tags: Set<number>; names: Set<string> }> = {
     tags: new Set([2, 3, 5, 7, ...range(13, 17)]),
     names: new Set(['delegate', 'split', 'deactivate', 'merge', 'getMinimumDelegation', 'deactivateDelinquent', 'redelegate', 'moveStake', 'moveLamports']),
   },
-  // InitializeBuffer, Write.
-  loader: { tags: new Set([0, 1]), names: new Set(['initializeBuffer', 'write']) },
+  // Write.
+  loader: { tags: new Set([1]), names: new Set(['write']) },
 }
 
 /** Programs Custos reads instruction by instruction, also when another program calls them. */
@@ -183,6 +185,13 @@ export function isUndecoded(ix: Ix): boolean {
   return tag === undefined || !harmless.tags.has(tag)
 }
 
+/** A token instruction that takes tokens out of its first account: Transfer, Burn, and their checked and fee versions. */
+export function isPlainTokenOut(ix: Ix): boolean {
+  const tag = ix.data?.[0]
+  if (!isTokenProgram(ix.programId) || tag === undefined) return false
+  return [3, 8, 12, 15].includes(tag) || (tag === 26 && ix.data?.[1] === 1)
+}
+
 function tokenParsed(type: string, info: Record<string, unknown>): Op | null {
   const authority = text(info.owner) ?? text(info.multisigOwner) ?? text(info.authority) ?? text(info.multisigAuthority) ?? ''
   const cosigners = Array.isArray(info.signers) ? info.signers.filter((key): key is string => typeof key === 'string') : []
@@ -205,8 +214,20 @@ function tokenParsed(type: string, info: Record<string, unknown>): Op | null {
     if (!account || !destination) return null
     return { kind: 'closeAccount', account, destination, authority, cosigners }
   }
+  if (/^initializeAccount[23]?$/.test(type)) return init(text(info.account), [text(info.owner)])
+  if (/^initializeMint2?$/.test(type)) return init(text(info.mint), [text(info.mintAuthority)])
+  if (type === 'initializeMintCloseAuthority') return init(text(info.mint), [text(info.newAuthority)])
+  if (/^initializeMultisig2?$/.test(type)) return init(text(info.multisig), cosigners)
   return null
 }
+
+/** Null when the account or every authority is missing: a shape that is not known is not a reading. */
+function init(account: string | null | undefined, authorities: (string | null | undefined)[]): Op | null {
+  const named = authorities.filter((key): key is string => typeof key === 'string')
+  return account && named.length > 0 ? { kind: 'init', account, authorities: named } : null
+}
+
+const keyAt = (data: Uint8Array, at: number): string | null => (data.length >= at + 32 ? base58Of(data.subarray(at, at + 32)) : null)
 
 function tokenRaw(ix: Ix): Op | null {
   const data = ix.data
@@ -235,6 +256,15 @@ function tokenRaw(ix: Ix): Op | null {
     return { kind: 'setAuthority', target: a[0] as string, authority: a[1] as string, authorityKind: authorityFromIndex(data[1] as number), newAuthority, cosigners: a.slice(2) }
   }
   if (tag === 9 && a.length >= 3) return { kind: 'closeAccount', account: a[0] as string, destination: a[1] as string, authority: a[2] as string, cosigners: a.slice(3) }
+  // InitializeAccount: [account, mint, owner, rent]. InitializeAccount2 and 3 have the owner in the data.
+  if (tag === 1) return init(a[0], [a[2]])
+  if (tag === 16 || tag === 18) return init(a[0], [keyAt(data, 1)])
+  // InitializeMint and InitializeMint2: decimals (u8) | mint authority (32) | freeze authority (option).
+  if (tag === 0 || tag === 20) return init(a[0], [keyAt(data, 2)])
+  // InitializeMultisig: [multisig, rent, signers...]. InitializeMultisig2: [multisig, signers...].
+  if (tag === 2 || tag === 19) return init(a[0], a.slice(tag === 2 ? 2 : 1))
+  // Token-2022 InitializeMintCloseAuthority: close authority (option). Closing a mint takes its SOL.
+  if (tag === 25 && data[1] === 1) return init(a[0], [keyAt(data, 2)])
   return null
 }
 
@@ -257,6 +287,7 @@ function systemParsed(type: string, info: Record<string, unknown>): Op | null {
     const owner = text(info.owner)
     return source && account && owner ? { kind: 'create', source, account, owner } : null
   }
+  if (type === 'initializeNonce') return init(text(info.nonceAccount), [text(info.nonceAuthority)])
   if (type === 'authorizeNonce') {
     const target = text(info.nonceAccount)
     const newAuthority = text(info.newAuthorized)
@@ -274,6 +305,14 @@ function systemParsed(type: string, info: Record<string, unknown>): Op | null {
 function controlParsed(what: ControlledKind, type: string, info: Record<string, unknown>): Op | null {
   const target = text(info.stakeAccount) ?? text(info.voteAccount) ?? text(info.account)
   if (!target) return null
+  if (type === 'initialize' || type === 'initializeChecked' || type === 'initializeBuffer') {
+    const authorized = (info.authorized ?? {}) as Record<string, unknown>
+    const lockup = (info.lockup ?? {}) as Record<string, unknown>
+    return init(target, [
+      authorized.staker ?? info.staker, authorized.withdrawer ?? info.withdrawer, lockup.custodian,
+      info.authorizedVoter, info.authorizedWithdrawer, info.authority,
+    ].map(text))
+  }
   if (/^(?:authorize|authorizeChecked|authorizeWithSeed|authorizeCheckedWithSeed|setAuthority|setAuthorityChecked)$/.test(type)) {
     const newAuthority = text(info.newAuthority) ?? text(info.newAuthorized)
     // Only the loader can leave an account with no authority. Elsewhere a missing one is a shape we do not know.
@@ -296,6 +335,10 @@ function stakeRaw(ix: Ix): Op | null {
   const tag = readU32(data, 0)
   const handover = (authorityAt: number, newAuthority: string | undefined): Op | null =>
     newAuthority === undefined ? null : { kind: 'handover', what: 'stake', target: a[0] as string, authority: a[authorityAt] as string, newAuthority }
+  // Initialize: [stake, rent], staker (32) | withdrawer (32) | lockup time (i64) | lockup epoch (u64) | custodian (32).
+  if (tag === 0) return init(a[0], [keyAt(data, 4), keyAt(data, 36), keyAt(data, 84)])
+  // InitializeChecked: [stake, rent, staker, withdrawer].
+  if (tag === 9) return init(a[0], [a[2], a[3]])
   // Authorize: [stake, clock, authority], new key in the data.
   if (tag === 1 && a.length >= 3 && data.length >= 36) return handover(2, base58Of(data.subarray(4, 36)))
   // AuthorizeWithSeed: [stake, authority base, ...], new key in the data.
@@ -316,6 +359,8 @@ function voteRaw(ix: Ix): Op | null {
   const a = ix.accounts
   if (!data) return null
   const tag = readU32(data, 0)
+  // InitializeAccount: [vote, rent, clock, node], node (32) | authorized voter (32) | authorized withdrawer (32) | commission.
+  if (tag === 0) return init(a[0], [keyAt(data, 36), keyAt(data, 68)])
   // Authorize: [vote, clock, authority]. AuthorizeChecked: [vote, clock, authority, new authority].
   if (tag === 1 && a.length >= 3 && data.length >= 36) {
     return { kind: 'handover', what: 'vote', target: a[0] as string, authority: a[2] as string, newAuthority: base58Of(data.subarray(4, 36)) }
@@ -334,6 +379,8 @@ function loaderRaw(ix: Ix): Op | null {
   const a = ix.accounts
   if (!data) return null
   const tag = readU32(data, 0)
+  // InitializeBuffer: [buffer, authority].
+  if (tag === 0) return init(a[0], [a[1]])
   // SetAuthority and SetAuthorityChecked: [buffer or program data, authority, new authority]. Without a new one the program is frozen.
   if ((tag === 4 && a.length >= 2) || (tag === 7 && a.length >= 3)) {
     return { kind: 'handover', what: 'program', target: a[0] as string, authority: a[1] as string, newAuthority: a[2] ?? null }
@@ -368,6 +415,8 @@ function systemRaw(ix: Ix): Op | null {
     if (data.length < ownerAt + 32) return null
     return { kind: 'create', source: a[0] as string, account: a[1] as string, owner: base58Of(data.subarray(ownerAt, ownerAt + 32)) }
   }
+  // InitializeNonceAccount: [nonce, recent blockhashes, rent], authority in the data.
+  if (tag === 6) return init(a[0], [keyAt(data, 4)])
   // WithdrawNonceAccount: [nonce, recipient, recent blockhashes, rent, authority].
   if (tag === 5 && a.length >= 5) {
     return { kind: 'withdraw', what: 'nonce', account: a[0] as string, destination: a[1] as string, authority: a[4] as string, lamports: readU64(data, 4) }

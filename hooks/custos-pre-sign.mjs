@@ -353,6 +353,11 @@ function isAvaxCChain(name, tokens) {
   }
   return true;
 }
+/** The host names another Avalanche network, or it is Avalanche's own node API with the path of another chain. */
+function isOtherAvaxHost(host, name, tokens) {
+  if (!isAvaxCChain(host, tokens)) return true;
+  return isUnder(host, ["avax.network"]) && /\/ext(?:\/|$)/.test(name) && !/\/ext\/bc\/c(?:\/|$)/.test(name);
+}
 const isUnexpanded = (text) => /[$`]/.test(text);
 
 /** `base` is an everyday word (BASE_URL), so it names the chain only right before one of these. */
@@ -413,13 +418,16 @@ function rpcHost(raw) {
 
 const isUnder = (host, domains) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 
-/** Null (not covered, so nothing to check) only when the name can be believed. Otherwise the chain is unresolved. */
-function uncovered(raw, isUrl, word) {
+/**
+ * Null (not covered, so nothing to check) only when the name can be believed. Otherwise the chain is unresolved.
+ * `names(host)` says whether the host itself names the other network. A word in the path counts only on PATH_HOSTS.
+ */
+function uncovered(raw, isUrl, names) {
   // A name from foundry.toml, such as bsc_testnet. It is the user's own setting.
   if (!isUrl) return null;
   const host = rpcHost(raw);
   if (host === null || !isUnder(host, NAMED_HOSTS)) return UNRESOLVED;
-  return !word || word.test(host) || isUnder(host, PATH_HOSTS) ? null : UNRESOLVED;
+  return names(host) || isUnder(host, PATH_HOSTS) ? null : UNRESOLVED;
 }
 
 /** Matches whole host labels and path words, so `coinbase` is not `base`. */
@@ -429,25 +437,26 @@ function chainFromLiteral(raw) {
   const match = /^[a-z]+:\/\/(?:[^/@]*@)?([^/?#]*)([^?#]*)/.exec(text);
   const parts = match ? [match[1], ...match[2].split("/").filter((part) => part.length <= 20)] : text.split("/");
   const name = parts.filter((part) => !isUnexpanded(part)).join("/");
-  const other = (word) => uncovered(raw, match !== null, word);
-  if (TESTNET.test(name)) return other(TESTNET);
-  const tokens = name.split(/[^a-z0-9]+/);
+  const other = (names) => uncovered(raw, match !== null, names);
+  const labels = (text) => text.split(/[^a-z0-9]+/);
+  if (TESTNET.test(name)) return other((host) => TESTNET.test(host));
+  const tokens = labels(name);
   // opBNB is chain 204, though its public RPC sits under bnbchain.
-  if (tokens.includes("opbnb")) return other();
+  if (tokens.includes("opbnb")) return other((host) => labels(host).includes("opbnb"));
   if (tokens.includes("base")) return 8453;
   if (tokens.some((token) => BSC_TOKENS.includes(token))) return 56;
-  if (tokens.some((token) => SIBLING_TOKENS.includes(token))) return other();
+  if (tokens.some((token) => SIBLING_TOKENS.includes(token))) return other((host) => labels(host).some((token) => SIBLING_TOKENS.includes(token)));
   if (tokens.some((token) => ARB_TOKENS.includes(token))) return 42161;
   if (tokens.some((token) => POLYGON_TOKENS.includes(token))) return 137;
   if (tokens.some((token) => ARC_TOKENS.includes(token))) return 5042;
   if (tokens.some((token) => ELYSIUM_TOKENS.includes(token))) return 99901;
   if (tokens.some((token) => ROBINHOOD_TOKENS.includes(token))) return 4663;
   if (tokens.some((token) => HYPEREVM_TOKENS.includes(token))) return 999;
-  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : other();
+  if (tokens.some((token) => AVAX_TOKENS.includes(token))) return isAvaxCChain(name, tokens) ? 43114 : other((host) => isOtherAvaxHost(host, name, labels(host)));
   if (tokens.some((token) => OPTIMISM_TOKENS.includes(token))) return 10;
   if (tokens.some((token, i) => WORLD_TOKENS.includes(token) || (token === "world" && tokens[i + 1] === "chain"))) return 480;
   if (tokens.some((token) => PEAQ_TOKENS.includes(token))) return 3338;
-  if (OTHER_NETWORK.test(name)) return other();
+  if (OTHER_NETWORK.test(name)) return other((host) => OTHER_NETWORK.test(host));
   // Infura's Ethereum host is mainnet.infura.io; other Infura networks name themselves first.
   if (tokens.some((token) => ETH_TOKENS.includes(token)) || name.startsWith("mainnet.infura.io")) return 1;
   return UNRESOLVED;
@@ -687,7 +696,9 @@ function readCast(args, env, ambient) {
   const intent = (label, txs, unchecked) => onChain(chain, { label, txs, unchecked, ...(delegated && { delegated }) });
   const unseen = (label, why) => intent(label, [], why);
 
-  const publish = (label, raw) => {
+  const publish = (label, text) => {
+    // cast also takes the bytes without 0x.
+    const raw = /^[0-9a-f]+$/i.test(text ?? "") ? `0x${text}` : text;
     const tx = decodeRawTx(raw);
     // Type 4 exists to carry authorizations, so one that cannot be read is treated as having them.
     if (!tx) return onChain(chain, { label, txs: [], unchecked: "the raw transaction could not be read", ...(/^0x04/i.test(raw ?? "") && { delegated: true }) });
@@ -711,7 +722,8 @@ function readCast(args, env, ambient) {
     if (!method) return null;
     const label = `cast rpc ${/^\w{1,40}$/.test(method) ? method : "eth_*"}`;
     const params = positionals.slice(positionals.indexOf(method) + 1).join(" ");
-    const raw = /^eth_sendRaw/.test(method) ? /0x[0-9a-fA-F]+/.exec(params)?.[0] : undefined;
+    const bytes = /^eth_sendRaw/.test(method) ? (/0x[0-9a-fA-F]+/.exec(params) ?? /\b[0-9a-fA-F]{8,}\b/.exec(params))?.[0] : undefined;
+    const raw = bytes && (bytes.startsWith("0x") ? bytes : `0x${bytes}`);
     if (raw && (decodeRawTx(raw) || /^0x04/i.test(raw))) return publish(label, raw);
     return onChain(chain, { label, txs: [], unchecked: "raw RPC parameters are not read", ...(/authorizationList/i.test(params) && { delegated: true }) });
   }

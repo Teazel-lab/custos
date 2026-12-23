@@ -305,9 +305,16 @@ function delegatesField(value: unknown): string[] {
     const record = entry as Record<string, unknown>
     // The name is not repeated: a caller may have put a secret here by mistake.
     if (Object.keys(record).some((key) => !AUTHORIZATION_FIELDS.has(key))) throw new HttpError(400, 'Unknown authorizationList field.')
-    const address = record.address ?? record.contractAddress
-    if (typeof address !== 'string' || !isAddress(address)) throw new HttpError(400, 'Each authorizationList entry needs a 20-byte hex address.')
-    return address.toLowerCase()
+    // Libraries disagree on which of the two is signed (viem takes contractAddress first), so they must not differ.
+    const named = [record.address, record.contractAddress].filter((address) => address !== undefined && address !== null)
+    const delegates = named.map((address) => {
+      if (typeof address !== 'string' || !isAddress(address)) throw new HttpError(400, 'Each authorizationList entry needs a 20-byte hex address.')
+      return address.toLowerCase()
+    })
+    const [delegate] = delegates
+    if (delegate === undefined) throw new HttpError(400, 'Each authorizationList entry needs a 20-byte hex address.')
+    if (delegates.some((address) => address !== delegate)) throw new HttpError(400, 'An authorizationList entry has an address and a contractAddress that differ.')
+    return delegate
   })
 }
 
