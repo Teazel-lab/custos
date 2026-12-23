@@ -239,6 +239,14 @@ test("a wallet action without a readable target is unchecked", async () => {
   }
 });
 
+test("Sui is another network, never a covered EVM chain", () => {
+  for (const rpcUrl of ["https://graphql.mainnet.sui.io/graphql", "https://fullnode.mainnet.sui.io", "https://sui-mainnet.g.alchemy.com/v2/abc"]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
+  // A host that only claims to be Sui is checked, not skipped, as for Solana and Starknet.
+  for (const rpcUrl of ["https://eth-sui.example.com", "https://sui.example.com", "https://sui.io.example.com", "https://eth-mainnet.g.alchemy.com/v2/sui"]) assert.equal(detectChain({ rpcUrl }), UNRESOLVED, rpcUrl);
+  // The name must stand alone: "suite" is not Sui.
+  assert.equal(detectChain({ rpcUrl: "https://eth-suite.example.com" }), 1);
+});
+
 test("chain detection", () => {
   assert.equal(detectChain(), 56);
   for (const chain of ["56", "bsc", "BNB"]) assert.equal(detectChain({ chain }), 56, chain);

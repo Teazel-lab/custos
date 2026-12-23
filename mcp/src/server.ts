@@ -8,8 +8,9 @@ import { PACKAGE_VERSION } from "./version.js";
 
 const SOLANA_EVM_ONLY = "Solana is only supported by custos_check. This tool works on EVM chains only.";
 const STARKNET_EVM_ONLY = "This tool is not supported on Starknet yet. Starknet is only supported by custos_check. This tool works on EVM chains only.";
+const SUI_EVM_ONLY = "This tool is not supported on Sui yet. Sui is only supported by custos_check. This tool works on EVM chains only.";
 const chainId = z.union([z.literal(56), z.literal(97), z.literal(8453), z.literal(1), z.literal(42161), z.literal(137), z.literal(5042), z.literal(99901), z.literal(4663), z.literal(999), z.literal(43114), z.literal(10), z.literal(480), z.literal(3338)], {
-  errorMap: (_issue, ctx) => ({ message: ctx.data === "solana" ? SOLANA_EVM_ONLY : ctx.data === "starknet" ? STARKNET_EVM_ONLY : ctx.defaultError }),
+  errorMap: (_issue, ctx) => ({ message: ctx.data === "solana" ? SOLANA_EVM_ONLY : ctx.data === "starknet" ? STARKNET_EVM_ONLY : ctx.data === "sui" ? SUI_EVM_ONLY : ctx.defaultError }),
 });
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a 20-byte hex address");
 
@@ -21,7 +22,7 @@ const starknetCall = z.object({
 }).strict();
 
 // One object with every field optional: the EVM shape (chainId, from, to, data, value), the Solana shape
-// (chain, transaction, signer) or the Starknet shape (chain, account, calls). checkTransaction() in api.ts requires a complete shape and rejects a mix.
+// (chain, transaction, signer), the Starknet shape (chain, account, calls) or the Sui shape (chain, transaction, sender). checkTransaction() in api.ts requires a complete shape and rejects a mix.
 const checkInput = z.object({
   chainId: chainId.optional().describe("EVM: 56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, 480 World Chain, or 3338 peaq."),
   from: address.optional().describe("EVM: simulated sender. Not a private key."),
@@ -31,9 +32,10 @@ const checkInput = z.object({
     z.string().regex(/^(?:0x[0-9a-fA-F]+|\d+)$/, "decimal or hex amount"),
     z.number().int().nonnegative(),
   ]).optional().describe("EVM: native value in wei, as a decimal string, hex string, or safe integer."),
-  chain: z.enum(["solana", "starknet"]).optional().describe("solana: Solana mainnet, send with transaction and signer. starknet: Starknet mainnet, send with account and calls. Never with chainId, from, to, data and value."),
-  transaction: z.string().max(1644).optional().describe("Solana: the base64 serialized transaction (legacy or v0, signed or unsigned, at most 1232 bytes)."),
+  chain: z.enum(["solana", "starknet", "sui"]).optional().describe("solana: Solana mainnet, send with transaction and signer. starknet: Starknet mainnet, send with account and calls. sui: Sui mainnet, send with transaction and sender. Never with chainId, from, to, data and value."),
+  transaction: z.string().max(64_000).optional().describe("Solana: the base64 serialized transaction (legacy or v0, signed or unsigned, at most 1232 bytes, 1644 characters). Sui: the base64 BCS TransactionData (the unsigned bytes from tx.build(), at most 48000 bytes)."),
   signer: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/, "must be a base58 Solana public key").optional().describe("Solana: the base58 public key of the fee payer or agent that signs. Must be one of the transaction signers. Not a private key."),
+  sender: z.string().regex(/^0x[0-9a-fA-F]{1,64}$/, "must be a Sui address (0x hex, up to 64 digits)").optional().describe("Sui: the address that sends the transaction. Must be the sender inside the transaction. Not a private key."),
   account: feltAddress.optional().describe("Starknet: the address of the account contract that sends the invoke. Not a private key."),
   calls: z.array(starknetCall).min(1).max(20).optional().describe("Starknet: the calls of the invoke in order, 1 to 20."),
 }).strict();
@@ -242,12 +244,12 @@ const HINT_MAX = 1_000;
 
 /** Sent on initialize. api/src/mcp.ts has the same text. */
 const INSTRUCTIONS =
-  "ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, or Starknet transaction, approval (approve, permit, setApprovalForAll) or swap. " +
-  "Pass exact chainId, from, to, data, value (chain solana: transaction, signer; chain starknet: account, calls); recheck on change. " +
+  "ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet or Sui transaction, approval (approve, permit, setApprovalForAll) or swap. " +
+  "Pass exact chainId, from, to, data, value (chain solana: transaction, signer; starknet: account, calls; sui: transaction, sender); recheck on change. " +
   "BLOCK (danger): stop, do not sign or submit; say why. Danger blocks even when complete is false. " +
   "WARN (warn or complete false): show it; user must explicitly confirm. " +
-  "Safe and complete still needs wallet confirmation. " +
-  "If the check fails, times out or is rate limited, do not sign until one succeeds, or say it is unchecked and get explicit user confirmation. " +
+  "Safe still needs wallet confirmation. " +
+  "If the check fails, times out or is rate limited, do not sign until it works, or say it's unchecked and get explicit user consent. " +
   "Never send a private key or seed phrase. " +
   "Never activate() automatically: only if user asks. " +
   "After a BSC check for an activated wallet, OFFER custos_log_check (user approves in Binance). Never without a yes. " +
@@ -269,11 +271,11 @@ export function createServer(options: RequestOptions = {}): McpServer {
     {
       title: "Check a transaction",
       description:
-        "MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, or Starknet transaction, token approval, or swap. " +
+        "MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, or Sui transaction, token approval, or swap. " +
         "On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. " +
         "Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338). Arc and World Chain have no spender reputation source, and Elysium, HyperEVM and peaq have no token or spender reputation source, so a check there with a token, spender or contract is incomplete. " +
         "Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. " +
-        "Solana mainnet is also supported with a different shape: send only chain solana, transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not mix it with chainId, from, to, data or value. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Starknet mainnet has a third shape: send only chain starknet, account (the 0x address of the account contract that sends the invoke), and calls (1 to 20 of { contract_address, entrypoint, calldata }, calldata as felts in 0x hex or decimal strings, a u256 as low then high). Do not mix it with the EVM or Solana fields. A Starknet check simulates the calls and decodes approvals, transfers and account changes. GoPlus, Honeypot.is, ScamSniffer and the Custos registry do not cover Starknet, so a check with an unknown token, spender, recipient or contract is incomplete. Every other tool is EVM only. " +
+        "Solana mainnet is also supported with a different shape: send only chain solana, transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not mix it with chainId, from, to, data or value. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Starknet mainnet has a third shape: send only chain starknet, account (the 0x address of the account contract that sends the invoke), and calls (1 to 20 of { contract_address, entrypoint, calldata }, calldata as felts in 0x hex or decimal strings, a u256 as low then high). Do not mix it with the EVM or Solana fields. A Starknet check simulates the calls and decodes approvals, transfers and account changes. GoPlus, Honeypot.is, ScamSniffer and the Custos registry do not cover Starknet, so a check with an unknown token, spender, recipient or contract is incomplete. Sui mainnet has a fourth shape: send only chain sui, transaction (the base64 BCS TransactionData, the unsigned bytes from tx.build()), and sender (the 0x address that sends it). Do not mix it with the fields of another shape. A Sui check reads the commands, simulates them and uses GoPlus for coins. No source covers addresses or packages on Sui, so a check with a recipient or an app package is incomplete. Every other tool is EVM only. " +
         "Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. " +
         "Danger blocks even when complete is false: do not sign, and tell the owner. " +
         "warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. " +

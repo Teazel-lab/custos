@@ -60,6 +60,8 @@ declare global {
     TRACE_RPC_URL_3338?: string
     /** Starknet mainnet JSON-RPC. Must answer starknet_chainId SN_MAIN. Empty falls back to ZAN, then PublicNode. */
     RPC_URL_STARKNET?: string
+    /** Sui mainnet GraphQL RPC. Must report the mainnet chainIdentifier. Empty uses https://graphql.mainnet.sui.io/graphql. */
+    SUI_GRAPHQL_URL?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */

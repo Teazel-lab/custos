@@ -13,6 +13,7 @@ const API_HEADERS = {
 const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value"]);
 const SOLANA_FIELDS = new Set(["chain", "transaction", "signer"]);
 const STARKNET_FIELDS = new Set(["chain", "account", "calls"]);
+const SUI_FIELDS = new Set(["chain", "transaction", "sender"]);
 const STARKNET_CALL_FIELDS = new Set(["contract_address", "entrypoint", "calldata"]);
 const SECRET_FIELDS = new Set([
   "privatekey",
@@ -52,6 +53,13 @@ export interface StarknetCheckInput {
   chain: "starknet";
   account: string;
   calls: StarknetCall[];
+}
+
+/** The Sui request: the base64 BCS TransactionData and the address that sends it. */
+export interface SuiCheckInput {
+  chain: "sui";
+  transaction: string;
+  sender: string;
 }
 
 export interface CheckInput {
@@ -548,10 +556,23 @@ function starknetAddress(value: unknown, name: string): string {
   return value.toLowerCase();
 }
 
-export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput {
+/** Shape only. The API decodes the transaction and checks that its sender matches. */
+function parseSuiInput(record: Record<string, unknown>): SuiCheckInput {
+  rejectUnknown(record, SUI_FIELDS);
+  const { transaction, sender } = record;
+  if (typeof sender !== "string" || !/^0x[0-9a-fA-F]{1,64}$/.test(sender)) throw new Error("sender must be a Sui address (0x hex, up to 64 digits).");
+  if (/^0x0+$/.test(sender)) throw new Error("sender is the zero address.");
+  if (typeof transaction !== "string" || transaction.length === 0 || transaction.length > 64_000 || transaction.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(transaction)) {
+    throw new Error("transaction must be a standard base64 string of at most 64000 characters (the BCS TransactionData).");
+  }
+  return { chain: "sui", transaction, sender: `0x${sender.slice(2).toLowerCase().padStart(64, "0")}` };
+}
+
+export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Body must be a JSON object.");
   const record = input as Record<string, unknown>;
   if (record.chain === "starknet") return parseStarknetInput(record);
+  if (record.chain === "sui") return parseSuiInput(record);
   if (Object.prototype.hasOwnProperty.call(record, "chain")) return parseSolanaInput(record);
   for (const key of Object.keys(record)) {
     const normalized = key.toLowerCase().replaceAll("-", "_");
