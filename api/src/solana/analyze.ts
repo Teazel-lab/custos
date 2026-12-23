@@ -74,6 +74,8 @@ interface Bal {
   oldOwner: string | null
   /** The owner when the transaction ends, when it is not the one it started with. */
   newOwner?: string
+  /** It is a token account when the transaction ends. */
+  open: boolean
   decimals: number
   pre: bigint
   post: bigint
@@ -162,10 +164,24 @@ export function analyze(input: AnalyzeInput): Analysis {
     const at = index.get(account)
     return (at === undefined ? undefined : bals.get(at)?.mint) ?? str(parsedInfo(preBy.get(account), 'account')?.mint) ?? str(parsedInfo(postBy.get(account), 'account')?.mint)
   }
-  /** The signer's own token account before the transaction. One that only becomes theirs in it was somebody else's until then. */
-  const ownBefore = (account: string): boolean =>
-    bals.get(index.get(account) ?? -1)?.oldOwner === signer ||
-    [preBy.get(account), input.late?.get(account)].some((state) => str(parsedInfo(state, 'account')?.owner) === signer)
+  const closed = new Set(ops.map((op) => (op.kind === 'closeAccount' ? op.account : null)))
+  /** Something Custos did not see, or a token instruction it cannot read, may have closed an account. */
+  const closesUnseen = gaps.includes('inner_unavailable') || accounts.includes(undefined) || ixs.some((ix) => isTokenProgram(ix.programId) && !decodeIx(ix) && isUndecoded(ix))
+  /**
+   * The signer's own token account from start to end, so that SOL sent to it stays theirs (wrapping SOL). Once a token account
+   * is closed, its address is an ordinary wallet again, and whoever holds its key owns what it is sent, also when it becomes
+   * the signer's token account again later. The same goes for one that somebody else may close. The order of the instructions
+   * is ignored, and an account whose state was not read does not count.
+   */
+  const staysOwn = (account: string): boolean => {
+    if (closesUnseen || closed.has(account)) return false
+    const bal = bals.get(index.get(account) ?? -1)
+    const [before, after] = [preBy, postBy].map((states) => parsedInfo(states.get(account), 'account'))
+    if (!before && !after) return false
+    const ownerAfter = bal?.open ? bal.newOwner ?? bal.owner : str(after?.owner)
+    return (bal?.oldOwner ?? str(before?.owner)) === signer && ownerAfter === signer &&
+      [before, after].every((info) => (str(info?.closeAuthority) ?? signer) === signer)
+  }
   const mine = (authority: string, account: string, cosigners: string[] = []) => authority === signer || cosigners.includes(signer) || ownerOf(account) === signer
 
   // ---- danger and warn from instructions
@@ -409,7 +425,8 @@ export function analyze(input: AnalyzeInput): Analysis {
   for (const account of ownAccounts) {
     const held = heldLamports(account)
     const bal = bals.get(index.get(account) ?? -1)
-    if (held) ownRent += positive(held.post - held.pre - (bal?.mint === NATIVE_MINT ? positive(bal.post - bal.pre) : 0n))
+    // SOL sent to an address that is no longer the signer's token account is not rent.
+    if (held && bal?.open) ownRent += positive(held.post - held.pre - (bal?.mint === NATIVE_MINT ? positive(bal.post - bal.pre) : 0n))
   }
   const most = (a: bigint, b: bigint) => (a > b ? a : b)
   const paymentOf = (out: { asset: string; out: bigint }): Payment | null => {
@@ -466,10 +483,10 @@ export function analyze(input: AnalyzeInput): Analysis {
       if (closer) known.add(closer)
     }
     // A token account that is created here is only a container: its owner is who gets the SOL in it. An address that is sent
-    // SOL is always looked up, unless it was the signer's own token account before (wrapping SOL): whoever holds its key may
-    // pass the SOL on first and make it a token account, even the signer's, afterwards.
-    const container = (program !== null && isTokenProgram(program)) || (token.length > 0 && [...known].every((key) => key === signer))
-    if (known.size === 0 || !container || (sent && !ownBefore(account))) recipients.add(account)
+    // SOL, or that another program owns at any point, is always looked up, unless it is the signer's own token account all
+    // along (wrapping SOL): whoever holds its key may pass the SOL on first and make it a token account, even the signer's,
+    // afterwards.
+    if (known.size === 0 || ![...owners].every(isTokenProgram) || (sent && !staysOwn(account))) recipients.add(account)
     known.forEach((authority) => recipients.add(authority))
     for (const owner of [...owners, ...states.map((state) => state?.owner)]) if (owner && !isDecodedProgram(owner)) recipients.add(owner)
     // Anyone could set the account up later, and then own what is in it. A program Custos does not know may already do so.
@@ -503,18 +520,18 @@ export function analyze(input: AnalyzeInput): Analysis {
   const recipients = new Set<string>()
   for (let i = 0; i < Math.max(...queues.map((queue) => queue.length)); i++) queues.forEach((queue) => queue[i]?.forEach((address) => recipients.add(address)))
   for (const [at, bal] of bals) if (bal.post > bal.pre && accounts[at] !== undefined) paidAccounts.add(accounts[at] as string)
-  for (const address of passedOn(ops, top, paidAccounts, (account) => account === signer || ownBefore(account))) recipients.add(address)
+  for (const address of passedOn(ops, top, paidAccounts, (account) => account === signer || staysOwn(account))) recipients.add(address)
   const recipientList = [...recipients].filter((address) => address !== signer && !knownProgram(address))
   /** Who the signer paid the most of this asset, as the instructions say. Someone paid in another asset is never named for it. */
   const payeeOf = (asset: string): string => {
     const paid = new Map<string, bigint>()
-    /** Accounts that end up as the signer's, but were not before. Named only when nobody else was paid. */
+    /** Accounts that are the signer's before or after, but not all along. Named only when nobody else was paid. */
     const becameOwn = new Map<string, bigint>()
     const pay = (list: Map<string, bigint>, to: string, amount: bigint) => list.set(to, (list.get(to) ?? 0n) + amount)
     const payAccount = (account: string, amount: bigint) => {
       const holder = bals.get(index.get(account) ?? -1)?.newOwner ?? holderOf(account) ?? account
       if (holder !== signer) pay(paid, holder, amount)
-      else if (account !== signer && !ownBefore(account)) pay(becameOwn, account, amount)
+      else if (account !== signer && !staysOwn(account)) pay(becameOwn, account, amount)
     }
     // SOL is often wrapped on its way out. When wSOL leaves as well, it is an outflow of its own.
     const mints = asset !== 'SOL' ? [asset] : wsolNet < 0n ? [] : [NATIVE_MINT]
@@ -624,8 +641,8 @@ export function analyze(input: AnalyzeInput): Analysis {
 
 /**
  * Whoever ends up with what the signer paid, when the accounts in `paid` are handed over, emptied or paid on in the same
- * transaction (a co-signer can do that). Order is ignored, which can only name too many. Accounts that were the signer's own
- * before the transaction are not followed: what happens to those has rules of its own.
+ * transaction (a co-signer can do that). Order is ignored, which can only name too many. Accounts that are the signer's own
+ * all along are not followed: what happens to those has rules of its own.
  */
 function passedOn(ops: Op[], top: Ix[], paid: Set<string>, own: (account: string) => boolean): Set<string> {
   const held = new Set([...paid].filter((account) => !own(account)))
@@ -763,16 +780,17 @@ function tokenBalances(
   const post = sim.postTokenBalances
   if (Array.isArray(pre) && Array.isArray(post)) {
     for (const balance of pre) {
-      out.set(balance.accountIndex, { mint: balance.mint, owner: balance.owner ?? null, oldOwner: balance.owner ?? null, decimals: balance.uiTokenAmount.decimals, pre: big(balance.uiTokenAmount.amount), post: 0n })
+      out.set(balance.accountIndex, { mint: balance.mint, owner: balance.owner ?? null, oldOwner: balance.owner ?? null, open: false, decimals: balance.uiTokenAmount.decimals, pre: big(balance.uiTokenAmount.amount), post: 0n })
     }
     for (const balance of post) {
       const existing = out.get(balance.accountIndex)
       if (existing) {
+        existing.open = true
         existing.post = big(balance.uiTokenAmount.amount)
         existing.owner ??= balance.owner ?? null
         if (balance.owner && balance.owner !== existing.owner) existing.newOwner = balance.owner
       } else {
-        out.set(balance.accountIndex, { mint: balance.mint, owner: balance.owner ?? null, oldOwner: null, decimals: balance.uiTokenAmount.decimals, pre: 0n, post: big(balance.uiTokenAmount.amount) })
+        out.set(balance.accountIndex, { mint: balance.mint, owner: balance.owner ?? null, oldOwner: null, open: true, decimals: balance.uiTokenAmount.decimals, pre: 0n, post: big(balance.uiTokenAmount.amount) })
       }
     }
     return out
@@ -791,6 +809,7 @@ function tokenBalances(
       mint: str(info.mint) ?? '',
       owner: str(info.owner),
       oldOwner: str(before?.owner),
+      open: after !== null,
       decimals: Number(tokenAmount(info)?.decimals ?? 0),
       pre: big(tokenAmount(before)?.amount),
       post: big(tokenAmount(after)?.amount),
