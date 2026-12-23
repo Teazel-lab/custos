@@ -160,6 +160,31 @@ function kioskRules(tx: SuiTransactionData, call: Call, out: Analysis): void {
       'This lets anyone attach data to your kiosk, or take what was sent to its address. Few apps need it, so only sign it if you asked for that.'))
     return
   }
+  if (call.function === 'set_owner_custom') {
+    const owner = pureAddress(tx, call.arguments[2])
+    if (owner === tx.sender) return
+    const who = partyLabel(owner, tx.sender)
+    out.actions.push(`names ${who} as the owner of a kiosk`)
+    out.gaps.push(owner ? { kind: 'address', subject: owner } : { kind: 'address' })
+    out.reasons.push(reason('sui_kiosk_access', 'warn', `kiosk::set_owner_custom names ${owner ?? 'an unread address'} as the owner of the kiosk.`,
+      `This names ${who} as the owner of your kiosk. Your KioskOwnerCap still controls it, but some apps go by that name, so only sign it if you asked for that.`))
+    return
+  }
+  if (call.function === 'profits_mut' || call.function === 'uid_mut' || call.function === 'uid_mut_as_owner') {
+    // Hands the next commands the kiosk's own SUI or storage. The node lists the kiosk as changed, and not what changed.
+    out.actions.push('changes what a kiosk holds directly')
+    out.gaps.push({ kind: 'address' })
+    out.reasons.push(reason('sui_kiosk_access', 'warn', `kiosk::${call.function} gives the rest of the transaction direct access to ${call.function === 'profits_mut' ? 'the SUI' : 'the storage'} of a kiosk.`,
+      'This works on the inside of a kiosk directly, and the simulation does not list what is added or taken out. Few apps need it, so only sign it if you asked for that.'))
+    return
+  }
+  if (call.function === 'lock') {
+    const item = shortType(call.typeArguments[0] ?? 'an item')
+    out.actions.push(`locks an item in a kiosk (${item})`)
+    out.reasons.push(reason('sui_kiosk_lock', 'warn', `kiosk::lock locks an item (${item}) in a kiosk.`,
+      `This locks the item ${item} in a kiosk. After that it cannot be taken out, only sold under the trading rules of its collection.`))
+    return
+  }
   if (!LISTINGS.has(call.function)) return
   const bytes = pureBytes(tx, call.arguments[3])
   const price = bytes?.length === 8 ? littleEndian(bytes) : null
@@ -228,11 +253,11 @@ function whatComesBack({ facts, tokens }: AnalyzeInput): Return {
 }
 
 function boxFact({ how, to }: Packed): string {
-  return how === 'sent' ? `a container that goes to ${to}` : how === 'shared' ? 'a container that is shared with everyone' : 'an object that the sender does not hold'
+  return how === 'sent' ? `a container that goes to ${to}` : how === 'shared' ? 'a container that is shared with everyone' : how === 'frozen' ? 'a container that is frozen' : 'an object that the sender does not hold'
 }
 
 function boxLabel({ how, to }: Packed): string {
-  return how === 'sent' && to ? `a container that goes to ${shortAddress(to)}` : how === 'shared' ? 'a container that anyone can open' : 'an object that is not yours'
+  return how === 'sent' && to ? `a container that goes to ${shortAddress(to)}` : how === 'shared' ? 'a container that anyone can open' : how === 'frozen' ? 'a container that is frozen for good' : 'an object that is not yours'
 }
 
 /** Coins that leave the wallet, by balance. */
@@ -278,7 +303,7 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
       if (box) {
         out.actions.push(`puts ${text} into ${boxLabel(box)}`)
         out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet inside ${boxFact(box)}.`,
-          `This puts ${text} into ${boxLabel(box)}. Whoever controls it can take the coins.`))
+          `This puts ${text} into ${boxLabel(box)}. ${box.how === 'frozen' ? 'Nobody can take them out again.' : 'Whoever controls it can take the coins.'}`))
       } else {
         out.actions.push(`puts ${text} into a contract`)
         out.reasons.push(reason('sui_transfer', 'info', `${rest} units of ${type} leave the wallet into a contract or an object, not to an address.`,
@@ -314,13 +339,21 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
   }
   for (const box of facts.packed) {
     // Out of one container and into another. The amount is not listed, and no balance shows it.
-    if (outflow(facts, box.coinType) > 0n || facts.minted.includes(box.coinType)) continue
+    if (outflow(facts, box.coinType) > 0n) continue
     out.gaps.push(box.to ? { kind: 'address', subject: box.to } : { kind: 'address' })
+    if (facts.minted.includes(box.coinType)) continue
     if (facts.packages.length > 0 && !facts.released.has(box.coinType)) continue
     const label = coinLabel(box.coinType, meta(box.coinType))
     out.actions.push(`puts ${label} into ${boxLabel(box)}`)
     out.reasons.push(reason('sui_transfer', 'warn', `An amount of ${box.coinType} that was not in the wallet balance ends up inside ${boxFact(box)}.`,
       `This moves ${label} from something you control, such as a kiosk or a container, into ${boxLabel(box)}. The simulation does not list how much.`))
+  }
+  for (const type of facts.unplaced) {
+    const label = coinLabel(type, meta(type))
+    out.gaps.push({ kind: 'address' })
+    out.actions.push(`takes ${label} out of something you control`)
+    out.reasons.push(reason('sui_transfer', 'warn', `${type} is taken out of a kiosk, a container or stake, and the simulation does not show it reach the wallet.`,
+      `This takes ${label} out of something you control, such as a kiosk, a container or stake, and Custos does not see it arrive in your wallet. Someone else may end up with it.`))
   }
   for (const [type, amount] of facts.flows) {
     if (amount <= 0n) continue
@@ -345,7 +378,7 @@ function mintRules({ facts }: AnalyzeInput, out: Analysis, meta: (type: string) 
       out.assetChanges.push({ asset: type, from: 'unknown', to: gain.owner, amount: (gain.amount - covered).toString() })
     }
     // In a container the amount is not listed, so only say that they are new.
-    if (outflow(facts, type) === 0n) for (const item of facts.packed) if (item.coinType === type && item.how !== 'stored') owners.add(item.to)
+    if (outflow(facts, type) === 0n) for (const item of facts.packed) if (item.coinType === type && (item.how === 'sent' || item.how === 'shared')) owners.add(item.to)
     if (owners.size === 0) continue
     const what = total > 0n ? coinAmount(type, total, meta(type)) : `new units of ${coinLabel(type, meta(type))}`
     const [first] = owners
@@ -387,7 +420,7 @@ function gasRules({ tx, facts, balances }: AnalyzeInput, out: Analysis): void {
       : `This lets the network charge a fee of up to ${text}, ${percent}% of the SUI you hold. The simulated fee is lower, but the budget is what you agree to. Set a smaller one unless you need it.`))
 }
 
-const HOW_TEXT: Record<Exclude<Leaving['how'], 'sent'>, string> = {
+const HOW_TEXT: Record<Exclude<Leaving['how'], 'sent' | 'open'>, string> = {
   shared: 'made public, so anyone may be able to use it',
   frozen: 'frozen for good, so it can never be moved or changed again',
   stored: 'put inside another object, which then controls it',
@@ -399,6 +432,14 @@ const HOW_TEXT: Record<Exclude<Leaving['how'], 'sent'>, string> = {
 function objectRules(tx: SuiTransactionData, facts: Facts, out: Analysis): void {
   const plain = new Map<string, Leaving[]>()
   for (const item of facts.leaving) {
+    if (item.how === 'open') {
+      const name = shortType(item.type)
+      out.actions.push(`uses a shared object that anyone can take from (${name})`)
+      out.gaps.push({ kind: 'address', subject: item.id })
+      out.reasons.push(reason('sui_shared_value', 'warn', `The transaction changes ${item.id} (${item.type}), which is shared with everyone.`,
+        `This uses ${name} at ${shortAddress(item.id)}, which is shared, so anyone can take what is in it. If this adds coins or stake to it, you may lose them, and the simulation does not list how much.`))
+      continue
+    }
     // An app may move its own objects too. Only what was the wallet's, or can only have been, is listed as coming from it.
     if (item.how !== 'destroyed' && item.how !== 'converted') out.assetChanges.push({ asset: item.type, from: item.mine || facts.packages.length === 0 ? tx.sender : 'unknown', to: item.to ?? item.how, amount: '1' })
     if (item.to) out.gaps.push({ kind: 'address', subject: item.to })
@@ -433,7 +474,7 @@ function objectRules(tx: SuiTransactionData, facts: Facts, out: Analysis): void 
     const value = items.every((item) => item.type === STAKED_SUI && item.principal > 0n) ? '' : ' or put a value on the objects'
     const contents = items.some((item) => isContainer(item.type)) ? ' Anything already stored inside goes with it, and Custos did not list what that is.' : ''
     const box = items.some((item) => item.via) ? ', inside a container that goes there' : ''
-    const from = items.every((item) => item.mine) ? ' from your wallet' : ', which were not all held by your wallet directly (they were in a kiosk or another object, or are new),'
+    const from = items.every((item) => item.mine) ? ' from your wallet' : items.length === 1 ? ', which your wallet did not hold directly (it was in a kiosk or another object, or is new),' : ', which were not all held by your wallet directly (they were in a kiosk or another object, or are new),'
     if (first.to) {
       out.actions.push(`sends ${what} to ${shortAddress(first.to)}`)
       out.reasons.push(reason('object_outflow', 'warn', `${what} ${items.every((item) => item.mine) ? 'leave the wallet toward' : 'go to'} ${key}.`,
@@ -488,7 +529,7 @@ function sweepRules(input: AnalyzeInput, out: Analysis): void {
   const lost = new Set(outflows(facts).map(([type]) => type))
   for (const gain of facts.gains) if (lost.has(gain.coinType)) add(gain.owner, gain.coinType)
   for (const { coinType, how, to } of facts.packed) {
-    if (how !== 'stored' && (lost.has(coinType) || (facts.packages.length === 0 && !facts.minted.includes(coinType)))) add(to, coinType)
+    if ((how === 'sent' || how === 'shared') && (lost.has(coinType) || (facts.packages.length === 0 && !facts.minted.includes(coinType)))) add(to, coinType)
   }
   if (whatComesBack(input) === 'known') return
   for (const [to, set] of assets) {

@@ -401,7 +401,7 @@ const NAMED_HOSTS = [
   "alchemy.com", "infura.io", "publicnode.com", "drpc.org", "quiknode.pro", "nodereal.io", "nodies.app", "ankr.com", "blastapi.io",
   "onfinality.io", "llamarpc.com", "1rpc.io", "pokt.network", "bnbchain.org", "binance.org", "base.org", "arbitrum.io", "optimism.io",
   "polygon.technology", "zkevm-rpc.com", "avax.network", "avax-test.network", "arc.network", "arc.io", "kinetiq.xyz", "robinhood.com",
-  "hyperliquid.xyz", "hyperliquid-testnet.xyz", "peaq.network", "peaq.xyz", "linea.build", "scroll.io", "zksync.io", "solana.com", "starknet.io",
+  "hyperliquid.xyz", "hyperliquid-testnet.xyz", "peaq.network", "peaq.xyz", "linea.build", "scroll.io", "zksync.io", "solana.com", "starknet.io", "sui.io",
 ];
 /** Of those, the ones that choose the network by the path. */
 const PATH_HOSTS = ["ankr.com", "nodies.app", "1rpc.io"];

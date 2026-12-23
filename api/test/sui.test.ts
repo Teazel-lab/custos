@@ -898,6 +898,335 @@ describe('Sui stake', () => {
   })
 })
 
+describe('Sui items that leave a kiosk or a container', () => {
+  const CAP = `${TWO}::package::UpgradeCap`
+  const TREASURY = `${TWO}::coin::TreasuryCap<${COIN}>`
+  const SUPPLY = `${TWO}::balance::Supply<${COIN}>`
+  const KIOSK_CAP = `${TWO}::kiosk::KioskOwnerCap`
+  const KIOSK = `${TWO}::kiosk::Kiosk`
+  const SUI_COIN = `${TWO}::coin::Coin<${SUI_TYPE}>`
+  const [BOX, OTHER] = [pad('0xb0c5'), pad('0xb0c6')]
+  const field = (value: string, key = 'u64') => `${TWO}::dynamic_field::Field<${key},${value}>`
+  const kiosk = change(KIOSK, SHARED, SHARED, { address: pad('0x20') })
+  const kioskCap = change(KIOSK_CAP, by(SENDER), by(SENDER), { address: pad('0x21') })
+  const inputs = [shared('0x20'), owned('0x21'), pure(hex('0x22')), pure(hex(STRANGER)), pure(le(0n, 8)), shared(BOX)]
+  const calls = (...commands: Bytes[]) => body(inputs, commands)
+  const withdraw = move('0x2::kiosk::withdraw', [], [input(0), input(1), input(2)])
+  /** Where the item was: a field of the kiosk, a field of the sender's ObjectBag, or wrapped in their Bag, which the node shows as not there. */
+  const SOURCES = [
+    ['kiosk', move('0x2::kiosk::take', [NFT], [input(0), input(1), input(2)]), inside(pad('0x77'))],
+    ['object_bag', move('0x2::object_bag::remove', ['u64', NFT], [input(1), input(4)]), inside(pad('0x78'))],
+    ['bag', move('0x2::bag::remove', ['u64', NFT], [input(1), input(4)]), null],
+  ] as const
+  const party_transfer = [move('0x2::party::single_owner', [], [input(3)]), move('0x2::transfer::public_party_transfer', [NFT], [result(0), result(1)])]
+  const taken = (type: string, before: Owner, after: Owner) => change(type, before, after, { idCreated: false })
+
+  it('is never safe when the item ends at another address, whatever command moved it', async () => {
+    for (const [name, take, before] of SOURCES) {
+      for (const [after, ...rest] of [
+        [party(STRANGER), ...party_transfer],
+        [by(STRANGER), ...party_transfer],
+        [by(STRANGER), transfer([result(0)], input(3))],
+        // No command here names the address. The effects do.
+        [party(STRANGER)],
+        [by(STRANGER)],
+      ] as [Owner, ...Bytes[]][]) {
+        install({ objects: [kiosk, kioskCap, taken(NFT, before, after)] })
+        const out = await check(calls(take, ...rest))
+        expect(out, name).toMatchObject({ verdict: 'warn', complete: false, coverage: { unchecked: [STRANGER] } })
+        expect(codes(out, 'warn'), name).toEqual(['object_outflow'])
+        expect(out.simulation.assetChanges).toEqual([{ asset: NFT, from: SENDER, to: STRANGER, amount: '1' }])
+        install({ objects: [kiosk, kioskCap, taken(CAP, before, after)] })
+        const cap = await check(calls(take, ...rest))
+        expect(cap, name).toMatchObject({ verdict: 'danger', complete: false })
+        expect(codes(cap, 'danger'), name).toEqual(['authority_transfer'])
+        install({ objects: [kiosk, kioskCap, ...Array.from({ length: 7 }, () => taken(NFT, before, after))] })
+        expect(codes(await check(calls(take, ...rest)), 'danger'), name).toEqual(['asset_sweep'])
+      }
+    }
+  })
+
+  it('reads the recipient of a party transfer, also when the simulation is down', async () => {
+    install({ down: true })
+    expect((await check(calls(SOURCES[0][1], ...party_transfer))).coverage.unchecked).toEqual([STRANGER])
+    install({ objects: [taken(NFT, inside(pad('0x77')), party(SENDER))] })
+    const own = (owner: Bytes) => calls(SOURCES[0][1], move('0x2::tx_context::sender'), move('0x2::party::single_owner', [], [owner]), move('0x2::transfer::public_party_transfer', [NFT], [result(0), result(2)]))
+    expect(await check(own(result(1)))).toMatchObject({ verdict: 'safe', complete: true })
+    expect(await check(own(result(0)))).toMatchObject({ verdict: 'warn', complete: false })
+  })
+
+  it('warns when the item is frozen or shared, and stays safe when it comes to the wallet', async () => {
+    for (const [name, take, before] of SOURCES) {
+      install({ objects: [kiosk, kioskCap, taken(NFT, before, FROZEN)] })
+      const frozen = await check(calls(take, move('0x2::transfer::public_freeze_object', [NFT], [result(0)])))
+      expect(frozen, name).toMatchObject({ verdict: 'warn', complete: false })
+      expect(frozen.summary).toContain('frozen for good')
+      install({ objects: [kiosk, kioskCap, taken(NFT, before, SHARED)] })
+      expect(await check(calls(take)), name).toMatchObject({ verdict: 'warn', complete: false })
+      install({ objects: [kiosk, kioskCap, taken(NFT, before, by(SENDER))] })
+      expect(await check(calls(take)), name).toMatchObject({ verdict: 'safe', complete: true })
+      // An UpgradeCap is of no use to anyone once it is frozen. A KioskOwnerCap is.
+      install({ objects: [taken(CAP, before, FROZEN)] })
+      expect(codes(await check(calls(take))), name).toEqual(['authority_change'])
+      install({ objects: [taken(KIOSK_CAP, before, FROZEN)] })
+      expect(codes(await check(calls(take)), 'danger'), name).toEqual(['authority_transfer'])
+    }
+  })
+
+  it('sees an item that goes from one container into another that is not the wallet\'s', async () => {
+    for (const [type, isDanger] of [[NFT, false], [CAP, true]] as const) {
+      // From a Bag to a Bag the item itself is not listed: the new field is all there is.
+      for (const [after, verdict] of [[by(STRANGER), isDanger ? 'danger' : 'warn'], [SHARED, isDanger ? 'danger' : 'warn'], [FROZEN, 'warn']] as const) {
+        install({ objects: [change(field(type), null, inside(BOX)), change(`${TWO}::bag::Bag`, null, after, { address: BOX })] })
+        expect(await check(calls(SOURCES[2][1])), type).toMatchObject({ verdict })
+      }
+      install({ objects: [change(field(type), null, inside(BOX)), change(`${TWO}::bag::Bag`, null, by(SENDER), { address: BOX })] })
+      expect(await check(calls(SOURCES[2][1])), type).toMatchObject({ verdict: 'safe', complete: true })
+      // Swapped for what was stored under the same key: the field is changed, not new.
+      install({ objects: [change(field(type), inside(BOX), inside(BOX)), change(`${TWO}::bag::Bag`, SHARED, SHARED, { address: BOX })] })
+      expect(await check(calls(SOURCES[2][1])), type).toMatchObject({ verdict: isDanger ? 'danger' : 'warn' })
+    }
+  })
+
+  it('sees a container of the sender\'s that moves into a shared or a frozen one', async () => {
+    for (const kind of ['bag::Bag', 'object_bag::ObjectBag', `table::Table<u64,${NFT}>`]) {
+      for (const after of [SHARED, FROZEN]) {
+        // It was in a Bag and is in one again, so neither it nor what it holds is listed.
+        install({ objects: [change(field(`${TWO}::${kind}`), null, inside(BOX)), change(`${TWO}::bag::Bag`, null, after, { address: BOX })] })
+        const out = await check(calls(SOURCES[2][1]))
+        expect(out, kind).toMatchObject({ verdict: 'warn', complete: false })
+        expect(JSON.stringify(out.reasons)).toContain('Anything already stored inside goes with it')
+      }
+    }
+    install({ objects: [change(field(`${TWO}::table::Table<u64,${CAP}>`), null, inside(BOX)), change(`${TWO}::bag::Bag`, null, SHARED, { address: BOX })] })
+    expect((await check(calls(SOURCES[2][1]))).verdict).toBe('danger')
+  })
+
+  it('does not take plain data or the records of the system for an item', async () => {
+    const values = ['u64', 'vector<u8>', `${ONE}::string::String`, `${TWO}::object::ID`, `${TWO}::config::Setting<${ONE}::string::String>`, `${THREE}::sui_system_state_inner::SuiSystemStateInnerV2`]
+    install({ objects: [...values.flatMap((value) => [change(field(value), null, inside(BOX)), change(field(value), inside(BOX), inside(BOX))]), change(`${TWO}::bag::Bag`, SHARED, SHARED, { address: BOX })] })
+    expect(await check(calls())).toMatchObject({ verdict: 'safe', complete: true })
+    // A new kiosk is shared by design.
+    install({ objects: [change(KIOSK, null, SHARED), change(KIOSK_CAP, null, by(SENDER))] })
+    expect(await check(calls(move('0x2::kiosk::default')))).toMatchObject({ verdict: 'safe', complete: true })
+  })
+
+  it('calls a capability in a shared Versioned danger, and one opened by a frozen container', async () => {
+    const versioned = (after: Owner) => change(`${TWO}::versioned::Versioned`, null, after, { address: BOX })
+    for (const cap of [CAP, TREASURY]) {
+      for (const after of [SHARED, by(STRANGER)]) {
+        install({ objects: [change(cap, by(SENDER), null), change(field(cap), null, inside(BOX)), versioned(after)] })
+        expect(codes(await check(calls(move('0x2::versioned::create', [cap], [input(4), input(1)]))), 'danger'), cap).toEqual(['authority_transfer'])
+      }
+    }
+    // Anyone can read a frozen Bag, and a KioskOwnerCap works by reference.
+    const frozen = (cap: string) => [change(cap, by(SENDER), null), change(field(cap), null, inside(BOX)), change(`${TWO}::bag::Bag`, null, FROZEN, { address: BOX })]
+    install({ objects: frozen(KIOSK_CAP) })
+    const open = await check(calls(move('0x2::bag::new')))
+    expect(open.verdict).toBe('danger')
+    expect(open.reasons[0]?.message).toContain('anyone can use a frozen object')
+    install({ objects: frozen(CAP) })
+    expect(codes(await check(calls(move('0x2::bag::new'))))).toEqual(['authority_change'])
+  })
+
+  it('treats a Supply as the right to mint, and says what became of the TreasuryCap', async () => {
+    const convert = [move('0x2::coin::treasury_into_supply', [COIN], [input(1)]), move('0x2::bag::new'), move('0x2::bag::add', ['u64', SUPPLY], [result(1), input(4), result(0)])]
+    const spent = change(TREASURY, by(SENDER), null, { idDeleted: true })
+    expect(authorityOf(SUPPLY)).toMatchObject({ framework: true, power: 'mint new coins without limit' })
+    for (const after of [by(STRANGER), party(STRANGER), SHARED]) {
+      install({ objects: [spent, change(field(SUPPLY), null, inside(BOX)), change(`${TWO}::bag::Bag`, null, after, { address: BOX })] })
+      const out = await check(calls(...convert))
+      expect(out.verdict).toBe('danger')
+      expect(codes(out, 'danger')).toEqual(['authority_transfer'])
+      expect(JSON.stringify(out)).not.toContain('destroyed for good')
+      expect(JSON.stringify(out)).toContain('carries the same right to mint')
+    }
+    install({ objects: [spent, change(field(SUPPLY), null, inside(BOX)), change(`${TWO}::bag::Bag`, null, by(SENDER), { address: BOX })] })
+    const kept = await check(calls(...convert))
+    expect(kept.verdict).toBe('warn')
+    expect(JSON.stringify(kept)).not.toContain('destroyed for good')
+    // Without that call the cap really is gone.
+    install({ objects: [spent] })
+    expect((await check(calls(move('0x2::coin_registry::make_supply_fixed', [COIN], [input(0), input(1)])))).summary).toContain('destroyed for good')
+  })
+
+  describe('coins that no balance shows', () => {
+    const pot = (type = SUI_COIN) => change(type, SHARED, SHARED, { address: OTHER })
+
+    it('warns when a coin or stake can be merged into one that anyone can take', async () => {
+      // Confirmed on mainnet: kiosk profits merged into a shared Coin leave no trace but the changed Coin.
+      for (const type of [SUI_COIN, `${THREE}::staking_pool::StakedSui`, `${THREE}::staking_pool::FungibleStakedSui`]) {
+        install({ objects: [kiosk, kioskCap, pot(type)] })
+        const out = await check(calls(withdraw, merge(input(5), [result(0)])))
+        expect(out, type).toMatchObject({ verdict: 'warn', complete: false, coverage: { unchecked: [OTHER] } })
+        // Next to a shared coin that is explained by itself. Next to shared stake the SUI is also missing.
+        expect(codes(out, 'warn')).toEqual(type === SUI_COIN ? ['sui_shared_value'] : ['sui_transfer', 'sui_shared_value'])
+        expect(out.summary).not.toContain('does not move anything')
+      }
+    })
+
+    it('warns when a coin is added to one that is already in a shared or an unknown place', async () => {
+      const vector = field(`vector<${SUI_COIN}>`, `${ONE}::string::String`)
+      for (const objects of [
+        [change(vector, inside(BOX), inside(BOX)), change(`${TWO}::bag::Bag`, SHARED, SHARED, { address: BOX })],
+        [change(SUI_COIN, inside(BOX), inside(BOX)), change(`${TWO}::object_bag::ObjectBag`, SHARED, SHARED, { address: BOX })],
+        [change(field(SUI_COIN), inside(BOX), inside(BOX)), change(KIOSK, SHARED, SHARED, { address: BOX })],
+        [change(field(SUI_COIN), null, inside(BOX)), change(`${TWO}::bag::Bag`, null, FROZEN, { address: BOX })],
+      ]) {
+        install({ objects: [kiosk, kioskCap, ...objects] })
+        const out = await check(calls(withdraw))
+        expect(out).toMatchObject({ verdict: 'warn', complete: false })
+        expect(codes(out, 'warn')).toEqual(['sui_transfer'])
+      }
+    })
+
+    it('warns when what is taken out does not arrive, and is safe when it does', async () => {
+      install({ objects: [kiosk, kioskCap] })
+      const gone = await check(calls(withdraw))
+      expect(gone).toMatchObject({ verdict: 'warn', complete: false })
+      expect(gone.summary).toContain('Custos does not see it arrive in your wallet')
+      install({ objects: [kiosk, kioskCap], balanceChanges: [flow(SENDER, 18n * SUI - GAS)] })
+      expect(await check(calls(withdraw))).toMatchObject({ verdict: 'safe', complete: true })
+      // Staked right away, it arrives as stake.
+      const stake = change(`${THREE}::staking_pool::StakedSui`, null, by(SENDER), { outputState: state(`${THREE}::staking_pool::StakedSui`, by(SENDER), 18n * SUI) })
+      install({ objects: [kiosk, kioskCap, stake] })
+      expect(await check(calls(withdraw))).toMatchObject({ verdict: 'safe', complete: true })
+    })
+
+    it('does not let stake or income hide a coin that is shared', async () => {
+      const stake = change(`${THREE}::staking_pool::StakedSui`, null, by(SENDER), { outputState: state(`${THREE}::staking_pool::StakedSui`, by(SENDER), SUI) })
+      for (const after of [SHARED, FROZEN]) {
+        // 1 SUI is staked and kiosk profits make up for the coin that is given away, so the balance shows the stake only.
+        install({ objects: [kiosk, kioskCap, stake, change(SUI_COIN, null, after)], balanceChanges: [flow(SENDER, -SUI - GAS)], balances: { [SUI_TYPE]: 100n * SUI } })
+        const out = await check(calls(withdraw))
+        expect(out).toMatchObject({ verdict: 'warn', complete: false })
+        expect(codes(out, 'warn')).toEqual(['object_outflow'])
+      }
+    })
+
+    it('counts coins sent to an address balance', async () => {
+      install({ objects: [kiosk, kioskCap], balanceChanges: [flow(SENDER, -GAS), flow(STRANGER, 18n * SUI)], balances: { [SUI_TYPE]: SUI } })
+      const out = await check(calls(withdraw, move('0x2::coin::send_funds', [SUI_TYPE], [result(0), input(3)])))
+      expect(out).toMatchObject({ verdict: 'danger', complete: false, coverage: { unchecked: [STRANGER] } })
+      expect(codes(out, 'danger')).toEqual(['balance_drain'])
+    })
+  })
+
+  describe('kiosks that others can open', () => {
+    const item = change(NFT, by(SENDER), inside(pad('0x79')))
+    const slot = change(field(`${TWO}::object::ID`, `${TWO}::dynamic_object_field::Wrapper<${TWO}::kiosk::Item>`), null, inside(pad('0x20')), { address: pad('0x79') })
+    const place = (cap: Bytes) => move('0x2::kiosk::place', [NFT], [input(0), cap, input(5)])
+
+    it('says so when the KioskOwnerCap is not the sender\'s, and not when it is', async () => {
+      const foreign = calls(move('0x2::bag::borrow', ['u64', KIOSK_CAP], [input(5), input(4)]), place(result(0)))
+      const cap = { ...item, inputState: state(CAP, by(SENDER)), outputState: state(CAP, inside(pad('0x79'))) }
+      // Borrowed from a Bag that is shared, and one from the sender's own Bag.
+      for (const [owner, code] of [[SHARED, 'authority_transfer'], [by(SENDER), 'authority_change']] as const) {
+        install({ objects: [kiosk, slot, cap, change(`${TWO}::bag::Bag`, owner, owner, { address: BOX })] })
+        expect(codes(await check(foreign), code === 'authority_transfer' ? 'danger' : 'warn')).toEqual([code])
+      }
+      install({ objects: [kiosk, kioskCap, slot, item] })
+      const own = await check(calls(place(input(1))))
+      expect(own.verdict).toBe('warn')
+      expect(JSON.stringify(own)).not.toContain('made public')
+      // uid_mut works for anyone, so what is stored that way is open too.
+      install({ objects: [kiosk, change(field(CAP), null, inside(pad('0x20'))), change(CAP, by(SENDER), null)] })
+      expect(codes(await check(calls(move('0x2::kiosk::uid_mut', [], [input(0)]))), 'danger')).toEqual(['authority_transfer'])
+    })
+
+    it('warns about direct access, a new owner name and a lock', async () => {
+      install({ objects: [kiosk, kioskCap], balanceChanges: [flow(SENDER, 5n * SUI - GAS)] })
+      for (const name of ['profits_mut', 'uid_mut_as_owner']) {
+        const out = await check(calls(withdraw, move(`0x2::kiosk::${name}`, [], [input(0), input(1)])))
+        expect(out, name).toMatchObject({ verdict: 'warn', complete: false })
+        expect(codes(out, 'warn'), name).toEqual(['sui_kiosk_access'])
+      }
+      const named = (to: string) => body([shared('0x20'), owned('0x21'), pure(hex(to))], [move('0x2::kiosk::set_owner_custom', [], [input(0), input(1), input(2)])])
+      install({ objects: [kiosk, kioskCap] })
+      expect(await check(named(STRANGER))).toMatchObject({ verdict: 'warn', complete: false, coverage: { unchecked: [STRANGER] } })
+      expect(await check(named(SENDER))).toMatchObject({ verdict: 'safe', complete: true })
+      expect(codes(await check(calls(move('0x2::kiosk::lock', [NFT], [input(0), input(1), input(5), input(5)]))), 'warn')).toEqual(['sui_kiosk_lock'])
+    })
+  })
+})
+
+describe('Sui stake that is redeemed', () => {
+  const STAKE = `${THREE}::staking_pool::StakedSui`
+  const FUNGIBLE = `${THREE}::staking_pool::FungibleStakedSui`
+  const USDC = 10n ** 6n
+  const stake = (id: string, before: Owner, after: Owner, principal: bigint, kept = principal) => change(STAKE, before, after, {
+    address: pad(id), inputState: before && state(STAKE, before, principal), outputState: after && state(STAKE, after, kept), idDeleted: after === null,
+  })
+  const inputs = [shared('0x5'), owned('0x11'), owned('0x12'), pure(hex(STRANGER))]
+  const redeem = move('0x3::sui_system::request_withdraw_stake', [], [input(0), input(1)])
+  const redeemFungible = move('0x3::sui_system::redeem_fungible_staked_sui', [], [input(0), input(1)])
+  const app = move(`${APP}::pool::swap`)
+
+  it('never counts the SUI as a return, with rewards or as fungible stake, also next to an app call', async () => {
+    const drain = [flow(SENDER, -500n * USDC, USDC_TYPE), flow(STRANGER, 500n * USDC, USDC_TYPE)]
+    const balances = { [SUI_TYPE]: 100n * SUI, [USDC_TYPE]: 500n * USDC }
+    const cases: [string, unknown, Bytes][] = [
+      ['10 SUI of stake and 0.3 SUI of rewards', stake('0x11', by(SENDER), null, 10n * SUI), redeem],
+      ['fungible stake', change(FUNGIBLE, by(SENDER), null, { idDeleted: true }), redeemFungible],
+      ['part of the fungible stake', change(FUNGIBLE, by(SENDER), by(SENDER)), redeemFungible],
+      ['fungible stake out of a Bag, which is not listed', change(NFT, by(SENDER), by(SENDER)), redeemFungible],
+    ]
+    for (const [name, object, command] of cases) {
+      for (const commands of [[command], [command, app]]) {
+        const label = `${name}, ${commands.length} commands`
+        const income = flow(SENDER, 10_300_000_000n - GAS)
+        install({ balanceChanges: [income, ...drain], balances, objects: [object] }, { [USDC_TYPE]: record() })
+        const out = await check(body(inputs, commands))
+        expect(out.verdict, label).toBe('danger')
+        expect(codes(out, 'danger'), label).toEqual(['balance_drain'])
+        expect(JSON.stringify(out)).not.toContain('in exchange for something else')
+        install({ balanceChanges: [income], balances, objects: [object, ...Array.from({ length: SWEEP_AT }, () => change(NFT, by(SENDER), by(STRANGER)))] })
+        expect(codes(await check(body(inputs, commands)), 'danger'), label).toEqual(['asset_sweep'])
+      }
+    }
+  })
+
+  it('still counts SUI that an app pays when nothing is redeemed', async () => {
+    install({
+      balanceChanges: [flow(SENDER, 100n * SUI - GAS), flow(SENDER, -500n * USDC, USDC_TYPE)], balances: { [USDC_TYPE]: 500n * USDC },
+    }, { [USDC_TYPE]: record() })
+    const out = await check(body(inputs, [app]))
+    expect(codes(out, 'danger')).toEqual([])
+    expect(JSON.stringify(out)).toContain('in exchange for something else')
+  })
+
+  it('skips only the converted stake, so stake that is merged does not hide a drain', async () => {
+    const balances = { [SUI_TYPE]: 100n * SUI }
+    const convert = move('0x3::sui_system::convert_to_fungible_staked_sui', [], [input(0), input(1)])
+    const join = move('0x3::staking_pool::join_staked_sui', [], [input(4), input(2)])
+    const all = [...inputs, owned('0x13')]
+    // 0x11 is converted. 0x12, of 99 SUI, is merged into 0x13. 99 SUI go to the stranger.
+    const objects = [stake('0x11', by(SENDER), null, SUI), stake('0x12', by(SENDER), null, 99n * SUI), stake('0x13', by(SENDER), by(SENDER), SUI, 100n * SUI), change(FUNGIBLE, null, by(SENDER))]
+    install({ balances, objects, balanceChanges: [flow(SENDER, -99n * SUI - GAS), flow(STRANGER, 99n * SUI)] })
+    const out = await check(body(all, [convert, join]))
+    expect(codes(out, 'danger')).toEqual(['balance_drain'])
+    expect(out.summary).not.toContain('stakes 99 SUI')
+    // The same without the transfer moves nothing.
+    install({ balances, objects })
+    expect(await check(body(all, [convert, join]))).toMatchObject({ verdict: 'safe', complete: true })
+    // Fungible stake that goes to someone else is a loss of the stake it was made from.
+    install({ balances, objects: [stake('0x11', by(SENDER), null, 5_000n * SUI), change(FUNGIBLE, null, by(STRANGER))] })
+    const sent = await check(body(all, [convert, transfer([result(0)], input(3))]))
+    expect(sent).toMatchObject({ verdict: 'danger', complete: false })
+  })
+
+  it('does not count stake that is split off inside a kiosk or an ObjectBag as new', async () => {
+    const home = inside(pad('0x77'))
+    install({
+      balances: { [SUI_TYPE]: 5n * SUI }, balanceChanges: [flow(SENDER, -5n * SUI - GAS), flow(STRANGER, 5n * SUI)],
+      objects: [stake('0x14', home, home, 10n * SUI, 5n * SUI), stake('0x15', null, by(SENDER), 5n * SUI)],
+    })
+    const out = await check(body(inputs, []))
+    expect(codes(out, 'danger')).toEqual(['balance_drain'])
+    expect(out.summary).not.toContain('stakes 5 SUI')
+  })
+})
+
 describe('Sui minting, gas and recipients', () => {
   it('explains coins minted to another address', async () => {
     const mint = body([owned('0x11'), pure(le(5_000_000n, 8)), pure(hex(STRANGER))], [move('0x2::coin::mint_and_transfer', [COIN], [input(0), input(1), input(2)])])
