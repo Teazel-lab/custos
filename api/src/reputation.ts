@@ -112,6 +112,16 @@ export async function checkAddresses(
   }
 }
 
+/** The answer when the whole lookup threw. */
+export function failedAddresses(addresses: string[]): AddressReputation {
+  return {
+    reasons: [providerReason('Address reputation')],
+    scamSniffer: 'failed',
+    goplus: 'failed',
+    goplusFailed: [...new Set(addresses)],
+  }
+}
+
 interface HoneypotRead {
   reasons: Reason[]
   covered: Set<string>

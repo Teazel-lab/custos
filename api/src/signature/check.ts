@@ -1,15 +1,18 @@
 import { addressDataMissing, tokenDataMissing } from '../chains'
 import {
-  ADDRESS_CAP, applyReputationCap, dedupe, failedAddresses, failedRegistry, failedTokens, judge, scanTokens, TOKEN_CAP,
+  ADDRESS_CAP, applyReputationCap, dedupe, failedTokens, judge, scanTokens, TOKEN_CAP,
   tokenDataUnavailableReason, unsupportedTestnet, worse,
 } from '../check'
+import { delegationReasons, readDelegates } from '../delegation'
+import { findLookalikes, type Role } from '../lookalike'
 import { approvalToEoa, eoaDelegated, providerReason } from '../messages'
 import { readPolicy } from '../policy'
-import { registrySignal } from '../registry'
-import { checkAddresses, checkTokens } from '../reputation'
+import { failedRegistry, registrySignal } from '../registry'
+import { checkAddresses, checkTokens, failedAddresses } from '../reputation'
 import { codeKind, getCode, type CodeKind } from '../rpc'
 import { supplyApprovals } from '../supply'
-import type { AppEnv, ChainId, Providers, Reason, TokenReportSummary, Verdict } from '../types'
+import type { AppEnv, ChainId, Lookalike, Providers, Reason, TokenReportSummary, Verdict } from '../types'
+import { analyzeAuthorization } from './authorization'
 import { analyzeLegacyTypedData, analyzeMessage } from './message'
 import type { SignatureRequest } from './parse'
 import { explainAll, permissionText, signatureExplanation, summarizeSignature, unlimitedReason, type ExplainedReason } from './plain'
@@ -34,9 +37,12 @@ export interface SignatureCheckResponse {
   checkedAt: string
   policy?: { applied: boolean; hash?: string }
   tokenReports?: TokenReportSummary[]
+  /** Present only when the caller sent known addresses and an address in the request looks like one of them. */
+  lookalikes?: Lookalike[]
 }
 
 export function analyzeSignature(request: SignatureRequest, now: number): Analysis {
+  if (request.authorization) return analyzeAuthorization(request, request.authorization, false)
   if (request.typedData) return analyzeTypedData(request, request.typedData, now)
   if (request.legacy || request.message === null) return analyzeLegacyTypedData(request)
   return analyzeMessage(request, request.message, now)
@@ -50,13 +56,15 @@ export function analyzeSignature(request: SignatureRequest, now: number): Analys
 export async function runSignatureCheck(env: AppEnv, request: SignatureRequest, parent?: AbortSignal): Promise<SignatureCheckResponse> {
   const analysis = analyzeSignature(request, Math.floor(Date.now() / 1000))
   const signal = parent ?? AbortSignal.timeout(DEADLINE_MS)
-  const [found, { supply, policy }] = await Promise.all([
+  const [found, { supply, policy }, delegates] = await Promise.all([
     lookups(env, analysis, signal),
     // The policy comes second, so that it sees an amount of the whole supply as unlimited too.
     supplyFindings(env, analysis, signal).then(async (supply) => ({ supply, policy: await policyFindings(env, analysis) })),
+    readDelegates(env, analysis.chainId, analysis.authorization ? [analysis.authorization] : [], signal),
   ])
+  const lookalike = findLookalikes(request.known, targetsOf(analysis))
   // Supply first: its reason names every unlimited token, and dedupe keeps the first of a code.
-  const reasons = explainAll(analysis, dedupe([...supply, ...analysis.reasons, ...found.reasons, ...policy.reasons]))
+  const reasons = explainAll(analysis, dedupe([...supply, ...lookalike.reasons, ...delegationReasons(analysis.chainId, delegates, found.reasons), ...analysis.reasons, ...found.reasons, ...policy.reasons]))
   const { verdict, score, complete } = applyReputationCap(judge(reasons), found.providers, analysis.gap || found.gap)
   const result: SignatureCheckResponse = {
     chainId: request.chainId,
@@ -72,7 +80,17 @@ export async function runSignatureCheck(env: AppEnv, request: SignatureRequest, 
   }
   if (policy.info) result.policy = policy.info
   if (found.reports.length > 0) result.tokenReports = found.reports
+  if (lookalike.lookalikes.length > 0) result.lookalikes = lookalike.lookalikes
   return result
+}
+
+/** Every address the request names, except the wallet that signs. */
+function targetsOf(analysis: Analysis): Map<string, Role> {
+  const role = analysis.details.kind === 'erc3009_transfer' ? 'recipient' : 'spender'
+  const targets = new Map<string, Role>(analysis.spenders.map((address) => [address, role]))
+  for (const address of analysis.addresses) if (!targets.has(address)) targets.set(address, 'contract')
+  if (analysis.owner) targets.delete(analysis.owner)
+  return targets
 }
 
 interface Lookups {

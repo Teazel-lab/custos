@@ -757,15 +757,57 @@ describe('messages', () => {
     expect(body.summary).toContain('"Hello from Example"')
   })
 
-  it('is danger for eth_sign of a 32-byte hash, even a printable one, and never safe for personal_sign of one', async () => {
+  it('is danger for a bare 32-byte hash in eth_sign, even a printable one, and in personal_sign', async () => {
     const hash = '0x' + 'ab'.repeat(32)
     const blind = await send(text(hash, { method: 'eth_sign' }))
     expect(blind.body.verdict).toBe('danger')
     expect(codes(blind.body)).toEqual(expect.arrayContaining(['blind_hash', 'eth_sign']))
     expect(JSON.stringify(blind.body)).not.toContain('abababab')
     expect((await send(text(toHex('a'.repeat(32)), { method: 'eth_sign' }))).body.verdict).toBe('danger')
-    for (const message of [hash, hash.slice(2), toHex(hash)]) {
-      expect((await send(text(message))).body).toMatchObject({ verdict: 'warn', complete: false, signature: { kind: 'hash' } })
+    // As hex, as text without 0x, as text sent in hex, with spaces around it, in capitals, and as the EIP-712 preimage.
+    for (const message of [hash, hash.slice(2), toHex(hash), toHex(hash.slice(2)), ` ${hash}\n`, hash.toUpperCase(), `0x1901${'cd'.repeat(64)}`]) {
+      const { body } = await send(text(message))
+      expect(body, message).toMatchObject({ verdict: 'danger', complete: false, signature: { kind: 'hash' } })
+      expect(codes(body)).toContain('blind_hash')
+      expect(codes(body)).not.toContain('eth_sign')
+      expect(body.summary).toContain('Danger: do not sign this.')
+      expect(body.reasons.find((reason) => reason.code === 'blind_hash')?.explanation).toContain('blind signing')
+      expect(JSON.stringify(body).toLowerCase()).not.toContain('abababab')
+    }
+  })
+
+  it('is danger for a hash with invisible characters or quotes around it', async () => {
+    const hash = '0x' + 'ab'.repeat(32)
+    const dressed = [
+      ...['\u200b', '\u200d', '\u2060', '\ufeff', '\u00ad', '\ufe0f', '\u3164', '\u202e', '\u00a0', '\u{e0020}'].flatMap((hidden) => [hash + hidden, hidden + hash, hash.slice(0, 20) + hidden + hash.slice(20)]),
+      ...['""', "''", '``', '\u201c\u201d', '\u2018\u2019', '\u00ab\u00bb'].map((pair) => pair[0] + hash + pair[1]),
+      `"${hash.slice(2)}"`, `\u200b" ${hash}\u200b "\n`, `${hash.slice(0, 34)}\n${hash.slice(34)}`, `"0x1901${'ab'.repeat(64)}"`,
+    ]
+    for (const message of dressed) {
+      for (const sent of [message, toHex(message)]) {
+        for (const method of ['personal_sign', 'eth_sign']) {
+          const { body } = await send(text(sent, { method }))
+          expect(body, JSON.stringify(message)).toMatchObject({ verdict: 'danger', complete: false, signature: { kind: 'hash' } })
+          expect(codes(body)).toContain('blind_hash')
+          expect(JSON.stringify(body)).not.toContain('abababab')
+        }
+      }
+    }
+    // Quoted words and text with a hidden character in it are still text.
+    for (const message of ['"Welcome to Example!"', 'Welcome\u200b to Example!', `"Order ID: ${hash}"`, `"${'ab'.repeat(31)}"`]) {
+      expect(codes((await send(text(message))).body), message).not.toContain('blind_hash')
+    }
+  })
+
+  it('reads a long run of quotes between two letters quickly', async () => {
+    // Quadratic time took about half a second for each of these. Linear time takes a few milliseconds.
+    for (const [quote, length] of [['"', 30_000], ['`', 30_000], ['\u201c', 10_000]] as const) {
+      const message = `x${quote.repeat(length)}x`
+      const start = performance.now()
+      const { status, body } = await send(text(message))
+      expect(performance.now() - start, quote).toBeLessThan(100)
+      expect(status).toBe(200)
+      expect(body).toMatchObject({ verdict: 'warn', signature: { kind: 'text' } })
     }
   })
 
@@ -784,6 +826,21 @@ describe('messages', () => {
     expect((await send(text('0xfffefdfc'))).body).toMatchObject({ verdict: 'warn', complete: false })
     expect((await send(text('0xfffefdfc', { method: 'eth_sign' }))).body.verdict).toBe('danger')
     expect((await send(text('Hello', { method: 'eth_sign' }))).body.verdict).toBe('warn')
+  })
+
+  it('does not take readable text or a login for a blind hash', async () => {
+    const hash = 'ab'.repeat(32)
+    for (const message of ['Welcome to Example!', toHex('Welcome to Example!'), 'a'.repeat(32), toHex('x'.repeat(32)), `Order ID: 0x${hash}`, `0x${hash.slice(2)}`, siwe(), toHex(siwe())]) {
+      for (const method of ['personal_sign', 'eth_sign']) {
+        // 32 printable bytes in eth_sign are what gets signed, so those stay blind.
+        if (method === 'eth_sign' && message === toHex('x'.repeat(32))) continue
+        const { body } = await send(text(message, { method }))
+        expect(codes(body), message).not.toContain('blind_hash')
+        if (!message.startsWith(`0x${hash.slice(2)}`)) expect(body.verdict, message).not.toBe('danger')
+        if (method === 'eth_sign') expect(codes(body)).toContain('eth_sign')
+      }
+    }
+    expect((await send(text(siwe()))).body).toMatchObject({ verdict: 'safe', complete: true })
   })
 
   it('reads typed data hidden in a message', async () => {
@@ -805,6 +862,164 @@ describe('messages', () => {
     const advice = await send(text('Welcome. We will never ask you to share your seed phrase.'))
     expect(advice.body.verdict).toBe('warn')
     expect(codes(advice.body)).toContain('secret_mention')
+  })
+})
+
+describe('EIP-7702 authorizations', () => {
+  const ZERO = '0x' + '0'.repeat(40)
+  const auth = (authorization: unknown, extra: Record<string, unknown> = {}) => ({ chainId: 1, from: OWNER, method: 'wallet_signAuthorization', authorization, ...extra })
+  /** 0x05 || rlp([chain_id, address, nonce]), with one-byte numbers. */
+  const payload = (address: string, chainId: number, nonce: number) => {
+    const number = (value: number) => (value === 0 ? '80' : value.toString(16).padStart(2, '0'))
+    return `0x05d7${number(chainId)}94${address.slice(2)}${number(nonce)}`
+  }
+
+  it('is a warn for an unknown contract on one chain, for both method names', async () => {
+    for (const method of ['wallet_signAuthorization', 'eth_signAuthorization']) {
+      const { status, body } = await send(auth({ address: SPENDER, chainId: 1, nonce: 7 }, { method }))
+      expect(status).toBe(200)
+      expect(body).toMatchObject({
+        verdict: 'warn', complete: false,
+        signature: { method, kind: 'eip7702_authorization', recognized: true, authorization: { address: SPENDER, chainId: '1', nonce: '7', revokes: false } },
+      })
+      expect(codes(body)).toContain('eip7702_delegation')
+      expect(codes(body)).not.toContain('provider_failed')
+      expect(body.summary).toContain('hands control of your wallet to the code at 0x2222…2222 on Ethereum')
+      expectHonest(body)
+    }
+  })
+
+  it('is safe to take a delegation away, on one chain or on all of them', async () => {
+    for (const authorization of [{ address: ZERO, chainId: 1, nonce: 0 }, { address: ZERO, chainId: 0, nonce: 0 }, { address: ZERO }, { contractAddress: ZERO, chainId: 8453 }, payload(ZERO, 0, 3)]) {
+      const { body } = await send(auth(authorization))
+      expect(body).toMatchObject({ verdict: 'safe', complete: true, signature: { kind: 'eip7702_authorization', authorization: { revokes: true } } })
+      expect(codes(body)).toEqual(['eip7702_revocation'])
+      expect(body.summary).toContain('removes the EIP-7702 delegation')
+    }
+  })
+
+  it('is danger for a wallet, an unreadable address, a flagged contract, every chain, or no chain', async () => {
+    const cases: [string, Partial<Mock>, unknown][] = [
+      ['eip7702_delegate_no_code', { code: '0x' }, { address: SPENDER, chainId: 1 }],
+      ['eip7702_delegate_no_code', { code: `0xef0100${TOKEN.slice(2)}` }, { address: SPENDER, chainId: 1 }],
+      ['eip7702_delegate_unchecked', { code: null }, { address: SPENDER, chainId: 1 }],
+      ['eip7702_delegate_unchecked', {}, { address: SPENDER, chainId: 424242 }],
+      ['eip7702_delegate_flagged', { flagged: [SPENDER] }, { address: SPENDER, chainId: 1 }],
+      ['eip7702_delegate_flagged', { scam: [SPENDER] }, { address: SPENDER, chainId: 1 }],
+      ['eip7702_all_chains', {}, { address: SPENDER, chainId: 0 }],
+      ['eip7702_all_chains', {}, { address: SPENDER, chainId: '0x0' }],
+      ['eip7702_all_chains', {}, payload(SPENDER, 0, 1)],
+      ['eip7702_chain_unstated', {}, { address: SPENDER }],
+    ]
+    for (const [code, world, authorization] of cases) {
+      mock = { ...mock, code: '0x6080', flagged: [], scam: [], ...world }
+      const { body } = await send(auth(authorization))
+      expect(body.verdict, code).toBe('danger')
+      expect(codes(body), code).toEqual(expect.arrayContaining([code, 'eip7702_delegation']))
+      expect(body.complete).toBe(false)
+      expectHonest(body)
+    }
+  })
+
+  it('says when the authorization is for another chain', async () => {
+    const { body } = await send(auth({ address: SPENDER, chainId: 424242 }))
+    expect(codes(body)).toContain('signature_chain_mismatch')
+    expect(codes((await send(auth({ address: ZERO, chainId: 424242 }))).body)).toEqual(['eip7702_revocation'])
+  })
+
+  it('reads the 0x05 payload in a message, and stays danger for that disguise', async () => {
+    for (const method of ['personal_sign', 'eth_sign']) {
+      const { body } = await send(text(payload(SPENDER, 1, 5), { method }))
+      expect(body).toMatchObject({ verdict: 'danger', signature: { kind: 'eip7702_authorization', authorization: { address: SPENDER, chainId: '1', nonce: '5' } } })
+      expect(codes(body)).toEqual(expect.arrayContaining(['raw_transaction', 'eip7702_delegation']))
+    }
+  })
+
+  it('is danger for a revocation payload in a message, and never says that it removes a delegation', async () => {
+    const wide = `0x05de0194${ZERO.slice(2)}87${'11'.repeat(7)}`
+    // Exactly 32 bytes, so it is a raw 32 byte value as well.
+    expect(wide).toHaveLength(66)
+    for (const message of [payload(ZERO, 1, 5), payload(ZERO, 0, 5), wide, toHex(payload(ZERO, 1, 5)), `"${payload(ZERO, 1, 5)}"`]) {
+      for (const method of ['personal_sign', 'eth_sign']) {
+        const { body } = await send(text(message, { method }))
+        expect(body, message).toMatchObject({ verdict: 'danger', complete: false, signature: { kind: 'eip7702_authorization' } })
+        expect(codes(body).sort()).toEqual(method === 'eth_sign' ? ['eth_sign', 'raw_transaction'] : ['raw_transaction'])
+        expect(body.summary).toContain('not how a wallet removes a delegation')
+        expect(JSON.stringify(body)).not.toMatch(/removes the|takes away the code/)
+        expectHonest(body)
+      }
+    }
+    // The real request to do so stays safe, for both method names.
+    for (const method of ['wallet_signAuthorization', 'eth_signAuthorization']) {
+      for (const authorization of [{ address: ZERO, chainId: 1, nonce: 5 }, payload(ZERO, 1, 5), wide]) {
+        const { body } = await send(auth(authorization, { method }))
+        expect(body).toMatchObject({ verdict: 'safe', complete: true })
+        expect(codes(body)).toEqual(['eip7702_revocation'])
+      }
+    }
+  })
+
+  it('applies the owner policy to the delegate', async () => {
+    const env = testEnv()
+    const policy: Policy = { maxValuePerTx: null, dailyCap: null, allowlist: [], blocklist: [SPENDER], denyUnlimitedApprovals: false }
+    env.CACHE.store.set(policyKey(1, OWNER), JSON.stringify({ policy, hash: policyHash(policy), owner: null, nonce: 1, updatedAt: '' }))
+    const { body } = await send(auth({ address: SPENDER, chainId: 1 }), env)
+    expect(body.verdict).toBe('danger')
+    expect(codes(body)).toContain('POLICY_BLOCKLISTED')
+  })
+
+  it.each([
+    ['no authorization', undefined],
+    ['null', null],
+    ['a list', [{ address: SPENDER }]],
+    ['no address', { chainId: 1 }],
+    ['a short address', { address: '0x12', chainId: 1 }],
+    ['two addresses', { address: SPENDER, contractAddress: TOKEN }],
+    ['a negative chain', { address: SPENDER, chainId: -1 }],
+    ['a fraction', { address: SPENDER, chainId: 1.5 }],
+    ['a chain in words', { address: SPENDER, chainId: 'mainnet' }],
+    ['a chain past 256 bits', { address: SPENDER, chainId: `0x1${'0'.repeat(64)}` }],
+    ['a bad nonce', { address: SPENDER, chainId: 1, nonce: {} }],
+    ['a nonce past 64 bits', { address: SPENDER, chainId: 1, nonce: ((1n << 64n) - 1n).toString() }],
+    ['an unknown field', { address: SPENDER, chainId: 1, gas: 1 }],
+    ['part of a signature', { address: SPENDER, chainId: 1, yParity: 0 }],
+    ['a signature', { address: SPENDER, chainId: 1, r: '0x1', s: '0x2', v: 27 }],
+    ['text that is not a payload', 'hello'],
+    ['a truncated payload', payload(SPENDER, 1, 5).slice(0, -2)],
+    ['a payload of a transaction', '0x04' + payload(SPENDER, 1, 5).slice(4)],
+  ])('answers 400 for %s', async (_label, authorization) => {
+    const { status, body } = await send(auth(authorization))
+    expect(status).toBe(400)
+    expect(body.error).toBeTruthy()
+    expect(urls).toEqual([])
+  })
+
+  it('refuses a mix of request kinds', async () => {
+    expect((await send(auth({ address: SPENDER }, { message: 'hi' }))).status).toBe(400)
+    expect((await send(auth({ address: SPENDER }, { typedData: permit() }))).status).toBe(400)
+    expect((await send(text('hi', { authorization: { address: SPENDER } }))).status).toBe(400)
+  })
+})
+
+describe('address poisoning in a signature', () => {
+  const FRIEND = `0x${SPENDER.slice(2, 8)}${'9'.repeat(30)}${SPENDER.slice(-4)}`
+
+  it('flags a spender or a payee that imitates a known address, and nothing without a list', async () => {
+    const plain = await send(typed(permit()))
+    const flagged = await send(typed(permit(), { recentAddresses: [FRIEND.toUpperCase().replace('0X', '0x')] }))
+    expect(plain.body.verdict).toBe('warn')
+    expect(plain.body).not.toHaveProperty('lookalikes')
+    expect(flagged.body.verdict).toBe('danger')
+    expect(flagged.body.lookalikes).toEqual([{ address: SPENDER, lookalikeOf: FRIEND, role: 'spender', matchingStart: 6, matchingEnd: 4 }])
+    expect(codes(flagged.body)).toContain('address_lookalike')
+    expectHonest(flagged.body)
+    const same = await send(typed(permit(), { knownAddresses: [SPENDER] }))
+    expect(same.body.verdict).toBe('warn')
+    expect(codes(same.body)).toEqual(codes(plain.body))
+  })
+
+  it('refuses a list that is not one', async () => {
+    expect((await send(text('hi', { recentAddresses: 'x' }))).status).toBe(400)
   })
 })
 

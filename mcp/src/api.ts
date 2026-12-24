@@ -11,12 +11,20 @@ export const API_HEADERS = {
   ...CLIENT_HEADERS,
 };
 
-const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value"]);
-const SOLANA_FIELDS = new Set(["chain", "transaction", "signer"]);
+/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM and Solana only. */
+const KNOWN_FIELDS = ["recentAddresses", "knownAddresses"] as const;
+const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value", "authorizationList", ...KNOWN_FIELDS]);
+const SOLANA_FIELDS = new Set(["chain", "transaction", "signer", ...KNOWN_FIELDS]);
+/** The parts of an EIP-7702 authorization that are sent on. Its signature is never needed, so it is dropped. */
+const AUTHORIZATION_FIELDS = ["address", "contractAddress", "chainId", "nonce"] as const;
+const AUTHORIZATION_SIGNATURE = new Set(["r", "s", "v", "yParity"]);
+const MAX_AUTHORIZATIONS = 16;
+/** The API compares the first 100 and says so when there were more. A longer list only makes the request bigger. */
+const MAX_KNOWN = 200;
 const STARKNET_FIELDS = new Set(["chain", "account", "calls"]);
 const SUI_FIELDS = new Set(["chain", "transaction", "sender"]);
 const STARKNET_CALL_FIELDS = new Set(["contract_address", "entrypoint", "calldata"]);
-const SIGNATURE_FIELDS = new Set(["chainId", "from", "method", "typedData", "message"]);
+const SIGNATURE_FIELDS = new Set(["chainId", "from", "method", "typedData", "message", "authorization", ...KNOWN_FIELDS]);
 const SECRET_FIELDS = new Set([
   "privatekey",
   "private_key",
@@ -36,8 +44,22 @@ export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663 | 9
 /** Chains the API accepts. Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480) and peaq (3338) work like Base: no Custos registry. */
 export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338];
 
+/** Addresses the user already pays or trusts. The API flags a target that only looks like one of them. */
+export interface KnownAddresses {
+  recentAddresses?: string[];
+  knownAddresses?: string[];
+}
+
+/** One EIP-7702 authorization, without its signature. chainId 0 is every chain. */
+export interface Authorization {
+  address?: string;
+  contractAddress?: string;
+  chainId?: number | string;
+  nonce?: number | string;
+}
+
 /** The Solana request: the base64 wire transaction and the base58 key that signs it. */
-export interface SolanaCheckInput {
+export interface SolanaCheckInput extends KnownAddresses {
   chain: "solana";
   transaction: string;
   signer: string;
@@ -64,12 +86,22 @@ export interface SuiCheckInput {
   sender: string;
 }
 
-export interface CheckInput {
+export interface CheckInput extends KnownAddresses {
   chainId: ChainId;
   from: string;
   to: string;
   data: string;
   value: string;
+  authorizationList?: Authorization[];
+}
+
+/** A target that starts and ends like a known address, but is another one. */
+export interface Lookalike {
+  address: string;
+  lookalikeOf: string;
+  role: string;
+  matchingStart: number;
+  matchingEnd: number;
 }
 
 export interface Reason {
@@ -95,21 +127,25 @@ export interface CheckResult {
   explanation: string;
   /** One plain-English line for the whole result. Absent on older API responses. */
   summary?: string;
+  /** Only when known addresses were sent and a target looks like one of them. */
+  lookalikes?: Lookalike[];
   /** What this check cost, when the API meters it. Never part of the verdict. */
   billing?: CheckBilling;
 }
 
-export const SIGN_METHODS = ["eth_signTypedData_v4", "eth_signTypedData_v3", "eth_signTypedData", "personal_sign", "eth_sign"] as const;
+export const SIGN_METHODS = ["eth_signTypedData_v4", "eth_signTypedData_v3", "eth_signTypedData", "personal_sign", "eth_sign", "wallet_signAuthorization", "eth_signAuthorization"] as const;
 /** The API's limit for a message. Typed data is limited by the 64 KB request body. */
 export const MAX_MESSAGE = 32_768;
 
-export interface SignatureCheckInput {
+export interface SignatureCheckInput extends KnownAddresses {
   chainId: ChainId;
   from?: string;
   method: (typeof SIGN_METHODS)[number];
   /** The EIP-712 object, or the same as a JSON string. */
   typedData?: unknown;
   message?: string;
+  /** EIP-7702: the authorization, or its 0x05 payload as hex. */
+  authorization?: Authorization | string;
 }
 
 export interface SignatureCheckResult {
@@ -122,6 +158,8 @@ export interface SignatureCheckResult {
   signature: Record<string, unknown>;
   explanation: string;
   summary?: string;
+  /** Only when known addresses were sent and a target looks like one of them. */
+  lookalikes?: Lookalike[];
   /** What this check cost, when the API meters it. Never part of the verdict. */
   billing?: CheckBilling;
 }
@@ -567,7 +605,7 @@ function parseSolanaInput(record: Record<string, unknown>): SolanaCheckInput {
   if (typeof transaction !== "string" || transaction.length === 0 || transaction.length > 1644 || !/^[A-Za-z0-9+/]+={0,2}$/.test(transaction) || transaction.length % 4 !== 0) {
     throw new Error("transaction must be a standard base64 string of at most 1644 characters.");
   }
-  return { chain: "solana", transaction, signer };
+  return { chain: "solana", transaction, signer, ...knownAddresses(record) };
 }
 
 function rejectUnknown(record: Record<string, unknown>, allowed: ReadonlySet<string>): void {
@@ -635,7 +673,45 @@ export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput |
     to: addressField(record.to, "to"),
     data: dataField(record.data),
     value: valueField(record.value),
+    ...authorizationList(record.authorizationList),
+    ...knownAddresses(record),
   };
+}
+
+/** Entries that are not text are dropped here. The API ignores, and counts, text that is not an address. */
+function knownAddresses(record: Record<string, unknown>): KnownAddresses {
+  const out: KnownAddresses = {};
+  for (const field of KNOWN_FIELDS) {
+    const value = record[field];
+    if (value === undefined || value === null) continue;
+    if (!Array.isArray(value)) throw new Error(`${field} must be an array of addresses.`);
+    out[field] = value.filter((entry): entry is string => typeof entry === "string" && entry.length <= 64).slice(0, MAX_KNOWN);
+  }
+  return out;
+}
+
+function authorizationList(value: unknown): { authorizationList?: Authorization[] } {
+  if (value === undefined || value === null) return {};
+  if (!Array.isArray(value) || value.length > MAX_AUTHORIZATIONS) throw new Error(`authorizationList must be an array of at most ${MAX_AUTHORIZATIONS} entries.`);
+  return {
+    authorizationList: value.map((item: unknown) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("authorizationList must hold objects.");
+      return authorizationEntry(item as Record<string, unknown>, AUTHORIZATION_SIGNATURE);
+    }),
+  };
+}
+
+/** Shape only. The API checks the values, and that address and contractAddress agree. The name of an unknown field is not repeated. */
+function authorizationEntry(record: Record<string, unknown>, dropped: ReadonlySet<string>): Authorization {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (dropped.has(key) || value === undefined || value === null) continue;
+    if (!(AUTHORIZATION_FIELDS as readonly string[]).includes(key)) throw new Error("An EIP-7702 authorization has an unknown field.");
+    if (typeof value !== "string" && typeof value !== "number") throw new Error("An EIP-7702 authorization holds only text and numbers.");
+    out[key] = value;
+  }
+  if (out.address === undefined && out.contractAddress === undefined) throw new Error("An EIP-7702 authorization needs an address.");
+  return out;
 }
 
 /** Shape only. The API validates the typed data itself. */
@@ -646,10 +722,18 @@ function parseSignatureInput(input: unknown): SignatureCheckInput {
     if (/^(?:signatures?|sig)$/i.test(key)) throw new Error("Custos does not accept a signature. Send only the request that is waiting to be signed.");
   }
   rejectUnknown(record, SIGNATURE_FIELDS);
-  const { method, typedData, message } = record;
+  const { method, typedData, message, authorization } = record;
   if (!(SIGN_METHODS as readonly unknown[]).includes(method)) throw new Error(`method must be ${SIGN_METHODS.join(", ")}.`);
-  const body: SignatureCheckInput = { chainId: chainField(record.chainId), method: method as SignatureCheckInput["method"] };
+  const body: SignatureCheckInput = { chainId: chainField(record.chainId), method: method as SignatureCheckInput["method"], ...knownAddresses(record) };
   if (record.from !== undefined) body.from = addressField(record.from, "from");
+  if (method === "wallet_signAuthorization" || method === "eth_signAuthorization") {
+    if (typedData !== undefined || message !== undefined) throw new Error(`${method} takes authorization, not typedData or message.`);
+    if (typeof authorization === "string") return { ...body, authorization };
+    if (!authorization || typeof authorization !== "object" || Array.isArray(authorization)) throw new Error("authorization must be an EIP-7702 authorization { address, chainId, nonce } or its 0x05 payload.");
+    if (Object.keys(authorization).some((key) => AUTHORIZATION_SIGNATURE.has(key))) throw new Error("Custos does not accept a signature. Send only the request that is waiting to be signed.");
+    return { ...body, authorization: authorizationEntry(authorization as Record<string, unknown>, new Set()) };
+  }
+  if (authorization !== undefined) throw new Error(`${String(method)} does not take authorization.`);
   if (method === "personal_sign" || method === "eth_sign") {
     if (typedData !== undefined) throw new Error(`${method} takes message, not typedData.`);
     if (typeof message !== "string" || message === "" || message.length > MAX_MESSAGE) throw new Error(`message must be a string of 1 to ${MAX_MESSAGE} characters.`);
@@ -697,8 +781,21 @@ function parseCheckResult(value: unknown): CheckResult {
     },
     explanation: body.explanation,
     ...plainText("summary", body.summary),
+    ...lookalikes(body.lookalikes),
     ...checkBilling(body.billing),
   };
+}
+
+/** Additive detail. The finding itself is in reasons, so an entry in another shape is left out. */
+function lookalikes(value: unknown): { lookalikes?: Lookalike[] } {
+  if (!Array.isArray(value)) return {};
+  const list = value.flatMap((item: unknown): Lookalike[] => {
+    const { address, lookalikeOf, role, matchingStart, matchingEnd } = (item ?? {}) as Record<string, unknown>;
+    return typeof address === "string" && typeof lookalikeOf === "string" && typeof role === "string" && typeof matchingStart === "number" && typeof matchingEnd === "number"
+      ? [{ address, lookalikeOf, role, matchingStart, matchingEnd }]
+      : [];
+  });
+  return list.length > 0 ? { lookalikes: list } : {};
 }
 
 function parseReportResult(value: unknown): ReportResult {

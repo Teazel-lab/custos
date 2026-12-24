@@ -1,4 +1,5 @@
 import type { BillingDb } from './billing/store'
+import type { KnownAddresses } from './lookalike'
 
 export interface KvStore {
   get(key: string): Promise<string | null>
@@ -202,6 +203,27 @@ export interface CheckResponse {
   policy?: { applied: boolean; hash?: string; spendRecorded?: boolean }
   /** Token scans run for the tokens in this transaction (at most 2), when the calldata touches a token. */
   tokenReports?: TokenReportSummary[]
+  /** Present only when the caller sent known addresses and a target looks like one of them (lookalike.ts). */
+  lookalikes?: Lookalike[]
+}
+
+/** A target of the request that starts and ends like an address the caller knows, but is another one. */
+export interface Lookalike {
+  address: string
+  lookalikeOf: string
+  role: 'recipient' | 'spender' | 'contract'
+  /** How many characters match at each end, not counting 0x. */
+  matchingStart: number
+  matchingEnd: number
+}
+
+/** One EIP-7702 authorization. Numbers are decimal strings, and null when the request left them out. */
+export interface Authorization {
+  /** Lowercase. The zero address removes a delegation. */
+  address: string
+  /** 0 is every chain. */
+  chainId: string | null
+  nonce: string | null
 }
 
 export interface TokenReportSummary {
@@ -228,9 +250,8 @@ export interface Tx {
   to: string
   data: string
   value: bigint
-  /**
-   * EIP-7702 delegates from the request's `authorizationList`, lowercase. The zero address removes a delegation.
-   * Absent when the transaction carries no authorization.
-   */
-  delegates?: string[]
+  /** The request's `authorizationList` (EIP-7702). Absent when the transaction carries no authorization. */
+  authorizations?: Authorization[]
+  /** Addresses the caller knows (lookalike.ts). Never logged. Absent when the request has none. */
+  known?: KnownAddresses
 }

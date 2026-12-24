@@ -167,11 +167,3 @@ export function creditDelegation(target: string, to: string, unlimited: boolean)
     message: `${to} may borrow ${unlimited ? 'an unlimited amount' : 'a limited amount'} against your collateral through ${target}. You would owe the debt.`,
   }
 }
-
-export function accountDelegation(to: string): Reason {
-  return {
-    code: 'eip7702_delegation',
-    severity: 'danger',
-    message: `An EIP-7702 authorization hands control of the signing account to the code at ${to}. That code could move everything in the account.`,
-  }
-}

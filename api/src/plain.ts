@@ -597,6 +597,7 @@ export function explainReason(reason: Reason, ctx: PlainContext, counters = new 
         : 'This would go over your daily spending cap.'
     }
     default:
+      if (reason.explanation) return oneLine(reason.explanation, 300)
       return oneLine(message || 'Custos found a signal on this transaction.', 240)
   }
 }

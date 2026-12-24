@@ -1,6 +1,8 @@
 import type { Approval, AssetChange, Reason } from '../types'
 import { decodeIx, innerInstructions, isDecodedProgram, isPlainTokenOut, isUndecoded, tokenFlow, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
-import { isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
+import type { Role } from '../lookalike'
+import { nonceAdvance, nonceReason } from './nonce'
+import { ATA_PROGRAM, isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
 import { shortKey, solText, tokenText } from './plain'
 import { callFlows, paymentFor, takenBy, type Payment } from './swap'
 import type { RpcAccount, SimulationValue } from './rpc'
@@ -61,6 +63,8 @@ export interface Analysis {
   mints: string[]
   /** Addresses that get rights or funds, most important first. Each needs a GoPlus answer for the check to be complete. */
   sensitive: string[]
+  /** Whoever the signer pays or gives rights to, token accounts and their owners alike. Compared with the known addresses. */
+  counterparties: Map<string, Role>
   /** Accounts that get SOL and are not in `stateAddresses` (behind a lookup table), so which program owns them is not known. */
   unread: string[]
   /** Why the analysis could not see everything. Any entry makes the check incomplete. */
@@ -182,6 +186,8 @@ export function analyze(input: AnalyzeInput): Analysis {
     return (bal?.oldOwner ?? str(before?.owner)) === signer && ownerAfter === signer &&
       [before, after].every((info) => (str(info?.closeAuthority) ?? signer) === signer)
   }
+  /** Who owned a token account before the transaction, or null when that was not seen. */
+  const ownerBefore = (account: string): string | null => bals.get(index.get(account) ?? -1)?.oldOwner ?? str(parsedInfo(preBy.get(account), 'account')?.owner)
   const mine = (authority: string, account: string, cosigners: string[] = []) => authority === signer || cosigners.includes(signer) || ownerOf(account) === signer
 
   // ---- danger and warn from instructions
@@ -199,13 +205,37 @@ export function analyze(input: AnalyzeInput): Analysis {
       authorityChange(op, signer, mine, add, sensitive, flagAddress)
     } else if (op.kind === 'closeAccount') {
       if (!mine(op.authority, op.account, op.cosigners) || op.destination === signer) continue
+      // The signer only holds the close authority: the account is somebody else's, and its rent goes back to that owner.
+      // Not when the account changes hands on the way: it may be the signer's by the time it is closed.
+      const owner = ownerBefore(op.account)
+      const handedOver = ops.some((other) => other.kind === 'setAuthority' && other.target === op.account)
+      if (owner !== null && owner !== signer && owner === op.destination && !handedOver) continue
       add(`close:${op.account}`, {
         code: 'close_account_to_other',
         severity: 'danger',
         message: `Closing token account ${op.account} sends its remaining balance and rent to ${op.destination}, not to you.`,
         explanation: `This closes your token account ${shortKey(op.account)} and sends what is left in it to ${shortKey(op.destination)} instead of back to you.`,
       })
+      const steps = beforeClosing(ops, ixs, op.account)
+      if (steps.length > 0) {
+        add(`closedrain:${op.account}`, {
+          code: 'close_account_drain',
+          severity: 'danger',
+          message: `The transaction also ${steps.join(' and ')} token account ${op.account}, which it closes to ${op.destination}.`,
+          explanation: `This ${steps.join(' and ')} your token account ${shortKey(op.account)}, then closes it and gives the leftover SOL to ${shortKey(op.destination)}. Drainers clean out a wallet this way.`,
+        })
+      }
       flagAddress(sensitive, op.destination)
+    } else if (op.kind === 'init' && op.nonce) {
+      const [authority] = op.authorities
+      if (!authority || authority === signer || signer !== tx.staticKeys[0]) continue
+      add(`nonceinit:${op.account}`, {
+        code: 'nonce_authority_other',
+        severity: 'warn',
+        message: `Nonce account ${op.account} is set up under the control of ${authority}, not you.`,
+        explanation: `This sets up a nonce account that ${shortKey(authority)} controls. They could use it to keep transactions you sign valid for as long as they like.`,
+      })
+      flagAddress(sensitive, authority)
     } else if (op.kind === 'assign') {
       if (op.account !== signer || op.owner === SYSTEM_PROGRAM) continue
       add(`assign:${signer}`, assignedReason(signer, op.owner))
@@ -313,6 +343,11 @@ export function analyze(input: AnalyzeInput): Analysis {
 
   // ---- value leaving the signer
   const assetChanges: AssetChange[] = []
+  /** Tokens the signer sends, wherever they go. The signer's key is enough: the state of the accounts may be unknown. */
+  const tokenOuts = ixs.flatMap((ix) => {
+    const flow = tokenFlow(ix)
+    return flow?.from && flow.amount > 0n && (ownerOf(flow.from) ?? (usesKey(ix, signer) ? signer : null)) === signer ? [flow] : []
+  })
   const mints: string[] = []
   const receivedMints: string[] = []
   const sentMints: string[] = []
@@ -523,6 +558,9 @@ export function analyze(input: AnalyzeInput): Analysis {
   for (let i = 0; i < Math.max(...queues.map((queue) => queue.length)); i++) queues.forEach((queue) => queue[i]?.forEach((address) => recipients.add(address)))
   for (const [at, bal] of bals) if (bal.post > bal.pre && accounts[at] !== undefined) paidAccounts.add(accounts[at] as string)
   for (const address of passedOn(ops, top, paidAccounts, (account) => account === signer || staysOwn(account))) recipients.add(address)
+  // Without a simulation nothing shows who owns a token account that is opened here, but the message itself does.
+  const wallets = openedFor(top)
+  for (const account of [...tokenOuts.map((flow) => flow.to), ...funded.keys()]) wallets.get(account ?? '')?.forEach((wallet) => recipients.add(wallet))
   const recipientList = [...recipients].filter((address) => address !== signer && !knownProgram(address))
   /** Who the signer paid the most of this asset, as the instructions say. Someone paid in another asset is never named for it. */
   const payeeOf = (asset: string): string => {
@@ -597,6 +635,33 @@ export function analyze(input: AnalyzeInput): Analysis {
     if (solIn > 0n && assetChanges.length < CHANGE_CAP) assetChanges.push({ asset: 'SOL', from: 'unknown', to: signer, amount: solIn.toString() })
   }
 
+  // ---- a signed copy that never expires
+  const advance = nonceAdvance(tx, accounts)
+  if (advance) {
+    /** Paying into an account that is the signer's own, or that this transaction sets up for the signer, gives nothing away. */
+    const given = (account: string) => account !== signer && !staysOwn(account) && holderOf(account) !== signer
+    const does = (test: (op: Op) => boolean, name: string) => (ops.some(test) ? [name] : [])
+    const paired = [
+      ...does((op) => (op.kind === 'sysTransfer' && op.lamports > 0n && (op.source === signer || op.base === signer) && op.destination !== signer && !staysOwn(op.destination)) ||
+        (op.kind === 'create' && op.lamports > 0n && op.source === signer && given(op.account)), 'a SOL transfer'),
+      ...(tokenOuts.some((flow) => flow.to !== null && given(flow.to)) ? ['a token transfer'] : []),
+      // Read from the instruction, so a burn counts without a simulation and however little it takes.
+      ...(tokenOuts.some((flow) => flow.to === null) ? ['a token burn'] : []),
+      ...(approvalList.length > 0 ? ['a token approval'] : []),
+      ...does((op) => (op.kind === 'setAuthority' && mine(op.authority, op.target, op.cosigners) && op.newAuthority !== signer) ||
+        (op.kind === 'handover' && heldBy(op.authority, signer) && op.newAuthority !== signer) ||
+        (op.kind === 'assign' && op.account === signer && op.owner !== SYSTEM_PROGRAM), 'a change of who controls an account'),
+      ...does((op) => op.kind === 'closeAccount' && mine(op.authority, op.account, op.cosigners), 'the closing of a token account'),
+      ...does((op) => op.kind === 'withdraw' && heldBy(op.authority, signer) && op.destination !== signer, 'a withdrawal'),
+    ]
+    // Whatever moved it: rent and wrapped SOL that stay in the signer's own accounts are not gone.
+    const gone = outs.some((out) => out.asset !== 'SOL' && out.asset !== NATIVE_MINT) || -(solNet + wsolNet) > ownRent
+    if (paired.length === 0 && gone) paired.push('funds leaving your wallet')
+    // An instruction whose accounts are behind an unresolved lookup table is not in `top`.
+    if (paired.length === 0 && top.length < tx.instructions.length) paired.push('an instruction Custos could not read')
+    add('nonce', nonceReason(advance, signer, paired))
+  }
+
   // ---- programs and instructions Custos cannot read, when value leaves or the signer's authority is used
   const valueMoves = outs.length > 0 || approvalList.length > 0
   if (unknown.length > 0 && valueMoves) {
@@ -630,6 +695,14 @@ export function analyze(input: AnalyzeInput): Analysis {
 
   // ---- who needs a reputation answer
   for (const address of recipientList) flagAddress(sensitive, address)
+  const counterparties = new Map<string, Role>()
+  const meet = (address: string | null, role: Role) => {
+    if (address && address !== signer && !knownProgram(address) && !counterparties.has(address) && !staysOwn(address)) counterparties.set(address, role)
+  }
+  approvalList.forEach((approval) => meet(approval.spender, 'spender'))
+  for (const flow of tokenOuts) if (flow.to) [flow.to, holderOf(flow.to)].forEach((address) => meet(address, 'recipient'))
+  for (const account of funded.keys()) meet(account, 'recipient')
+  sensitive.forEach((address) => meet(address, 'recipient'))
 
   // ---- tokens worth a check
   const approvedMints = [...approvals.values()].map((approval) => approval.mint)
@@ -638,7 +711,7 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
 
   if (sim && sim.err === null && solSeen === false && signerIndex === undefined) gaps.push('balances_unavailable')
-  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, unread, gaps: [...new Set(gaps)] }
+  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, counterparties, unread, gaps: [...new Set(gaps)] }
 }
 
 /**
@@ -669,6 +742,30 @@ function passedOn(ops: Op[], top: Ix[], paid: Set<string>, own: (account: string
     for (const flow of moves) if (flow.from && flow.to && flow.amount > 0n && held.has(flow.from)) pass(flow.to)
   }
   return out
+}
+
+/**
+ * The wallet behind each token account that a top-level Associated Token Account instruction opens: Create (no data, or 0) and
+ * CreateIdempotent (1) have the accounts [payer, token account, wallet, mint, ...]. The program refuses a wallet that is not the
+ * owner, and then the whole transaction fails.
+ * https://github.com/solana-program/associated-token-account/blob/main/interface/src/instruction.rs
+ */
+function openedFor(top: Ix[]): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const { programId, accounts, data } of top) {
+    const [, account, wallet] = accounts
+    if (programId !== ATA_PROGRAM || (data?.[0] ?? 0) > 1 || !account || !wallet) continue
+    out.set(account, [...(out.get(account) ?? []), wallet])
+  }
+  return out
+}
+
+/** What else happens to a token account that is closed to somebody else. The order is ignored: closing it is always last. */
+function beforeClosing(ops: Op[], ixs: Ix[], account: string): string[] {
+  return [
+    ...(ixs.some((ix) => { const flow = tokenFlow(ix); return flow?.from === account && flow.amount > 0n }) ? ['moves the tokens out of'] : []),
+    ...(ops.some((op) => op.kind === 'setAuthority' && op.target === account) ? ['changes who controls'] : []),
+  ]
 }
 
 function largest(paid: Map<string, bigint>): string | null {

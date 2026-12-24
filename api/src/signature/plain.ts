@@ -83,6 +83,7 @@ export function unlimitedReason(chainId: ChainId, kind: SignatureKind, items: Pe
 const COVERED = new Set([
   'unlimited_approval', 'unlimited_approval_known', 'permit', 'permit2', 'approval_for_all', 'token_authorization', 'nft_permit',
   'marketplace_order', 'signature_unrecognized', 'text_message', 'blind_hash', 'raw_transaction', 'unreadable_message',
+  'eip7702_delegation',
 ])
 
 export type ExplainedReason = Reason & { explanation: string }

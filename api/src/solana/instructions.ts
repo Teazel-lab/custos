@@ -28,7 +28,7 @@ export type Op =
   /** A new account, funded by `source` and owned by program `owner`. */
   | { kind: 'create'; source: string; account: string; owner: string; lamports: bigint }
   /** A new account is set up, and these keys control it from then on. */
-  | { kind: 'init'; account: string; authorities: string[] }
+  | { kind: 'init'; account: string; authorities: string[]; nonce?: true }
   /** The authority over a stake, vote, nonce or program account changes. Null means nobody holds it any more. */
   | { kind: 'handover'; what: ControlledKind; target: string; authority: string; newAuthority: string | null }
   /** Lamports leave a stake, vote, nonce or program account. `lamports` is null when the instruction empties it. */
@@ -140,7 +140,7 @@ const HARMLESS: Record<string, { tags: Set<number>; names: Set<string> }> = {
     tags: new Set([3, 5, 8, 12, 15, 17, 21, 22, 23, 24, 29, 31]),
     names: new Set(['transfer', 'transferChecked', 'transferCheckedWithFee', 'revoke', 'burn', 'burnChecked', 'syncNative', 'getAccountDataSize', 'initializeImmutableOwner', 'amountToUiAmount', 'uiAmountToAmount', 'reallocate', 'createNativeMint']),
   },
-  // AdvanceNonceAccount, Allocate, AllocateWithSeed, UpgradeNonceAccount.
+  // AdvanceNonceAccount (reported by nonce.ts), Allocate, AllocateWithSeed, UpgradeNonceAccount.
   system: {
     tags: new Set([4, 8, 9, 12]),
     names: new Set(['advanceNonce', 'allocate', 'allocateWithSeed', 'upgradeNonce']),
@@ -267,6 +267,9 @@ function init(account: string | null | undefined, authorities: (string | null | 
   return account && named.length > 0 ? { kind: 'init', account, authorities: named } : null
 }
 
+const nonceInit = (account: string | null | undefined, authority: string | null): Op | null =>
+  account && authority ? { kind: 'init', account, authorities: [authority], nonce: true } : null
+
 const keyAt = (data: Uint8Array, at: number): string | null => (data.length >= at + 32 ? base58Of(data.subarray(at, at + 32)) : null)
 
 function tokenRaw(ix: Ix): Op | null {
@@ -328,7 +331,7 @@ function systemParsed(type: string, info: Record<string, unknown>): Op | null {
     const owner = text(info.owner)
     return source && account && owner ? { kind: 'create', source, account, owner, lamports: amountOf(info.lamports) ?? 0n } : null
   }
-  if (type === 'initializeNonce') return init(text(info.nonceAccount), [text(info.nonceAuthority)])
+  if (type === 'initializeNonce') return nonceInit(text(info.nonceAccount), text(info.nonceAuthority))
   if (type === 'authorizeNonce') {
     const target = text(info.nonceAccount)
     const newAuthority = text(info.newAuthorized)
@@ -459,7 +462,7 @@ function systemRaw(ix: Ix): Op | null {
     return { kind: 'create', source: a[0] as string, account: a[1] as string, owner: base58Of(data.subarray(ownerAt, ownerAt + 32)), lamports }
   }
   // InitializeNonceAccount: [nonce, recent blockhashes, rent], authority in the data.
-  if (tag === 6) return init(a[0], [keyAt(data, 4)])
+  if (tag === 6) return nonceInit(a[0], keyAt(data, 4))
   // WithdrawNonceAccount: [nonce, recipient, recent blockhashes, rent, authority].
   if (tag === 5 && a.length >= 5) {
     return { kind: 'withdraw', what: 'nonce', account: a[0] as string, destination: a[1] as string, authority: a[4] as string, lamports: readU64(data, 4) }

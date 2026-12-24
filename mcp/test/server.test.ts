@@ -34,6 +34,105 @@ afterEach(() => {
 });
 
 describe("stdio tools", () => {
+  describe("drainer checks", () => {
+    const FRIEND = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+    const POISON = "0xd8da111111111111111111111111111111116045";
+    const lookalikes = [{ address: POISON, lookalikeOf: FRIEND.toLowerCase(), role: "recipient", matchingStart: 4, matchingEnd: 4 }];
+    const answer = {
+      verdict: "danger", score: 30, complete: true, providers: { goplus: "answered", honeypot: "answered", scamSniffer: "answered", registry: "skipped" },
+      reasons: [{ code: "address_lookalike", severity: "danger", message: "Looks like it." }], explanation: "Verdict: danger.", lookalikes,
+    };
+    const evm = { chainId: 8453, from: FROM, to: TO, data: "0x", value: "0" };
+    /** Calls a tool and returns its result with the body that was sent to the API. */
+    async function call(name: string, args: Record<string, unknown>, extra: object = {}) {
+      const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ...answer, ...extra }));
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      try {
+        const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
+        const init = fetchMock.mock.calls[0]?.[1];
+        return { result, sent: init ? JSON.parse(String(init.body)) as Record<string, unknown> : null };
+      } finally {
+        await session.close();
+      }
+    }
+
+    it("lists the new optional fields", async () => {
+      const session = await connect(vi.fn());
+      try {
+        const { tools } = await session.client.listTools();
+        const [check, signature] = ["custos_check", "custos_check_signature"].map((name) => tools.find((tool) => tool.name === name));
+        expect(Object.keys(check?.inputSchema.properties ?? {})).toEqual(expect.arrayContaining(["authorizationList", "recentAddresses", "knownAddresses"]));
+        expect(Object.keys(signature?.inputSchema.properties ?? {})).toEqual(expect.arrayContaining(["authorization", "recentAddresses", "knownAddresses"]));
+        expect(check?.inputSchema.required ?? []).toEqual([]);
+        expect(signature?.inputSchema.required).toEqual(["chainId", "method"]);
+        expect(check?.description).toContain("authorizationList when the transaction has one");
+        // The hosted tool says the same about the new fields.
+        const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
+        const poisoning = /For an EVM or Solana check you may add recentAddresses[^"']*/.exec(check?.description ?? "")?.[0].split(". Custos then")[0] ?? "missing";
+        expect(hosted).toContain(poisoning);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("sends authorizations on without their signature, and returns the lookalikes", async () => {
+      const { result, sent } = await call("custos_check", {
+        ...evm, authorizationList: [{ address: TO, chainId: 0, nonce: "0x1", r: "0x1", s: "0x2", yParity: 0 }, { contractAddress: TO }],
+        recentAddresses: [FRIEND, 5, null, "friend.eth"], knownAddresses: [],
+      });
+      expect(result.isError).toBeUndefined();
+      expect(sent).toEqual({ ...evm, authorizationList: [{ address: TO, chainId: 0, nonce: "0x1" }, { contractAddress: TO }], recentAddresses: [FRIEND, "friend.eth"], knownAddresses: [] });
+      expect(result.structuredContent?.lookalikes).toEqual(lookalikes);
+    });
+
+    it("sends the same request as before without the new fields, and drops a malformed detail", async () => {
+      const { result, sent } = await call("custos_check", evm, { lookalikes: [{ address: 5 }, null] });
+      expect(sent).toEqual(evm);
+      expect(result.structuredContent).not.toHaveProperty("lookalikes");
+    });
+
+    it("takes known addresses with a Solana transaction, and not with Starknet", async () => {
+      const solana = { chain: "solana", transaction: "AAAA", signer: "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM" };
+      expect((await call("custos_check", { ...solana, recentAddresses: ["8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"] })).sent).toEqual({ ...solana, recentAddresses: ["8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"] });
+      const starknet = await call("custos_check", { chain: "starknet", account: "0x1", calls: [{ contract_address: "0x2", entrypoint: "x", calldata: [] }], recentAddresses: [] });
+      expect(starknet.result.isError).toBe(true);
+      expect(starknet.sent).toBeNull();
+    });
+
+    it("sends an EIP-7702 authorization to the signature check", async () => {
+      const details = { chainId: 8453, signature: { method: "wallet_signAuthorization", kind: "eip7702_authorization", recognized: true } };
+      const base = { chainId: 8453, from: FROM, method: "wallet_signAuthorization" };
+      for (const authorization of [{ address: TO, chainId: 8453, nonce: 1 }, "0x05d7"]) {
+        const { result, sent } = await call("custos_check_signature", { ...base, authorization, recentAddresses: [FRIEND] }, details);
+        expect(result.isError).toBeUndefined();
+        expect(sent).toEqual({ ...base, authorization, recentAddresses: [FRIEND] });
+        expect(result.structuredContent?.lookalikes).toEqual(lookalikes);
+      }
+    });
+
+    it("refuses malformed input before anything is sent", async () => {
+      const signature = { chainId: 8453, method: "eth_signAuthorization" };
+      for (const [name, args] of [
+        ["custos_check", { ...evm, authorizationList: "x" }],
+        ["custos_check", { ...evm, authorizationList: [{}] }],
+        ["custos_check", { ...evm, authorizationList: [{ address: "0x12" }] }],
+        ["custos_check", { ...evm, authorizationList: [{ address: TO, chainId: -1 }] }],
+        ["custos_check", { ...evm, authorizationList: [{ address: TO, privateKey: "x" }] }],
+        ["custos_check", { ...evm, authorizationList: new Array(17).fill({ address: TO }) }],
+        ["custos_check", { ...evm, recentAddresses: FRIEND }],
+        ["custos_check_signature", signature],
+        ["custos_check_signature", { ...signature, authorization: { address: TO, r: "0x1", s: "0x2" } }],
+        ["custos_check_signature", { ...signature, authorization: { address: TO }, message: "hi" }],
+        ["custos_check_signature", { chainId: 8453, method: "personal_sign", message: "hi", authorization: { address: TO } }],
+      ] as [string, Record<string, unknown>][]) {
+        const { result, sent } = await call(name, args);
+        expect(result.isError, JSON.stringify(args)).toBe(true);
+        expect(sent).toBeNull();
+        expect(result.content[0]?.text).not.toContain("privateKey");
+      }
+    });
+  });
+
   it("returns the pre-sign instructions from initialize", async () => {
     const session = await connect(vi.fn());
     try {
