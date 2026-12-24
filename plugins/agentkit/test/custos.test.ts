@@ -218,6 +218,8 @@ describe("guardTransaction", () => {
     expect(err).toBeInstanceOf(CustosGuardError);
     expect((err as CustosGuardError).status).toBe("block");
     expect((err as CustosGuardError).message).toContain(DANGER.summary);
+    expect((err as CustosGuardError).message).toContain("Custos returned a danger verdict for this transaction. Nothing was signed or sent.");
+    expect((err as CustosGuardError).message).not.toMatch(/blocked/i);
     expect(confirm).not.toHaveBeenCalled();
   });
 

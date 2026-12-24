@@ -66,7 +66,7 @@ const USE_CASES: Array<[string, string, string, string]> = [
   ['Call the API', 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value. Nothing else.', '/docs#api', 'curl and fetch'],
   ['Protect a .ai wallet', 'Agent ID owners activate protection for that wallet. The first activate checks the .ai token. Custos never asks for a key.', '/activate', 'Activate'],
   ['Check it by hand', 'Paste a transaction or a token in the scanner and read the verdict, the reasons, and the registry counts. Nothing is signed.', '/scanner', 'Open the scanner'],
-  ['Stop a bad swap', 'Trading and DeFi bots refuse honeypots and malicious approvals. Danger blocks even when the check is incomplete. Warn, or an incomplete check that is not danger, stops for the owner.', '/docs#verdicts', 'Verdict rules'],
+  ['Stop a bad swap', 'Trading and DeFi bots refuse honeypots and malicious approvals. Danger means do not sign, even when the check is incomplete. Warn, or an incomplete check that is not danger, stops for the owner.', '/docs#verdicts', 'Verdict rules'],
 ]
 
 function legal(title: string, lede: string, sections: LegalSection[], contactPrompt: string, related: [string, string]): Block[] {
@@ -180,7 +180,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     h1('Docs'),
     p('Add the skill, paste the hosted connector URL, run the stdio server, or call the API yourself. Every path reviews the transaction before a signature. Custos never asks for a key and never signs.'),
     h2('Verdicts'),
-    p('The API returns verdict safe, warn, or danger, plus complete, reasons, and providers. Map that onto one action. Danger blocks even when complete is false. complete false is warn when the verdict is not danger. A provider_failed reason only means that provider did not answer. The explanation says the check is incomplete only when complete is false.'),
+    p('The API returns verdict safe, warn, or danger, plus complete, reasons, and providers. Map that onto one action. Danger means do not sign, even when complete is false. complete false is warn when the verdict is not danger. A provider_failed reason only means that provider did not answer. The explanation says the check is incomplete only when complete is false.'),
     ...VERDICT_RULES.flatMap((rule) => [h3(rule.title), p(rule.text)]),
     h2('Skill'),
     p('The skill tells an agent to POST the transaction to /check before it signs on chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338, then obey block, warn, or allow.'),
@@ -189,7 +189,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     h2('Automatic pre-sign protection'),
     p('The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, or Sui transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.'),
     h3('Claude Code hook'),
-    p('For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, blocks on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.'),
+    p('For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, stops the command on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.'),
     p(a(`${GITHUB_URL}/tree/main/hooks`, 'hooks on GitHub')),
     h2('Add to ChatGPT / Claude'),
     p('ChatGPT and Claude can add Custos by URL. The connector is public and read-only. It does not ask for a key, and it does not sign. Tools are custos_check, custos_report, custos_status, custos_activate, and custos_log_check. custos_activate and custos_log_check (which records a check on-chain from an activated wallet, BNB Smart Chain only) return an unsigned transaction. Value is always 0, only gas is spent, and nothing may be executed without your explicit yes.'),

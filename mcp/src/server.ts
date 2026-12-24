@@ -270,7 +270,7 @@ const HINT_MAX = 1_000;
 const INSTRUCTIONS =
   "ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet or Sui transaction, approval (approve, permit, setApprovalForAll) or swap; custos_check_signature for messages/typed data. " +
   "Pass exact chainId, from, to, data, value (chain solana: transaction, signer; starknet: account, calls; sui: transaction, sender); recheck on change. " +
-  "BLOCK (danger): stop, do not sign or submit; say why. Danger blocks even when complete is false. " +
+  "BLOCK (danger): stop, do not sign or submit; say why. Danger stands even when complete is false. " +
   "WARN (warn or complete false): show it; get an explicit yes. " +
   "Safe still needs wallet confirmation. " +
   "If a check fails, times out or is rate limited, do not sign until it works, or say it's unchecked and get explicit user consent. " +
@@ -301,7 +301,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
         "Send only chainId, from, to, data, and value. Do not send a private key, seed phrase, or keystore. " +
         "Solana mainnet is also supported with a different shape: send only chain solana, transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not mix it with chainId, from, to, data or value. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Starknet mainnet has a third shape: send only chain starknet, account (the 0x address of the account contract that sends the invoke), and calls (1 to 20 of { contract_address, entrypoint, calldata }, calldata as felts in 0x hex or decimal strings, a u256 as low then high). Do not mix it with the EVM or Solana fields. A Starknet check simulates the calls and decodes approvals, transfers and account changes. GoPlus, Honeypot.is, ScamSniffer and the Custos registry do not cover Starknet, so a check with an unknown token, spender, recipient or contract is incomplete. Sui mainnet has a fourth shape: send only chain sui, transaction (the base64 BCS TransactionData, the unsigned bytes from tx.build()), and sender (the 0x address that sends it). Do not mix it with the fields of another shape. A Sui check reads the commands, simulates them and uses GoPlus for coins. No source covers addresses or packages on Sui, so a check with a recipient or an app package is incomplete. Every other tool is EVM only. " +
         "Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. " +
-        "Danger blocks even when complete is false: do not sign, and tell the owner. " +
+        "Danger stops the signer even when complete is false: do not sign, and tell the owner. " +
         "warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. " +
         "safe with complete true: the owner may confirm it in their own wallet. Do not skip that confirmation. " +
         "A provider_failed reason does not by itself mean the check is incomplete. " +

@@ -111,7 +111,7 @@ export const VERDICT_RULES = [
   {
     id: 'block',
     title: 'Block',
-    text: 'verdict danger. Danger blocks even when complete is false. Do not sign. Tell the owner the reasons. Do not ask them to sign it anyway.',
+    text: 'verdict danger. Do not sign, even when complete is false. Tell the owner the reasons. Do not ask them to sign it anyway.',
   },
   {
     id: 'warn',

@@ -157,7 +157,8 @@ test("block exits 2 with the reasons, also when incomplete", async () => {
   const result = await run(`cast send ${TO}`, { reply: () => DANGER });
   assert.equal(result.code, 2);
   assert.equal(result.stdout, "");
-  assert.match(result.stderr, /Custos BLOCK/);
+  assert.match(result.stderr, /Custos returned a danger verdict/);
+  assert.doesNotMatch(result.stderr, /block/i);
   assert.match(result.stderr, /verdict danger/);
   assert.match(result.stderr, /Token looks like a honeypot\./);
   assert.match(result.stderr, /Do not sign\. Tell the user\./);
@@ -303,8 +304,18 @@ test("chain detection", () => {
     "https://avalanche-foo.example.com/ext/bc/C/rpc",
     "https://avax-bar-baz.example.com/EXT/BC/C/rpc",
     "https://avax-something.example.com/ext/bc/C",
+    // The same path by the blockchain ID, percent-encoded, or with segments a server drops.
+    "https://api.avax.network/ext/bc/2q9e4r6Mu3U68nU1fYjgbR6JvwrRx36CohpAX5UQxse55x1Q5/rpc",
+    "https://avax-pokt.nodies.app/ext/bc/2q9e4r6Mu3U68nU1fYjgbR6JvwrRx36CohpAX5UQxse55x1Q5/rpc",
+    "https://api.avax.network/ext/bc/%43/rpc",
+    "https://api.avax.network/ext/bc/%63/rpc",
+    "https://api.avax.network/ext%2Fbc%2FC%2Frpc",
+    "https://api.avax.network/ext//bc/C/rpc",
+    "https://api.avax.network/ext/bc/X/../C/rpc",
   ]) assert.equal(detectChain({ rpcUrl }), 43114, rpcUrl);
   assert.equal(detectChain({ rpcUrl: "https://avax-pokt.nodies.app/v1/abc" }), null);
+  // An encoded API key does not make a testnet unclear.
+  assert.equal(detectChain({ rpcUrl: "https://eth-sepolia.g.alchemy.com/v2/ab%2Fcd%3D" }), null);
   for (const chain of ["10", "optimism", "OP", "Optimism-Mainnet", "0xa"]) assert.equal(detectChain({ chain }), 10, chain);
   for (const chain of ["11155420", "optimism-sepolia", "op-sepolia"]) assert.equal(detectChain({ chain }), null, chain);
   assert.equal(detectChain({ rpcUrl: "https://mainnet.optimism.io" }), 10);
@@ -928,6 +939,33 @@ test("a host that only claims to be another network is checked, not skipped", as
     "https://eth-starknet.example.com",
     "https://avax-dfk.example.com",
     "https://testnet-alchemy.com",
+    // The path names a covered network and another word.
+    "https://rpc.ankr.com/bsc/testnet",
+    "https://rpc.ankr.com/bsc%2Ftestnet",
+    "https://rpc.ankr.com/eth/sepolia",
+    "https://1rpc.io/bnb/opbnb",
+    "https://1rpc.io/eth/linea",
+    "https://bsc-pokt.nodies.app/testnet",
+    // A server that does not resolve the dots, or not behind an encoded slash, reads the covered network.
+    "https://rpc.ankr.com/bsc%2F..%2Feth_sepolia",
+    "https://rpc.ankr.com/bsc%2f..%2feth_sepolia",
+    "https://rpc.ankr.com/bsc/%2e%2e/eth_sepolia",
+    "https://rpc.ankr.com/bsc/../eth_sepolia",
+    "https://rpc.ankr.com/bsc%5C..%5Ceth_sepolia",
+    "https://rpc.ankr.com/eth/x/..%2F..%2Fbsc_testnet",
+    "https://1rpc.io/base%2F..%2Fopbnb",
+    "https://api.avax.network/ext/bc/C%2F..%2FX/rpc",
+    // The host names another network, but the path as it stands a covered one, or none.
+    "https://avax-pokt.nodies.app/bsc%2f..",
+    "https://avax-pokt.nodies.app/bsc/..",
+    "https://subnets.avax.network/bnb/..",
+    "https://nova.arbitrum.io/bnb/..",
+    "https://1rpc.io/test%6eet",
+    "https://rpc.ankr.com/%6fpbnb",
+    // Encoded twice, or wrongly.
+    "https://api.avax.network/ext/bc/%2543/rpc",
+    "https://api.avax.network/%zz/ext/bc/%43/rpc",
+    "https://rpc.ankr.com/avalanche/ext/bc/%2543/rpc",
   ]) {
     assert.equal(detectChain({ rpcUrl: url }), UNRESOLVED, url);
     const command = `cast send ${TO} --rpc-url "${url}"`;

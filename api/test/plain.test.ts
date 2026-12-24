@@ -419,7 +419,7 @@ describe('summary', () => {
   it('leads with the action and blocks an unlimited approval', () => {
     const t = tx({ data: approve(SPENDER, MAX) })
     const out = withPlainEnglish(t, result({ verdict: 'danger', score: 30, reasons: [unlimitedApproval(56, SPENDER)] }))
-    expect(out.summary).toBe('This gives 0x1234…78ab unlimited access to all your USDT. Custos blocks this.')
+    expect(out.summary).toBe('This gives 0x1234…78ab unlimited access to all your USDT. Custos returns a danger verdict.')
   })
 
   it('names a flagged recipient once and adds the next finding', () => {
@@ -430,7 +430,7 @@ describe('summary', () => {
       providerReason('Honeypot'),
     ]
     const out = withPlainEnglish(t, result({ verdict: 'danger', score: 30, reasons }))
-    expect(out.summary).toBe('This sends 0.5 BNB to 0xdddd…0bad, an address on a scam blacklist. Custos blocks this.')
+    expect(out.summary).toBe('This sends 0.5 BNB to 0xdddd…0bad, an address on a scam blacklist. Custos returns a danger verdict.')
     expect(out.reasons.map((r) => typeof r.explanation)).toEqual(['string', 'string', 'string'])
   })
 
@@ -458,7 +458,7 @@ describe('summary', () => {
   it('covers NFT operator approvals and multiple recipients', () => {
     const all = calldata('a22cb465', [SPENDER, 1n])
     expect(withPlainEnglish(tx({ to: NFT, data: all }), result({ verdict: 'danger', reasons: [{ code: 'approval_for_all', severity: 'danger', message: 'x' }] })).summary).toBe(
-      'This gives 0x1234…78ab control of every NFT you own in the collection 0x9999…9999. Custos blocks this.',
+      'This gives 0x1234…78ab control of every NFT you own in the collection 0x9999…9999. Custos returns a danger verdict.',
     )
     const r = result({}, [], [
       { asset: BSC_USDT, from: USER, to: SPENDER, amount: ONE.toString() },
@@ -499,7 +499,7 @@ describe('summary', () => {
       { asset: BSC_USDT, from: USER, to: DRAINER, amount: ONE.toString() },
     ])
     expect(withPlainEnglish(tx({ to: '0x2222222222222222222222222222222222222222', data: '0xdeadbeef' }), r).summary).toBe(
-      'This sends 1 USDT to 0x1234…78ab and moves assets to 1 other address. Custos blocks this. 0xdddd…0bad is on the ScamSniffer blacklist of known scam and drainer addresses.',
+      'This sends 1 USDT to 0x1234…78ab and moves assets to 1 other address. Custos returns a danger verdict. 0xdddd…0bad is on the ScamSniffer blacklist of known scam and drainer addresses.',
     )
   })
 

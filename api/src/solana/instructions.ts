@@ -12,6 +12,8 @@ export interface Ix {
   data: Uint8Array | null
   parsed: { type: string; info: Record<string, unknown> } | null
   inner: boolean
+  /** Position of the top-level instruction this one is, or runs under. */
+  at: number
 }
 
 export type AuthorityKind = 'mint' | 'freeze' | 'accountOwner' | 'closeAccount' | 'permanentDelegate' | 'other'
@@ -20,10 +22,11 @@ export type Op =
   | { kind: 'approve'; source: string; delegate: string; authority: string; amount: bigint; mint: string | null; cosigners?: string[] }
   | { kind: 'setAuthority'; target: string; authority: string; authorityKind: AuthorityKind; newAuthority: string | null; cosigners?: string[] }
   | { kind: 'closeAccount'; account: string; destination: string; authority: string; cosigners?: string[] }
-  | { kind: 'sysTransfer'; source: string; destination: string; lamports: bigint }
+  /** `base` is set when the source is an address derived from it (TransferWithSeed): that key signs for it. */
+  | { kind: 'sysTransfer'; source: string; destination: string; lamports: bigint; base?: string }
   | { kind: 'assign'; account: string; owner: string }
   /** A new account, funded by `source` and owned by program `owner`. */
-  | { kind: 'create'; source: string; account: string; owner: string }
+  | { kind: 'create'; source: string; account: string; owner: string; lamports: bigint }
   /** A new account is set up, and these keys control it from then on. */
   | { kind: 'init'; account: string; authorities: string[] }
   /** The authority over a stake, vote, nonce or program account changes. Null means nobody holds it any more. */
@@ -36,11 +39,11 @@ export type ControlledKind = 'stake' | 'vote' | 'nonce' | 'program'
 /** Top-level instructions with their accounts resolved. An index that cannot be resolved drops the instruction. */
 export function topLevel(instructions: CompiledInstruction[], accounts: (string | undefined)[]): Ix[] {
   const out: Ix[] = []
-  for (const instruction of instructions) {
+  for (const [at, instruction] of instructions.entries()) {
     const programId = accounts[instruction.programIdIndex]
     const resolved = instruction.accountIndexes.map((index) => accounts[index])
     if (programId === undefined || resolved.some((key) => key === undefined)) continue
-    out.push({ programId, accounts: resolved as string[], data: instruction.data, parsed: null, inner: false })
+    out.push({ programId, accounts: resolved as string[], data: instruction.data, parsed: null, inner: false, at })
   }
   return out
 }
@@ -51,12 +54,11 @@ export function innerInstructions(groups: unknown, accounts: (string | undefined
   const out: Ix[] = []
   for (const group of groups) {
     const list = (group as { instructions?: unknown })?.instructions
-    if (!Array.isArray(list)) {
-      onUnreadable()
-      continue
-    }
+    const at = (group as { index?: unknown })?.index
+    if (!Array.isArray(list) || typeof at !== 'number') onUnreadable()
+    if (!Array.isArray(list)) continue
     for (const raw of list) {
-      const ix = normalizeInner(raw, accounts)
+      const ix = normalizeInner(raw, accounts, typeof at === 'number' ? at : -1)
       if (ix) out.push(ix)
       else onUnreadable()
     }
@@ -64,24 +66,24 @@ export function innerInstructions(groups: unknown, accounts: (string | undefined
   return out
 }
 
-function normalizeInner(raw: unknown, accounts: (string | undefined)[]): Ix | null {
+function normalizeInner(raw: unknown, accounts: (string | undefined)[], at: number): Ix | null {
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>
   const parsed = item.parsed as { type?: unknown; info?: unknown } | undefined
   if (typeof item.programId === 'string' && parsed && typeof parsed === 'object' && typeof parsed.type === 'string') {
     const info = parsed.info && typeof parsed.info === 'object' ? (parsed.info as Record<string, unknown>) : {}
-    return { programId: item.programId, accounts: [], data: null, parsed: { type: parsed.type, info }, inner: true }
+    return { programId: item.programId, accounts: [], data: null, parsed: { type: parsed.type, info }, inner: true, at }
   }
   const data = typeof item.data === 'string' ? base58Decode(item.data) ?? (item.data === '' ? new Uint8Array() : null) : null
   if (!data || !Array.isArray(item.accounts)) return null
   if (typeof item.programId === 'string' && item.accounts.every((key) => typeof key === 'string')) {
-    return { programId: item.programId, accounts: item.accounts as string[], data, parsed: null, inner: true }
+    return { programId: item.programId, accounts: item.accounts as string[], data, parsed: null, inner: true, at }
   }
   if (typeof item.programIdIndex === 'number' && item.accounts.every((index) => typeof index === 'number')) {
     const programId = accounts[item.programIdIndex]
     const resolved = (item.accounts as number[]).map((index) => accounts[index])
     if (programId === undefined || resolved.some((key) => key === undefined)) return null
-    return { programId, accounts: resolved as string[], data, parsed: null, inner: true }
+    return { programId, accounts: resolved as string[], data, parsed: null, inner: true, at }
   }
   return null
 }
@@ -192,6 +194,44 @@ export function isPlainTokenOut(ix: Ix): boolean {
   return [3, 8, 12, 15].includes(tag) || (tag === 26 && ix.data?.[1] === 1)
 }
 
+/** Tokens that move (or are minted or burned) in one token instruction. A side that does not exist is null. */
+export interface TokenFlow {
+  from: string | null
+  to: string | null
+  mint: string | null
+  amount: bigint
+}
+
+/** Transfer, MintTo and Burn with their checked and fee versions, however the RPC sent them. Null for anything else. */
+export function tokenFlow(ix: Ix): TokenFlow | null {
+  if (!isTokenProgram(ix.programId)) return null
+  if (ix.parsed) {
+    const { type, info } = ix.parsed
+    const amount = amountOf(info.amount) ?? amountOf((info.tokenAmount as { amount?: unknown } | undefined)?.amount)
+    if (amount === null) return null
+    const mint = text(info.mint)
+    if (type === 'transfer' || type === 'transferChecked' || type === 'transferCheckedWithFee') {
+      const from = text(info.source)
+      const to = text(info.destination)
+      return from && to ? { from, to, mint, amount } : null
+    }
+    if (type === 'mintTo' || type === 'mintToChecked') return { from: null, to: text(info.account), mint, amount }
+    if (type === 'burn' || type === 'burnChecked') return { from: text(info.account), to: null, mint, amount }
+    return null
+  }
+  const { data, accounts: a } = ix
+  const tag = data?.[0]
+  if (!data || tag === undefined) return null
+  const amount = readU64(data, tag === 26 ? 2 : 1)
+  if (amount === null || a.length < 3) return null
+  const flow = (from: string | undefined, to: string | undefined, mint: string | undefined): TokenFlow => ({ from: from ?? null, to: to ?? null, mint: mint ?? null, amount })
+  if (tag === 3) return flow(a[0], a[1], undefined)
+  if (tag === 12 || (tag === 26 && data[1] === 1)) return flow(a[0], a[2], a[1])
+  if (tag === 7 || tag === 14) return flow(undefined, a[1], a[0])
+  if (tag === 8 || tag === 15) return flow(a[0], undefined, a[1])
+  return null
+}
+
 function tokenParsed(type: string, info: Record<string, unknown>): Op | null {
   const authority = text(info.owner) ?? text(info.multisigOwner) ?? text(info.authority) ?? text(info.multisigAuthority) ?? ''
   const cosigners = Array.isArray(info.signers) ? info.signers.filter((key): key is string => typeof key === 'string') : []
@@ -274,7 +314,8 @@ function systemParsed(type: string, info: Record<string, unknown>): Op | null {
     const destination = text(info.destination)
     const lamports = amountOf(info.lamports)
     if (!source || !destination || lamports === null) return null
-    return { kind: 'sysTransfer', source, destination, lamports }
+    const base = text(info.sourceBase)
+    return { kind: 'sysTransfer', source, destination, lamports, ...(base ? { base } : {}) }
   }
   if (type === 'assign' || type === 'assignWithSeed') {
     const account = text(info.account)
@@ -285,7 +326,7 @@ function systemParsed(type: string, info: Record<string, unknown>): Op | null {
     const source = text(info.source)
     const account = text(info.newAccount)
     const owner = text(info.owner)
-    return source && account && owner ? { kind: 'create', source, account, owner } : null
+    return source && account && owner ? { kind: 'create', source, account, owner, lamports: amountOf(info.lamports) ?? 0n } : null
   }
   if (type === 'initializeNonce') return init(text(info.nonceAccount), [text(info.nonceAuthority)])
   if (type === 'authorizeNonce') {
@@ -404,16 +445,18 @@ function systemRaw(ix: Ix): Op | null {
   }
   if (tag === 11 && a.length >= 3) {
     const lamports = readU64(data, 4)
-    return lamports === null ? null : { kind: 'sysTransfer', source: a[0] as string, destination: a[2] as string, lamports }
+    return lamports === null ? null : { kind: 'sysTransfer', source: a[0] as string, destination: a[2] as string, lamports, base: a[1] as string }
   }
   // CreateAccount: [funder, new account], lamports (u64) | space (u64) | owner (32).
   // CreateAccountWithSeed puts base (32) | seed length (u64) | seed before the lamports.
   if ((tag === 0 || tag === 3) && a.length >= 2) {
     const seedLength = tag === 0 ? 0n : readU64(data, 36)
     if (seedLength === null || seedLength > 32n) return null
-    const ownerAt = (tag === 0 ? 4 : 44 + Number(seedLength)) + 16
-    if (data.length < ownerAt + 32) return null
-    return { kind: 'create', source: a[0] as string, account: a[1] as string, owner: base58Of(data.subarray(ownerAt, ownerAt + 32)) }
+    const lamportsAt = tag === 0 ? 4 : 44 + Number(seedLength)
+    const ownerAt = lamportsAt + 16
+    const lamports = readU64(data, lamportsAt)
+    if (lamports === null || data.length < ownerAt + 32) return null
+    return { kind: 'create', source: a[0] as string, account: a[1] as string, owner: base58Of(data.subarray(ownerAt, ownerAt + 32)), lamports }
   }
   // InitializeNonceAccount: [nonce, recent blockhashes, rent], authority in the data.
   if (tag === 6) return init(a[0], [keyAt(data, 4)])

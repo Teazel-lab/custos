@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { clearGoPlusRateLimitForTests, GOPLUS_RATE_LIMIT_KEY } from '../src/goplus'
 import { handle } from '../src/index'
 import { looksLikeTransaction } from '../src/signature/message'
 import { isSecretName, parseSignatureRequest } from '../src/signature/parse'
@@ -1003,6 +1004,32 @@ describe('policy, telemetry and privacy', () => {
     trackSignatureCheck({ waitUntil: (item) => void work.push(item) }, env.CACHE, 1, null, 'warn')
     await Promise.all(work)
     expect(await readUsage(env.CACHE)).toMatchObject({ totalChecks: 1, uniqueAgents: 0 })
+  })
+
+  it('keeps a GoPlus rate limit on the API away from the hosted MCP tool, and the other way round', async () => {
+    mock.flagged = [SPENDER]
+    const mcp = async (env: AppEnv) => {
+      const response = await handle(new Request('https://custos.test/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check_signature', arguments: typed(permit()) } }),
+      }), env)
+      return (await response.json() as { result: { structuredContent: SignatureCheckResponse } }).result.structuredContent
+    }
+    const api = async (env: ReturnType<typeof testEnv>) => (await send(typed(permit()), env)).body
+    try {
+      for (const [limited, open, key] of [[api, mcp, GOPLUS_RATE_LIMIT_KEY], [mcp, api, `${GOPLUS_RATE_LIMIT_KEY}:mcp`]] as const) {
+        clearGoPlusRateLimitForTests()
+        const env = testEnv()
+        env.CACHE.store.set(key, String(Date.now() + 60_000))
+        expect(await open(env)).toMatchObject({ verdict: 'danger', complete: true })
+        env.CACHE.store.clear()
+        env.CACHE.store.set(key, String(Date.now() + 60_000))
+        expect(await limited(env)).toMatchObject({ verdict: 'warn', complete: false })
+      }
+    } finally {
+      clearGoPlusRateLimitForTests()
+    }
   })
 
   it('answers through the hosted MCP tool with the same verdict', async () => {

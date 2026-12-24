@@ -21,6 +21,9 @@ const ADDRESS_FLAGS = [
   'stealing_attack', 'blackmail_activities', 'financial_crime', 'sanctioned',
 ] as const
 
+/** Address lookups at a time. A Worker has six connections, and a lookup that waits for one would spend its timeout waiting. */
+const ADDRESS_LANES = 6
+
 type Record_ = Record<string, unknown>
 
 export interface SolanaTokenRead {
@@ -96,14 +99,15 @@ export async function checkSolanaAddresses(env: AppEnv, addresses: string[], sig
   const out: SolanaAddressRead = { reasons: [], answered: new Set(), failed: new Set(), state: 'skipped' }
   if (addresses.length === 0) return out
   let detail: string | undefined
-  await Promise.all(
-    addresses.map(async (address) => {
+  const queue = [...addresses]
+  const lane = async () => {
+    for (let address = queue.shift(); address !== undefined; address = queue.shift()) {
       try {
         const record = await goplusAddress(env, address, signal)
         if (!ADDRESS_FLAGS.some((flag) => Object.prototype.hasOwnProperty.call(record, flag))) {
           out.failed.add(address)
           detail ??= 'empty result'
-          return
+          continue
         }
         out.answered.add(address)
         if (ADDRESS_FLAGS.some((flag) => record[flag] === '1')) {
@@ -118,8 +122,9 @@ export async function checkSolanaAddresses(env: AppEnv, addresses: string[], sig
         out.failed.add(address)
         detail ??= providerDetail(err, 'GoPlus')
       }
-    }),
-  )
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(ADDRESS_LANES, addresses.length) }, lane))
   if (out.failed.size > 0) out.reasons.push(providerReason('GoPlus', detail))
   out.state = out.failed.size > 0 ? 'failed' : 'answered'
   return out

@@ -16,7 +16,7 @@ What Custos does:
 
 What an agent must do with a verdict:
 
-- `danger`: do not sign. Tell the owner. Danger blocks even when `complete` is false.
+- `danger`: do not sign. Tell the owner. Danger means do not sign, even when `complete` is false.
 - `warn`, or `complete: false`: stop and get the owner's explicit confirmation.
 - `safe` with `complete: true`: hand the transaction to the owner's wallet, which still confirms it.
 - Check failed, timed out, or rate limited: do not sign until a check succeeds, or tell the owner it is unchecked and get explicit confirmation.

@@ -13,7 +13,7 @@ accepting its Terms of Use: https://custosprotocol.com/terms
    recipient, token, spender, amount, token id, function, or arguments changed, run `custos_check` again first.
 3. Map the result:
    - `verdict` `danger` → **BLOCK**. Do not call the tool and do not call `confirm_transfer`. Tell the user the reasons.
-     Danger blocks even when `complete` is `false`.
+     Danger stops the action even when `complete` is `false`.
    - `verdict` `warn`, or `complete` `false`, or any other verdict → **WARN**. Show the reasons and wait for the
      user's explicit yes.
    - `verdict` `safe` and `complete` `true` → **ALLOW**. Continue through the normal preview → `confirm_transfer` flow.
@@ -82,5 +82,5 @@ for an explicit yes before calling any of them, and tell them Custos did not che
 
 - BLOCK: "Custos returned BLOCK (verdict `danger`): `<reasons>`. I did not request the transfer."
 - WARN: "Custos returned WARN: `<reasons>`. Do you want to continue? You will still see the preview before anything is sent."
-- ALLOW: "Custos found no blocking risk (ALLOW). Here is the preview; reply yes to confirm it."
+- ALLOW: "Custos found no risk signals (ALLOW). Here is the preview; reply yes to confirm it."
 - Unchecked: "Custos does not cover opBNB, so this transfer is unchecked by Custos. Do you want to continue?"

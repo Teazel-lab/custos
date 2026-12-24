@@ -144,13 +144,13 @@ Map the response to one action. Do this after every check, including a retry.
 
 | Result | Action |
 | --- | --- |
-| `verdict` is `danger` | **Block.** Do not sign. Tell the owner the reasons. Danger blocks even when complete is false. |
+| `verdict` is `danger` | **Block.** Do not sign. Tell the owner the reasons. Danger stops the signer even when complete is false. |
 | `verdict` is `warn`, or `complete` is `false` | **Warn.** Stop and ask the owner to confirm. Do not sign yet. This row does not apply when `verdict` is `danger`. |
 | `verdict` is `safe` and `complete` is `true` | **Allow.** You may hand the transaction to the owner's wallet. The wallet still confirms it. |
 | The request fails, times out, is rate limited, or the body has no `verdict` | Do not sign. Tell the owner the check did not finish and the transaction is unchecked. Go on only after a new check succeeds, or the owner explicitly confirms an unchecked transaction. |
 | Any other `verdict` | **Warn.** Stop and ask the owner to confirm. |
 
-Danger blocks even when complete is false. `complete: false` is warn when `verdict` is `safe` or anything other than `danger`. The API can return `{ verdict: "danger", complete: false }`. Do not downgrade that to warn.
+Danger stops the signer even when complete is false. `complete: false` is warn when `verdict` is `safe` or anything other than `danger`. The API can return `{ verdict: "danger", complete: false }`. Do not downgrade that to warn.
 
 A `provider_failed` reason only means that provider did not answer. It does not mean the check is incomplete. Honeypot.is can cover a token when GoPlus is rate limited, and the response can be `complete: true`. Obey `complete` and `verdict`, not the wording of a single provider miss. The explanation says `This check is incomplete.` only when `complete` is false.
 

@@ -15,7 +15,7 @@ const CHECK = {
   ],
   simulation: { mode: 'trace', success: true, revertReason: null, assetChanges: [], approvals: [] },
   explanation: 'Verdict: danger.',
-  summary: 'This gives 0x1234…78ab unlimited access to all your USDT. Custos blocks this.',
+  summary: 'This gives 0x1234…78ab unlimited access to all your USDT. Custos returns a danger verdict.',
   checkedAt: '2026-12-17T00:00:00.000Z',
 }
 
