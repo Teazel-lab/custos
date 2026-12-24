@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearGoPlusRateLimitForTests, GOPLUS_RATE_LIMIT_KEY } from '../src/goplus'
+import { HttpError } from '../src/http'
 import { handle } from '../src/index'
+import { keccak256 } from '../src/keccak'
 import { addressBytes, addressFromBytes, addressFromEvm, BLACK_HOLE, bytesToHex, evmHex, hexBytes, sha256, tronAddress } from '../src/tron/address'
 import { TOKEN_CAP } from '../src/tron/check'
 import { isTronBody, MAX_TRON_TX, parseTronTx } from '../src/tron/parse'
@@ -10,7 +12,7 @@ import { USDC, WTRX } from '../src/tron/tokens'
 import { counterKey, normalizeChains, readUsage } from '../src/telemetry'
 import {
   ALL_RIGHTS, anyOf, APP, approvalEvent, approve, body, build, calldata, calls, check, cleanAddress, cleanToken, codes, contractBytes, env, event, FRIEND, goplusCalls, hexed, install,
-  Kv, len, MAX, NOW, num, ONE, paid, permission, person, post, raw, resetCalls, rights, STRANGER, toHex, TOKEN, transfer, trigger, USDT, WALLET, word, type Json,
+  Kv, len, MAX, NOW, num, ONE, paid, permission, person, post, raw, resetCalls, rights, STRANGER, text, toHex, TOKEN, transfer, trigger, USDT, WALLET, word, type Json,
 } from './tron-harness'
 
 const original = globalThis.fetch
@@ -79,11 +81,13 @@ describe('Tron input', () => {
     const tx = send(FRIEND, 5n * ONE)
     const expected = { owner_address: WALLET, to_address: FRIEND, amount: 5_000_000n }
     const signed = toHex([...len(1, hexed(tx.raw_data_hex)), ...len(2, new Array<number>(65).fill(1))])
-    for (const form of [tx, JSON.stringify(tx), tx.raw_data_hex, `0x${tx.raw_data_hex}`, signed, { result: { result: true }, transaction: tx }, { raw_data_hex: tx.raw_data_hex }, { visible: true, raw_data: tx.raw_data }, { ...tx, signature: ['00'] }]) {
+    for (const form of [tx, JSON.stringify(tx), tx.raw_data_hex, `0x${tx.raw_data_hex}`, signed, { result: { result: true }, transaction: tx }, { raw_data_hex: tx.raw_data_hex }, { ...tx, signature: ['00'] }, { ...tx, ret: [{}] }]) {
       const read = parseTronTx(body(form)).tx
       expect(read.contract.value).toEqual(expected)
-      expect(read).toMatchObject({ mismatch: null, unverified: false })
+      expect(read).toMatchObject({ mismatch: null, differs: [], unverified: false, contract: { unread: false } })
     }
+    // Readable, but nobody saw the bytes that would be signed.
+    expect(parseTronTx(body({ visible: true, raw_data: tx.raw_data })).tx).toMatchObject({ contract: { value: expected }, rawHex: null, mismatch: null, unverified: true })
   })
 
   it('takes hex addresses and names when visible is false', () => {
@@ -135,6 +139,11 @@ describe('Tron input', () => {
       ['an unknown field', body(tx, { from: WALLET })],
       ['a chainId', body(tx, { chainId: 1 })],
       ['a private key', body(tx, { privateKey: 'x' })],
+      ['a txID that is a number', body({ ...tx, txID: 123 })],
+      ['a txID that is an object', body({ visible: true, raw_data: tx.raw_data, txID: {} })],
+      ['a memo that is a number', body({ ...tx, raw_data: { ...tx.raw_data, data: 5 } })],
+      ['a type_url that is a number', body({ ...tx, raw_data: { contract: [{ type: 'TransferContract', parameter: { value, type_url: 1 } }] } })],
+      ['a permission id above int32', body(toHex(raw([...good, ...num(5, 2 ** 32)])))],
       ['a private key inside the transaction', body({ ...tx, privateKey: 'x' })],
       ['bad known addresses', body(tx, { recentAddresses: FRIEND })],
       ['a resource that does not exist', body({ raw_data: { contract: [{ type: 'FreezeBalanceV2Contract', parameter: { value: { owner_address: WALLET, frozen_balance: 1, resource: 'constructor' } } }] } })],
@@ -169,11 +178,114 @@ describe('Tron input', () => {
     expect(codes(await check(body(permissionSwap)), 'danger')).toEqual(['tron_transaction_mismatch'])
   })
 
-  it('is incomplete when a txID comes without its bytes, or the bytes hold unknown fields', async () => {
+  it('is danger when any field of raw_data is not the one in the bytes, and names it', async () => {
     const tx = send(FRIEND, ONE)
-    const noBytes = await check(body({ visible: true, txID: tx.txID, raw_data: tx.raw_data }))
-    expect(noBytes).toMatchObject({ verdict: 'warn', complete: false })
-    expect(noBytes.reasons.at(-1)?.message).toContain('raw_data_hex')
+    for (const [name, value] of [
+      ['fee_limit', 1_000_000], ['expiration', NOW + 50_000], ['timestamp', NOW - 1], ['ref_block_bytes', '0103'], ['ref_block_hash', '0102030405060709'], ['ref_block_num', 7], ['data', '6869'],
+    ] as const) {
+      const result = await check(body({ ...tx, raw_data: { ...tx.raw_data, [name]: value } }))
+      expect(codes(result, 'danger'), name).toEqual(['tron_transaction_mismatch'])
+      expect(result.reasons[0]?.message, name).toContain(`They differ in: ${name}.`)
+    }
+    // The other way around: the bytes hold a memo and raw_data shows another one, the same one, or none.
+    const hex = toHex([...hexed(tx.raw_data_hex), ...len(10, text('hi'))])
+    const memo = (raw_data: Json) => parseTronTx(body({ visible: true, raw_data, raw_data_hex: hex })).tx
+    expect(memo({ ...tx.raw_data, data: '686f' })).toMatchObject({ mismatch: 'raw_data', differs: ['data'] })
+    for (const data of ['6869', '0x6869', 'hi']) expect(memo({ ...tx.raw_data, data }), data).toMatchObject({ mismatch: null, unverified: false })
+    expect(memo(tx.raw_data)).toMatchObject({ mismatch: null, unverified: true })
+    // A field that is left out was not shown to anybody.
+    const { fee_limit: _limit, ...shorter } = tx.raw_data
+    expect(await check(body({ ...tx, raw_data: shorter }))).toMatchObject({ verdict: 'warn', complete: false })
+  })
+
+  it('is incomplete when the JSON or the envelope holds a field Custos does not know', async () => {
+    const tx = send(FRIEND, ONE)
+    const contract = (tx.raw_data.contract as Json[])[0] as { parameter: Json }
+    const withContract = (change: Json) => ({ ...tx, raw_data: { ...tx.raw_data, contract: [{ ...contract, ...change }] } })
+    const value = [...len(1, hexed(`41${evmHex(WALLET).slice(2)}`)), ...len(2, hexed(`41${evmHex(FRIEND).slice(2)}`)), ...num(3, 1)]
+    const any = anyOf('TransferContract', value)
+    for (const [name, transaction] of [
+      ['next to raw_data', { ...tx, extra: 1 }], ['in raw_data', { ...tx, raw_data: { ...tx.raw_data, scripts: '00' } }], ['in the contract', withContract({ provider: '00' })],
+      ['in the parameter', withContract({ parameter: { ...contract.parameter, extra: 1 } })], ['in the value', withContract({ parameter: { ...contract.parameter, value: { ...(contract.parameter.value as Json), extra: 1 } } })],
+      ['in the contract bytes', toHex(raw([...num(1, 1), ...len(2, any), ...len(3, [1])]))], ['in the parameter bytes', toHex(raw([...num(1, 1), ...len(2, [...any, ...num(3, 1)])]))],
+      ['scripts in the bytes', toHex([...raw([...num(1, 1), ...len(2, any)]), ...len(12, [1])])],
+    ] as const) {
+      expect(await check(body(transaction)), name).toMatchObject({ verdict: 'warn', complete: false })
+    }
+    expect(await check(body(toHex(raw([...num(1, 1), ...len(2, any)]))))).toMatchObject({ verdict: 'safe', complete: true })
+  })
+
+  it('refuses bytes that can be read as two different transactions', async () => {
+    const takeover = raw(contractBytes('AccountPermissionUpdateContract', { owner_address: WALLET, owner: permission([[STRANGER, 1]]), actives: [permission([[STRANGER, 1]], 1, ALL_RIGHTS)] }))
+    const harmless = contractBytes('TransferContract', { owner_address: WALLET, to_address: FRIEND, amount: 1_000_000 })
+    const whole = [...len(1, takeover), ...len(2, new Array<number>(65).fill(1)), ...len(5, [])]
+    const [refBytes, refHash] = [len(1, [1, 2]), len(4, [1, 2, 3, 4, 5, 6, 7, 8])]
+    const cases: [string, number[]][] = [
+      // A signer that reads a whole Transaction skips field 11 and signs the takeover in field 1.
+      ['a takeover in field 1 and a transfer in field 11', [...len(1, takeover), ...len(11, harmless)]],
+      ['the same with a block hash', [...len(1, takeover), ...refHash, ...num(8, NOW + 60_000), ...len(11, harmless), ...num(14, NOW)]],
+      ['the same the other way around', [...len(11, harmless), ...len(1, takeover)]],
+      ['two raw messages', [...len(1, takeover), ...len(1, raw(harmless))]],
+      ['a short block hash', [...refBytes, ...len(4, [1, 2, 3, 4]), ...len(11, harmless)]],
+      ['a long block reference', [...len(1, [1, 2, 3]), ...refHash, ...len(11, harmless)]],
+      ['no block reference', [...refHash, ...len(11, harmless)]],
+      ['no block hash', [...refBytes, ...len(11, harmless)]],
+      ['a block reference that is a number', [...num(1, 258), ...refHash, ...len(11, harmless)]],
+      ['a block hash that is a number', [...refBytes, ...num(4, 258), ...len(11, harmless)]],
+      ['an expiration that is bytes', [...refBytes, ...refHash, ...len(8, [1]), ...len(11, harmless)]],
+      ['a contract that is a number', [...refBytes, ...refHash, ...num(11, 1)]],
+    ]
+    for (const [name, bytes] of cases) {
+      const hex = toHex(bytes)
+      for (const form of [hex, { raw_data_hex: hex }, JSON.stringify({ raw_data_hex: hex })]) expect((await errorOf(body(form))).status, name).toBe(400)
+    }
+    // A whole Transaction is read as bare hex only, and only with the fields it can have.
+    for (const [name, bytes] of [['an unknown field', num(3, 1)], ['a signature that is a number', num(2, 1)], ['a block hash outside the raw message', refHash]] as const) {
+      expect((await errorOf(body(toHex([...whole, ...bytes])))).status, name).toBe(400)
+    }
+    expect((await errorOf(body({ raw_data_hex: toHex(whole) }))).status).toBe(400)
+    expect(calls).toHaveLength(0)
+    for (const bytes of [takeover, whole]) expect(codes(await check(body(toHex(bytes))), 'danger')).toContain('tron_owner_permission_change')
+  })
+
+  it('answers cut off, changed and random bytes with a 400 or a reading of all of them', () => {
+    let state = 7
+    const random = (below: number) => (state = (state * 48_271) % 2_147_483_647) % below
+    const read = (transaction: unknown) => {
+      try {
+        return parseTronTx(body(transaction)).tx
+      } catch (err) {
+        expect(err).toBeInstanceOf(HttpError)
+        expect((err as HttpError).status).toBe(400)
+        return null
+      }
+    }
+    for (const tx of [send(FRIEND, ONE), approve(USDT, APP, MAX), build('AccountPermissionUpdateContract', { owner: permission([[STRANGER, 1]]), actives: [permission([[WALLET, 1]], 1, ALL_RIGHTS)] })]) {
+      const bytes = hexed(tx.raw_data_hex)
+      for (let size = 0; size < bytes.length; size++) {
+        const cut = read({ ...tx, raw_data_hex: toHex(bytes.slice(0, size)) })
+        // An empty string counts as no bytes at all.
+        if (cut) expect(cut.mismatch !== null || cut.unverified, String(size)).toBe(true)
+      }
+      for (let round = 0; round < 1_000; round++) {
+        const changed = [...bytes]
+        const at = random(bytes.length)
+        changed[at] = (changed[at]! + 1 + random(255)) & 255
+        const other = read({ ...tx, raw_data_hex: toHex(changed) })
+        if (other) expect(other.mismatch, String(at)).not.toBeNull()
+        read(toHex(changed))
+      }
+    }
+    for (let round = 0; round < 1_000; round++) expect(read(toHex(Array.from({ length: 1 + random(120) }, () => random(256))))).toBeNull()
+  })
+
+  it('is incomplete when the bytes were not sent, or hold unknown fields', async () => {
+    const tx = send(FRIEND, ONE)
+    for (const transaction of [{ visible: true, txID: tx.txID, raw_data: tx.raw_data }, { visible: true, raw_data: tx.raw_data }, { visible: true, raw_data: tx.raw_data, raw_data_hex: '' }]) {
+      const noBytes = await check(body(transaction))
+      expect(noBytes).toMatchObject({ verdict: 'warn', complete: false })
+      expect(noBytes.reasons.at(-1)?.message).toContain('raw_data_hex')
+    }
     const extra = await check(body(toHex([...raw(contractBytes('TransferContract', { owner_address: WALLET, to_address: FRIEND, amount: 1_000_000 })), ...num(99, 1)])))
     expect(extra).toMatchObject({ verdict: 'warn', complete: false })
   })
@@ -303,6 +415,24 @@ describe('TRC-20 calls', () => {
     const operator = await check(body(trigger(TOKEN, calldata('a22cb465', APP, 1n))))
     expect(codes(operator, 'danger')).toEqual(['approval_for_all'])
     expect(codes(await check(body(trigger(TOKEN, calldata('a22cb465', APP, 0n)))))).toContain('tron_approval_revoke')
+  })
+
+  it('says so when a right goes to the zero address', async () => {
+    for (const data of [calldata('a22cb465', BLACK_HOLE, 1n), calldata('095ea7b3', BLACK_HOLE, MAX), calldata('39509351', BLACK_HOLE, MAX), calldata('d505accf', WALLET, BLACK_HOLE, MAX, 1n, 27n, 1n, 1n)]) {
+      const result = await check(body(trigger(TOKEN, data)))
+      expect(result.verdict, data.slice(0, 8)).toBe('safe')
+      expect(codes(result), data.slice(0, 8)).toEqual(['tron_approval_revoke'])
+      expect(result.reasons[0]?.explanation).toContain('nobody gets any rights')
+      expect(result.summary).toContain('approves nobody')
+    }
+  })
+
+  it('does not take the end of an NFT approval in a transfer for a new approval', async () => {
+    const nft = (topic: string, a: string, b: string) => ({ address: evmHex(TOKEN).slice(2), topics: [topic, word(a), word(b), word(7n)], data: '' })
+    install({ logs: [nft(approvalEvent(TOKEN, WALLET, APP, 1n).topics[0]!, WALLET, BLACK_HOLE), nft(event(TOKEN, WALLET, FRIEND, 1n).topics[0]!, WALLET, FRIEND)] })
+    const result = await check(body(trigger(TOKEN, calldata('42842e0e', WALLET, FRIEND, 7n))))
+    expect(result).toMatchObject({ verdict: 'warn', complete: true, simulation: { approvals: [] } })
+    expect(codes(result)).toEqual(['tron_nft_transfer'])
   })
 
   it('reads Permit2 approvals and permits', async () => {
@@ -448,6 +578,63 @@ describe('AccountPermissionUpdateContract', () => {
     const result = await check(update(mine, [myActive, permission([[FRIEND, 1]], 1, rights(4, 13))]))
     expect(result.verdict).toBe('warn')
     expect(codes(result, 'warn')).toEqual(['tron_active_permission_change'])
+  })
+
+  it('is danger when the own key of the wallet comes off a shared owner permission', async () => {
+    const [A, B] = [FRIEND, APP]
+    const active = permission([[A, 1], [B, 1]], 2, ALL_RIGHTS)
+    const before = (keys: [string, number][], threshold: number) => install({ account: { owner_permission: permission(keys, threshold), active_permission: [active] } })
+    before([[WALLET, 1], [A, 1], [B, 1]], 2)
+    const out = await check(update(permission([[A, 1], [B, 1]], 2), [active]))
+    expect(out).toMatchObject({ verdict: 'danger', complete: true })
+    expect(codes(out, 'danger')).toEqual(['tron_owner_permission_change'])
+    expect(out.reasons[0]?.message).toContain("removes the account's own key")
+    expect(out.reasons[0]?.explanation).toContain('takes your own key off the owner permission, so you lose all owner rights')
+    // Also when the rest cannot reach the threshold, when the own key stays with no weight, and when somebody new comes on.
+    for (const [name, owner] of [
+      ['one left', permission([[A, 1]], 2)], ['no weight', permission([[WALLET, 0], [A, 1], [B, 1]], 2)], ['a new key', permission([[A, 1], [STRANGER, 1]], 2)],
+    ] as const) {
+      const result = await check(update(owner, [active]))
+      expect(codes(result, 'danger'), name).toEqual(['tron_owner_permission_change'])
+      expect(result.reasons[0]?.explanation, name).toContain('your own key off the owner permission')
+    }
+    // Two owners who could each act alone.
+    before([[WALLET, 1], [A, 1]], 1)
+    expect((await check(update(permission([[A, 1]], 1), [active]))).reasons[0]?.explanation).toContain('your own key off the owner permission')
+    // Still on it, and counting for less.
+    before([[WALLET, 1], [A, 1], [B, 1]], 2)
+    const weaker = await check(update(permission([[WALLET, 1], [A, 1], [B, 1]], 3), [active]))
+    expect(codes(weaker, 'danger')).toEqual([])
+    expect(codes(weaker, 'warn')).toEqual(['tron_owner_key_weaker', 'tron_permission_update'])
+    // Never on it: nothing is lost.
+    before([[A, 1], [B, 1]], 2)
+    expect(codes(await check(update(permission([[A, 1], [B, 1]], 2), [active])), 'danger')).toEqual([])
+  })
+
+  it('says when the own key of the wallet loses its active rights', async () => {
+    const shared = permission([[WALLET, 1], [FRIEND, 1]], 2)
+    const both = permission([[WALLET, 1], [FRIEND, 1]], 2, ALL_RIGHTS)
+    const friends = permission([[FRIEND, 1]], 2, ALL_RIGHTS)
+    // It keeps its place on the owner permission, so it is a warning.
+    install({ account: { owner_permission: shared, active_permission: [both] } })
+    const off = await check(update(shared, [friends]))
+    expect(codes(off, 'danger')).toEqual([])
+    expect(codes(off, 'warn')).toEqual(['tron_own_key_removed', 'tron_permission_update'])
+    // It was on the active permission only, so nothing is left.
+    const others = permission([[FRIEND, 1], [APP, 1]], 2)
+    install({ account: { owner_permission: others, active_permission: [permission([[WALLET, 1]], 1, rights(1)), permission([[FRIEND, 1]], 1, rights(1))] } })
+    const gone = await check(update(others, [permission([[FRIEND, 1]], 1, rights(1))]))
+    expect(codes(gone, 'danger')).toEqual(['tron_own_key_removed'])
+    expect(gone.reasons[0]?.explanation).toContain('no rights left')
+    // It could act alone, and now needs the other one.
+    install({ account: { owner_permission: shared, active_permission: [myActive] } })
+    const alone = await check(update(shared, [both]))
+    expect(codes(alone, 'danger')).toEqual([])
+    expect(codes(alone, 'warn')).toEqual(['tron_own_key_weaker', 'tron_permission_update'])
+    expect(alone.reasons[0]?.explanation).toContain('send TRX')
+    // The only owner can always set its active rights again.
+    install({ account: { active_permission: [myActive] } })
+    expect(await check(update(mine, [permission([[WALLET, 1]], 1, rights(1))]))).toMatchObject({ verdict: 'safe', complete: true })
   })
 
   it('judges a missing bitmap as every right', async () => {
@@ -748,6 +935,68 @@ describe('Tron RPC', () => {
     for (const rawAccount of [{ address: STRANGER, balance: 5 }, { address: WALLET, balance: -5 }, { address: WALLET, balance: '5' }, { address: WALLET, owner_permission: {} }]) {
       install({ rawAccount: rawAccount as Json })
       expect(await check(body(send(FRIEND, ONE))), JSON.stringify(rawAccount)).toMatchObject({ verdict: 'warn', complete: false })
+    }
+  })
+
+  it('is never safe when an event or an internal transaction cannot be read', async () => {
+    const tx = transfer(USDT, FRIEND, ONE)
+    const good = event(USDT, WALLET, FRIEND, ONE)
+    const incomplete = async (name: string, node: Parameters<typeof install>[0]) => {
+      install(node)
+      const result = await check(body(tx))
+      expect(result, name).toMatchObject({ verdict: 'warn', complete: false, coverage: { simulation: 'ok' } })
+      expect(result.coverage.notes.join(' '), name).toContain('not fully simulated')
+    }
+    const hidden = event(USDT, WALLET, STRANGER, 900n * ONE)
+    for (const [name, log] of [
+      ['garbage', { foo: 'bar' }], ['null', null], ['text', 'log'], ['no address', { ...hidden, address: undefined }], ['a bad address', { ...hidden, address: 'zz' }], ['a short topic', { ...hidden, topics: ['ddf252ad'] }],
+      ['a topic that is a number', { ...hidden, topics: [hidden.topics[0], 5, 6] }], ['topics that are text', { ...hidden, topics: hidden.topics.join('') }], ['data that is not hex', { ...hidden, data: 'xyz' }],
+      ['half a byte of data', { ...hidden, data: '0' }], ['data that is a number', { ...hidden, data: 5 }], ['no amount', { ...hidden, data: '' }], ['an approval without an amount', { ...approvalEvent(USDT, WALLET, APP, MAX), data: undefined }],
+    ] as [string, unknown][]) {
+      await incomplete(`only ${name}`, { logs: [log] })
+      await incomplete(`also ${name}`, { logs: [good, log] })
+    }
+    await incomplete('logs that are not a list', { logs: { 0: good } as unknown as unknown[] })
+    const inner = paid(APP, WALLET, 5)
+    for (const [name, call] of [
+      ['garbage', { foo: 'bar' }], ['null', null], ['no caller', { ...inner, caller_address: undefined }], ['a bad receiver', { ...inner, transferTo_address: 'zz' }], ['no values', { ...inner, callValueInfo: undefined }],
+      ['a value that is text', { ...inner, callValueInfo: [{ callValue: '5' }] }], ['a negative value', { ...inner, callValueInfo: [{ callValue: -5 }] }], ['a value under another name', { ...inner, callValueInfo: [{ call_value: 5 }] }],
+      ['a value that is null', { ...inner, callValueInfo: [null] }], ['a token id that is an object', { ...inner, callValueInfo: [{ callValue: 5, tokenId: {} }] }], ['a strange rejected flag', { ...inner, rejected: 'no' }],
+    ] as [string, unknown][]) await incomplete(name, { internal: [call] })
+    await incomplete('internal transactions that are not a list', { internal: 'x' as unknown as unknown[] })
+    // Valid, and nothing to report: a log without topics, an event of another kind, and a call without value.
+    install({ logs: [good, { address: good.address, data: '00' }, { address: good.address, topics: [], data: '' }, { address: good.address, topics: ['ab'.repeat(32)], data: '' }], internal: [{ ...inner, callValueInfo: [{}] }, { ...inner, rejected: false, callValueInfo: [{ callValue: 0 }] }] })
+    expect(await check(body(tx))).toMatchObject({ verdict: 'safe', complete: true })
+  })
+
+  it('wants the very event a call must cause, not just any', async () => {
+    install({ contracts: [APP, PERMIT2], logs: [] })
+    const other = event(TOKEN, FRIEND, STRANGER, 5n)
+    const [move, allow] = [event(USDT, WALLET, FRIEND, ONE), approvalEvent(USDT, WALLET, APP, ONE)]
+    const pull = trigger(USDT, calldata('23b872dd', FRIEND, STRANGER, ONE))
+    const permit2 = (topic: string) => ({ address: evmHex(PERMIT2).slice(2), topics: [topic, word(WALLET), word(USDT), word(APP)], data: word(ONE) + word(1n) + word(1n) })
+    const PERMIT2_PERMIT = keccak256(new TextEncoder().encode('Permit(address,address,address,uint160,uint48,uint48)')).replace(/^0x/, '')
+    for (const [name, tx, wrong, right] of [
+      ['transfer, other token', transfer(USDT, FRIEND, ONE), other, move], ['transfer, other recipient', transfer(USDT, FRIEND, ONE), event(USDT, WALLET, STRANGER, ONE), move],
+      ['transfer, an approval', transfer(USDT, FRIEND, ONE), allow, move], ['approve, a transfer', approve(USDT, APP, ONE), move, allow],
+      ['approve, other spender', approve(USDT, APP, ONE), approvalEvent(USDT, WALLET, PERMIT2, ONE), allow], ['transferFrom between others', pull, other, event(USDT, FRIEND, STRANGER, ONE)],
+      // Zero can be the id of an NFT.
+      ['approve zero', approve(USDT, APP, 0n), other, approvalEvent(USDT, WALLET, APP, 0n)],
+      ['Permit2 permit', trigger(PERMIT2, calldata('2b67b570', WALLET, USDT, ONE, 1n, 1n, APP, 1n, 0x100n, 0n)), other, permit2(PERMIT2_PERMIT)],
+    ] as const) {
+      for (const logs of [[], [wrong]]) {
+        install({ contracts: [APP, PERMIT2], logs })
+        expect((await check(body(tx))).coverage.notes.join(' '), name).toContain('not fully simulated')
+      }
+      install({ contracts: [APP, PERMIT2], logs: [wrong, right] })
+      expect((await check(body(tx))).coverage.notes.join(' '), name).not.toContain('not fully simulated')
+    }
+  })
+
+  it('does not use an account whose permissions or tokens are not lists', async () => {
+    for (const account of [{ active_permission: {} }, { assetV2: 'x' }]) {
+      install({ account })
+      expect(await check(body(send(FRIEND, ONE)))).toMatchObject({ verdict: 'warn', complete: false, coverage: { accountState: 'unavailable' } })
     }
   })
 

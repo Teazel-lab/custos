@@ -36,7 +36,7 @@ export interface TronCall {
   receivers: string[]
   /** Findings about who controls a contract or an account on it. */
   reasons: Reason[]
-  /** Lowers or removes an allowance. */
+  /** Who the call takes an allowance or a right from. The zero address when it gives one to nobody. */
   revokes: string | null
   /** Turns TRX into WTRX or back. `movements` is then all there is. */
   wraps: boolean
@@ -51,6 +51,8 @@ const NAMES: ReadonlyMap<string, string> = new Map([
 /** increaseApproval(address,uint256), which USDT on Tron has, takes the same arguments as increaseAllowance. */
 const INCREASE_APPROVAL = 'd73dd623'
 const INCREASE_ALLOWANCE = '39509351'
+/** Where the calls that give a right name who gets it. */
+const SPENDER_AT: ReadonlyMap<string, number> = new Map([['095ea7b3', 0], [INCREASE_ALLOWANCE, 0], [INCREASE_APPROVAL, 0], ['a22cb465', 0], ['d505accf', 1], ['8fcbaf0c', 1]])
 const DECREASE = new Set(['a457c2d7', '66188463'])
 const WRAP = new Set(['d0e30db0', '2e1a7d4d'])
 /** Codes from the EVM decoder that keep their severity here. Allowances and transfers are judged by the Tron rules instead. */
@@ -91,8 +93,10 @@ export function readCall(owner: string, contract: string, data: string, callValu
     out.approvals = read.approvals.map((item) => ({
       token: tron(item.token), owner: tron(item.owner), spender: tron(item.spender), amount: item.amount === null ? null : BigInt(item.amount), operator: item.operator,
     }))
-    if (selector === '095ea7b3' && addressAt(data, 0) === `0x${'0'.repeat(40)}`) out.revokes = BLACK_HOLE
     if (selector === 'a22cb465' && wordAt(data, 1) === 0n) out.revokes = tron(addressAt(data, 0) as string)
+    // The zero address cannot use a right, so the decoder lists no approval for it.
+    const spenderAt = SPENDER_AT.get(selector)
+    if (spenderAt !== undefined && addressAt(data, spenderAt) === `0x${'0'.repeat(40)}`) out.revokes = BLACK_HOLE
     out.movements = transfers(owner, contract, selector, data)
     const seen = new Set([...out.approvals.map((item) => item.spender), ...out.movements.map((item) => item.to)])
     out.receivers = read.spenders.map(tron).filter((address) => !seen.has(address))

@@ -45,12 +45,12 @@ const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
 
 /** Sent on initialize. mcp/src/server.ts has the same text. */
 const PRESIGN_INSTRUCTIONS =
-  'ALWAYS call custos_check BEFORE preparing, signing or broadcasting a BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui or Tron transaction, approval (approve/permit/setApprovalForAll) or swap; custos_check_signature for messages/typed data. ' +
-  'Pass exact chainId, from, to, data, value (chain solana: transaction, signer; starknet: account, calls; sui: transaction, sender; tron: transaction); recheck changes. ' +
-  'BLOCK (danger): do not sign or submit; say why. Danger stands even when complete is false. ' +
-  'WARN (warn or complete false): show it, get explicit yes. ' +
-  'Safe still needs wallet approval. ' +
-  "If a check fails, times out or is limited, do not sign until it works, or say it's unchecked and get explicit user consent. " +
+  'ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui or Tron transaction, approval (approve, permit, setApprovalForAll) or swap; custos_check_signature for messages/typed data. ' +
+  'Pass exact chainId, from, to, data, value (chain solana: transaction, signer; starknet: account, calls; sui: transaction, sender; tron: transaction); recheck on change. ' +
+  'BLOCK (danger): stop, do not sign or submit; say why. Danger stands even when complete is false. ' +
+  'WARN (warn or complete false): show it; get an explicit yes. ' +
+  'Safe still needs wallet confirmation. ' +
+  "If a check fails, times out or is rate limited, do not sign until it works, or say it's unchecked and get explicit user consent. " +
   'Never send a private key or seed phrase. ' +
   'Never activate() automatically: only if user asks. ' +
   'If activated, after a BSC check OFFER custos_log_check. Never without a yes. ' +

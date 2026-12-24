@@ -6,7 +6,7 @@ import { readCall, type Movement, type TronApproval, type TronCall } from './cal
 import { permissionRules } from './permissions'
 import { amountLabel, assetLabel, partyLabel, shortTron, trx } from './plain'
 import { recordSymbol, tronAddressReasons, tronTokenReasons, type TronRead } from './reputation'
-import type { Account, Answer, Simulation } from './rpc'
+import { effectKey, type Account, type Answer, type Simulation } from './rpc'
 import { isUnlimited, tronSpender, tronToken, TRX, USDC, USDT, WTRX } from './tokens'
 import type { TronTransaction, Values } from './tx'
 
@@ -180,7 +180,7 @@ export function lookups(facts: Facts): string[] {
 function byteRules(tx: TronTransaction, out: Analysis): void {
   if (tx.mismatch !== null) {
     out.reasons.push(reason('tron_transaction_mismatch', 'danger',
-      tx.mismatch === 'txID' ? 'The txID is not the hash of raw_data_hex, so a signature on it would be for another transaction.' : 'raw_data and raw_data_hex describe two different transactions.',
+      tx.mismatch === 'txID' ? 'The txID is not the hash of raw_data_hex, so a signature on it would be for another transaction.' : `raw_data and raw_data_hex describe two different transactions. They differ in: ${tx.differs.join(', ')}.`,
       tx.mismatch === 'txID'
         ? 'The id of this transaction does not belong to it. A wallet that signs the id would sign something you were not shown. Do not sign it.'
         : 'The readable part of this transaction says something else than the bytes you would sign. That is a way to hide a theft. Do not sign it.'))
@@ -245,8 +245,12 @@ function callRules({ tx, facts, simulation }: AnalyzeInput, out: Analysis): void
     out.reasons.push(reason('tron_unknown_call', 'warn', `Call ${call.name ?? (call.selector || 'without data')} on contract ${contract} was not decoded.`,
       `Custos does not know what ${label} on ${shortTron(contract)} does. It may do more than the simulation shows, so only sign it if you trust the app that asked.`))
   }
-  if (call.revokes) {
-    out.actions.push(call.name === 'approve' ? 'approves nobody' : `lowers or removes the rights of ${partyLabel(call.revokes, owner)}`)
+  if (call.revokes === BLACK_HOLE) {
+    out.actions.push('approves nobody')
+    out.reasons.push(reason('tron_approval_revoke', 'info', `${call.name} on ${contract} names the zero address, so it gives no rights to anyone.`,
+      'This names the zero address, which nobody controls, so nobody gets any rights.'))
+  } else if (call.revokes) {
+    out.actions.push(`lowers or removes the rights of ${partyLabel(call.revokes, owner)}`)
     out.reasons.push(reason('tron_approval_revoke', 'info', `${call.name} on ${contract} lowers or removes rights and gives none.`, 'This only takes rights away from a spender.'))
   }
   const effects = simulation?.kind === 'ok' && simulation.value.kind === 'ok' ? simulation.value.effects : null
@@ -256,9 +260,13 @@ function callRules({ tx, facts, simulation }: AnalyzeInput, out: Analysis): void
     if (item.code === 'ownership_transfer') out.actions.push('hands over control of a contract')
   }
   if (effects) {
-    // A normal token emits an event for these. Wrapped TRX has other events for wrapping.
-    const expected = !call.wraps && call.movements.some((move) => move.from === owner && move.amount > 0n) || call.approvals.some((item) => item.owner === owner && item.amount !== 0n)
-    if (effects.truncated || (expected && !effects.hasEvents)) out.gaps.push({ kind: 'simulation' })
+    // A normal token emits these very events, also for an amount of zero, which can be the id of an NFT. Any other event proves
+    // nothing. Wrapped TRX has other events for wrapping.
+    const expected = [
+      ...(call.wraps ? [] : call.movements).map((move) => effectKey('transfer', move.asset, move.from, move.to)),
+      ...call.approvals.map((item) => effectKey(item.operator ? 'operator' : 'approval', item.token, item.owner, item.spender)),
+    ]
+    if (effects.truncated || expected.some((key) => !effects.seen.has(key))) out.gaps.push({ kind: 'simulation' })
     return
   }
   // The effects were not seen, so whatever the calldata does not show is missing.

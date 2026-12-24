@@ -119,6 +119,8 @@ describe('hosted MCP', () => {
     expect(body.result.instructions).toContain("follow the client's normal approval rules")
     expect(body.result.instructions).toContain(EXECUTE_NOTICE)
     expect(body.result.instructions).toContain('Never run execute without')
+    // Some clients cut instructions off after 2 KB.
+    expect(body.result.instructions.length).toBeLessThanOrEqual(2_048)
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools

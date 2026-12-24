@@ -140,7 +140,11 @@ describe("stdio tools", () => {
       for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check", "get explicit user consent", "custos_check_signature", "chain solana: transaction, signer", "starknet: account, calls", "sui: transaction, sender", "Tron", "tron: transaction", "do not sign or submit", "times out"]) {
         expect(instructions).toContain(phrase);
       }
-      expect(instructions.length).toBeLessThanOrEqual(1200);
+      // The wording for the other chains stays as it was before Tron, which adds 25 characters to the 1,199.
+      for (const phrase of ["BLOCK (danger): stop, do not sign or submit; say why.", "show it; get an explicit yes.", "Safe still needs wallet confirmation.", "times out or is rate limited", "recheck on change", "(approve, permit, setApprovalForAll)"]) {
+        expect(instructions).toContain(phrase);
+      }
+      expect(instructions.length).toBeLessThanOrEqual(1224);
       // The hosted server keeps its own copy of the same text.
       const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
       const block = /const PRESIGN_INSTRUCTIONS =\n([\s\S]*?)\n\n/.exec(hosted)?.[1] ?? "";

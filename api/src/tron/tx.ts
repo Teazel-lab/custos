@@ -7,7 +7,7 @@ import { readFields, TronParseError } from './proto'
  * Messages: https://github.com/tronprotocol/protocol, core/Tron.proto and core/contract/*.proto
  */
 
-/** `opaque` fields are allowed and not read: a name, a URL, the code of a new contract. */
+/** `opaque` fields are allowed and not read: the name of a permission, the code of a new contract. */
 type Kind = 'address' | 'int' | 'bool' | 'hex' | 'text' | 'opaque' | 'resource' | { message: Spec } | { list: Spec }
 type Spec = readonly (readonly [no: number, name: string, kind: Kind])[]
 export type Value = string | bigint | boolean | null | Values | Values[]
@@ -33,7 +33,7 @@ const CONTRACTS: readonly (readonly [id: number, name: string, spec?: Spec])[] =
   [6, 'AssetIssueContract'],
   [8, 'WitnessUpdateContract'],
   [9, 'ParticipateAssetIssueContract', [OWNER, [2, 'to_address', 'address'], [3, 'asset_name', 'text'], [4, 'amount', 'int']]],
-  [10, 'AccountUpdateContract', [[1, 'account_name', 'opaque'], [2, 'owner_address', 'address']]],
+  [10, 'AccountUpdateContract', [[1, 'account_name', 'text'], [2, 'owner_address', 'address']]],
   [11, 'FreezeBalanceContract', [OWNER, [2, 'frozen_balance', 'int'], [3, 'frozen_duration', 'opaque'], [10, 'resource', 'resource'], [15, 'receiver_address', 'address']]],
   [12, 'UnfreezeBalanceContract', [OWNER, [10, 'resource', 'resource'], [15, 'receiver_address', 'address']]],
   [13, 'WithdrawBalanceContract', [OWNER]],
@@ -42,7 +42,7 @@ const CONTRACTS: readonly (readonly [id: number, name: string, spec?: Spec])[] =
   [16, 'ProposalCreateContract'],
   [17, 'ProposalApproveContract'],
   [18, 'ProposalDeleteContract'],
-  [19, 'SetAccountIdContract', [[1, 'account_id', 'opaque'], [2, 'owner_address', 'address']]],
+  [19, 'SetAccountIdContract', [[1, 'account_id', 'text'], [2, 'owner_address', 'address']]],
   [20, 'CustomContract'],
   [30, 'CreateSmartContract', [OWNER, [2, 'new_contract', 'opaque'], [3, 'call_token_value', 'int'], [4, 'token_id', 'int']]],
   [31, 'TriggerSmartContract', [OWNER, CONTRACT, [3, 'call_value', 'int'], [4, 'data', 'hex'], [5, 'call_token_value', 'int'], [6, 'token_id', 'int']]],
@@ -67,6 +67,15 @@ const CONTRACTS: readonly (readonly [id: number, name: string, spec?: Spec])[] =
   [59, 'CancelAllUnfreezeV2Contract', [OWNER]],
 ]
 
+/** The envelope around a contract. provider and ContractName exist too, but no wallet sets them, so they count as unknown. */
+const ANY: Spec = [[1, 'type_url', 'text'], [2, 'value', 'hex']]
+const ENVELOPE: Spec = [[1, 'type', 'int'], [2, 'parameter', { message: ANY }], [5, 'Permission_id', 'int']]
+/** Transaction.raw without its contract and its memo. auths (9) and scripts (12) are not read, so they count as unknown. */
+const HEADER: Spec = [
+  [1, 'ref_block_bytes', 'hex'], [3, 'ref_block_num', 'int'], [4, 'ref_block_hash', 'hex'], [8, 'expiration', 'int'], [14, 'timestamp', 'int'], [18, 'fee_limit', 'int'],
+]
+const RAW: Spec = [...HEADER, [10, 'data', 'hex'], [11, 'contract', { list: ENVELOPE }]]
+
 export interface TronContract {
   /** TransferContract, TriggerSmartContract, ... */
   type: string
@@ -77,7 +86,7 @@ export interface TronContract {
   permissionId: number
   /** False when Custos knows this type by name only. */
   decoded: boolean
-  /** The message holds fields Custos does not know. */
+  /** The transaction holds fields Custos does not know, in the bytes or in the JSON. */
   unread: boolean
 }
 
@@ -89,7 +98,9 @@ export interface TronTransaction {
   rawHex: string | null
   /** raw_data or txID does not belong to raw_data_hex. */
   mismatch: 'raw_data' | 'txID' | null
-  /** A txID came without the bytes it is the hash of, so what is signed could not be compared. */
+  /** The raw_data fields that say something else than the bytes. `contract` stands for the whole contract. */
+  differs: string[]
+  /** The bytes that are signed were not sent, or raw_data leaves out something they hold. */
   unverified: boolean
 }
 
@@ -228,65 +239,69 @@ function contractOf(id: number, permissionId: number, typeUrl: string | null, de
   return { type, owner, value, permissionId, decoded: spec !== undefined, unread: spec !== undefined && unread }
 }
 
-/** Field numbers of Transaction.raw. */
-const RAW_FIELDS = new Set([1, 3, 4, 8, 9, 10, 11, 12, 14, 18])
-const ONE_CONTRACT = 'A Tron transaction holds exactly one contract.'
-
-/** Transaction.raw, or a whole Transaction (signed or not) that has it in field 1. */
-function readRaw(bytes: Uint8Array): { contract: TronContract; expiration: number | null; raw: Uint8Array } {
-  let raw = bytes
-  let fields = readFields(raw)
-  if (!fields.some((field) => field.no === 11)) {
-    const wrapped = fields.filter((field) => field.no === 1)
-    if (wrapped.length !== 1 || !wrapped[0] || !('bytes' in wrapped[0])) throw fail(ONE_CONTRACT)
-    raw = wrapped[0].bytes
-    fields = readFields(raw)
-  }
-  const contracts = fields.filter((field) => field.no === 11)
-  const only = contracts[0]
-  if (contracts.length !== 1 || !only || !('bytes' in only)) throw fail(ONE_CONTRACT)
-  const single = new Set<number>()
-  for (const { no } of fields) {
-    if (single.has(no) && no !== 9) throw fail('A field of the transaction is given twice.')
-    single.add(no)
-  }
-  const expiration = fields.find((field) => field.no === 8)
-  const parts = new Map(readFields(only.bytes).map((field) => [field.no, field]))
-  if (parts.size !== readFields(only.bytes).length) throw fail('A field of the contract is given twice.')
-  const int = (no: number): number => {
-    const field = parts.get(no)
-    if (field && !('int' in field)) throw fail('The contract could not be read.')
-    return field && 'int' in field ? Number(field.int) : 0
-  }
-  const parameter = parts.get(2)
-  if (!parameter || !('bytes' in parameter)) throw fail('The contract has no parameter.')
-  const any = new Map(readFields(parameter.bytes).map((field) => [field.no, field]))
-  const [url, value] = [any.get(1), any.get(2)]
-  if (!url || !('bytes' in url) || (value && !('bytes' in value)) || readFields(parameter.bytes).length !== any.size) throw fail('The contract parameter could not be read.')
-  const body = value && 'bytes' in value ? value.bytes : new Uint8Array()
-  const contract = contractOf(int(1), int(5), utf8(url.bytes), (spec) => fromBytes(spec, body))
-  return {
-    contract: { ...contract, unread: contract.unread || fields.some((field) => !RAW_FIELDS.has(field.no)) },
-    expiration: expiration && 'int' in expiration ? Number(expiration.int) : null,
-    raw,
-  }
+interface Raw {
+  contract: TronContract
+  /** The fields of HEADER, and `data`: the memo. */
+  header: Values
 }
 
-function readJson(raw: unknown, visible: boolean): { contract: TronContract; expiration: number | null } {
-  if (!isObject(raw)) throw fail('transaction.raw_data must be an object.')
-  if (!Array.isArray(raw.contract) || raw.contract.length !== 1 || !isObject(raw.contract[0])) throw fail(ONE_CONTRACT)
-  const contract = raw.contract[0]
-  const known = CONTRACTS.find(([id, name]) => contract.type === name || contract.type === id)
-  if (!known) throw fail('transaction.raw_data.contract[0].type is not a Tron contract type.')
-  const parameter = contract.parameter
-  if (!isObject(parameter)) throw fail('transaction.raw_data.contract[0].parameter must be an object.')
-  const { fee_limit: feeLimit, expiration } = raw
-  if (feeLimit !== undefined) integer(feeLimit, 'fee_limit')
-  const permission = contract.Permission_id === undefined ? 0 : Number(integer(contract.Permission_id, 'Permission_id'))
-  return {
-    contract: contractOf(known[0], permission, typeof parameter.type_url === 'string' ? parameter.type_url : null, (spec) => fromJson(spec, parameter.value, visible)),
-    expiration: expiration === undefined ? null : Number(integer(expiration, 'expiration')),
+const ONE_CONTRACT = 'A Tron transaction holds exactly one contract.'
+/** Both are int32 in the protobuf definition. Other parsers cut off a larger number. */
+const MAX_INT32 = 0x7fffffffn
+
+function int32(value: Value | undefined, name: string): number {
+  if (typeof value !== 'bigint' || value > MAX_INT32) throw fail(`${name} is out of range.`)
+  return Number(value)
+}
+
+/**
+ * Transaction.raw. The two block references are what tells it from every other message, so both must be there in full: field 1 is
+ * then 2 bytes long, and nothing can hide in it from a signer that reads the same bytes as a whole Transaction.
+ */
+function readRaw(bytes: Uint8Array): Raw {
+  const { value, unread } = fromBytes(RAW, bytes)
+  const { contract: contracts, ...header } = value
+  const only = (contracts as Values[])[0]
+  if (!only || (contracts as Values[]).length !== 1) throw fail(ONE_CONTRACT)
+  if ((header.ref_block_bytes as string).length !== 4 || (header.ref_block_hash as string).length !== 16) {
+    throw fail('transaction is not a Tron raw_data message: ref_block_bytes must be 2 bytes and ref_block_hash 8 bytes.')
   }
+  const parameter = only.parameter as Values | null
+  if (parameter === null || parameter.type_url === '') throw fail('The contract has no parameter, or one without a type.')
+  const body = hexBytes(parameter.value as string) as Uint8Array
+  const contract = contractOf(int32(only.type, 'The contract type'), int32(only.Permission_id, 'Permission_id'), parameter.type_url as string, (spec) => fromBytes(spec, body))
+  return { contract: { ...contract, unread: contract.unread || unread }, header }
+}
+
+/** The raw bytes inside a whole Transaction, signed or not: raw_data (1), signature (2) and ret (5), and nothing else. */
+function unwrap(bytes: Uint8Array): Uint8Array {
+  const fields = readFields(bytes)
+  if (fields.some((field) => field.no === 11)) return bytes
+  const inner = fields.filter((field) => field.no === 1)[0]
+  if (!inner || !('bytes' in inner) || fields.filter((field) => field.no === 1).length !== 1) throw fail(ONE_CONTRACT)
+  if (fields.some((field) => ![1, 2, 5].includes(field.no) || !('bytes' in field))) throw fail('transaction has fields that a Tron transaction does not have.')
+  return inner.bytes
+}
+
+const absent = (value: unknown) => value === undefined || value === null
+const others = (record: Record<string, unknown>, known: string[]) => Object.keys(record).some((key) => !known.includes(key))
+
+function readJson(raw: unknown, visible: boolean): Raw {
+  if (!isObject(raw)) throw fail('transaction.raw_data must be an object.')
+  const { contract: contracts, data, ...rest } = raw
+  if (!Array.isArray(contracts) || contracts.length !== 1 || !isObject(contracts[0])) throw fail(ONE_CONTRACT)
+  const envelope = contracts[0]
+  const known = CONTRACTS.find(([id, name]) => envelope.type === name || envelope.type === id)
+  if (!known) throw fail('transaction.raw_data.contract[0].type is not a Tron contract type.')
+  const parameter = envelope.parameter
+  if (!isObject(parameter)) throw fail('transaction.raw_data.contract[0].parameter must be an object.')
+  if (!absent(parameter.type_url) && typeof parameter.type_url !== 'string') throw fail('type_url must be a string.')
+  if (!absent(data) && typeof data !== 'string') throw fail('transaction.raw_data.data must be a string.')
+  const header = fromJson(HEADER, rest, visible)
+  const permission = absent(envelope.Permission_id) ? 0 : int32(integer(envelope.Permission_id, 'Permission_id'), 'Permission_id')
+  const contract = contractOf(known[0], permission, (parameter.type_url as string | null | undefined) ?? null, (spec) => fromJson(spec, parameter.value, visible))
+  const unread = header.unread || others(envelope, ['type', 'parameter', 'Permission_id']) || others(parameter, ['type_url', 'value'])
+  return { contract: { ...contract, unread: contract.unread || unread }, header: { ...header.value, data: (data as string | null | undefined) ?? '' } }
 }
 
 /** Equal, except that JSON cannot hold a whole number above 2^53 exactly. */
@@ -299,12 +314,36 @@ function same(a: Value | undefined, b: Value | undefined): boolean {
   return a === b
 }
 
+/** A memo is hex in the JSON of TronWeb. Text is accepted when it is the same memo. */
+function sameMemo(shown: string, signed: string): boolean {
+  return shown.replace(/^0x/, '').toLowerCase() === signed || shown === utf8(hexBytes(signed) as Uint8Array)
+}
+
+/** How the readable raw_data compares with the bytes. A field it leaves out is not a lie, but nobody was shown it. */
+function compare(given: Record<string, unknown>, shown: Raw, signed: Raw): { differs: string[]; omits: boolean } {
+  const [a, b] = [shown.contract, signed.contract]
+  const differs = a.type !== b.type || a.permissionId !== b.permissionId || !same(a.value, b.value) ? ['contract'] : []
+  let omits = false
+  for (const [name, value] of Object.entries(signed.header)) {
+    if (absent(given[name])) omits ||= value !== '' && value !== 0n
+    else if (name === 'data' ? !sameMemo(shown.header.data as string, value as string) : !same(shown.header[name], value)) differs.push(name)
+  }
+  return { differs, omits }
+}
+
+const expirationOf = ({ header }: Raw) => (header.expiration === 0n ? null : Number(header.expiration))
+
+/** A bare hex string: raw_data_hex, or a whole Transaction. The two cannot be mistaken for each other. */
 export function parseHex(hex: string): TronTransaction {
   const bytes = hexBytes(hex)
   if (!bytes || bytes.length === 0) throw fail('transaction must be hex.')
-  const { contract, expiration, raw } = readRaw(bytes)
-  return { contract, expiration, rawHex: bytesToHex(raw), mismatch: null, unverified: false }
+  const inner = unwrap(bytes)
+  const raw = readRaw(inner)
+  return { contract: raw.contract, expiration: expirationOf(raw), rawHex: bytesToHex(inner), mismatch: null, differs: [], unverified: false }
 }
+
+/** What TronWeb and the node put next to raw_data. contract_address is the address of a contract that is being deployed. */
+const OBJECT_FIELDS = ['visible', 'txID', 'raw_data', 'raw_data_hex', 'signature', 'ret', 'contract_address']
 
 /**
  * The transaction object of TronWeb or the node: raw_data, raw_data_hex, txID, visible. The bytes in raw_data_hex are what is
@@ -312,19 +351,26 @@ export function parseHex(hex: string): TronTransaction {
  */
 export function parseObject(tx: Record<string, unknown>): TronTransaction {
   const visible = tx.visible === true
-  const given = tx.raw_data === undefined || tx.raw_data === null ? null : tx.raw_data
+  const given = absent(tx.raw_data) ? null : tx.raw_data
+  if (!absent(tx.txID) && typeof tx.txID !== 'string') throw fail('transaction.txID must be a string.')
   const id = typeof tx.txID === 'string' ? tx.txID.replace(/^0x/, '').toLowerCase() : null
-  if (tx.raw_data_hex === undefined || tx.raw_data_hex === null || tx.raw_data_hex === '') {
-    if (given === null) throw fail('transaction needs raw_data or raw_data_hex.')
-    return { ...readJson(given, visible), rawHex: null, mismatch: null, unverified: id !== null }
+  const shown = given === null ? null : readJson(given, visible)
+  const unread = others(tx, OBJECT_FIELDS) || shown?.contract.unread === true
+  if (absent(tx.raw_data_hex) || tx.raw_data_hex === '') {
+    if (shown === null) throw fail('transaction needs raw_data or raw_data_hex.')
+    return { contract: { ...shown.contract, unread }, expiration: expirationOf(shown), rawHex: null, mismatch: null, differs: [], unverified: true }
   }
-  const parsed = parseHex(hexField(tx.raw_data_hex, 'raw_data_hex'))
-  let mismatch: TronTransaction['mismatch'] = null
-  if (id !== null && id !== bytesToHex(sha256(hexBytes(parsed.rawHex as string) as Uint8Array))) mismatch = 'txID'
-  if (given !== null) {
-    const shown = readJson(given, visible)
-    const { contract } = parsed
-    if (shown.contract.type !== contract.type || shown.contract.permissionId !== contract.permissionId || !same(shown.contract.value, contract.value)) mismatch = 'raw_data'
+  // Only the raw message: a signer hashes these bytes as they are.
+  const rawHex = hexField(tx.raw_data_hex, 'raw_data_hex')
+  const bytes = hexBytes(rawHex) as Uint8Array
+  const signed = readRaw(bytes)
+  const { differs, omits } = shown === null ? { differs: [], omits: false } : compare(given as Record<string, unknown>, shown, signed)
+  return {
+    contract: { ...signed.contract, unread: signed.contract.unread || unread },
+    expiration: expirationOf(signed),
+    rawHex,
+    mismatch: differs.length > 0 ? 'raw_data' : id !== null && id !== bytesToHex(sha256(bytes)) ? 'txID' : null,
+    differs,
+    unverified: omits,
   }
-  return { ...parsed, mismatch }
 }

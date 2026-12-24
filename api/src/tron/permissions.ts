@@ -81,7 +81,30 @@ function rightsText(operations: Set<number> | null): string {
   return parts.length > 0 ? `${parts.join(', ')} and ${last}` : last
 }
 
+const holds = (permission: Permission, address: string) => (permission.weights.get(address) ?? 0n) > 0n
+
+/** The contract types `address` can send without anybody else. */
+function soloRights(actives: Permission[], address: string): Set<number> {
+  return new Set(actives.filter((item) => alone(item, address)).flatMap((item) => [...(item.operations ?? [])]))
+}
+
 const names = (addresses: string[]) => addresses.map(shortTron).join(', ')
+
+/** What a dangerous change of the owner permission means for whoever holds the wallet's own key. */
+function ownerText({ keys, added, lost, removed, without }: { keys: string[]; added: string[]; lost: boolean; removed: boolean; without: boolean }): string {
+  if (without) {
+    const gone = removed ? 'It also takes your own key off the owner permission, so you lose all owner rights and cannot undo it yourself. ' : ''
+    return `This hands your wallet to ${names(added.length > 0 ? added : keys)}. ${gone}They could move everything in it and lock you out for good. This is a common way Tron wallets are stolen. Do not sign it.`
+  }
+  if (removed && keys.length > 0) {
+    return `This takes your own key off the owner permission of your wallet, so you lose all owner rights and cannot undo it yourself. Only ${names(keys)} would be left on it. Do not sign it.`
+  }
+  if (added.length > 0) {
+    return `This makes ${names(added)} an owner of your wallet next to you. ${lost ? 'After this you can no longer do anything without them. ' : ''}Do not sign it unless you are setting up a shared wallet with people you know.`
+  }
+  if (keys.length > 0) return `After this you can no longer use your wallet without ${names(keys)}. Do not sign it unless you want a shared wallet with people you know.`
+  return 'After this your own key can no longer control your wallet, so you would be locked out. Do not sign it.'
+}
 
 export function permissionRules(owner: string, value: Values, current: CurrentPermissions | null): PermissionFindings {
   const out: PermissionFindings = { reasons: [], actions: [], others: [], unreadable: false }
@@ -92,6 +115,10 @@ export function permissionRules(owner: string, value: Values, current: CurrentPe
   const sole: Permission = { threshold: 1n, weights: new Map([[owner, 1n]]), operations: null }
   const before = current && (current.owner ? read(current.owner) : sole)
   const beforeActives = current?.actives.map(read) ?? []
+  const nowActives = (value.actives as Values[]).map(read)
+  const nowOwner = value.owner === null ? null : read(value.owner as Values)
+  /** The wallet's own key was on the owner permission, or may have been, and is not any more. */
+  const removed = nowOwner !== null && !holds(nowOwner, owner) && (!before || holds(before, owner))
 
   if (value.owner === null || (value.actives as Values[]).length === 0) {
     out.unreadable = true
@@ -99,32 +126,49 @@ export function permissionRules(owner: string, value: Values, current: CurrentPe
       'This permission update is not complete, and Tron would refuse it. Do not sign an update you cannot read in full.')
   }
 
-  if (value.owner !== null) {
-    const now = read(value.owner as Values)
+  if (nowOwner !== null) {
+    const now = nowOwner
     const keys = foreign(now)
     keys.forEach((key) => others.add(key))
     const added = keys.filter((key) => !before || stronger(key, now, before))
     const lost = !alone(now, owner) && (!before || alone(before, owner))
     const together = keys.reduce((sum, key) => sum + (now.weights.get(key) as bigint), 0n)
     const without = keys.length > 0 && together >= now.threshold
-    if (added.length > 0 || lost) {
-      const who = added.length > 0 ? `gives owner rights to ${added.join(', ')}` : 'takes sole control away from the account itself'
-      add('tron_owner_permission_change', 'danger',
-        `The owner permission of ${owner} changes: it ${who}. ${without ? 'Other addresses can then act without the wallet' : 'The wallet can then no longer act alone, or shares control'}.`,
-        without
-          ? `This hands your wallet to ${names(added.length > 0 ? added : keys)}. They could move everything in it and lock you out for good. This is a common way Tron wallets are stolen. Do not sign it.`
-          : added.length > 0
-            ? `This makes ${names(added)} an owner of your wallet next to you. ${lost ? 'After this you can no longer do anything without them. ' : ''}Do not sign it unless you are setting up a shared wallet with people you know.`
-            : keys.length > 0
-              ? `After this you can no longer use your wallet without ${names(keys)}. Do not sign it unless you want a shared wallet with people you know.`
-              : 'After this your own key can no longer control your wallet, so you would be locked out. Do not sign it.')
+    if (added.length > 0 || lost || removed) {
+      const who = [
+        ...(added.length > 0 ? [`gives owner rights to ${added.join(', ')}`] : []),
+        ...(removed ? ["removes the account's own key"] : added.length > 0 ? [] : ['takes sole control away from the account itself']),
+      ].join(' and ')
+      const then = without ? 'Other addresses can then act without the wallet'
+        : removed ? 'The wallet then has no owner rights' : 'The wallet can then no longer act alone, or shares control'
+      add('tron_owner_permission_change', 'danger', `The owner permission of ${owner} changes: it ${who}. ${then}.`, ownerText({ keys, added, lost, removed, without }))
     } else if (keys.length > 0 || !alone(now, owner)) {
       keys.forEach((key) => kept.add(key))
+      if (before && !alone(now, owner) && holds(now, owner) && stronger(owner, before, now)) {
+        add('tron_owner_key_weaker', 'warn', `The own key of ${owner} counts for less on its owner permission than it does now.`,
+          'After this your own key counts for less on your wallet, so you need more of the other key holders to agree with you. Make sure that is what you want.')
+      }
     }
   }
 
-  for (const item of value.actives as Values[]) {
-    const now = read(item)
+  // Whoever is on the owner permission can set the active ones again, so losing one of those is only final without it.
+  const ownerNow = nowOwner ?? before
+  if (!removed && nowActives.length > 0 && beforeActives.some((item) => holds(item, owner)) && ownerNow) {
+    const left = soloRights(nowActives, owner)
+    const lostRights = new Set([...soloRights(beforeActives, owner)].filter((id) => !left.has(id)))
+    if (!nowActives.some((item) => holds(item, owner))) {
+      const last = !holds(ownerNow, owner)
+      add('tron_own_key_removed', last ? 'danger' : 'warn', `The update takes the own key of ${owner} off every active permission${last ? ', and it is not on the owner permission either' : ''}.`,
+        last
+          ? 'After this your own key has no rights left on your wallet, and you cannot undo it yourself. Do not sign it.'
+          : 'This takes your own key off every active permission of your wallet. It stays on the owner permission, so you can only act with your owner rights. Make sure that is what you want.')
+    } else if (lostRights.size > 0 && !alone(ownerNow, owner)) {
+      add('tron_own_key_weaker', 'warn', `The own key of ${owner} can no longer do this alone: ${rightsText(lostRights)}.`,
+        `Today your own key alone can ${rightsText(lostRights)}. After this it cannot do that alone any more. Make sure that is what you want.`)
+    }
+  }
+
+  for (const now of nowActives) {
     if (now.operations === null) out.unreadable = true
     const keys = foreign(now)
     keys.forEach((key) => others.add(key))
