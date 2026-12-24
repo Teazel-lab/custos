@@ -13,8 +13,8 @@ const SECRET_KEYS = new Set([
 ])
 
 /**
- * Keyless while the API stays free. API keys and plans can reject here later
- * without changing the route. Authorization is read so the header stays part of the contract.
+ * Never rejects. API keys are read by billing/, which wraps the check in index.ts and mcp.ts only while
+ * BILLING_ENABLED is on. Authorization is read so the header stays part of the contract.
  */
 export function authorize(request: Request): Access {
   void request.headers.get('Authorization')

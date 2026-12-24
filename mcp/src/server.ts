@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
 import { checkSignature, checkTransaction, listApprovals, lookupPolicy, lookupReputation, lookupReport, lookupStatus, MAX_MESSAGE, scanToken, SIGN_METHODS, type RequestOptions, type StatusResult } from "./api.js";
+import { depositInstructions, readBalance } from "./billing.js";
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
@@ -145,6 +146,16 @@ const logCheckOutput = z.object({
   note: z.string(),
 }).strict();
 
+const balanceReminder = z.object({ message: z.string(), prepaidChecks: z.number(), lastCheckAt: z.string().nullable() });
+
+const checkBilling = z.object({
+  source: z.enum(["free", "prepaid", "unmetered"]),
+  freeMonthlyRemaining: z.number().optional(),
+  prepaidChecks: z.number().optional(),
+  totalChecksRemaining: z.number().optional(),
+  balanceReminder: balanceReminder.optional(),
+}).optional().describe("What this check cost and what is left. Never changes the verdict.");
+
 const checkOutput = z.object({
   verdict: z.string(),
   complete: z.boolean(),
@@ -163,6 +174,43 @@ const checkOutput = z.object({
   explanation: z.string(),
   summary: z.string().optional().describe("One plain-English line for the whole result. Display only; never changes the verdict."),
   activationHint: z.string().optional(),
+  billing: checkBilling,
+}).strict();
+
+const openDeposit = z.object({ depositId: z.string(), amountUsd: z.string(), status: z.string(), createdAt: z.string(), message: z.string() });
+
+const balanceOutput = z.object({
+  accountId: z.string(),
+  freeMonthlyRemaining: z.number(),
+  freeMonthlyLimit: z.number(),
+  freeResetsAt: z.string(),
+  prepaidChecks: z.number(),
+  prepaidUsd: z.string(),
+  totalChecksRemaining: z.number(),
+  pricePerCheckUsd: z.string(),
+  lastCheckAt: z.string().nullable(),
+  lastReminderAt: z.string().nullable(),
+  openDeposit: openDeposit.optional(),
+  balanceReminder: balanceReminder.optional(),
+}).strict();
+
+const depositInput = z.object({
+  amountUsd: z.string().regex(/^\d{1,7}(\.\d{1,6})?$/, "a dollar amount such as 5 or 2.50").optional().describe('Dollars to deposit, for example "5". Defaults to the minimum, "1".'),
+}).strict();
+
+const depositOutput = z.object({
+  amountUsd: z.string(),
+  checks: z.number(),
+  amountAtomic: z.string(),
+  minimumUsd: z.string(),
+  pricePerCheckUsd: z.string(),
+  payTo: z.string(),
+  asset: z.string(),
+  network: z.string(),
+  depositUrl: z.string(),
+  balanceUrl: z.string(),
+  instructions: z.string(),
+  safety: z.string(),
 }).strict();
 
 const signatureOutput = z.object({
@@ -178,6 +226,7 @@ const signatureOutput = z.object({
   }).passthrough().describe("What the request would authorize: permissions (token, spender, amount, expiration) and deadline."),
   explanation: z.string(),
   summary: z.string().optional().describe("One plain-English line for the whole result. Display only; never changes the verdict."),
+  billing: checkBilling,
 }).strict();
 
 const reportOutput = z.object({
@@ -533,7 +582,56 @@ export function createServer(options: RequestOptions = {}): McpServer {
     },
   );
 
+  // Both need an account, so without a key they would only be two more tools that always fail.
+  if ((options.env ?? process.env).CUSTOS_API_KEY?.trim()) registerBilling(server, options);
+
   return server;
+}
+
+function registerBilling(server: McpServer, options: RequestOptions): void {
+  server.registerTool(
+    "custos_balance",
+    {
+      title: "Read the check balance",
+      description:
+        "Read how many Custos checks the account of CUSTOS_API_KEY has left: free checks this month plus prepaid checks. " +
+        "Prepaid checks never expire. " +
+        "When openDeposit is present, an earlier deposit is still being confirmed: tell the user, and do not sign a new payment yet. " +
+        "When balanceReminder is present, tell the user once. This does not check a transaction.",
+      inputSchema: z.object({}).strict(),
+      outputSchema: balanceOutput,
+      annotations: READ_ONLY,
+    },
+    async (): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await readBalance(options));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_deposit",
+    {
+      title: "Get deposit instructions",
+      description:
+        "Get the instructions for a prepaid Custos deposit over x402: USDC on Base, at least $1, $0.005 per check. " +
+        "It returns instructions only. It does not pay, sign, or send anything. " +
+        "While an earlier deposit of the account is still being confirmed, it returns an error that says so: do not sign a new payment then. " +
+        "Never sign a deposit without the explicit yes of the user to the amount and the recipient.",
+      inputSchema: depositInput,
+      outputSchema: depositOutput,
+      annotations: READ_ONLY,
+    },
+    async (args): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await depositInstructions(args.amountUsd, options));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
 }
 
 /**

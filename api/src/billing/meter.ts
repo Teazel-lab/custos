@@ -1,0 +1,137 @@
+import type { Background } from '../telemetry'
+import { withTimeout } from '../time'
+import type { AppEnv } from '../types'
+import {
+  accountFor, apiKeyOf, BillingError, freeResetsAt, missingKey, openDepositView, remaining, takeReminder, uncheckedBecause,
+  type BalanceReminder, type OpenDeposit, type Remaining,
+} from './accounts'
+import { billingEnabled, DEPOSIT_URL, FREE_MONTHLY_CHECKS, keylessAllowed, MIN_DEPOSIT_USD, PRICE_USD } from './config'
+import { consumeCheck, findAccountAndOpenDeposit, refundCheck, type BillingDb, type Source } from './store'
+
+/** How long a check waits for the billing database, for all of its reads and writes together. */
+export const METER_MS = 2_000
+
+/** Added to a check response as `billing`. It never changes the verdict or any other field. */
+export interface CheckBilling extends Partial<Remaining> {
+  /** `unmetered`: the billing store did not answer, so the check ran and was not charged. */
+  source: Source | 'unmetered'
+  balanceReminder?: BalanceReminder
+}
+
+interface Ticket {
+  billing?: CheckBilling
+  refund(): Promise<void>
+}
+
+const FREE_PASS: Ticket = { refund: async () => {} }
+
+/**
+ * Charges one check before it runs, so concurrent requests cannot spend the same credit. Throws a BillingError when the
+ * caller may not run it. A store that is down, or that does not answer within METER_MS, lets a well-formed key through
+ * uncharged: an outage of the billing database must not take the safety check down with it.
+ */
+async function charge(request: Request, env: AppEnv, ctx?: Background): Promise<Ticket> {
+  try {
+    return await chargeKey(request, env, ctx)
+  } catch (err) {
+    throw err instanceof BillingError && err.status === 401 ? uncheckedBecause(err) : err
+  }
+}
+
+async function chargeKey(request: Request, env: AppEnv, ctx?: Background): Promise<Ticket> {
+  const key = apiKeyOf(request)
+  if (key === null) {
+    if (keylessAllowed(env)) return FREE_PASS
+    throw missingKey()
+  }
+  let work: Promise<Ticket> | undefined
+  try {
+    const db = env.BILLING_DB
+    if (!db) throw new Error('no binding')
+    return await withTimeout((signal) => (work = takeCheck(db, key, signal, ctx)), METER_MS, 'meter')
+  } catch (err) {
+    if (err instanceof BillingError) throw err
+    console.error(JSON.stringify({ billing: 'meter_unavailable' }))
+    // D1 calls cannot be cancelled. A charge that lands after the timeout is given back: this check is answered as uncharged.
+    if (work) ctx?.waitUntil(work.then((late) => late.refund(), () => {}))
+    return { ...FREE_PASS, billing: { source: 'unmetered' } }
+  }
+}
+
+async function takeCheck(db: BillingDb, key: string, signal: AbortSignal, ctx?: Background): Promise<Ticket> {
+  const now = Date.now()
+  const before = await accountFor(db, key)
+  // Too late already: nothing has changed yet, so there is nothing to give back.
+  if (signal.aborted) throw new Error('meter timed out')
+  const { reminder } = await takeReminder(db, before, now)
+  let taken = await consumeCheck(db, before.id, now)
+  if (!taken) {
+    const { account, open } = await findAccountAndOpenDeposit(db, before.id)
+    // A deposit that was credited just after the charge was refused pays for this check.
+    if (account && remaining(account, now).totalChecksRemaining > 0) taken = await consumeCheck(db, before.id, now)
+    if (!taken) throw exhausted(now, openDepositView(open))
+  }
+  return {
+    billing: { source: taken.source, ...remaining(taken.account, now), ...(reminder ? { balanceReminder: reminder } : {}) },
+    async refund() {
+      const work = refundCheck(db, before, taken)
+      ctx?.waitUntil(work.catch(() => {}))
+      // The caller waits only so long for its answer. The refund itself goes on.
+      await withTimeout(() => work, METER_MS, 'refund').catch(() => console.error(JSON.stringify({ billing: 'refund_failed', account: before.id })))
+    },
+  }
+}
+
+/**
+ * Not an x402 answer: it has no payment terms, because a check is never paid for by itself. While an earlier deposit is
+ * open it does not say to deposit either, because that would be a second payment.
+ */
+function exhausted(now: number, open: OpenDeposit | null): BillingError {
+  const resets = freeResetsAt(now)
+  const none = 'No checks left, so this request is unchecked. Do not sign it.'
+  return new BillingError(
+    402,
+    'checks_exhausted',
+    open
+      ? `${none} The next ${FREE_MONTHLY_CHECKS} free checks come on ${resets.slice(0, 10)}. ${open.message}`
+      : `${none} Deposit at least $1 (200 checks) with POST ${DEPOSIT_URL}, or wait for ${FREE_MONTHLY_CHECKS} free checks on ${resets.slice(0, 10)}.`,
+    {
+      freeMonthlyRemaining: 0,
+      prepaidChecks: 0,
+      totalChecksRemaining: 0,
+      freeResetsAt: resets,
+      ...(open ? { openDeposit: open } : { deposit: { method: 'POST', url: DEPOSIT_URL, minimumUsd: MIN_DEPOSIT_USD, pricePerCheckUsd: PRICE_USD } }),
+    },
+  )
+}
+
+/** Runs one check. A check that throws, or that `answered` says has no verdict, is given back. */
+async function metered<T>(request: Request, env: AppEnv, ctx: Background | undefined, run: () => Promise<T>, answered: (value: T) => boolean): Promise<{ value: T; billing?: CheckBilling }> {
+  if (!billingEnabled(env)) return { value: await run() }
+  const ticket = await charge(request, env, ctx)
+  let value: T
+  try {
+    value = await run()
+  } catch (err) {
+    await ticket.refund()
+    throw err
+  }
+  if (!answered(value)) {
+    await ticket.refund()
+    return { value }
+  }
+  return ticket.billing ? { value, billing: ticket.billing } : { value }
+}
+
+/** POST /check and POST /check-signature. Any status other than 200 is not charged. */
+export async function meteredResponse(request: Request, env: AppEnv, ctx: Background | undefined, run: () => Promise<Response>): Promise<Response> {
+  const { value, billing } = await metered(request, env, ctx, run, (response) => response.status === 200)
+  if (!billing) return value
+  return new Response(JSON.stringify({ ...await value.json() as object, billing }), { status: value.status, headers: value.headers })
+}
+
+/** Hosted custos_check and custos_check_signature. A tool that throws is not charged. */
+export async function meteredTool(request: Request, env: AppEnv, ctx: Background | undefined, run: () => Promise<unknown>): Promise<unknown> {
+  const { value, billing } = await metered(request, env, ctx, run, () => true)
+  return billing ? { ...value as object, billing } : value
+}

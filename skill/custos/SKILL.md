@@ -201,13 +201,26 @@ From this skill folder:
 node scripts/check.mjs --chain 56 --from 0x0000000000000000000000000000000000000001 --to 0x0000000000000000000000000000000000000002 --data 0x --value 0
 ```
 
-The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` is allow, `2` is warn, `3` is block, and `1` is a failed check. A failed check means the transaction is unchecked: do not sign. `CUSTOS_API_URL` overrides the API base. The default is `https://api.custosprotocol.com`. It must be https, or http on `localhost`.
+The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` is allow, `2` is warn, `3` is block, and `1` is a failed check. A failed check means the transaction is unchecked: do not sign. `CUSTOS_API_URL` overrides the API base. The default is `https://api.custosprotocol.com`. It must be https, or http on `localhost`. `CUSTOS_API_KEY` is optional and is sent with the check when set.
 
 ## MCP
 
-The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The hosted connector has eight tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, and the read-only `custos_get_reputation`. The npm package has those and two more read-only tools: `custos_scan_token` and `custos_get_policy`.
+The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The hosted connector has eight tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, and the read-only `custos_get_reputation`. The npm package has those and two more read-only tools: `custos_scan_token` and `custos_get_policy`. When checks are metered, both add `custos_balance` and `custos_deposit`; the npm package needs `CUSTOS_API_KEY` for them.
 
 On chain `56`, `custos_check` may add `activationHint`. It is separate from the verdict. Follow the verdict table first, with or without the hint.
+
+## Accounts and prepaid checks
+
+Custos can meter checks per account. This is off by default. While it is off, checks are free, need no key, and the routes here answer 404. Never create an account or deposit unless the owner asks, or a check fails with `api_key_required` or `checks_exhausted`.
+
+- **Account:** `POST https://api.custosprotocol.com/v1/accounts` returns `accountId` and `apiKey`. The key is shown once, so the owner must save it. Send it as `Authorization: Bearer <apiKey>`, or set `CUSTOS_API_KEY` for the helper and the npm package. It is not a wallet key. Never put a private key or seed phrase there.
+- **Price:** 25 free checks per UTC month, then $0.005 per check. Transaction checks and signature checks cost the same and share one balance.
+- **Balance:** `GET https://api.custosprotocol.com/v1/account`, or the tool `custos_balance`. `totalChecksRemaining` is free plus prepaid checks. Prepaid checks never expire. When `balanceReminder` is present, tell the owner once. When `openDeposit` is present, an earlier deposit is still being confirmed: tell the owner, and do not sign a new payment.
+- **Deposit:** at least $1, which buys 200 checks. Use the tool `custos_deposit`, or `POST https://api.custosprotocol.com/v1/deposit` with `{ "amountUsd": "5" }`. The `402` answer holds x402 terms: USDC on Base mainnet, to `0x46812349266F3D638871080CdF10e8502DC57d03`. If the terms name any other recipient, stop and do not pay. A plain transfer to that address is not credited.
+
+A deposit spends the owner's money. Show the amount and the recipient, and wait for an explicit yes. The owner's own x402 wallet signs it. If the answer is `settlement_unresolved`, send the same payment again and never sign a second one. The answer `deposit_unconfirmed`, or `checks_exhausted` with an `openDeposit`, means that an earlier deposit is still being confirmed: do not sign a new payment, and follow the text of the answer.
+
+A metered check has a `billing` field. It never changes the verdict. A check refused with `401` or `402` has no verdict, so the transaction or signature is unchecked: do not sign it.
 
 ## Activation
 

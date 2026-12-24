@@ -1,3 +1,5 @@
+import type { BillingDb } from './billing/store'
+
 export interface KvStore {
   get(key: string): Promise<string | null>
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>
@@ -106,6 +108,18 @@ export interface AppEnv {
   GOPLUS_APP_KEY?: string
   /** Optional GoPlus app secret. Ignored unless `GOPLUS_APP_KEY` is set too. */
   GOPLUS_APP_SECRET?: string
+  /** `true` or `1` turns on accounts, deposits and metering (billing/). Unset: the API is free and unmetered. */
+  BILLING_ENABLED?: string
+  /** With billing on, `true` or `1` still answers checks without an API key, unmetered. Unset: they get a 401. */
+  BILLING_ALLOW_KEYLESS?: string
+  /** D1 database for accounts, balances and deposits. Needs migrations/0001_billing.sql. */
+  BILLING_DB?: BillingDb
+  /** POST /v1/accounts and POST /v1/deposit limit. Missing falls back to CHECK_LIMIT. */
+  ACCOUNT_LIMIT?: RateLimiter
+  /** x402 facilitator base URL, https. Empty keeps deposits closed (503). */
+  X402_FACILITATOR_URL?: string
+  /** Optional static bearer token for that facilitator. */
+  X402_FACILITATOR_TOKEN?: string
 }
 
 export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 3338 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901

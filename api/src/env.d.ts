@@ -74,6 +74,16 @@ declare global {
     GOPLUS_APP_KEY?: string
     /** Optional GoPlus app secret. Ignored unless `GOPLUS_APP_KEY` is set too. */
     GOPLUS_APP_SECRET?: string
+    /** Optional D1 database for billing. Commented out in wrangler.jsonc until it is created. */
+    BILLING_DB?: D1Database
+    /** `true` or `1` turns on accounts, deposits and metering. Unset: the API is free and unmetered. */
+    BILLING_ENABLED?: string
+    /** With billing on, `true` or `1` still answers checks without an API key, unmetered. */
+    BILLING_ALLOW_KEYLESS?: string
+    /** x402 facilitator base URL, https. Empty keeps deposits closed. */
+    X402_FACILITATOR_URL?: string
+    /** Optional static bearer token for the facilitator. */
+    X402_FACILITATOR_TOKEN?: string
   }
 }
 

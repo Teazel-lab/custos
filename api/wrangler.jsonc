@@ -31,6 +31,27 @@
       "id": "e571571f8c054693888c30ba0ec9a26c"
     }
   ],
+  // Prepaid billing: accounts, balances and deposits (src/billing). OFF, and the D1 block below stays commented out,
+  // because wrangler refuses to deploy a binding whose database does not exist. Deploying this file as it is needs no
+  // D1 database and changes nothing for callers. To open billing (README, Prepaid checks):
+  //   1. npx wrangler d1 create custos-billing        (answer no if it offers to edit this file)
+  //   2. Uncomment the block below and put the printed id in database_id.
+  //   3. npx wrangler d1 migrations apply custos-billing --remote
+  //   4. npx wrangler deploy                          (still off: the flag is unset)
+  //   5. Add these to "vars" above, then deploy again. BILLING_ENABLED comes last.
+  //        X402_FACILITATOR_URL   https base URL of an x402 facilitator that settles USDC on Base mainnet. Unset: no deposits.
+  //        BILLING_ALLOW_KEYLESS  "true" keeps checks without an API key free while callers move over. Unset: they get a 401.
+  //        BILLING_ENABLED        "true" turns accounts, deposits and metering on. Unset: free, keyless, unmetered.
+  //      Optional secret: npx wrangler secret put X402_FACILITATOR_TOKEN (a static bearer token for that facilitator).
+  // To turn billing off again, remove BILLING_ENABLED and deploy. Balances stay in D1.
+  // "d1_databases": [
+  //   {
+  //     "binding": "BILLING_DB",
+  //     "database_name": "custos-billing",
+  //     "database_id": "<id printed by step 1>",
+  //     "migrations_dir": "migrations"
+  //   }
+  // ],
   "ratelimits": [
     {
       "name": "CHECK_LIMIT",
@@ -82,6 +103,15 @@
       "namespace_id": "1006",
       "simple": {
         "limit": 30,
+        "period": 60
+      }
+    },
+    {
+      // POST /v1/accounts and POST /v1/deposit (billing only). A new account is a D1 write. Optional: without it, CHECK_LIMIT applies.
+      "name": "ACCOUNT_LIMIT",
+      "namespace_id": "1007",
+      "simple": {
+        "limit": 10,
         "period": 60
       }
     }

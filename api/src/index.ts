@@ -2,6 +2,10 @@ import { listApprovals } from './approvals'
 import { reputationRoute } from './agentrep'
 import { trackAudit, walletChecks } from './audit'
 import { authorize, secretField } from './auth'
+import { billingEnabled } from './billing/config'
+import { meteredResponse } from './billing/meter'
+import { remindersScheduled } from './billing/reminders'
+import { billingErrors, billingRoute } from './billing/routes'
 import { trackClient } from './clients'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
 import { withCors } from './cors'
@@ -48,8 +52,9 @@ export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return handle(request, env, ctx)
   },
-  scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
+  scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil(refreshStatsScheduled(env))
+    if (billingEnabled(env)) ctx.waitUntil(remindersScheduled(env, controller.scheduledTime))
   },
 } satisfies ExportedHandler<Env>
 
@@ -80,7 +85,7 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   const policy = /^\/policy\/([^/]*)\/([^/]*)$/.exec(url.pathname)
   if (request.method === 'GET' && policy) return policyRead(request, env, policy[1] ?? '', policy[2] ?? '')
   if (url.pathname === '/mcp') return handleMcp(request, env, ctx)
-  return json({ error: 'Not found.' }, 404)
+  return (await billingRoute(request, env, url, ctx)) ?? json({ error: 'Not found.' }, 404)
 }
 
 async function stats(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
@@ -165,6 +170,11 @@ async function policyRead(request: Request, env: AppEnv, rawChain: string, rawAg
 async function check(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const access = authorize(request)
   if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  // Billing only wraps the check: with BILLING_ENABLED unset it calls through and changes nothing.
+  return billingErrors(() => meteredResponse(request, env, ctx, () => answerCheck(request, env, access.plan, ctx)))
+}
+
+async function answerCheck(request: Request, env: AppEnv, plan: string, ctx?: Background): Promise<Response> {
   const contentType = request.headers.get('Content-Type')
   if (contentType && !contentType.toLowerCase().includes('application/json')) {
     throw new HttpError(415, 'Content-Type must be application/json.')
@@ -180,16 +190,16 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (secretField(body)) {
     throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   }
-  if (isStarknetBody(body)) return starknetCheck(env, ctx, access.plan, request, body)
-  if (isSuiBody(body)) return suiCheck(env, ctx, access.plan, request, body)
-  if (isSolanaBody(body)) return solanaCheck(env, ctx, access.plan, request, body)
+  if (isStarknetBody(body)) return starknetCheck(env, ctx, plan, request, body)
+  if (isSuiBody(body)) return suiCheck(env, ctx, plan, request, body)
+  if (isSolanaBody(body)) return solanaCheck(env, ctx, plan, request, body)
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
   // The cache holds the threat check only. The owner's policy is read fresh, so a change applies at once.
   const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), request.headers.get(SPEND_AUTH_HEADER))
   // Plain-English text is added after the policy, so policy reasons get it too. It never changes the verdict.
   const encoded = JSON.stringify(withPlainEnglish(tx, result))
-  if (!cached.hit) logCheck('check', access.plan, tx, result)
+  if (!cached.hit) logCheck('check', plan, tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   trackVerdict(ctx, env, tx, result.verdict)
@@ -228,9 +238,14 @@ async function starknetCheck(env: AppEnv, ctx: Background | undefined, plan: str
 async function signatureCheck(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const access = authorize(request)
   if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  // Metered like POST /check, and like it unchanged while BILLING_ENABLED is unset.
+  return billingErrors(() => meteredResponse(request, env, ctx, () => answerSignatureCheck(request, env, access.plan, ctx)))
+}
+
+async function answerSignatureCheck(request: Request, env: AppEnv, plan: string, ctx?: Background): Promise<Response> {
   const input = parseSignatureRequest(await readJsonBody(request))
   const result = await runSignatureCheck(env, input)
-  logSignatureCheck('check-signature', access.plan, input, result)
+  logSignatureCheck('check-signature', plan, input, result)
   trackSignatureCheck(ctx, env.CACHE, input.chainId, input.from, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   const response = json(result)

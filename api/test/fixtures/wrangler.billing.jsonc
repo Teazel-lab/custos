@@ -1,0 +1,8 @@
+{
+  // For billing.test.ts only: a local, in-memory D1. Never deployed.
+  "name": "custos-billing-test",
+  "compatibility_date": "2026-11-25",
+  "d1_databases": [
+    { "binding": "BILLING_DB", "database_name": "custos-billing-test", "database_id": "local-test-only" }
+  ]
+}

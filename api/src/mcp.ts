@@ -28,6 +28,9 @@ import { CHAIN_ERROR, isChainId } from './chains'
 import type { AppEnv, ChainId, CheckResponse } from './types'
 import { trackVerdict } from './verdicts'
 import { trackAudit } from './audit'
+import { BILLING_TOOL_ERRORS, METERED_TOOLS, runBillingTool, withBillingTools } from './billing/mcp'
+import { billingEnabled } from './billing/config'
+import { meteredTool } from './billing/meter'
 
 /** Newest first. An unknown version is answered with the newest, as the spec asks. */
 const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const
@@ -657,7 +660,7 @@ async function dispatch(request: Request, env: AppEnv, method: string, params: u
     return result
   }
   if (method === 'ping') return {}
-  if (method === 'tools/list') return { tools: TOOLS }
+  if (method === 'tools/list') return { tools: withBillingTools(env, TOOLS) }
   if (method === 'tools/call') return callTool(request, env, params, ctx)
   throw new RpcFailure(-32601, 'Method not found.')
 }
@@ -687,7 +690,8 @@ function initialize(params: unknown): unknown {
 async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Background): Promise<unknown> {
   const record = objectParams(params)
   const name = record.name
-  const errors = typeof name === 'string' ? TOOL_ERRORS.get(name) : undefined
+  const billingTool = typeof name === 'string' && billingEnabled(env) ? BILLING_TOOL_ERRORS.get(name) : undefined
+  const errors = billingTool ?? (typeof name === 'string' ? TOOL_ERRORS.get(name) : undefined)
   if (errors === undefined) throw new RpcFailure(-32602, 'Unknown tool.')
   const args = record.arguments === undefined ? {} : record.arguments
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new RpcFailure(-32602, 'arguments must be an object.')
@@ -697,7 +701,10 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
   // Only tools/call counts. initialize, tools/list, ping, and notifications are free.
   if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(errors.limited)
   try {
-    const value = await runTool(name as string, env, args, request, ctx)
+    const run = () => runTool(name as string, env, args, request, ctx)
+    const value = billingTool
+      ? await runBillingTool(name as string, env, args, request)
+      : METERED_TOOLS.has(name as string) ? await meteredTool(request, env, ctx, run) : await run()
     trackClient(ctx, env.CACHE, request, 'mcp', 'use')
     return {
       content: [{ type: 'text', text: JSON.stringify(value) }],
