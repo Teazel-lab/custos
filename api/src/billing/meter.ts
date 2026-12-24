@@ -1,8 +1,12 @@
 import type { Background } from '../telemetry'
+import { withTimeout } from '../time'
 import type { AppEnv } from '../types'
 import { accountFor, apiKeyOf, BillingError, freeResetsAt, missingKey, remaining, takeReminder, uncheckedBecause, type BalanceReminder, type Remaining } from './accounts'
 import { billingEnabled, DEPOSIT_URL, FREE_MONTHLY_CHECKS, keylessAllowed, MIN_DEPOSIT_USD, PRICE_USD } from './config'
-import { consumeCheck, refundCheck, type Source } from './store'
+import { consumeCheck, refundCheck, type BillingDb, type Source } from './store'
+
+/** How long a check waits for the billing database, for all of its reads and writes together. */
+export const METER_MS = 2_000
 
 /** Added to a check response as `billing`. It never changes the verdict or any other field. */
 export interface CheckBilling extends Partial<Remaining> {
@@ -20,8 +24,8 @@ const FREE_PASS: Ticket = { refund: async () => {} }
 
 /**
  * Charges one check before it runs, so concurrent requests cannot spend the same credit. Throws a BillingError when the
- * caller may not run it. A store that is down lets a well-formed key through uncharged: an outage of the billing
- * database must not take the safety check down with it.
+ * caller may not run it. A store that is down, or that does not answer within METER_MS, lets a well-formed key through
+ * uncharged: an outage of the billing database must not take the safety check down with it.
  */
 async function charge(request: Request, env: AppEnv, ctx?: Background): Promise<Ticket> {
   try {
@@ -37,26 +41,36 @@ async function chargeKey(request: Request, env: AppEnv, ctx?: Background): Promi
     if (keylessAllowed(env)) return FREE_PASS
     throw missingKey()
   }
-  const now = Date.now()
+  let work: Promise<Ticket> | undefined
   try {
     const db = env.BILLING_DB
     if (!db) throw new Error('no binding')
-    const before = await accountFor(db, key)
-    const { reminder } = await takeReminder(db, before, now)
-    const taken = await consumeCheck(db, before.id, now)
-    if (!taken) throw exhausted(now)
-    return {
-      billing: { source: taken.source, ...remaining(taken.account, now), ...(reminder ? { balanceReminder: reminder } : {}) },
-      async refund() {
-        const work = refundCheck(db, before, taken).catch(() => console.error(JSON.stringify({ billing: 'refund_failed', account: before.id })))
-        ctx?.waitUntil(work)
-        await work
-      },
-    }
+    return await withTimeout((signal) => (work = takeCheck(db, key, signal, ctx)), METER_MS, 'meter')
   } catch (err) {
     if (err instanceof BillingError) throw err
     console.error(JSON.stringify({ billing: 'meter_unavailable' }))
+    // D1 calls cannot be cancelled. A charge that lands after the timeout is given back: this check is answered as uncharged.
+    if (work) ctx?.waitUntil(work.then((late) => late.refund(), () => {}))
     return { ...FREE_PASS, billing: { source: 'unmetered' } }
+  }
+}
+
+async function takeCheck(db: BillingDb, key: string, signal: AbortSignal, ctx?: Background): Promise<Ticket> {
+  const now = Date.now()
+  const before = await accountFor(db, key)
+  // Too late already: nothing has changed yet, so there is nothing to give back.
+  if (signal.aborted) throw new Error('meter timed out')
+  const { reminder } = await takeReminder(db, before, now)
+  const taken = await consumeCheck(db, before.id, now)
+  if (!taken) throw exhausted(now)
+  return {
+    billing: { source: taken.source, ...remaining(taken.account, now), ...(reminder ? { balanceReminder: reminder } : {}) },
+    async refund() {
+      const work = refundCheck(db, before, taken)
+      ctx?.waitUntil(work.catch(() => {}))
+      // The caller waits only so long for its answer. The refund itself goes on.
+      await withTimeout(() => work, METER_MS, 'refund').catch(() => console.error(JSON.stringify({ billing: 'refund_failed', account: before.id })))
+    },
   }
 }
 

@@ -1,12 +1,13 @@
-import { json } from '../http'
+import { HttpError, json } from '../http'
 import type { Background } from '../telemetry'
 import type { AppEnv } from '../types'
 import { balanceView, BillingError } from './accounts'
 import { checksFor, DEPOSIT_URL, MIN_DEPOSIT_MICROS, usd } from './config'
-import { claimDeposit, closeDeposit, creditDeposit, findAccount, findDeposit, STALE_SETTLING_MS, type Account, type BillingDb } from './store'
+import { claimDeposit, closeDeposit, creditDeposit, findAccount, findDeposit, STALE_SETTLING_MS, type Account, type BillingDb, type Deposit } from './store'
 import { checkTimes, facilitatorUrl, paymentRequired, PaymentRejected, readPayment, receiptHeader, settlePayment, verifyPayment, type Payment } from './x402'
 
 const CREDIT_TRIES = 3
+const SEND_AGAIN = 'Do not sign a new payment yet. Send this same request with the same payment header again.'
 
 /**
  * POST /v1/deposit for a known account. Without a payment it answers 402 with the terms. With one: check it here, ask
@@ -16,9 +17,7 @@ const CREDIT_TRIES = 3
 export async function deposit(request: Request, env: AppEnv, db: BillingDb, account: Account, requested: number | null, ctx?: Background): Promise<Response> {
   // Nobody should be asked to sign a payment that cannot be settled.
   if (!facilitatorUrl(env)) throw new BillingError(503, 'deposits_unavailable', 'Deposits are not open yet. Do not send any payment.')
-  const now = Date.now()
-  const resource = DEPOSIT_URL
-  const refuse = (message: string, amount: number) => paymentRequired(amount, resource, message)
+  const refuse = (message: string, amount: number) => paymentRequired(amount, DEPOSIT_URL, message)
   let payment: Payment | null
   try {
     payment = readPayment(request)
@@ -27,38 +26,74 @@ export async function deposit(request: Request, env: AppEnv, db: BillingDb, acco
     throw err
   }
   if (!payment) return refuse('Payment required to deposit.', requested ?? MIN_DEPOSIT_MICROS)
-  if (requested !== null && payment.amount !== requested) return refuse('The payment does not match the requested amount.', requested)
+  try {
+    return await take(env, db, account, payment, requested, ctx)
+  } catch (err) {
+    if (err instanceof HttpError) throw err
+    // D1 did not answer. This payment may have been sent before, so do not say that nothing was charged.
+    console.error(JSON.stringify({ billing: 'store_unavailable' }))
+    throw new BillingError(503, 'billing_unavailable', `Billing is not available right now, so the state of this payment is unknown. ${SEND_AGAIN}`, { depositId: payment.id })
+  }
+}
 
+async function take(env: AppEnv, db: BillingDb, account: Account, payment: Payment, requested: number | null, ctx?: Background): Promise<Response> {
+  const resource = DEPOSIT_URL
   const known = await findDeposit(db, payment.id)
-  if (known && (known.account_id !== account.id || known.amount_micros !== payment.amount)) throw alreadyUsed()
-  if (known?.status === 'credited') return credited(db, account.id, payment, known.tx_hash ?? '', 'already_credited')
-  if (known?.status === 'settling' && known.updated_at >= now - STALE_SETTLING_MS) throw inProgress()
-
+  const now = Date.now()
   // A payment with an unclear settlement has passed /verify before. If its transfer went out, /verify would now
   // refuse the used nonce, so it goes to /settle again, where a facilitator can report the transfer it already made.
   // It is not refused as expired either: an x402 client would answer that by signing, and paying, a second time.
-  const retry = known?.status === 'unresolved' || known?.status === 'settling'
+  const retry = known?.status === 'unresolved' || (known?.status === 'settling' && known.updated_at < now - STALE_SETTLING_MS)
+  if (known && (!retry || !sameDeposit(known, account, payment))) {
+    const answer = await answerFor(db, known, account, payment)
+    if (answer) return answer
+  }
   if (!retry) {
     try {
+      if (requested !== null && payment.amount !== requested) throw new PaymentRejected('The payment does not match the requested amount.')
       checkTimes(payment, now)
       await verifyPayment(env, payment, resource)
     } catch (err) {
-      if (err instanceof PaymentRejected) return refuse(err.message, payment.amount)
+      // A copy of this request may have been settled in the meantime. A "no" can then mean that the nonce is used, and
+      // an answer with new terms would ask for a second payment.
+      const row = await findDeposit(db, payment.id)
+      const answer = row && await answerFor(db, row, account, payment)
+      if (answer) return answer
+      if (err instanceof PaymentRejected) return paymentRequired(requested ?? payment.amount, resource, err.message)
       throw new BillingError(502, 'facilitator_unavailable', 'The payment could not be verified. Nothing was charged or credited. Try again soon.')
     }
   }
-  if (!(await claimDeposit(db, payment.id, account.id, payment.amount, Date.now()))) throw inProgress()
-  // From here the money can move, so the work goes on when the caller hangs up.
-  const work = finish(env, db, account, payment, resource, retry)
+  const claimedAt = Date.now()
+  if (!(await claimDeposit(db, payment.id, account.id, payment.amount, claimedAt, retry))) {
+    // Another request changed the row after it was read above.
+    const row = await findDeposit(db, payment.id)
+    const answer = row && await answerFor(db, row, account, payment)
+    if (answer) return answer
+    throw inProgress()
+  }
+  // From here the money can move, so waitUntil keeps the work going when the caller hangs up. Cloudflare gives it about
+  // 30 seconds after that, less than the longest settlement. A row left as `settling` can be retried once it is stale.
+  const work = finish(env, db, account, payment, resource, retry, claimedAt)
   ctx?.waitUntil(work.catch(() => {}))
   return work
 }
 
-async function finish(env: AppEnv, db: BillingDb, account: Account, payment: Payment, resource: string, retry: boolean): Promise<Response> {
+const sameDeposit = (row: Deposit, account: Account, payment: Payment): boolean => row.account_id === account.id && row.amount_micros === payment.amount
+
+/** What a payment that is already on record gets, or null when it `failed` and may be sent again. Never new payment terms. */
+async function answerFor(db: BillingDb, row: Deposit, account: Account, payment: Payment): Promise<Response | null> {
+  if (!sameDeposit(row, account, payment)) throw alreadyUsed()
+  if (row.status === 'credited') return credited(db, account.id, payment, row.tx_hash ?? '', 'already_credited')
+  if (row.status === 'settling') throw inProgress()
+  if (row.status === 'unresolved') throw unresolved(payment)
+  return null
+}
+
+async function finish(env: AppEnv, db: BillingDb, account: Account, payment: Payment, resource: string, retry: boolean, claimedAt: number): Promise<Response> {
   const settlement = await settlePayment(env, payment, resource)
   // On a retry, "no" can mean that the nonce was used by the first attempt, so it does not prove that nothing moved.
-  if (settlement.state === 'failed' && !retry) {
-    await closeDeposit(db, payment.id, 'failed', Date.now())
+  // The same holds when this claim went stale and a retry took it over: then the row is not closed as failed.
+  if (settlement.state === 'failed' && !retry && await closeDeposit(db, payment.id, 'failed', claimedAt, Date.now())) {
     return paymentRequired(payment.amount, resource, `The payment was not settled${settlement.reason}. Nothing was credited.`)
   }
   if (settlement.state === 'settled') {
@@ -69,13 +104,8 @@ async function finish(env: AppEnv, db: BillingDb, account: Account, payment: Pay
     console.error(JSON.stringify({ billing: 'settlement_unresolved', deposit: payment.id, account: account.id }))
   }
   // Best effort. A row left as `settling` can be tried again after STALE_SETTLING_MS.
-  await closeDeposit(db, payment.id, 'unresolved', Date.now()).catch(() => {})
-  throw new BillingError(
-    502,
-    'settlement_unresolved',
-    'The settlement result is unclear, so nothing was credited. Do not sign a new payment yet. Send this same request with the same payment header again. If that does not credit it, contact Custos with the depositId.',
-    { depositId: payment.id },
-  )
+  await closeDeposit(db, payment.id, 'unresolved', claimedAt, Date.now()).catch(() => {})
+  throw unresolved(payment)
 }
 
 /** Safe to repeat: the batch credits only a row that is still `settling`. */
@@ -114,4 +144,13 @@ function alreadyUsed(): BillingError {
 
 function inProgress(): BillingError {
   return new BillingError(409, 'deposit_in_progress', 'This payment is already being processed. Read the balance in a minute, and do not sign a new payment yet.')
+}
+
+function unresolved(payment: Payment): BillingError {
+  return new BillingError(
+    502,
+    'settlement_unresolved',
+    `The settlement result is unclear, so nothing was credited. ${SEND_AGAIN} If that does not credit it, contact Custos with the depositId.`,
+    { depositId: payment.id },
+  )
 }

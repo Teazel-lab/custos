@@ -173,15 +173,41 @@ export async function verifyPayment(env: AppEnv, payment: Payment, resource: str
 
 export type Settlement = { state: 'settled'; txHash: string } | { state: 'failed'; reason: string } | { state: 'unresolved' }
 
-/** Reasons a facilitator gives when it does not know whether the transfer went out. They are not a "no". */
-const UNCLEAR = /pending|time(?:d_?)?out|unexpected|unknown|undefined/i
+/**
+ * The only settle errors that count as a clear "no": the payment itself was refused, so no transfer was sent. From the
+ * x402 specification, its reference facilitator, and the Coinbase facilitator. A reason that is not here is unclear.
+ * Left out on purpose, because the money may have moved: `invalid_payload` (Coinbase also answers it for a used nonce),
+ * `invalid_transaction_state`, `*_nonce_already_used`, `*_simulation_failed`, `*_verification_failed`, and every node,
+ * receipt or transaction error.
+ */
+const REFUSED: ReadonlySet<string> = new Set([
+  'insufficient_funds',
+  'invalid_exact_evm_insufficient_balance',
+  'invalid_exact_evm_insufficient_funds',
+  'invalid_exact_evm_payload_signature',
+  'invalid_exact_evm_signature',
+  'invalid_exact_evm_payload_authorization_valid_after',
+  'invalid_exact_evm_payload_authorization_valid_before',
+  'invalid_exact_evm_payload_authorization_value',
+  'invalid_exact_evm_payload_authorization_value_mismatch',
+  'invalid_exact_evm_payload_recipient_mismatch',
+  'invalid_exact_evm_recipient_mismatch',
+  'invalid_exact_evm_network_mismatch',
+  'invalid_exact_evm_scheme',
+  'invalid_network',
+  'invalid_scheme',
+  'unsupported_scheme',
+  'invalid_x402_version',
+  'invalid_payment_requirements',
+  'kyt_risk_detected',
+])
 
 /** Never throws. Anything but a clear yes or a clear no is `unresolved`: the transfer may or may not have been sent. */
 export async function settlePayment(env: AppEnv, payment: Payment, resource: string): Promise<Settlement> {
   try {
     const { status, body } = await call(env, 'settle', payment, resource, SETTLE_MS)
     const { transaction, network, payer } = body
-    if (body.success === false && status < 500 && !transaction && !UNCLEAR.test(String(body.errorReason))) {
+    if (body.success === false && status < 500 && !transaction && typeof body.errorReason === 'string' && REFUSED.has(body.errorReason)) {
       return { state: 'failed', reason: reason(body.errorReason) }
     }
     if (

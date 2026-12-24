@@ -125,21 +125,29 @@ export function findDeposit(db: BillingDb, paymentId: string): Promise<Deposit |
 
 /**
  * Reserves a payment before it is settled. One statement on the primary key, so only one of any number of concurrent
- * requests gets true. A payment stays with the first account and amount it was reserved for.
+ * requests gets true. A payment stays with the first account and amount it was reserved for. `retry` says what the
+ * caller read: false takes a payment that is new or `failed`, true takes one whose money may already have moved
+ * (`unresolved`, or `settling` and stale). A row that changed since that read is not taken, so nobody settles an
+ * unclear payment as if it were a new one. `now` also names this claim, for closeDeposit.
  */
-export async function claimDeposit(db: BillingDb, paymentId: string, accountId: string, amount: number, now: number): Promise<boolean> {
+export async function claimDeposit(db: BillingDb, paymentId: string, accountId: string, amount: number, now: number, retry: boolean): Promise<boolean> {
   const row = await one(db.prepare(
     `INSERT INTO deposits (payment_id, account_id, amount_micros, status, created_at, updated_at) VALUES (?1, ?2, ?3, 'settling', ?4, ?4)
      ON CONFLICT (payment_id) DO UPDATE SET status = 'settling', updated_at = ?4
        WHERE deposits.account_id = ?2 AND deposits.amount_micros = ?3
-         AND (deposits.status IN ('failed', 'unresolved') OR (deposits.status = 'settling' AND deposits.updated_at < ?5))
+         AND CASE WHEN ?6 = 1 THEN deposits.status = 'unresolved' OR (deposits.status = 'settling' AND deposits.updated_at < ?5)
+           ELSE deposits.status = 'failed' END
      RETURNING payment_id`,
-  ).bind(paymentId, accountId, amount, now, now - STALE_SETTLING_MS))
+  ).bind(paymentId, accountId, amount, now, now - STALE_SETTLING_MS, retry ? 1 : 0))
   return row !== null
 }
 
-export async function closeDeposit(db: BillingDb, paymentId: string, status: 'failed' | 'unresolved', now: number): Promise<void> {
-  await db.prepare("UPDATE deposits SET status = ?2, updated_at = ?3 WHERE payment_id = ?1 AND status = 'settling'").bind(paymentId, status, now).run()
+/** Ends the claim made at `claimedAt`. False when it is no longer that claim: a stale one that a retry took over. */
+export async function closeDeposit(db: BillingDb, paymentId: string, status: 'failed' | 'unresolved', claimedAt: number, now: number): Promise<boolean> {
+  const row = await one(db.prepare(
+    "UPDATE deposits SET status = ?2, updated_at = ?3 WHERE payment_id = ?1 AND status = 'settling' AND updated_at = ?4 RETURNING payment_id",
+  ).bind(paymentId, status, now, claimedAt))
+  return row !== null
 }
 
 /**

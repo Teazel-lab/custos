@@ -790,7 +790,7 @@ curl -s -X POST http://localhost:8787/v1/deposit -H "authorization: Bearer $CUST
   -H 'content-type: application/json' -d '{"amountUsd":"5"}'
 ```
 
-**What counts as a check.** `POST /check` and `POST /check-signature`, and the hosted tools `custos_check` and `custos_check_signature`. Each costs one check on every supported chain, from the same balance: free checks first, then prepaid ones. Every other route and tool stays free and needs no key. A request that returns no verdict (a bad body, an error, a rate limit) is not charged. An answer from the cache is charged like any other.
+**What counts as a check.** `POST /check` and `POST /check-signature`, and the hosted tools `custos_check` and `custos_check_signature`. Each costs one check on every supported chain, from the same balance: free checks first, then prepaid ones. Every other route and tool is free. Those that existed before billing need no key, and neither do `POST /v1/accounts` and the hosted tool `custos_deposit`. The balance routes, `POST /v1/deposit` and the hosted tool `custos_balance` need the key of the account but do not cost a check. A request that returns no verdict (a bad body, an error, a rate limit) is not charged. An answer from the cache is charged like any other.
 
 **What a check adds.** A metered answer has one more field, `billing`: `source` (`free`, `prepaid`, or `unmetered`), `freeMonthlyRemaining`, `prepaidChecks`, `totalChecksRemaining`, and `balanceReminder` when it is due. The verdict, reasons and every other field are the same with billing on or off.
 
@@ -802,7 +802,7 @@ curl -s -X POST http://localhost:8787/v1/deposit -H "authorization: Bearer $CUST
 | 401 | `invalid_api_key` | The `Authorization` header is not a valid Custos API key. |
 | 402 | `checks_exhausted` | No free and no prepaid checks left. The body has `freeResetsAt` and where to deposit. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. |
 
-If the billing database does not answer, a request with a well-formed key is still checked, is not charged, and has `billing.source` `unmetered`. A billing outage must not take the safety check down.
+If the billing database fails, or does not answer within 2 seconds, a request with a well-formed key is still checked, is not charged, and has `billing.source` `unmetered`. A billing outage must not take the safety check down.
 
 **Depositing.** The minimum is $1, which buys 200 checks. `POST /v1/deposit` without a payment answers `402` with the x402 terms: version 1 in the body (paid with `X-PAYMENT`) and version 2 in the `PAYMENT-REQUIRED` header (paid with `PAYMENT-SIGNATURE`). The scheme is `exact`, in USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) on Base mainnet. Payments go to this wallet only:
 
@@ -814,7 +814,7 @@ The address is a constant in the code, so no setting can redirect a payment. A p
 
 - Recipient, network, asset, amount and dates are compared first. Then the facilitator verifies the signature, the payment is reserved in D1, the facilitator settles it, and the account is credited. Any error, timeout or mismatch means no credit.
 - One payment (payer and EIP-3009 nonce) is credited at most once, to one account, also when it is sent many times at once. Sending a credited payment again returns `already_credited`.
-- `502` `settlement_unresolved` means the facilitator gave no clear answer, so the USDC may have moved. Send the same request with the same payment header again. Do not sign a new payment.
+- `502` `settlement_unresolved` means the facilitator gave no clear answer, so the USDC may have moved. Send the same request with the same payment header again. Do not sign a new payment. Only a short list of known refusals (`REFUSED` in `api/src/billing/x402.ts`) counts as a clear no, so compare it with the error codes of the facilitator you choose.
 - Balances are integer micro-USD. A part below $0.005 stays on the balance and counts with the next deposit.
 
 **Balance reminder.** An account that has prepaid checks and has made no check for more than 30 days gets a `balanceReminder` in its next balance or check answer, at most once per 30 days. Custos stores no contact details and sends no email. The Cron Trigger logs the number of due accounts once a day and changes nothing. `runReminders` in `api/src/billing/reminders.ts` takes a hook for a delivery channel, and none is built in.
@@ -828,6 +828,8 @@ The address is a constant in the code, so no setting can redirect a payment. A p
 3. `npx wrangler d1 migrations apply custos-billing --remote`
 4. `npx wrangler deploy`. Billing is still off.
 5. Add `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and, last, `BILLING_ENABLED` to `vars` in `api/wrangler.jsonc`, and deploy again. A variable set only in the dashboard is lost on the next deploy.
+
+Steps 2 and 5 make one api test fail on purpose: "leaves wrangler.jsonc deployable" in `api/test/billing.test.ts`. It keeps anyone from committing an active D1 binding or billing variable by accident. Update that test in the same change.
 
 Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
 

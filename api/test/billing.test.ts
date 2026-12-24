@@ -4,8 +4,9 @@ import { getPlatformProxy } from 'wrangler'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sameHash } from '../src/billing/accounts'
 import { billingEnabled, checksFor, FREE_MONTHLY_CHECKS, parseUsd, PAY_TO, USDC_BASE, usd } from '../src/billing/config'
+import { METER_MS } from '../src/billing/meter'
 import { REMINDER_BATCH, remindersScheduled, runReminders, type ReminderHook } from '../src/billing/reminders'
-import { claimDeposit, STALE_SETTLING_MS, type Account, type BillingDb, type Deposit } from '../src/billing/store'
+import { claimDeposit, closeDeposit, findDeposit, STALE_SETTLING_MS, type Account, type BillingDb, type BillingStatement, type Deposit } from '../src/billing/store'
 import { encode } from '../src/billing/x402'
 import worker, { handle } from '../src/index'
 import type { AppEnv } from '../src/types'
@@ -115,8 +116,9 @@ const off = (extra: Partial<AppEnv> = {}) => env({ BILLING_ENABLED: undefined, .
 
 interface Sent { status: number; body: Json; headers: Headers }
 
-async function send(method: string, path: string, options: { key?: string; auth?: string; body?: unknown; headers?: Record<string, string>; env?: AppEnv } = {}): Promise<Sent> {
-  const pending: Promise<unknown>[] = []
+async function send(method: string, path: string, options: { key?: string; auth?: string; body?: unknown; headers?: Record<string, string>; env?: AppEnv; pending?: Promise<unknown>[] } = {}): Promise<Sent> {
+  // A caller that passes its own list waits for the background work itself.
+  const pending = options.pending ?? []
   const authorization = options.auth ?? (options.key ? `Bearer ${options.key}` : undefined)
   const response = await handle(
     new Request(`https://custos.test${path}`, {
@@ -127,7 +129,7 @@ async function send(method: string, path: string, options: { key?: string; auth?
     options.env ?? env(),
     { waitUntil: (work) => void pending.push(work) },
   )
-  await Promise.all(pending)
+  if (!options.pending) await Promise.all(pending)
   return { status: response.status, body: await response.json() as Json, headers: response.headers }
 }
 
@@ -203,6 +205,22 @@ function flaky(broken: (sql: string) => boolean): BillingDb {
   }
 }
 const down = () => flaky(() => true)
+
+/** A D1 whose statements that `held` picks answer only after `gate`. Nothing is lost: they run late, as a slow D1 would. */
+function slow(held: (sql: string) => boolean, gate: Promise<unknown>): BillingDb {
+  const wrap = (statement: BillingStatement): BillingStatement => ({
+    bind: (...values) => wrap(statement.bind(...values)),
+    run: async <T>() => { await gate; return statement.run<T>() },
+  })
+  return { prepare: (sql) => (held(sql) ? wrap(db.prepare(sql)) : db.prepare(sql)), batch: (statements) => db.batch(statements) }
+}
+
+/** A promise that is settled from outside, for tests that need one request to wait for another. */
+function gate<T = void>() {
+  let open!: (value: T) => void
+  const promise = new Promise<T>((resolve) => { open = resolve })
+  return { promise, open }
+}
 
 describe('billing constants and config', () => {
   it('pays only the confirmed wallet, everywhere it is written', () => {
@@ -418,6 +436,59 @@ describe.each(METERED)('metering %s', (_name, run) => {
     }
     expect((await run(undefined, { env: env({ BILLING_DB: down() }) })).ok).toBe(false)
   })
+})
+
+describe('a billing database that does not answer in time', () => {
+  it('still answers every metered route and tool, uncharged, when D1 hangs', async () => {
+    const { id, key } = await newAccount()
+    const never = env({ BILLING_DB: slow(() => true, new Promise(() => {})) })
+    const started = performance.now()
+    const results = await Promise.all(METERED.map(([, run]) => run(key, { env: never, pending: [] })))
+    expect(performance.now() - started).toBeLessThan(METER_MS + 2_000)
+    for (const result of results) expect(result).toMatchObject({ ok: true, billing: { source: 'unmetered' } })
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).toContain('meter_unavailable')
+    expect((await row(id)).free_used).toBe(0)
+    // A key that is not well formed never gets as far as D1.
+    expect((await check(undefined, { env: never, auth: 'Bearer nope', pending: [] })).status).toBe(401)
+  }, 15_000)
+
+  it('charges nothing when the account is read too late', async () => {
+    const { id, key } = await newAccount()
+    const before = await row(id)
+    const read = gate()
+    const pending: Promise<unknown>[] = []
+    const late = env({ BILLING_DB: slow((sql) => sql.startsWith('SELECT * FROM accounts'), read.promise) })
+    expect((await check(key, { env: late, pending })).body.billing).toEqual({ source: 'unmetered' })
+    read.open()
+    await Promise.all(pending)
+    expect(await row(id)).toEqual(before)
+  }, 15_000)
+
+  it('gives back a charge, and a reminder, that land after the timeout', async () => {
+    const { id, key } = await newAccount()
+    await useFree(id)
+    await set(id, `prepaid_micros = 1000000, remind_after = ${START - 1}`)
+    const before = await row(id)
+    const write = gate()
+    const pending: Promise<unknown>[] = []
+    const late = env({ BILLING_DB: slow((sql) => sql.includes('prepaid_micros = prepaid_micros - '), write.promise) })
+    expect((await check(key, { env: late, pending })).body.billing).toEqual({ source: 'unmetered' })
+    write.open()
+    await Promise.all(pending)
+    expect(await row(id)).toEqual(before)
+  }, 15_000)
+
+  it('does not hold the answer of a failed check for a refund that hangs', async () => {
+    const { id, key } = await newAccount()
+    const write = gate()
+    const pending: Promise<unknown>[] = []
+    const late = env({ BILLING_DB: slow((sql) => sql.includes('prepaid_micros + CASE'), write.promise) })
+    expect((await check(key, { body: {}, env: late, pending })).status).toBe(400)
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).toContain('refund_failed')
+    write.open()
+    await Promise.all(pending)
+    expect((await row(id)).free_used).toBe(0)
+  }, 15_000)
 })
 
 describe('metering rules', () => {
@@ -720,6 +791,16 @@ describe('deposit fails closed', () => {
     ['a pending settlement', () => Response.json({ success: false, errorReason: 'settlement_pending' })],
     ['an unexpected error', () => Response.json({ success: false, errorReason: 'unexpected_settle_error' })],
     ['a confirmation timeout', () => Response.json({ success: false, errorReason: 'transaction_confirmation_timed_out' })],
+    ['a failure without a reason', () => Response.json({ success: false, transaction: '' })],
+    ['a reason that is not text', () => Response.json({ success: false, errorReason: ['insufficient_funds'] })],
+    ['a known refusal that names a transaction', () => Response.json({ success: false, errorReason: 'insufficient_funds', transaction: TX_HASH })],
+    ['a known refusal in a 500', () => Response.json({ success: false, errorReason: 'insufficient_funds' }, { status: 500 })],
+    ...[
+      'settle_exact_node_failure', 'settle_exact_failed_onchain', 'rpc_error', 'internal_error', 'network_error', 'broadcast_failed', 'unknown_error',
+      'some_reason_added_next_year', 'constructor', 'insufficient_funds_maybe', 'invalid_payload', 'invalid_transaction_state',
+      'invalid_exact_evm_nonce_already_used', 'invalid_exact_evm_transaction_simulation_failed', 'invalid_exact_evm_verification_failed',
+      'invalid_exact_evm_failed_to_get_receipt', 'invalid_exact_evm_transaction_failed',
+    ].map((errorReason): [string, () => Response] => [`the reason ${errorReason}`, () => Response.json({ success: false, errorReason, transaction: '' }, { status: 400 })]),
   ])('credits nothing when /settle answers with %s, and tells the user not to pay twice', async (_name, settle) => {
     const { id, key } = await newAccount()
     facilitator.settle = settle
@@ -728,6 +809,19 @@ describe('deposit fails closed', () => {
     expect(body.error).toContain('Do not sign a new payment yet.')
     expect(body.depositId).toBe((await deposits())[0]!.payment_id)
     expect((await deposits())[0]!.status).toBe('unresolved')
+    await nothingCredited(id)
+  })
+
+  it.each([
+    'insufficient_funds', 'invalid_exact_evm_insufficient_balance', 'invalid_exact_evm_payload_signature',
+    'invalid_exact_evm_payload_authorization_valid_before', 'invalid_network', 'kyt_risk_detected',
+  ])('takes %s from /settle as a clear no', async (errorReason) => {
+    const { id, key } = await newAccount()
+    facilitator.settle = () => Response.json({ success: false, errorReason, transaction: '' }, { status: 400 })
+    const { status, body } = await pay(key, v1())
+    expect(status).toBe(402)
+    expect(body.error).toBe(`The payment was not settled (${errorReason}). Nothing was credited.`)
+    expect((await deposits())[0]!.status).toBe('failed')
     await nothingCredited(id)
   })
 
@@ -763,6 +857,201 @@ describe('deposit fails closed', () => {
     const { status, body } = await pay(key, v1(), { env: env({ BILLING_DB: flaky((sql) => sql.startsWith('INSERT INTO deposits')) }) })
     expect({ status, code: body.code }).toEqual({ status: 503, code: 'billing_unavailable' })
     expect(paths()).toEqual(['verify'])
+  })
+
+  it('does not say that nothing was charged when D1 cannot tell the state of a payment', async () => {
+    const { key } = await newAccount()
+    const header = v1()
+    facilitator.settle = () => Promise.reject(new Error('down'))
+    expect((await pay(key, header)).body.code).toBe('settlement_unresolved')
+    const { status, body } = await pay(key, header, { env: env({ BILLING_DB: flaky((sql) => sql.includes('FROM deposits')) }) })
+    expect({ status, code: body.code }).toEqual({ status: 503, code: 'billing_unavailable' })
+    expect(body.error).toContain('Do not sign a new payment yet.')
+    expect(body.error).not.toContain('Nothing was charged')
+    expect(body).not.toHaveProperty('accepts')
+  })
+})
+
+/**
+ * Two copies of one payment, both past the first look at the row and both in /verify. `first` goes on to /settle while
+ * `second` waits, so `second` acts on a row that has changed since it was read.
+ */
+describe('a copy of a payment whose settlement is unclear', () => {
+  const yes = () => Response.json({ isValid: true, payer: PAYER })
+  const used = () => Response.json({ isValid: false, invalidReason: 'nonce_already_used' })
+  const unclear = () => Response.json({ error: 'upstream' }, { status: 500 })
+  const spent = () => Response.json({ success: false, errorReason: 'invalid_transaction_state', transaction: '' })
+
+  async function overlap(options: { sameAccount?: boolean } = {}) {
+    const account = await newAccount()
+    const other = options.sameAccount === false ? await newAccount() : account
+    const header = v1()
+    const answers = [gate<Response>(), gate<Response>()]
+    let asked = 0
+    facilitator.verify = () => answers[asked++]!.promise
+    const first = pay(account.key, header)
+    await vi.waitFor(() => expect(asked).toBe(1))
+    const second = pay(other.key, header)
+    await vi.waitFor(() => expect(asked).toBe(2))
+    return { ...account, header, first, second, verify: (index: 0 | 1, response: Response) => answers[index]!.open(response) }
+  }
+  const settles = () => paths().filter((path) => path === 'settle').length
+  /** No answer may carry terms, or say that the payment failed. */
+  function noNewPayment({ status, body, headers }: Sent) {
+    expect(status).not.toBe(402)
+    expect(body).not.toHaveProperty('accepts')
+    expect(headers.get('PAYMENT-REQUIRED')).toBeNull()
+  }
+
+  it.each([['valid', yes], ['used', used], ['no answer', () => new Response('<html>')]] as const)(
+    'stays unresolved when the copy then gets "%s" from /verify, and the same payment credits once later', async (_name, verified) => {
+      const { id, key, header, first, second, verify } = await overlap()
+      const settle = facilitator.settle
+      facilitator.settle = unclear
+      verify(0, yes())
+      expect((await first).body.code).toBe('settlement_unresolved')
+      // If the copy were settled now, this "no" would only mean that the first transfer used the nonce.
+      facilitator.settle = spent
+      verify(1, verified())
+      const copy = await second
+      noNewPayment(copy)
+      expect(copy).toMatchObject({ status: 502, body: { code: 'settlement_unresolved', depositId: (await deposits())[0]!.payment_id } })
+      expect(settles()).toBe(1)
+      expect((await deposits())[0]!.status).toBe('unresolved')
+
+      // The user does what both answers say. /verify is not asked again, and a "no" from /settle changes nothing.
+      facilitator.verify = used
+      const again = await pay(key, header)
+      noNewPayment(again)
+      expect(again.body.code).toBe('settlement_unresolved')
+      facilitator.settle = settle
+      expect((await pay(key, header)).body.status).toBe('credited')
+      expect((await pay(key, header)).body.status).toBe('already_credited')
+      expect((await row(id)).prepaid_micros).toBe(1_000_000)
+    })
+
+  it.each([['valid', yes], ['used', used], ['no answer', () => new Response('<html>')]] as const)(
+    'answers in progress when the copy gets "%s" while the first is still settling', async (_name, verified) => {
+      const { first, second, verify } = await overlap()
+      const settling = gate<Response>()
+      facilitator.settle = () => settling.promise
+      verify(0, yes())
+      await vi.waitFor(() => expect(settles()).toBe(1))
+      verify(1, verified())
+      const copy = await second
+      noNewPayment(copy)
+      expect(copy).toMatchObject({ status: 409, body: { code: 'deposit_in_progress' } })
+      settling.open(unclear())
+      expect((await first).body.code).toBe('settlement_unresolved')
+      expect(settles()).toBe(1)
+      expect((await deposits())[0]!.status).toBe('unresolved')
+    })
+
+  it.each([['valid', yes], ['used', used], ['no answer', () => new Response('<html>')]] as const)(
+    'answers already credited when the copy gets "%s" after the first was credited', async (_name, verified) => {
+      const { id, first, second, verify } = await overlap()
+      verify(0, yes())
+      const { body } = await first
+      expect(body.status).toBe('credited')
+      verify(1, verified())
+      expect(await second).toMatchObject({ status: 200, body: { status: 'already_credited', transaction: body.transaction } })
+      expect(settles()).toBe(1)
+      expect((await row(id)).prepaid_micros).toBe(1_000_000)
+    })
+
+  it('works in the other order too: the later request settles first, unclear, and the earlier one stays out', async () => {
+    const { first, second, verify } = await overlap()
+    facilitator.settle = unclear
+    verify(1, yes())
+    expect((await second).body.code).toBe('settlement_unresolved')
+    facilitator.settle = spent
+    verify(0, yes())
+    const earlier = await first
+    noNewPayment(earlier)
+    expect(earlier.body.code).toBe('settlement_unresolved')
+    expect(settles()).toBe(1)
+    expect((await deposits())[0]!.status).toBe('unresolved')
+  })
+
+  it('still lets the copy settle after a clear no, because then no money moved', async () => {
+    const { id, first, second, verify } = await overlap()
+    const settle = facilitator.settle
+    facilitator.settle = () => Response.json({ success: false, errorReason: 'insufficient_funds', transaction: '' })
+    verify(0, yes())
+    expect((await first).status).toBe(402)
+    facilitator.settle = settle
+    verify(1, yes())
+    expect((await second).body.status).toBe('credited')
+    expect((await row(id)).prepaid_micros).toBe(1_000_000)
+  })
+
+  it.each([['valid', yes], ['used', used]] as const)('tells another account that the payment is taken when it gets "%s"', async (_name, verified) => {
+    const { first, second, verify } = await overlap({ sameAccount: false })
+    facilitator.settle = unclear
+    verify(0, yes())
+    await first
+    verify(1, verified())
+    expect(await second).toMatchObject({ status: 409, body: { code: 'payment_already_used' } })
+    expect(settles()).toBe(1)
+  })
+
+  it('never asks for a new payment when many copies race and the settlements are unclear', async () => {
+    const { id, key } = await newAccount()
+    const header = v1()
+    const settle = facilitator.settle
+    // The first transfer went out without an answer, so the facilitator refuses its nonce from then on.
+    facilitator.verify = async () => {
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 60))
+      return settles() ? used() : yes()
+    }
+    facilitator.settle = async () => {
+      const response = settles() === 1 ? unclear() : spent()
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      return response
+    }
+    const results = await Promise.all(Array.from({ length: 12 }, () => pay(key, header)))
+    for (const result of results) {
+      noNewPayment(result)
+      expect(['settlement_unresolved', 'deposit_in_progress']).toContain(result.body.code)
+    }
+    expect((await deposits()).map((item) => item.status)).toEqual(['unresolved'])
+    // Many retries at once, now that the facilitator reports the transfer: one credit.
+    facilitator.settle = settle
+    const retries = await Promise.all(Array.from({ length: 12 }, () => pay(key, header)))
+    retries.forEach(noNewPayment)
+    expect(retries.filter((item) => item.body.status === 'credited')).toHaveLength(1)
+    expect((await row(id)).prepaid_micros).toBe(1_000_000)
+  })
+
+  it('does not ask for a new payment when the retry names another amount in its body', async () => {
+    const { key } = await newAccount()
+    const header = v1()
+    facilitator.settle = unclear
+    await pay(key, header)
+    const retry = await pay(key, header, { body: { amountUsd: '5' } })
+    noNewPayment(retry)
+    expect(retry.body.code).toBe('settlement_unresolved')
+  })
+
+  it('takes a row only in the state the caller read, and closes only its own claim', async () => {
+    const { id } = await newAccount()
+    const claim = (now: number, retry: boolean) => claimDeposit(db, 'p', id, 1_000_000, now, retry)
+    const state = async () => (await findDeposit(db, 'p'))!.status
+    expect(await claim(1, false)).toBe(true)
+    // Stale: a retry may take it over, a request that read "no row" may not.
+    const later = 2 + STALE_SETTLING_MS
+    expect(await claim(later, false)).toBe(false)
+    expect(await claim(later, true)).toBe(true)
+    // The first request comes back late with a clear no. The retry is still settling, so the row stays open.
+    expect(await closeDeposit(db, 'p', 'failed', 1, later + 1)).toBe(false)
+    expect(await state()).toBe('settling')
+    expect(await closeDeposit(db, 'p', 'unresolved', later, later + 1)).toBe(true)
+    expect(await claim(later + 2, false)).toBe(false)
+    expect(await state()).toBe('unresolved')
+    expect(await claim(later + 2, true)).toBe(true)
+    expect(await closeDeposit(db, 'p', 'failed', later + 2, later + 3)).toBe(true)
+    expect(await claim(later + 4, true)).toBe(false)
+    expect(await claim(later + 4, false)).toBe(true)
   })
 })
 
@@ -826,7 +1115,7 @@ describe('replay protection', () => {
     const { id, key } = await newAccount()
     const header = v1()
     const { authorization: auth } = (JSON.parse(atob(header['X-PAYMENT'])) as Json).payload
-    expect(await claimDeposit(db, `base:${auth.from}:${auth.nonce}`, id, 1_000_000, Date.now())).toBe(true)
+    expect(await claimDeposit(db, `base:${auth.from}:${auth.nonce}`, id, 1_000_000, Date.now(), false)).toBe(true)
     vi.setSystemTime(START + STALE_SETTLING_MS)
     expect((await pay(key, header)).body.code).toBe('deposit_in_progress')
     expect(facilitator.calls).toEqual([])
