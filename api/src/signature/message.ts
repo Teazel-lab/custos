@@ -13,7 +13,8 @@ const HEX = /^0[xX](?:[0-9a-fA-F]{2})+$/
 const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/u
 /** What a reader does not see around or inside a value: spaces, control and format characters, fillers, variation selectors. */
 const INVISIBLE = /[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]+/gu
-const QUOTES = /^[\p{Quotation_Mark}`]+|[\p{Quotation_Mark}`]+$/gu
+/** Quotes at both ends. The lookbehind starts the last match only at the first quote of a run: without it, a long run in the middle takes quadratic time. */
+const QUOTES = /^[\p{Quotation_Mark}`]+|(?<![\p{Quotation_Mark}`])[\p{Quotation_Mark}`]+$/gu
 const SECRET = /\b(?:(?:seed|recovery|secret|backup|mnemonic)[\s_-]*(?:phrase|words?|key)|mnemonic|private[\s_-]*keys?|keystore|12[\s-]*words?|24[\s-]*words?)\b/i
 const ASK = /\b(?:enter|send|share|provide|type|paste|submit|reveal|give|verify|confirm|import|input|tell|export|reply|include|disclose|supply|upload|need|require[ds]?|fill)\b/i
 /** "Never share your private key" is advice. The clause ends at a comma, so "never mind, enter your seed phrase" still asks. */

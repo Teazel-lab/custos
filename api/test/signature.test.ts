@@ -799,6 +799,18 @@ describe('messages', () => {
     }
   })
 
+  it('reads a long run of quotes between two letters quickly', async () => {
+    // Quadratic time took about half a second for each of these. Linear time takes a few milliseconds.
+    for (const [quote, length] of [['"', 30_000], ['`', 30_000], ['\u201c', 10_000]] as const) {
+      const message = `x${quote.repeat(length)}x`
+      const start = performance.now()
+      const { status, body } = await send(text(message))
+      expect(performance.now() - start, quote).toBeLessThan(100)
+      expect(status).toBe(200)
+      expect(body).toMatchObject({ verdict: 'warn', signature: { kind: 'text' } })
+    }
+  })
+
   it('is danger for a raw transaction in either method, and incomplete for unreadable bytes', async () => {
     const legacy = '0xe9808504a817c80082520894' + '35'.repeat(20) + '880de0b6b3a764000080'
     const list = legacy.length / 2 - 1
