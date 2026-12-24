@@ -74,6 +74,10 @@ declare global {
     GOPLUS_APP_KEY?: string
     /** Optional GoPlus app secret. Ignored unless `GOPLUS_APP_KEY` is set too. */
     GOPLUS_APP_SECRET?: string
+    /** Optional CoinGecko Demo key for USD prices. Without a key the public API is used. */
+    COINGECKO_API_KEY?: string
+    /** Optional CoinGecko Pro key. Used instead of the Demo key, on the Pro host. */
+    COINGECKO_PRO_API_KEY?: string
     /** Optional D1 database for billing. Commented out in wrangler.jsonc until it is created. */
     BILLING_DB?: D1Database
     /** `true` or `1` turns on accounts, deposits and metering. Unset: the API is free and unmetered. */

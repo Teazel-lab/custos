@@ -1,9 +1,10 @@
 import { providerReason } from '../messages'
 import { sanitizeRevert } from '../rpc'
-import type { Approval, AssetChange, Reason, Severity } from '../types'
+import type { Approval, AssetChange, Reason, Severity, ValueUsd } from '../types'
+import { isLopsidedFor, lopsidedText, valueMismatch, valueSentence, type Flows } from '../value'
 import { SUI_TYPE, USDC_TYPE } from './address'
 import { authorityIn, isContainer, KIOSK_LISTS, outflow, outflows, pulled, STAKED_SUI, SUI_FRAMEWORK, SUI_SYSTEM, TREASURY_CAP, type Call, type Facts, type Leaving, type Packed } from './facts'
-import { callLabel, coinAmount, coinLabel, partyLabel, shortAddress, shortType, type CoinMeta } from './plain'
+import { callLabel, coinAmount, coinLabel, knownCoin, partyLabel, shortAddress, shortType, type CoinMeta } from './plain'
 import { isTrustedCoin, recordDecimals, recordSymbol, suiTokenReasons, type SuiTokenRead } from './reputation'
 import type { SuiOutcome } from './rpc'
 import { littleEndian, pureAddress, pureAddresses, pureBytes, type SuiTransactionData } from './tx'
@@ -47,6 +48,23 @@ export interface AnalyzeInput {
   tokens: SuiTokenRead
   /** The wallet's balance per coin type. A type missing from it is a gap. */
   balances: ReadonlyMap<string, bigint>
+  /** `valueFlows` in USD. Null or absent when a price is missing: then every rule is as if there were none. */
+  value?: ValueUsd | null
+}
+
+/**
+ * Coins that leave against coins an app brings in, for the USD comparison. Null when the simulation was not seen whole, or
+ * when a coin that comes in may have been the sender's already. Without a record its decimals are not known yet.
+ */
+export function valueFlows(outcome: SuiOutcome, facts: Facts, tokens?: SuiTokenRead): Flows | null {
+  if (outcome.kind !== 'ok' || !outcome.effects.success || outcome.effects.truncated || facts.packages.length === 0) return null
+  const incoming = [...facts.flows].filter(([, amount]) => amount > 0n)
+  if (incoming.some(([type]) => facts.released.has(type) || facts.reached.has(type))) return null
+  const flow = (asset: string, amount: bigint) => {
+    const record = tokens?.records.get(asset)
+    return { asset, amount, decimals: knownCoin(asset)?.decimals ?? recordDecimals(record), vouched: isTrustedCoin(asset, record), unchecked: tokens?.failed.has(asset) }
+  }
+  return { out: outflows(facts).map(([type, amount]) => flow(type, amount)), in: incoming.map(([type, amount]) => flow(type, amount)) }
 }
 
 function reason(code: string, severity: Severity, message: string, explanation: string): ExplainedReason {
@@ -264,7 +282,7 @@ interface Back {
 /**
  * What the wallet gets back. As on Solana, a real amount of a clean but unlisted coin, or of one GoPlus could not answer
  * for, only lowers a drain to a warning. A coin GoPlus has no record for, one it warns about, or an object, counts as
- * nothing. So does SUI: there is no price to compare it with, and no verified router on Sui that would vouch for it.
+ * nothing. So does SUI: no verified router on Sui would vouch for it, and a USD price can only make a rule stricter.
  *
  * Neither does anything count that was the sender's already. No framework call trades one coin for another, so only an
  * app can bring something in, and a coin that this transaction also redeems from stake, takes out of a kiosk or a
@@ -298,8 +316,8 @@ function backText({ known, sui }: Back, meta: (type: string) => CoinMeta): strin
 }
 
 /**
- * Whether what comes back can be the price of this outflow, or is only there to look like one. There are no prices to
- * compare, so this goes by the shape of a trade: one coin goes into a pool, which is an object, and another comes out.
+ * Whether what comes back can be the price of this outflow, or is only there to look like one. It goes by the shape
+ * of a trade: one coin goes into a pool, which is an object, and another comes out. USD prices are applied after it.
  */
 function priceOf(type: string, sent: bigint, back: Back, drained: number, facts: Facts): Back['kind'] {
   // One payment cannot be the price of several balances that are emptied together.
@@ -356,6 +374,7 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
   }
   const back = whatComesBack(input)
   const got = backText(back, meta)
+  const value = input.value ?? null
   const leaves = outflows(facts).map(([type, sent]) => ({ type, sent, percent: shareLeaving(input, type, sent) }))
   const drained = leaves.filter(({ percent }) => percent !== null && percent >= DRAIN_PERCENT).length
   let listed = 0
@@ -404,21 +423,27 @@ function flowRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => C
     const what = `${label}${stake > 0n ? ' (staked SUI included)' : ''}, ${percent}% of what ${stake > 0n || extra > 0n ? 'Custos can see you hold' : 'you hold'}`
     const price = priceOf(type, sent, back, drained, facts)
     if (percent >= DRAIN_PERCENT && price === 'none') {
+      const compared = value && `${valueSentence(value)} Custos cannot check on Sui that this return is a real trade.`
       out.reasons.push(got
-        ? reason('balance_drain', 'danger', `${fact} and ${got} comes back. Custos has no price to compare them with, so it cannot tell whether that is a fair return.`,
-          `This sends out ${what}, and you get ${got} back. Custos has no price to compare them with, so that could be far less than it is worth.`)
+        ? reason('balance_drain', 'danger', `${fact} and ${got} comes back. ${compared ?? 'Custos has no price to compare them with, so it cannot tell whether that is a fair return.'}`,
+          `This sends out ${what}, and you get ${got} back. ${compared ?? 'Custos has no price to compare them with, so that could be far less than it is worth.'}`)
         : reason('balance_drain', 'danger', `${fact} and nothing Custos can value comes back.`,
           `This sends out ${what}, and Custos sees nothing of known value coming back. That looks like a drain.`))
+    } else if (percent >= DRAIN_PERCENT && isLopsidedFor(value, type)) {
+      // Without prices this return would lower the drain to a warning.
+      out.reasons.push(reason('balance_drain', 'danger', `${fact}${got ? ` and ${got} comes back` : ''}. ${lopsidedText(value)}`,
+        `This sends out ${what}${got ? `, and you get ${got} back` : ''}. ${lopsidedText(value)}`))
     } else if (percent >= DRAIN_PERCENT && price === 'unknown') {
       out.reasons.push(reason('large_outflow', 'warn', `${fact} for a coin that is not on a trusted list.`,
         `This sends out ${what}, and what you get back is a coin Custos does not recognise as trusted. Make sure that is what you intend.`))
     } else if (percent >= LARGE_PERCENT) {
       out.reasons.push(reason('large_outflow', 'warn', `${fact}${got ? ` and ${got} comes back` : ''}.`,
         got
-          ? `This sends out ${what}, and you get ${got} back. Custos has no price to compare them with, so check that this is a fair return.`
+          ? `This sends out ${what}, and you get ${got} back. ${value ? valueSentence(value) : 'Custos has no price to compare them with, so check that this is a fair return.'}`
           : `This sends out ${what}. Make sure that is what you intend.`))
     }
   }
+  if (value?.lopsided && !out.reasons.some((item) => item.code === 'balance_drain')) out.reasons.push(valueMismatch(value, 'warn'))
   for (const box of facts.packed) {
     // Out of one container and into another. The amount is not listed, and no balance shows it.
     if (outflow(facts, box.coinType) > 0n) continue
@@ -654,8 +679,9 @@ function sweepRules(input: AnalyzeInput, out: Analysis, meta: (type: string) => 
     if ((how === 'sent' || how === 'shared') && (lost.has(coinType) || (facts.packages.length === 0 && !facts.minted.includes(coinType)))) add(to, coinType)
   }
   const got = backText(whatComesBack(input), meta)
-  const fact = got ? `${got} comes back, which Custos has no price to compare with them` : 'nothing of known value comes back'
-  const text = `That is what a wallet drainer does.${got ? ` You get ${got} back, and Custos has no price to compare it with.` : ''}`
+  const value = input.value
+  const fact = got ? `${got} comes back${value ? '' : ', which Custos has no price to compare with them'}` : 'nothing of known value comes back'
+  const text = `That is what a wallet drainer does.${got ? ` You get ${got} back${value ? '.' : ', and Custos has no price to compare it with.'}` : ''}`
   let isFound = false
   for (const [to, set] of assets) {
     if (set.size < SWEEP_AT) continue

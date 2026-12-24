@@ -2,9 +2,11 @@ import { cacheGet, cachePut } from '../cache'
 import { applyReputationCap, dedupe, judge } from '../check'
 import { stateCompleteness, templateExplanation } from '../explain'
 import { providerReason } from '../messages'
-import type { AppEnv, CheckResponse, Providers } from '../types'
+import { lookupPrices, type Prices } from '../prices'
+import type { AppEnv, CheckResponse, Providers, ValueUsd } from '../types'
+import { compareValue, isComparable } from '../value'
 import { SUI_TYPE, USDC_TYPE } from './address'
-import { analyze, capChanges, gasAtStake, type Analysis, type ExplainedReason, type GapKind } from './analyze'
+import { analyze, capChanges, gasAtStake, valueFlows, type Analysis, type ExplainedReason, type GapKind } from './analyze'
 import { collectFacts, outflows, type Facts } from './facts'
 import type { ParsedSui, SuiTx } from './parse'
 import { clip, coverageExplanation, coverageMessage, summarize } from './plain'
@@ -57,14 +59,19 @@ async function judgeSui(env: AppEnv, input: ParsedSui, parent?: AbortSignal): Pr
   const facts = collectFacts(tx, outcome)
   // Coins that move come first. Type arguments that only may be coins fill what is left of the cap.
   const wanted = [...facts.coinTypes, ...facts.maybeCoins].slice(0, TOKEN_CAP)
-  const [tokens, balances] = await Promise.all([
+  const moved = valueFlows(outcome, facts)
+  const [tokens, balances, prices] = await Promise.all([
     loadSuiTokens(env, wanted, deadline),
     readSuiBalances(env, tx.sender, balanceTypes(tx, facts), deadline),
+    isComparable(moved) ? lookupPrices(env, 'sui', [...moved.out, ...moved.in].map((flow) => flow.asset), deadline) : (new Map() as Prices),
   ])
-  const analysis = analyze({ tx, outcome, facts, tokens, balances })
+  // Again, now that the GoPlus records say how many decimals each coin has.
+  const flows = valueFlows(outcome, facts, tokens)
+  const value = isComparable(flows) ? compareValue(prices, flows) : null
+  const analysis = analyze({ tx, outcome, facts, tokens, balances, value })
   const isWhole = outcome.kind !== 'unavailable' && outcome.kind !== 'wrong_chain' && !(outcome.kind === 'ok' && outcome.effects.truncated)
   const isFinal = isWhole && tokens.failed.size === 0 && !analysis.gaps.some((gap) => gap.kind === 'balance')
-  return { result: respond(tx.sender, outcome, facts, tokens, analysis), isFinal }
+  return { result: respond(tx.sender, outcome, facts, tokens, analysis, value), isFinal }
 }
 
 /**
@@ -89,7 +96,7 @@ function ordered(reasons: ExplainedReason[]): ExplainedReason[] {
     .map((reason) => ({ ...reason, message: clip(reason.message, TEXT_CAP), explanation: clip(reason.explanation, TEXT_CAP) }))
 }
 
-function respond(sender: string, outcome: SuiOutcome, facts: Facts, tokens: SuiTokenRead, analysis: Analysis): SuiCheckResponse {
+function respond(sender: string, outcome: SuiOutcome, facts: Facts, tokens: SuiTokenRead, analysis: Analysis, value: ValueUsd | null): SuiCheckResponse {
   const found = [...analysis.reasons]
   if (tokens.failed.size > 0) {
     found.push({ ...providerReason('GoPlus', tokens.detail ?? undefined), explanation: 'GoPlus did not answer for a coin in this transaction, so that coin was not checked.' })
@@ -136,6 +143,7 @@ function respond(sender: string, outcome: SuiOutcome, facts: Facts, tokens: SuiT
         ...(kinds.has('simulation') ? ['The transaction was not fully simulated on Sui mainnet.'] : []),
       ],
     },
+    ...(value ? { valueUsd: value } : {}),
   }
 }
 

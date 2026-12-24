@@ -1,14 +1,19 @@
 import { cacheGet, cachePut } from '../cache'
 import { applyReputationCap, dedupe, judge } from '../check'
 import { stateCompleteness, templateExplanation } from '../explain'
-import type { AppEnv, CheckResponse, Providers } from '../types'
-import { analyze, BALANCE_CAP, outflowTokens, type ExplainedReason, type GapKind } from './analyze'
+import { lookupPrices } from '../prices'
+import type { AppEnv, CheckResponse, Providers, ValueUsd } from '../types'
+import { compareValue, isComparable } from '../value'
+import { analyze, BALANCE_CAP, outflowTokens, valueFlows, type ExplainedReason, type GapKind } from './analyze'
 import type { StarknetTx } from './parse'
 import { coverageExplanation, coverageMessage, summarize } from './plain'
-import { readBalance, simulateInvoke, type SimulationOutcome } from './rpc'
+import { readBalance, readDecimals, simulateInvoke, type SimulationOutcome } from './rpc'
 
 const DEADLINE_MS = 10_000
 const CHECK_TTL = 60
+/** Tokens that have a price but are not on Custos' own list, whose decimals are read. More is no comparison. */
+const DECIMALS_CAP = 4
+const DECIMALS_MS = 1_500
 
 /** What Starknet reputation coverage looked like for this check. */
 export interface StarknetCoverage {
@@ -40,7 +45,8 @@ const PROVIDERS: Providers = { goplus: 'skipped', honeypot: 'skipped', scamSniff
 export async function runStarknetCheck(env: AppEnv, tx: StarknetTx, parent?: AbortSignal): Promise<StarknetCheckResponse> {
   const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
   const outcome: SimulationOutcome = await simulateInvoke(env, tx, deadline).catch(() => ({ kind: 'unavailable' as const }))
-  const analysis = analyze(tx, outcome, await balancesBefore(tx, outcome, deadline))
+  const [balances, value] = await Promise.all([balancesBefore(tx, outcome, deadline), valueOf(env, tx, outcome, deadline)])
+  const analysis = analyze(tx, outcome, balances, value)
   const reasons = dedupe(analysis.reasons) as ExplainedReason[]
   const kinds = new Set<GapKind>(analysis.gaps.map((gap) => gap.kind))
   const unchecked = [...new Set(analysis.gaps.flatMap((gap) => (gap.address ? [gap.address] : [])))]
@@ -85,7 +91,24 @@ export async function runStarknetCheck(env: AppEnv, tx: StarknetTx, parent?: Abo
       unchecked,
       notes,
     },
+    ...(value ? { valueUsd: value } : {}),
   }
+}
+
+/** What leaves against what comes back in USD, or null when it cannot be known. */
+async function valueOf(env: AppEnv, tx: StarknetTx, outcome: SimulationOutcome, signal: AbortSignal): Promise<ValueUsd | null> {
+  const flows = valueFlows(tx, outcome)
+  if (!isComparable(flows) || outcome.kind !== 'ok') return null
+  const all = [...flows.out, ...flows.in]
+  const prices = await lookupPrices(env, 'starknet', all.map((flow) => flow.asset), signal)
+  const unread = all.filter((flow) => flow.decimals === null && prices.get(flow.asset)?.state === 'priced')
+  // One missing price already means no comparison, so there is nothing to read decimals for.
+  if (unread.length > DECIMALS_CAP || all.some((flow) => (prices.get(flow.asset)?.state ?? 'unknown') === 'unknown')) return null
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(DECIMALS_MS)])
+  await Promise.all(unread.map(async (flow) => {
+    flow.decimals = await readDecimals(outcome.url, flow.asset, limit)
+  }))
+  return compareValue(prices, flows)
 }
 
 /** Balances of the tokens that leave the account, from the endpoint that simulated. A failed read is left out. */

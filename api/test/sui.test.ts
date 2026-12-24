@@ -11,6 +11,7 @@ import { MAX_QUERY_BYTES, resetSuiRpcCache, SUI_MAINNET, SUI_MAINNET_HEX, SUI_PU
 import { parseTransactionData, SuiParseError } from '../src/sui/tx'
 import { counterKey, normalizeChains, readUsage, recordCheck } from '../src/telemetry'
 import type { AppEnv } from '../src/types'
+import { answerPrices, isCoinGecko, NO_PRICES, settled, type CoinGecko } from './coingecko'
 
 const pad = (hex: string) => normalizeAddress(hex) as string
 const SENDER = pad('0xa11ce')
@@ -140,6 +141,8 @@ const record = (flags: Record<string, unknown> = {}) => ({
 })
 const ON = { cap_owner: '0x1', value: '1' }
 
+/** Prices for the checks of one test. Null: CoinGecko cannot be reached, as in every other test. */
+let market: CoinGecko | null = null
 let queries: { url: string; query: string; variables: Record<string, unknown> }[] = []
 let goplusCalls: string[] = []
 const original = globalThis.fetch
@@ -157,6 +160,7 @@ function install(node: Node = {}, goplus: GoPlus = {}): void {
       if (answer === undefined || answer === 'none') return Response.json({ code: 7014, message: 'Not coin address', result: null })
       return Response.json({ code: 1, message: 'ok', result: { [type]: answer === 'stub' ? { ...record(), holder_count: undefined } : answer } })
     }
+    if (market && isCoinGecko(url)) return answerPrices(market, url)
     if (url !== SUI_PUBLIC_GRAPHQL && url !== 'https://sui.test/graphql') throw new Error(`unexpected fetch ${url}`)
     const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> }
     queries.push({ url, query, variables })
@@ -219,6 +223,7 @@ async function check(payload: unknown, on: AppEnv = env()): Promise<SuiCheckResp
 const codes = (out: SuiCheckResponse, severity?: string) => out.reasons.filter((reason) => !severity || reason.severity === severity).map((reason) => reason.code)
 
 beforeEach(() => {
+  market = null
   queries = []
   goplusCalls = []
   resetSuiRpcCache()
@@ -1426,6 +1431,106 @@ describe('Sui drains that try to look like something else', () => {
         const out = await run([...moved(SUI_TYPE, 100n * SUI), flow(SENDER, 350n * USDC, USDC_TYPE)], { [USDC_TYPE]: record() }, { objects: [bag, held] })
         expect(codes(out, 'danger')).toEqual(['balance_drain'])
       }
+    })
+
+    describe('in USD', () => {
+      const lookups = { [COIN]: record(), [USDC_TYPE]: record() }
+      /** 500 USDC for 1,000 MOON. */
+      const swap = (goplus: GoPlus = lookups, sold = 500n) => run([...moved(USDC_TYPE, sold * USDC), flow(SENDER, 1_000n * USDC, COIN)], goplus)
+      const priced = async (usd: Record<string, number>, make = () => swap()) => {
+        market = { usd: { sui: 3.5, [USDC_TYPE]: 1, ...usd }, urls: [] }
+        const out = await make()
+        expect(market.urls.length).toBeLessThanOrEqual(2)
+        market = null
+        return out
+      }
+
+      it('keeps a fair swap as it is, and adds what it is worth', async () => {
+        const { valueUsd, ...fair } = await priced({ [COIN]: 0.498 })
+        expect(valueUsd).toMatchObject({ out: 500, in: 498, returnedPercent: 99.6, lopsided: false })
+        expect(settled(fair)).toEqual(settled(await swap()))
+        const sold = () => run([...moved(SUI_TYPE, 100n * SUI), flow(SENDER, 350n * USDC, USDC_TYPE)], lookups)
+        const before = await sold()
+        const after = await priced({}, sold)
+        expect(after.valueUsd).toMatchObject({ out: 350, in: 350, lopsided: false })
+        expect([after.verdict, after.score, codes(after)]).toEqual([before.verdict, before.score, codes(before)])
+        // The text no longer says that there is no price.
+        expect(JSON.stringify(before)).toContain('Custos has no price')
+        expect(JSON.stringify(after)).not.toContain('Custos has no price')
+      })
+
+      it.each([['worth far less', { [COIN]: 0.001 }, 'about $1.00 comes back'], ['that CoinGecko does not list', {}, 'not listed on CoinGecko, so it counts as nothing']])('calls a swap of the whole balance for a coin %s a drain', async (_name, usd, text) => {
+        expect((await swap()).verdict).toBe('warn')
+        const out = await priced(usd)
+        expect(out).toMatchObject({ verdict: 'danger', complete: false, valueUsd: { lopsided: true } })
+        expect(codes(out, 'danger')).toEqual(['balance_drain'])
+        expect(out.reasons.find((reason) => reason.code === 'balance_drain')?.explanation).toContain(text)
+      })
+
+      it('warns about a lopsided swap of a small part of the balance', async () => {
+        const part = () => swap(lookups, 50n)
+        expect(codes(await part(), 'warn')).toEqual(['sui_unknown_package'])
+        const out = await priced({ [COIN]: 0.001 }, part)
+        expect(out.verdict).toBe('warn')
+        expect(codes(out, 'warn')).toContain('value_mismatch')
+        // Under 10 USD the ratio says nothing.
+        const small = await priced({ [COIN]: 0.0001 }, () => swap(lookups, 9n))
+        expect(small.valueUsd?.lopsided).toBe(false)
+        expect(codes(small)).not.toContain('value_mismatch')
+      })
+
+      it.each(NO_PRICES)('changes nothing on %s', async (_name, world) => {
+        const before = await swap()
+        for (const usd of [0.5, 0.0001]) {
+          market = { usd: { [USDC_TYPE]: 1, [COIN]: usd }, urls: [], ...world() }
+          const out = await swap()
+          expect(market.urls.length).toBeGreaterThan(0)
+          expect(out).not.toHaveProperty('valueUsd')
+          expect(settled(out)).toEqual(settled(before))
+          market = null
+        }
+      })
+
+      it('changes nothing when a coin that leaves has no price', async () => {
+        const make = () => run([...moved(DEEP, 900n * USDC), flow(SENDER, 1_000n * USDC, COIN)], { ...trusted, ...lookups })
+        const before = await make()
+        expect(settled(await priced({ [COIN]: 0.0001 }, make))).toEqual(settled(before))
+      })
+
+      it('changes nothing when the decimals of a coin are not known', async () => {
+        const make = () => swap({ ...lookups, [COIN]: 'down' })
+        const before = await make()
+        expect(before.verdict).toBe('warn')
+        expect(settled(await priced({ [COIN]: 0.0001 }, make))).toEqual(settled(before))
+      })
+
+      it('does not call a coin untrusted when GoPlus could not be asked about it', async () => {
+        const down = () => swap({ ...lookups, [COIN]: 'down' })
+        const before = await down()
+        expect(before.verdict).toBe('warn')
+        expect(settled(await priced({}, down))).toEqual(settled(before))
+        // GoPlus answered and has no record: that is not an outage.
+        expect((await priced({}, () => swap({ ...lookups, [COIN]: 'none' }))).valueUsd).toMatchObject({ lopsided: true })
+      })
+
+      it('never lowers a drain because prices call the return fair', async () => {
+        const forSui = () => run([...moved(USDC_TYPE, 500n * USDC), flow(SENDER, 143n * SUI)], lookups)
+        const direct = () => run([...moved(USDC_TYPE, 500n * USDC, STRANGER), flow(SENDER, 1_000n * USDC, COIN)], lookups)
+        const both = () => run([...moved(USDC_TYPE, 500n * USDC), ...moved(SUI_TYPE, 100n * SUI), flow(SENDER, 1_000n * USDC, COIN)], lookups)
+        for (const make of [forSui, direct, both]) {
+          expect((await make()).verdict).toBe('danger')
+          const out = await priced({ [COIN]: 5 }, make)
+          expect(out.valueUsd?.lopsided).toBe(false)
+          expect(out.verdict).toBe('danger')
+          expect(codes(out, 'danger')).toContain('balance_drain')
+        }
+      })
+
+      it('does not ask for prices for a plain transfer', async () => {
+        market = { usd: { sui: 3.5 }, urls: [] }
+        expect(await run(moved(SUI_TYPE, 100n * SUI, STRANGER))).not.toHaveProperty('valueUsd')
+        expect(market.urls).toEqual([])
+      })
     })
   })
 

@@ -1,4 +1,4 @@
-import { isAddress, selectorOf, strip0x, wordAt } from './abi'
+import { addressAt, isAddress, selectorOf, strip0x, wordAt } from './abi'
 import { cacheGet, cachePut } from './cache'
 import { chainProfile, knownToken, tokenDataMissing } from './chains'
 import { goplusCoolingDown, isCode, ProviderError } from './goplus'
@@ -442,6 +442,8 @@ const V2_SWAPS: Record<string, number> = {
   '7ff36ab5': 1, 'fb3bdb41': 1, 'b6f9de95': 1, // ETH -> tokens
   '18cbafe5': 2, '4a25d94a': 2, '791ac947': 2, // tokens -> ETH
 }
+/** The ones that pay out the native coin. */
+const V2_FOR_NATIVE = new Set(['18cbafe5', '4a25d94a', '791ac947'])
 const DIRECT = new Set(['095ea7b3', '39509351', 'd505accf', '8fcbaf0c', 'a9059cbb', '23b872dd'])
 
 /** Tokens a transaction approves, permits, transfers, or swaps (V2-style path): output token first. Max 2. */
@@ -457,6 +459,17 @@ export function scanTargets(tx: Tx): string[] {
     if (token && !out.includes(token) && token !== ZERO) out.push(token)
   }
   return out.slice(0, 2)
+}
+
+/** Who a Uniswap V2 style swap pays: the word after the path. Null for any other call. */
+export function swapRecipient(tx: Tx): string | null {
+  const pathIndex = V2_SWAPS[selectorOf(tx.data)]
+  return pathIndex === undefined ? null : addressAt(tx.data, pathIndex + 1)
+}
+
+/** A Uniswap V2 style swap that pays out the native coin. */
+export function swapsForNative(tx: Tx): boolean {
+  return V2_FOR_NATIVE.has(selectorOf(tx.data))
 }
 
 function readPath(data: string, index: number): string[] {

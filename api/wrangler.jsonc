@@ -15,6 +15,7 @@
   },
   // Non-secret defaults. Per-chain RPC URLs, LLM_API_KEY, GOPLUS_APP_KEY, and
   // GOPLUS_APP_SECRET are Wrangler secrets. GoPlus auth is used only when both are set.
+  // COINGECKO_API_KEY and COINGECKO_PRO_API_KEY (USD prices, both optional) are secrets too.
   // Traces stay off so outbound URLs that contain API keys are not recorded.
   "vars": {
     "LLM_BASE_URL": "https://api.openai.com/v1",

@@ -201,6 +201,18 @@ export async function readBalance(url: string, token: string, account: string, s
   return null
 }
 
+/** decimals() of a token, from the endpoint that ran the simulation. Null when it cannot be read or makes no sense. */
+export async function readDecimals(url: string, token: string, signal?: AbortSignal): Promise<number | null> {
+  try {
+    const request = { contract_address: shortHex(BigInt(token)), entry_point_selector: shortHex(BigInt(selectorFromName('decimals'))), calldata: [] }
+    const result = await starknetRpc(url, 'starknet_call', [request, 'latest'], signal)
+    const decimals = Array.isArray(result) && result.length === 1 ? rpcFelt(result[0]) : null
+    return decimals !== null && decimals <= 36n ? Number(decimals) : null
+  } catch {
+    return null
+  }
+}
+
 /** execution_error is a string (spec 0.7) or a nested CONTRACT_EXECUTION_ERROR object (0.8+). Flattened, untrusted. */
 export function executionError(data: unknown): string {
   const record = data && typeof data === 'object' ? (data as Record<string, unknown>) : {}

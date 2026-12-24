@@ -146,6 +146,27 @@ const KNOWN_INPUT = {
   knownAddresses: { type: 'array', items: STRING, description: 'Optional: the same as recentAddresses. Both lists are compared.' },
 }
 
+const VALUE_OUTPUT = {
+  type: 'object',
+  description: 'Only when every price is known and fresh: the USD value that leaves the wallet (out) and comes back (in), by CoinGecko prices.',
+  properties: {
+    out: { type: 'number' },
+    in: { type: 'number' },
+    returnedPercent: { type: 'number' },
+    lopsided: { type: 'boolean', description: 'At least 10 USD leaves and less than half of it comes back.' },
+    assets: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { asset: STRING, direction: STRING, amount: STRING, priceUsd: { type: ['number', 'null'] }, valueUsd: { type: 'number' }, priceUpdatedAt: { type: ['string', 'null'] } },
+        required: ['asset', 'direction', 'amount', 'priceUsd', 'valueUsd', 'priceUpdatedAt'],
+      },
+    },
+    source: STRING,
+  },
+  required: ['out', 'in', 'returnedPercent', 'lopsided', 'assets', 'source'],
+}
+
 const CHECK_OUTPUT = {
   type: 'object',
   properties: {
@@ -173,6 +194,7 @@ const CHECK_OUTPUT = {
       additionalProperties: false,
     },
     lookalikes: LOOKALIKES_OUTPUT,
+    valueUsd: VALUE_OUTPUT,
     activationHint: STRING,
   },
   required: ['verdict', 'complete', 'reasons', 'providers', 'explanation'],
@@ -899,6 +921,7 @@ function checkView(result: CheckResponse): object {
     ...(typeof result.summary === 'string' ? { summary: result.summary } : {}),
     ...(result.policy ? { policy: result.policy } : {}),
     ...(result.lookalikes ? { lookalikes: result.lookalikes } : {}),
+    ...(result.valueUsd ? { valueUsd: result.valueUsd } : {}),
   }
 }
 

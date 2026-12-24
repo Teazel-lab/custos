@@ -1,10 +1,11 @@
-import type { Approval, AssetChange, Reason } from '../types'
+import type { Approval, AssetChange, Reason, ValueUsd } from '../types'
 import { decodeIx, innerInstructions, isDecodedProgram, isPlainTokenOut, isUndecoded, tokenFlow, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
 import type { Role } from '../lookalike'
 import { nonceAdvance, nonceReason } from './nonce'
 import { ATA_PROGRAM, isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
 import { shortKey, solText, tokenText } from './plain'
 import { callFlows, paymentFor, takenBy, type Payment } from './swap'
+import { isLopsidedFor, lopsidedText, valueMismatch, valueSentence, type Flow, type Flows } from '../value'
 import type { RpcAccount, SimulationValue } from './rpc'
 import type { ParsedTransaction } from './tx'
 
@@ -16,8 +17,8 @@ const UNLIMITED_AT = 1n << 63n
  */
 const HUGE_APPROVAL = 1n << 53n
 /**
- * Lamports of SOL or wSOL that count as getting something back for a token sold through Jupiter. There is no price data,
- * so SOL that comes back in any other transaction cannot be compared with the token and never cancels a drain.
+ * Lamports of SOL or wSOL that count as getting something back for a token sold through Jupiter. SOL that comes back in
+ * any other transaction never cancels a drain. USD prices (value.ts) can only add to these rules, never lift one.
  */
 const MIN_SWAP_RETURN = 1_000_000n
 /** Tips and the rent of somebody else's account that a swap transaction may cost on top of the swap. 0.005 SOL. */
@@ -53,6 +54,8 @@ export interface AnalyzeInput {
   failedMints?: Set<string>
   /** State before the transaction of accounts named in `unread`, read in a second call. */
   late?: Map<string, RpcAccount | null>
+  /** `flows` of an earlier pass in USD. Null or absent when a price is missing: then every rule is as if there were none. */
+  value?: ValueUsd | null
 }
 
 export interface Analysis {
@@ -69,6 +72,8 @@ export interface Analysis {
   unread: string[]
   /** Why the analysis could not see everything. Any entry makes the check incomplete. */
   gaps: string[]
+  /** Net change of the signer's assets, for the USD comparison. SOL and wSOL are one asset, "SOL". Null when balances were not seen. */
+  flows: Flows | null
 }
 
 interface Bal {
@@ -583,6 +588,9 @@ export function analyze(input: AnalyzeInput): Analysis {
     }
     return largest(paid) ?? largest(becameOwn) ?? 'unknown'
   }
+  /** USD prices show that what comes back is worth far less than what leaves, and this asset is a real part of it. */
+  const value = input.value ?? null
+  const lopsided = (asset: string) => isLopsidedFor(value, asset === NATIVE_MINT ? 'SOL' : asset)
   for (const out of outs) {
     const payment = paymentOf(out)
     const gotSomething = payment === 'trusted' || payment === 'sol'
@@ -600,8 +608,8 @@ export function analyze(input: AnalyzeInput): Analysis {
       add(`drain:${out.asset}`, {
         code: 'balance_drain',
         severity: 'danger',
-        message: `${amount} (${share} of the wallet's balance of ${out.asset}) leaves the wallet and ${solText(back)} comes back. Custos has no price for this token, so it cannot tell whether that is a fair return.`,
-        explanation: `This sends out ${amount}, ${share} of what you hold, and you get ${solText(back)} back. Custos has no price for this token, so that could be far less than it is worth.`,
+        message: `${amount} (${share} of the wallet's balance of ${out.asset}) leaves the wallet and ${solText(back)} comes back. ${value ? `${valueSentence(value)} Custos could not tie that return to a swap.` : 'Custos has no price for this token, so it cannot tell whether that is a fair return.'}`,
+        explanation: `This sends out ${amount}, ${share} of what you hold, and you get ${solText(back)} back. ${value ? `${valueSentence(value)} Custos could not tie that return to a swap.` : 'Custos has no price for this token, so that could be far less than it is worth.'}`,
       })
     } else if (nearAll && !payment) {
       add(`drain:${out.asset}`, {
@@ -609,6 +617,14 @@ export function analyze(input: AnalyzeInput): Analysis {
         severity: 'danger',
         message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet and ${back > 0n ? `only ${solText(back)} comes back` : other ? 'the tokens that come back do not look like payment for it' : 'nothing comes back'}.`,
         explanation: `This sends out ${amount}, ${share} of what you hold, and ${back > 0n ? `you get only ${solText(back)} back` : other ? 'the tokens you get do not look like payment for it' : 'you get nothing back'}. That looks like a drain.`,
+      })
+    } else if (nearAll && value && lopsided(out.asset)) {
+      // Without prices this return would lower the drain to a warning.
+      add(`drain:${out.asset}`, {
+        code: 'balance_drain',
+        severity: 'danger',
+        message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet. ${lopsidedText(value)}`,
+        explanation: `This sends out ${amount}, ${share} of what you hold. ${lopsidedText(value)}`,
       })
     } else if (nearAll && !gotSomething) {
       add(`large:${out.asset}`, {
@@ -622,7 +638,7 @@ export function analyze(input: AnalyzeInput): Analysis {
         code: 'large_outflow',
         severity: 'warn',
         message: `${amount} (${share} of the wallet's ${out.asset === 'SOL' ? 'SOL' : `balance of ${out.asset}`}) leaves the wallet.`,
-        explanation: `This sends out ${amount}, ${share} of what you hold${isToken && back > 0n && payment !== 'trusted' ? `, and ${solText(back)} comes back. Custos has no price for this token, so check that this is a fair return` : gotSomething ? ' in exchange for something else' : ''}. Make sure that is what you intend.`,
+        explanation: `This sends out ${amount}, ${share} of what you hold${isToken && back > 0n && payment !== 'trusted' ? `, and ${solText(back)} comes back. ${value ? `By CoinGecko prices that is ${value.returnedPercent}% of the value you send` : 'Custos has no price for this token, so check that this is a fair return'}` : gotSomething ? ' in exchange for something else' : ''}. Make sure that is what you intend.`,
       })
     }
   }
@@ -634,6 +650,8 @@ export function analyze(input: AnalyzeInput): Analysis {
     }
     if (solIn > 0n && assetChanges.length < CHANGE_CAP) assetChanges.push({ asset: 'SOL', from: 'unknown', to: signer, amount: solIn.toString() })
   }
+
+  if (value?.lopsided && !reasons.some((reason) => reason.code === 'balance_drain')) add('value', valueMismatch(value, 'warn'))
 
   // ---- a signed copy that never expires
   const advance = nonceAdvance(tx, accounts)
@@ -711,7 +729,18 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
 
   if (sim && sim.err === null && solSeen === false && signerIndex === undefined) gaps.push('balances_unavailable')
-  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, counterparties, unread, gaps: [...new Set(gaps)] }
+  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, counterparties, unread, gaps: [...new Set(gaps)], flows: solSeen && !gaps.includes('balances_unavailable') ? netFlows() : null }
+
+  /** The signer's own SOL coming home is no return, as in `solBack`. */
+  function netFlows(): Flows {
+    const flows: Flows = { out: [], in: [] }
+    const push = (flow: Flow, net: bigint) => {
+      if (net !== 0n) flows[net > 0n ? 'in' : 'out'].push({ ...flow, amount: net > 0n ? net : -net })
+    }
+    push({ asset: 'SOL', amount: 0n, decimals: 9 }, solNet - ownSol + wsolNet)
+    for (const [mint, sum] of perMint) if (mint !== NATIVE_MINT) push({ asset: mint, amount: 0n, decimals: sum.decimals }, sum.post - sum.pre)
+    return flows
+  }
 }
 
 /**

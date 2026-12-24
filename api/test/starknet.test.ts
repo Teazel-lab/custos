@@ -8,6 +8,7 @@ import { SN_ETH, SN_STRK, SN_USDC, STARKGATE_BRIDGES, STARKNET_TOKENS } from '..
 import { counterKey, normalizeChains, readUsage, recordCheck } from '../src/telemetry'
 import type { AppEnv } from '../src/types'
 import type { StarknetCheckResponse } from '../src/starknet/check'
+import { answerPrices, isCoinGecko, NO_PRICES, settled, type CoinGecko } from './coingecko'
 
 const RPC = 'https://starknet-rpc.test'
 const [ZAN, PUBLICNODE] = STARKNET_PUBLIC_RPCS as [string, string]
@@ -48,16 +49,21 @@ interface Node {
   simResult?: unknown
   /** By token. Absent tokens answer with a contract error. */
   balances?: Record<string, bigint>
+  /** decimals() by token. */
+  decimals?: Record<string, bigint>
   /** Only balance_of exists. */
   snakeOnly?: boolean
 }
 
+/** Prices for the checks of one test. Null: CoinGecko cannot be reached, as in every other test. */
+let market: CoinGecko | null = null
 let sent: { url: string; method: string; params: unknown[] }[] = []
 const original = globalThis.fetch
 
 function install(nodes: Record<string, Node>): void {
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (market && isCoinGecko(url)) return answerPrices(market, url)
     const target = nodes[url]
     if (!target) throw new Error(`unexpected fetch ${url}`)
     const { method, params } = JSON.parse(String(init?.body)) as { method: string; params: unknown[] }
@@ -69,6 +75,10 @@ function install(nodes: Record<string, Node>): void {
     if (method === 'starknet_getNonce') return target.nonceError ? fail(target.nonceError) : ok('0x5')
     if (method === 'starknet_call') {
       const request = params[0] as { contract_address: string; entry_point_selector: string }
+      if (pad(request.entry_point_selector) === selectorFromName('decimals')) {
+        const decimals = target.decimals?.[pad(request.contract_address)]
+        return decimals === undefined ? fail({ code: 40, message: 'Contract error' }) : ok(['0x' + decimals.toString(16)])
+      }
       const balance = target.balances?.[pad(request.contract_address)]
       if (balance === undefined) return fail({ code: 40, message: 'Contract error' })
       if (target.snakeOnly && pad(request.entry_point_selector) !== selectorFromName('balance_of')) return fail({ code: 21, message: 'Entrypoint does not exist' })
@@ -112,6 +122,7 @@ const codes = (result: StarknetCheckResponse, severity?: string) =>
   result.reasons.filter((reason) => !severity || reason.severity === severity).map((reason) => reason.code)
 
 beforeEach(() => {
+  market = null
   sent = []
   resetStarknetRpcCache()
 })
@@ -442,6 +453,77 @@ describe('Starknet transfers and outflows', () => {
     expect(codes(await check(body(call(CONTRACT, 'swap_b'))), 'danger')).toEqual([])
     swap(SN_USDC, 1n)
     expect(codes(await check(body(call(CONTRACT, 'swap_c'))), 'danger')).toEqual(['balance_drain'])
+  })
+
+  describe('in USD', () => {
+    /** ETH for a token that is not on Custos' list, through an app. */
+    const swap = async (sold = ONE, decimals: Record<string, bigint> = { [TOKEN]: 6n }, back: [string, bigint] = [TOKEN, 1_000n * 10n ** 6n]) => {
+      install({ [RPC]: { balances: { [SN_ETH]: ONE }, decimals, calls: [pay(SN_ETH, sold), node(back[0], [event('Transfer', STRANGER, ACCOUNT, back[1])])] } })
+      return check(body(call(CONTRACT, 'swap')))
+    }
+    const priced = async (usd: Record<string, number>, run = () => swap()) => {
+      market = { usd: { ethereum: 3000, ...usd }, urls: [] }
+      const result = await run()
+      expect(market.urls.length).toBeLessThanOrEqual(2)
+      market = null
+      return result
+    }
+
+    it('keeps a fair swap as it is, and adds what it is worth', async () => {
+      const { valueUsd, ...fair } = await priced({ [TOKEN]: 2.99 })
+      expect(valueUsd).toMatchObject({ out: 3000, in: 2990, returnedPercent: 99.7, lopsided: false })
+      expect(settled(fair)).toEqual(settled(await swap()))
+    })
+
+    it('calls a swap of the whole balance for something worth far less a drain, on or off the list of known tokens', async () => {
+      for (const [usd, run] of [
+        [{ [TOKEN]: 0.001 }, () => swap()],
+        [{}, () => swap()],
+        [{ [SN_USDC]: 1 }, () => swap(ONE, {}, [SN_USDC, 5n * 10n ** 6n])],
+      ] as const) {
+        expect((await run()).verdict).toBe('warn')
+        const result = await priced(usd, run)
+        expect(result).toMatchObject({ verdict: 'danger', valueUsd: { lopsided: true } })
+        expect(codes(result, 'danger')).toEqual(['balance_drain'])
+        expect(result.summary).toContain('CoinGecko')
+      }
+    })
+
+    it('warns about a lopsided swap of a small part of the balance', async () => {
+      const result = await priced({ [TOKEN]: 0.001 }, () => swap(ONE / 10n))
+      expect(result.verdict).toBe('warn')
+      expect(codes(result, 'warn')).toContain('value_mismatch')
+    })
+
+    it.each(NO_PRICES)('changes nothing on %s', async (_name, world) => {
+      const before = await swap()
+      for (const usd of [3, 0.0001]) {
+        market = { usd: { ethereum: 3000, [TOKEN]: usd }, urls: [], ...world() }
+        const result = await swap()
+        expect(market.urls.length).toBeGreaterThan(0)
+        expect(result).not.toHaveProperty('valueUsd')
+        expect(settled(result)).toEqual(settled(before))
+        market = null
+      }
+    })
+
+    it('changes nothing when decimals are missing or absurd, or when a known token is not listed', async () => {
+      for (const decimals of [{}, { [TOKEN]: 200n }]) expect(settled(await priced({ [TOKEN]: 0.0001 }, () => swap(ONE, decimals)))).toEqual(settled(await swap(ONE, decimals)))
+      const usdt = () => swap(ONE, {}, [STARKNET_TOKENS.find((token) => token.symbol === 'USDT')!.address, 3000n * 10n ** 6n])
+      expect(settled(await priced({}, usdt))).toEqual(settled(await usdt()))
+    })
+
+    it('never lowers a drain because prices call the return fair, and asks nothing for a plain transfer', async () => {
+      // Less than the dust limit of a known token, priced as if it were worth it.
+      const dust = () => swap(ONE, {}, [SN_USDC, 1n])
+      expect((await dust()).verdict).toBe('danger')
+      const result = await priced({ [SN_USDC]: 3_000_000_000 }, dust)
+      expect(result).toMatchObject({ verdict: 'danger', valueUsd: { lopsided: false } })
+      market = { usd: { ethereum: 3000 }, urls: [] }
+      install({ [RPC]: { balances: { [SN_ETH]: ONE }, calls: [pay(SN_ETH, ONE)] } })
+      expect(await check(body(transfer(SN_ETH, STRANGER, ONE)))).not.toHaveProperty('valueUsd')
+      expect(market.urls).toEqual([])
+    })
   })
 
   it('says so when the balance cannot be read', async () => {

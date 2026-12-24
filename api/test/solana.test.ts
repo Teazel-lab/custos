@@ -8,6 +8,7 @@ import { ATA_PROGRAM, JUPITER_V6_PROGRAM, MEMO_V4_PROGRAM, NATIVE_MINT, STAKE_PR
 import { parseTransaction } from '../src/solana/tx'
 import { counterKey, normalizeChains, readUsage, recordCheck } from '../src/telemetry'
 import type { AppEnv, CheckResponse } from '../src/types'
+import { answerPrices, isCoinGecko, NO_PRICES, settled, type CoinGecko } from './coingecko'
 
 const RPC = 'https://solana-rpc.test'
 const LAMPORTS = 1_000_000_000n
@@ -117,6 +118,8 @@ interface World {
   tokenDown?: boolean
 }
 
+/** Prices for the checks of one test. Null: CoinGecko cannot be reached, as in every other test. */
+let market: CoinGecko | null = null
 let calls: { method: string; params: unknown[] }[] = []
 let goplusCalls: string[] = []
 const original = globalThis.fetch
@@ -169,6 +172,7 @@ function install(world: World): void {
       if (world.goplusDown || world.tokenDown) return new Response('no', { status: 503 })
       return Response.json({ code: 1, message: 'OK', result: world.tokens ?? {} })
     }
+    if (market && isCoinGecko(url)) return answerPrices(market, url)
     throw new Error(`unexpected fetch ${url}`)
   }
 }
@@ -210,6 +214,7 @@ async function check(payload: unknown, e = env()): Promise<{ status: number; jso
 const codes = (result: CheckResponse): string[] => result.reasons.map((reason) => reason.code)
 
 beforeEach(() => {
+  market = null
   calls = []
   goplusCalls = []
   clearGoPlusRateLimitForTests()
@@ -566,6 +571,121 @@ describe('POST /check, Solana verdicts', () => {
       const { json } = await drain(amount, trusted)
       expect(json.verdict).toBe('danger')
       expect(json.reasons.find((item) => item.code === 'balance_drain')?.message).toContain('do not look like payment')
+    })
+
+    describe('in USD', () => {
+      /** 9.9 SOL at 200 USD, against 1,000 MINT. */
+      const [FAIR, RIGGED] = [1.97, 0.01]
+      const clean = { [MINT]: goodToken }
+      const priced = async (usd: Record<string, number>, run = () => swap('1000000000', clean)) => {
+        market = { usd: { solana: 200, ...usd }, urls: [] }
+        const { json } = await run()
+        expect(market.urls.length).toBeLessThanOrEqual(2)
+        market = null
+        return json
+      }
+      const plain = async (run = () => swap('1000000000', clean)) => {
+        market = null
+        return (await run()).json
+      }
+
+      it('keeps a fair swap as it is, and adds what it is worth', async () => {
+        const fair = await priced({ [MINT]: FAIR })
+        expect(fair.valueUsd).toMatchObject({ out: 1980, in: 1970, returnedPercent: 99.5, lopsided: false, source: 'CoinGecko' })
+        expect(fair.valueUsd?.assets.map(({ asset, direction, priceUsd }) => [asset, direction, priceUsd])).toEqual([['SOL', 'out', 200], [MINT, 'in', FAIR]])
+        const { valueUsd, ...rest } = fair
+        expect(valueUsd).toBeDefined()
+        expect(settled(rest)).toEqual(settled(await plain()))
+      })
+
+      it.each([['worth far less', { [MINT]: RIGGED }, 'about $10.00 comes back'], ['that CoinGecko does not list', {}, 'not listed on CoinGecko, so it counts as nothing']])('calls a swap of the whole balance for a token %s a drain', async (_name, usd, text) => {
+        expect((await plain()).verdict).toBe('warn')
+        const json = await priced(usd)
+        expect(json.verdict).toBe('danger')
+        expect(json.valueUsd?.lopsided).toBe(true)
+        expect(codes(json)).toContain('balance_drain')
+        expect(codes(json)).not.toContain('large_outflow')
+        expect(json.reasons.find((item) => item.code === 'balance_drain')?.explanation).toContain(text)
+        expect(JSON.stringify(json)).not.toMatch(/[–—]|\bblock(?:s|ed)\b/i)
+      })
+
+      it('is not talked out of it by a GoPlus record that vouches for a worthless token', async () => {
+        const run = () => swap('1000000000', trusted)
+        expect((await plain(run)).verdict).toBe('warn')
+        expect(codes(await priced({ [MINT]: RIGGED }, run))).toContain('balance_drain')
+      })
+
+      it('does not call a trusted token worthless because CoinGecko does not list it', async () => {
+        const run = () => swap('1000000000', trusted)
+        expect(settled(await priced({}, run))).toEqual(settled(await plain(run)))
+      })
+
+      it('does not call a token untrusted when GoPlus could not be asked about it', async () => {
+        const down = () => swap('1000000000', {}, { tokenDown: true })
+        const before = await plain(down)
+        expect(before.verdict).toBe('warn')
+        expect(settled(await priced({}, down))).toEqual(settled(before))
+        // A price CoinGecko does have needs nobody to vouch for the token.
+        expect((await priced({ [MINT]: RIGGED }, down)).verdict).toBe('danger')
+        // GoPlus answered and has no record: that is not an outage.
+        expect((await priced({}, () => swap('1000000000'))).valueUsd).toMatchObject({ lopsided: true })
+      })
+
+      it.each(NO_PRICES)('changes nothing on %s', async (_name, world) => {
+        const before = await plain()
+        for (const usd of [FAIR, RIGGED]) {
+          market = { usd: { solana: 200, [MINT]: usd }, urls: [], ...world() }
+          const { json } = await swap('1000000000', clean)
+          expect(market.urls.length).toBeGreaterThan(0)
+          expect(json).not.toHaveProperty('valueUsd')
+          expect(settled(json)).toEqual(settled(before))
+        }
+      })
+
+      it('never lowers a drain because prices call the return fair', async () => {
+        // Tokens that arrive next to a plain transfer, dust, and a risky mint, all priced as if they were worth it.
+        for (const run of [() => drain('1000000000', trusted), () => drain('1000000000', clean), () => swap('5', trusted), () => swap('1000000000')]) {
+          expect((await plain(run)).verdict).toBe('danger')
+          const json = await priced({ [MINT]: 400_000_000 }, run)
+          expect(json.valueUsd?.lopsided).toBe(false)
+          expect(json.verdict).toBe('danger')
+          expect(codes(json)).toContain('balance_drain')
+        }
+      })
+
+      it('does not ask for prices when nothing comes back, or when the balances were not seen whole', async () => {
+        market = { usd: { solana: 200, [MINT]: RIGGED }, urls: [] }
+        install({
+          pre: [wallet(Number(10n * LAMPORTS)), null],
+          sim: { pre: [Number(10n * LAMPORTS), 0, 1], post: [Number(4n * LAMPORTS) - 5000, Number(6n * LAMPORTS), 1], accounts: [wallet(1), wallet(1)] },
+        })
+        expect((await check(body(solTransfer(6n * LAMPORTS)))).json).not.toHaveProperty('valueUsd')
+        const whole = { pre: [Number(10n * LAMPORTS), 2, 1], post: [Number(LAMPORTS) - 5000, 2, 1], noTokens: true }
+        const states = { pre: [wallet(Number(10n * LAMPORTS)), tokenAccount(SIGNER, '0')] }
+        install({ ...states, sim: { ...whole } })
+        expect((await check(body(solTransfer(SPENT)))).json).not.toHaveProperty('valueUsd')
+        expect(market.urls).toEqual([])
+        // With the account states before and after, the same balances can be compared.
+        install({ ...states, sim: { ...whole, accounts: [wallet(1), tokenAccount(SIGNER, '1000000000')] } })
+        expect((await check(body(solTransfer(SPENT)))).json.valueUsd).toMatchObject({ lopsided: true })
+      })
+
+      it('does not compare when a token account behind a lookup table may have received something', async () => {
+        const tx = buildTx({ keys: [SIGNER, TOKEN_ACCOUNT, SYSTEM_PROGRAM], readonlyUnsigned: 1, ixs: [transfer(0, 3, SPENT)], lookups: [{ table: TABLE, writable: [0], readonly: [] }] })
+        const run = async (sim: Sim) => {
+          market = { usd: { solana: 200, [MINT]: RIGGED }, urls: [] }
+          install({
+            pre: [wallet(Number(10n * LAMPORTS)), tokenAccount(SIGNER, '0')],
+            sim: { pre: [Number(10n * LAMPORTS), 2, 1, 0], post: [Number(LAMPORTS / 10n) - 5000, 2, 1, Number(SPENT)], accounts: [wallet(1), tokenAccount(SIGNER, '1000000000')], loaded: { writable: [DEST], readonly: [] }, ...sim },
+          })
+          return { json: (await check(body(tx))).json, asked: market.urls.length }
+        }
+        const partial = await run({ noTokens: true })
+        expect(partial.json).not.toHaveProperty('valueUsd')
+        expect(partial.asked).toBe(0)
+        const whole = await run({ preTokens: [bal(1, SIGNER, '0')], postTokens: [bal(1, SIGNER, '1000000000')] })
+        expect(whole.json.valueUsd).toMatchObject({ out: 1980, in: 10, lopsided: true })
+      })
     })
   })
 

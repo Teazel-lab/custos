@@ -13,6 +13,7 @@ import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
 import { supplyApprovals } from './supply'
 import { isErc721, scanTargets, scanToken } from './token'
+import { evmValue } from './evmvalue'
 import type { AppEnv, Authorization, ChainId, CheckResponse, ProviderState, Providers, Reason, TokenReportSummary, Tx, Verdict } from './types'
 
 export const TOKEN_CAP = 5
@@ -49,7 +50,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const moreAddresses = unique(sim.spenders)
     .filter((address) => !addresses.includes(address))
     .slice(0, Math.max(0, ADDRESS_CAP - addresses.length))
-  const [extraTokens, extraAddresses, extraRegistry, scan, supply] = await Promise.all([
+  const [extraTokens, extraAddresses, extraRegistry, scan, supply, value] = await Promise.all([
     moreTokens.length
       ? checkTokens(env, tx.chainId, moreTokens, deadline, tx.to).catch(() => failedTokens(moreTokens))
       : emptyTokens(),
@@ -61,6 +62,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
       : { reasons: [], state: 'skipped' as RegistryState },
     scanning,
     supplyApprovals(env, tx, sim.simulation.approvals, deadline).catch(() => [] as Reason[]),
+    evmValue(env, tx, sim, deadline).catch(() => ({ value: null, reasons: [] as Reason[] })),
   ])
 
   const lookalike = findLookalikes(tx.known, targetsOf(tx, decoded, sim))
@@ -70,6 +72,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     ...decoded.reasons,
     ...sim.reasons,
     ...supply,
+    ...value.reasons,
     ...registry.reasons,
     ...addressRep.reasons,
     ...tokenRep.reasons,
@@ -109,6 +112,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   }
   if (scan.reports.length > 0) result.tokenReports = scan.reports
   if (lookalike.lookalikes.length > 0) result.lookalikes = lookalike.lookalikes
+  if (value.value) result.valueUsd = value.value
   return result
 }
 
