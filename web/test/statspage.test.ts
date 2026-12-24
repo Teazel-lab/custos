@@ -121,6 +121,7 @@ describe('catch-rate math', () => {
     expect(chainName('solana')).toBe('Solana')
     expect(chainName('starknet')).toBe('Starknet')
     expect(chainName('sui')).toBe('Sui')
+    expect(chainName('tron')).toBe('Tron')
     expect(chainName('999')).toBe('HyperEVM')
     expect(chainName('43114')).toBe('Avalanche')
     expect(chainName('10')).toBe('Optimism')

@@ -46,7 +46,7 @@ describe('Sui on the site', () => {
       expect(read('src', file), file).toContain('chain "sui"')
       expect(read('src', file), file).toContain('CHECK_SUI')
     }
-    expect(TERMS.flatMap((section) => section.blocks.flat()).join('\n')).toContain('Starknet mainnet and Sui mainnet')
+    expect(TERMS.flatMap((section) => section.blocks.flat()).join('\n')).toContain('Starknet mainnet, Sui mainnet')
     expect(LEGAL_UPDATED).toBe('16 December 2026')
     expect(read('public', 'llms.txt')).toContain('Sui mainnet')
     expect(read('public', 'llms-full.txt')).toContain('"chain": "sui"')

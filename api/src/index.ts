@@ -23,7 +23,7 @@ import { allRevokes, buildRevokeTx, killSwitch, parseRevokeItems } from './revok
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
-import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, trackSuiCheck, type Background } from './telemetry'
+import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, trackSuiCheck, trackTronCheck, type Background } from './telemetry'
 import { logSignatureCheck, runSignatureCheck } from './signature/check'
 import { parseSignatureRequest } from './signature/parse'
 import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
@@ -35,6 +35,9 @@ import { rejectStarknetBody, starknetPath, STARKNET_UNSUPPORTED } from './starkn
 import { cachedSuiCheck, logSuiCheck } from './sui/check'
 import { isSuiBody, parseSuiTx } from './sui/parse'
 import { rejectSuiBody, suiPath, SUI_UNSUPPORTED } from './sui/unsupported'
+import { cachedTronCheck, logTronCheck } from './tron/check'
+import { isTronBody, parseTronTx } from './tron/parse'
+import { rejectTronBody, tronPath, TRON_UNSUPPORTED } from './tron/unsupported'
 import { leaderboard, LEADERBOARD_MAX, trackVerdict, walletVerdicts } from './verdicts'
 
 export async function handle(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
@@ -65,8 +68,9 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   if (request.method === 'GET' && url.pathname === '/health') return json({ ok: true })
   // Starknet has POST /check (and custos_check) only. Every chain-keyed EVM route refuses it by name.
   if (starknetPath(url)) return json({ error: STARKNET_UNSUPPORTED }, 400)
-  // So does Sui.
+  // So do Sui and Tron.
   if (suiPath(url)) return json({ error: SUI_UNSUPPORTED }, 400)
+  if (tronPath(url)) return json({ error: TRON_UNSUPPORTED }, 400)
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
   if (url.pathname.startsWith('/status/')) return status(request, env, url)
   if (url.pathname.startsWith('/token/')) return tokenScan(request, env, url)
@@ -125,6 +129,7 @@ async function readJsonBody(request: Request): Promise<unknown> {
   // Policies, log-check and revoke are EVM-only.
   rejectStarknetBody(body)
   rejectSuiBody(body)
+  rejectTronBody(body)
   return body
 }
 
@@ -193,6 +198,7 @@ async function answerCheck(request: Request, env: AppEnv, plan: string, ctx?: Ba
   }
   if (isStarknetBody(body)) return starknetCheck(env, ctx, plan, request, body)
   if (isSuiBody(body)) return suiCheck(env, ctx, plan, request, body)
+  if (isTronBody(body)) return tronCheck(env, ctx, plan, request, body)
   if (isSolanaBody(body)) return solanaCheck(env, ctx, plan, request, body)
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
@@ -260,6 +266,16 @@ async function suiCheck(env: AppEnv, ctx: Background | undefined, plan: string, 
   const cached = await cachedSuiCheck(env, input)
   if (!cached.hit) logSuiCheck('check', plan, cached.result)
   trackSuiCheck(ctx, env.CACHE, input.request.sender, cached.result.verdict)
+  trackClient(ctx, env.CACHE, request, 'api', 'use')
+  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+}
+
+/** POST /check with chain "tron". Counted in /stats under "tron". No policy, verdict store or audit trail, as for the other non-EVM chains. */
+async function tronCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
+  const input = parseTronTx(body)
+  const cached = await cachedTronCheck(env, input)
+  if (!cached.hit) logTronCheck('check', plan, cached.result)
+  trackTronCheck(ctx, env.CACHE, cached.result.owner, cached.result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
