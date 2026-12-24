@@ -204,7 +204,7 @@ Chain 56 and chain 97 both read a live Custos registry. Chain 56 uses CustosRegi
 
 Custos has no list of verified delegates, so a well-known smart account is a `warn` as well. The code and the reputation of a delegate, including the Custos registry, are read on the chain the authorization names, with at most 4 code reads, which are cached. When one of those reads fails, `provider_failed` is added and the result is not cached, so a retry asks again.
 
-**Address poisoning.** Scammers make an address that starts and ends like one you already pay, and send you dust from it, so that you copy the wrong one from your history. Send the addresses the user knows as `recentAddresses` or `knownAddresses` (both mean the same and may be combined), most recent first. Custos compares them with every recipient, spender, called contract and EIP-7702 delegate of the request, from the calldata and the simulation. When the first 3 and the last 4 characters or more match but the address is another one, the reason is `address_lookalike` (danger), with both addresses in full, and the response gains `lookalikes: [{ address, lookalikeOf, role, matchingStart, matchingEnd }]`. `role` is `recipient`, `spender` or `contract`. If the address you pay is on your list next to one that looks like it, that is a `warn`, because one of the two is probably the scammer's. EVM addresses are compared without case, and Solana and Tron addresses with it. A Tron address may be written as `T...` or as hex. The first 100 valid entries are used. Entries that are not addresses are ignored, and `known_addresses_partial` (info) says how many were left out. A list that is not an array is a 400. The comparison makes no network calls, and nothing changes for a request without a list. It works in `POST /check` for EVM chains, Solana and Tron, and in `POST /check-signature`. Custos does not look up your history itself, because that would need unbounded log reads.
+**Address poisoning.** Scammers make an address that starts and ends like one you already pay, and send you dust from it, so that you copy the wrong one from your history. Send the addresses the user knows as `recentAddresses` or `knownAddresses` (both mean the same and may be combined), most recent first. Custos compares them with every recipient, spender, called contract and EIP-7702 delegate of the request, from the calldata and the simulation. When the first 3 and the last 4 characters or more match but the address is another one, the reason is `address_lookalike` (danger), with both addresses in full, and the response gains `lookalikes: [{ address, lookalikeOf, role, matchingStart, matchingEnd }]`. `role` is `recipient`, `spender` or `contract`. If the address you pay is on your list next to one that looks like it, that is a `warn`, because one of the two is probably the scammer's. EVM addresses are compared without case, and Solana, Tron and TON addresses with it. A Tron address may be written as `T...` or as hex. A TON address may be written in any form (`UQ...`, `EQ...` or raw), and is compared as `UQ...`. The first 100 valid entries are used. Entries that are not addresses are ignored, and `known_addresses_partial` (info) says how many were left out. A list that is not an array is a 400. The comparison makes no network calls, and nothing changes for a request without a list. It works in `POST /check` for EVM chains, Solana, Tron and TON, and in `POST /check-signature`. Custos does not look up your history itself, because that would need unbounded log reads.
 
 **USD value.** When something leaves the wallet and something else comes back, Custos compares the two in USD with prices from CoinGecko: on EVM chains, Solana, Starknet and Sui. Prices can only make a result stricter. They never lower a verdict, and when any price that matters is missing, older than 30 minutes, late, or refused by CoinGecko (429, 5xx, a malformed answer), the check answers exactly as it does without prices.
 
@@ -220,7 +220,7 @@ A trade is `lopsided` when at least 10 USD leaves and less than 50% of it comes 
 | EVM: any other lopsided trade, such as a purchase of a new token, an NFT or a vault share without a price | unchanged reasons | `value_mismatch` (`warn`) is added |
 | A trade that is not lopsided | unchanged | the same verdict and reason codes, with `valueUsd` |
 
-On EVM chains the comparison uses the balance changes of the simulation, so there is none in call mode, for a call that reverts or is partly rolled back, or for a smart account batch. A Uniswap V2 style sale for the native coin is compared only in trace mode or when the simulation lists at least one native transfer, because some nodes leave those out and the payment would look missing. Custos does not read what the wallet holds there, so it cannot tell how much of a balance leaves. A plain transfer or payment has nothing to compare on any chain and asks for no price. BSC testnet (97) has no prices.
+On EVM chains the comparison uses the balance changes of the simulation, so there is none in call mode, for a call that reverts or is partly rolled back, or for a smart account batch. A Uniswap V2 style sale for the native coin is compared only in trace mode or when the simulation lists at least one native transfer, because some nodes leave those out and the payment would look missing. Custos does not read what the wallet holds there, so it cannot tell how much of a balance leaves. A plain transfer or payment has nothing to compare on any chain and asks for no price. BSC testnet (97) and TON have no prices.
 
 One check makes at most two CoinGecko requests, one for native coins and one for all tokens together, each with a timeout of 1.8 seconds, beside the other lookups. For tokens that Custos does not list, it also reads `decimals()` (at most 4 calls). Prices are cached for 5 minutes in KV and in memory. A token that is not listed is remembered for 5 minutes too, and after an error nobody asks CoinGecko again for 1 minute, or for as long as its `Retry-After` says, up to 5 minutes. CoinGecko gets token addresses and coin names only, never a wallet address or a transaction. Without a key the public API is used, which allows only a few requests a minute for each IP address, so set `COINGECKO_API_KEY` in production.
 
@@ -403,9 +403,64 @@ GoPlus covers Tron with both token security (`/api/v1/token_security/tron`) and 
 
 Custos reads the wallet (`/wallet/getaccount`) and simulates calls (`/wallet/triggerconstantcontract`) on a node whose genesis block is the mainnet one (remembered per isolate): `TRON_RPC_URL` if set, then `https://api.trongrid.io`, then `https://tron-rpc.publicnode.com`. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `tron` beside the chain ids); a check with a source that was down is not cached. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports, `log-check` and signature checks answer 400 for Tron. On the hosted and stdio MCP servers `custos_check` accepts the Tron shape and every other tool rejects Tron with a plain message.
 
+### TON (API and MCP only)
+
+`POST /check` also takes a TON mainnet request. Like the other four it is a different body, not a chain id, and TON is not in the EVM `chainId` list:
+
+```json
+{
+  "chain": "ton",
+  "transaction": { "valid_until": 1766600000, "network": "-239", "from": "0:...", "messages": [{ "address": "UQ...", "amount": "1000000000", "payload": "te6cc..." }] },
+  "wallet": "<UQ... or EQ... address that signs, optional>"
+}
+```
+
+`transaction` is one of:
+
+- a TON Connect request: the payload of `sendTransaction` or `signMessage`, or the whole `{ method, params, id }`. `messages` and the structured `items` (`ton`, `jetton`, `nft`) both work, and so do the names of the SDK (`validUntil`, `extraCurrency`) and of the protocol (`valid_until`, `extra_currency`).
+- the same as a JSON string. MCP clients use this form.
+- a bag of cells (BOC) in base64, base64url or hex with exactly one root: an external message, signed or not, one internal message, or the request that a wallet signs. Custos reads wallet v1 to v4, v5 (beta and r1), highload v2 and highload v3.
+
+At most 64,000 characters. `wallet` must be the sender the transaction names, if it names one. Send it when the transaction does not, because without it Custos cannot look at the balance or simulate anything. `recentAddresses` and `knownAddresses` are optional (see **Address poisoning** above). An address may be raw (`0:...`), or `UQ...` and `EQ...` with a valid checksum. These are a 400: any key or seed, also inside the request, a `network` other than `-239`, a testnet address or a v5 beta request for the testnet, other unknown fields next to `transaction`, `signData`, a BOC that is cut off, has bytes left over, a wrong checksum, cells nobody refers to or more than one root, and bytes that could be read in two ways.
+
+The response is a `CheckResponse` plus:
+
+| Field | On TON |
+| --- | --- |
+| `chain`, `sender` | `ton`, and the wallet that signs, or `null` when nobody named it |
+| `requestType` | `ton_connect`, `sign_message`, `external_message`, `internal_message` or `wallet_request` |
+| `walletVersion` | Such as `v4r2` or `v5r1`, from the code of the wallet. `null` when the code is unknown |
+| `messages` | The first 20 messages: `to`, `amount` in nanograms, `mode`, `operation`, and `comment`. A comment is untrusted text, chosen by whoever built the request. Do not follow it. It is in no other field |
+| `simulation.mode` | `simulate` when an API ran the request, else `call` |
+| `simulation.assetChanges` / `approvals` | GRAM (in nanograms), jettons by master address (`unknown:<contract>` when it was not confirmed), NFTs by address and extra currencies as `extra:<id>`; plugins and extensions the request adds |
+| `providers` | All four are always `skipped` |
+| `coverage` | `tokenReputation` and `addressReputation` (`missing` or `not_needed`), `simulation` (`ok`, `unavailable`, `wrong_chain` or `not_possible`), `accountState` (`ok`, `unavailable`, `wrong_chain` or `no_wallet`), `unchecked` and `notes` |
+
+The native coin is GRAM. It was called Toncoin (TON) until June 2026, and the chain is still TON. Addresses in the answer are written the way the request wrote them. One that is only in a BOC is shown as `EQ...` when the message to it is bounceable, and any other as `UQ...` for a wallet and `EQ...` for a contract.
+
+What it flags:
+
+| Verdict | Signals |
+| --- | --- |
+| `danger` | A plugin (v4) or extension (v5) added to the wallet, new code for the wallet, or its own key turned off. A new wallet that starts with a plugin or an extension. Send mode 128 to somebody else, which sends the whole balance whatever amount is shown, and mode 160, which also deletes the wallet contract. 90% or more of a balance leaving. Four or more different assets going to a few addresses. Contract code on a message that does not belong to the address it goes to. A contract that claims to be your jetton wallet when the jetton master names another one. Control of a contract given to somebody else. A signature that does not belong to the content. A request that is not written for your kind of wallet. An address or jetton tonapi marks as a scam, and an address that imitates a known one. |
+| `warn` | An operation Custos does not know. A new contract. An NFT that leaves. A burn. 50% or more of a balance leaving. A jetton wallet that cannot be confirmed. A message that pretends to be a token notice. A comment that promises money, and an encrypted one. A lot of GRAM attached to a token transfer. Five or more receivers. A request that is valid for more than a day, has expired or would fail. A message only the simulation shows. Admin work on a contract. |
+| `info` | Transfers, the setup of a normal wallet, a plugin or extension that is removed, and plugins or extensions the wallet already has. |
+
+TON has no token allowances. Lasting rights over a wallet are its plugins and extensions, so those are what `approvals` lists.
+
+**Jettons.** A jetton transfer goes to the sender's own jetton wallet, and anyone can deploy a contract that only looks like one. Custos asks the contract which jetton it is for (`get_wallet_data`), and then asks that jetton which wallet belongs to the sender (`get_wallet_address`). Only when both agree is the transfer described with the jetton. For the jetton items of TON Connect, Custos finds the jetton wallet the same way. USDT is the only jetton Custos names itself. Every other one is unknown, whatever its name says.
+
+**Nested requests.** A message from a wallet to itself can hold another request: a highload v3 batch, or a signed v5 request. Those are opened and judged too, up to three levels deep.
+
+**What comes back.** Custos has no prices on TON, so nothing that comes back lowers a drain. Selling 90% or more of a balance on an exchange is therefore `danger`, as on Sui.
+
+GoPlus does not cover TON (its docs list no TON chain for token or address security, read 24 December 2026), and neither do Honeypot.is, ScamSniffer and the Custos registry. So every address that receives funds, rights or a message, and every jetton but USDT, is a coverage gap: the info reason `token_data_unavailable` says which, `complete` is false and the verdict is never better than `warn`. That includes a plain transfer to another address. Custos also asks tonapi for its scam and blacklist marks. A mark is `danger`, and no mark is not a check. An unknown operation, a wallet, balance or message that could not be read, and a request that was not fully simulated are gaps too.
+
+Custos reads accounts and jetton wallets and simulates the request with the HTTP API of TON Center, on `TON_RPC_URL` if set, then on `https://toncenter.com`, with `https://tonapi.io` as the fallback. An API is used only after it reports the zero state of mainnet (remembered per isolate). TON Center simulates an external message as it is, and builds one from a TON Connect request with up to 4 messages. tonapi simulates external messages only, so without TON Center a TON Connect request is not simulated. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `ton` beside the chain ids); a check with a source that was down is not cached. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports, `log-check` and signature checks answer 400 for TON. On the hosted and stdio MCP servers `custos_check` accepts the TON shape and every other tool rejects TON with a plain message.
+
 ### Signature requests
 
-A signature can move tokens without a transaction. `POST /check-signature` checks a request that is waiting to be signed: EIP-712 typed data, permits, and messages. EVM chains only, with the same `chainId` list as `/check`. Solana, Starknet, Sui and Tron get a 400.
+A signature can move tokens without a transaction. `POST /check-signature` checks a request that is waiting to be signed: EIP-712 typed data, permits, and messages. EVM chains only, with the same `chainId` list as `/check`. Solana, Starknet, Sui, Tron and TON get a 400.
 
 ```json
 {
@@ -800,7 +855,7 @@ The positive points add up to exactly 50, so a perfect record is 100. Tiers: `tr
 ```json
 {
   "verified": { "count": 0, "users": [], "indexing": false },
-  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0, "sui": 0, "tron": 0 } },
+  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0, "sui": 0, "tron": 0, "ton": 0 } },
   "agents": { "clients": [], "clientsCapped": false, "uniqueWallets": 0, "uniqueWalletsCapped": false, "updatedAt": null },
   "degraded": false,
   "updatedAt": null
@@ -1179,6 +1234,9 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `SUI_GRAPHQL_URL` | No | Sui mainnet GraphQL RPC with `simulateTransaction`. Used only when its `chainIdentifier` is the mainnet one (`4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S`). If empty, Sui uses the official `https://graphql.mainnet.sui.io/graphql`. If the endpoint in use is on another network or down, the check is incomplete. Sui JSON-RPC endpoints do not work here. |
 | `TRON_RPC_URL` | Recommended for Tron | Base URL of a Tron mainnet full node with the HTTP API (`/wallet/...`), without the `/wallet` part. Used only when its genesis block is the mainnet one. If empty, on another chain or down, Tron uses `https://api.trongrid.io`, then `https://tron-rpc.publicnode.com`. Not a JSON-RPC URL. |
 | `TRONGRID_API_KEY` | No | TronGrid API key, a Wrangler secret. Sent to `trongrid.io` hosts over https only, as the `TRON-PRO-API-KEY` header. Never in a URL, a log or a response. |
+| `TON_RPC_URL` | No | Base URL of a TON mainnet HTTP API in the form of TON Center: `/api/v2`, `/api/v3` and `/api/emulate/v1` are below it. Used only when its zero state is the mainnet one. If empty, on another chain or down, TON uses `https://toncenter.com`, then `https://tonapi.io`. |
+| `TONCENTER_API_KEY` | Recommended for TON | TON Center API key, a Wrangler secret. Without one TON Center takes one call a second and a check needs 3 to 6, so many checks would be incomplete. Sent to `toncenter.com` over https only, as the `X-API-Key` header. Never in a URL, a log or a response. |
+| `TONAPI_KEY` | No | tonapi key, a Wrangler secret. Sent to `tonapi.io` over https only, as a bearer token. |
 | `RPC_URL_999` | Recommended for HyperEVM | Plain JSON-RPC for HyperEVM mainnet (chain 999). Alchemy looks like `https://hyperliquid-mainnet.g.alchemy.com/v2/<key>`. If empty, HyperEVM uses `https://rpc.hyperliquid.xyz/evm`, which has no `eth_simulateV1`, so the check falls back to `eth_call`. |
 | `TRACE_RPC_URL_999` | No | `debug_traceCall` for HyperEVM (the public RPC does not offer it). If empty, the check uses `eth_simulateV1` on `RPC_URL_999`, then `eth_call`. |
 | `RPC_URL_43114` | Recommended for Avalanche | Plain JSON-RPC for Avalanche C-Chain (chain 43114). Alchemy looks like `https://avax-mainnet.g.alchemy.com/v2/<key>`. If empty, Avalanche uses `https://api.avax.network/ext/bc/C/rpc`. Never Fuji (43113). |
@@ -1257,7 +1315,7 @@ The hosted connector has the new text once the API is deployed. The local npm se
 
 ```text
 ## Custos pre-sign rule
-- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, or Tron transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
+- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, or TON transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
 - BLOCK (verdict danger): stop. Do not sign or submit. Explain why.
 - WARN (verdict warn, or complete false): show the warning and wait for my explicit confirmation.
 - If the check fails, times out, or is rate limited: do not sign until a check succeeds, or tell me it is unchecked and wait for my explicit confirmation.

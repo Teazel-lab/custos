@@ -663,7 +663,7 @@ describe('hosted MCP, Starknet', () => {
   it('lists the Starknet shape and names it in the description', async () => {
     const { tools } = await rpc('tools/list', {})
     const tool = tools.find((item: { name: string }) => item.name === 'custos_check')
-    expect(tool.inputSchema.properties.chain.enum).toEqual(['solana', 'starknet', 'sui', 'tron'])
+    expect(tool.inputSchema.properties.chain.enum).toEqual(['solana', 'starknet', 'sui', 'tron', 'ton'])
     expect(Object.keys(tool.inputSchema.properties)).toEqual(expect.arrayContaining(['chainId', 'transaction', 'signer', 'account', 'calls']))
     expect(tool.inputSchema.properties.calls.items.required).toEqual(['contract_address', 'entrypoint', 'calldata'])
     expect(tool.description).toContain('Starknet')

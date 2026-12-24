@@ -23,7 +23,7 @@ import { allRevokes, buildRevokeTx, killSwitch, parseRevokeItems } from './revok
 import { refreshStatsScheduled, statsBody } from './stats'
 import { statusAddress, statusFor } from './status'
 import { scanToken } from './token'
-import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, trackSuiCheck, trackTronCheck, type Background } from './telemetry'
+import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, trackSuiCheck, trackTronCheck, trackTonCheck, type Background } from './telemetry'
 import { logSignatureCheck, runSignatureCheck } from './signature/check'
 import { parseSignatureRequest } from './signature/parse'
 import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
@@ -38,6 +38,9 @@ import { rejectSuiBody, suiPath, SUI_UNSUPPORTED } from './sui/unsupported'
 import { cachedTronCheck, logTronCheck } from './tron/check'
 import { isTronBody, parseTronTx } from './tron/parse'
 import { rejectTronBody, tronPath, TRON_UNSUPPORTED } from './tron/unsupported'
+import { cachedTonCheck, logTonCheck } from './ton/check'
+import { isTonBody, parseTonTx } from './ton/parse'
+import { rejectTonBody, tonPath, TON_UNSUPPORTED } from './ton/unsupported'
 import { leaderboard, LEADERBOARD_MAX, trackVerdict, walletVerdicts } from './verdicts'
 
 export async function handle(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
@@ -71,6 +74,8 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   // So do Sui and Tron.
   if (suiPath(url)) return json({ error: SUI_UNSUPPORTED }, 400)
   if (tronPath(url)) return json({ error: TRON_UNSUPPORTED }, 400)
+  // And TON.
+  if (tonPath(url)) return json({ error: TON_UNSUPPORTED }, 400)
   if (url.pathname.startsWith('/report/')) return report(request, env, url)
   if (url.pathname.startsWith('/status/')) return status(request, env, url)
   if (url.pathname.startsWith('/token/')) return tokenScan(request, env, url)
@@ -130,6 +135,7 @@ async function readJsonBody(request: Request): Promise<unknown> {
   rejectStarknetBody(body)
   rejectSuiBody(body)
   rejectTronBody(body)
+  rejectTonBody(body)
   return body
 }
 
@@ -199,6 +205,7 @@ async function answerCheck(request: Request, env: AppEnv, plan: string, ctx?: Ba
   if (isStarknetBody(body)) return starknetCheck(env, ctx, plan, request, body)
   if (isSuiBody(body)) return suiCheck(env, ctx, plan, request, body)
   if (isTronBody(body)) return tronCheck(env, ctx, plan, request, body)
+  if (isTonBody(body)) return tonCheck(env, ctx, plan, request, body)
   if (isSolanaBody(body)) return solanaCheck(env, ctx, plan, request, body)
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
@@ -276,6 +283,16 @@ async function tronCheck(env: AppEnv, ctx: Background | undefined, plan: string,
   const cached = await cachedTronCheck(env, input)
   if (!cached.hit) logTronCheck('check', plan, cached.result)
   trackTronCheck(ctx, env.CACHE, cached.result.owner, cached.result.verdict)
+  trackClient(ctx, env.CACHE, request, 'api', 'use')
+  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+}
+
+/** POST /check with chain "ton". Counted in /stats under "ton". No policy, verdict store or audit trail, as for the other non-EVM chains. */
+async function tonCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
+  const input = parseTonTx(body)
+  const cached = await cachedTonCheck(env, input)
+  if (!cached.hit) logTonCheck('check', plan, cached.result)
+  trackTonCheck(ctx, env.CACHE, input.sender, cached.result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }

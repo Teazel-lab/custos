@@ -1062,7 +1062,7 @@ describe('request validation', () => {
 
   it('shows the expected shape in the error', async () => {
     expect((await send(text('hi', { method: 'nope' }))).body.error).toContain('"method": "personal_sign"')
-    expect((await send(text('hi', { chainId: 'solana' }))).body.error).toContain('EVM chains only, not Solana, Starknet, Sui or Tron')
+    expect((await send(text('hi', { chainId: 'solana' }))).body.error).toContain('EVM chains only, not Solana, Starknet, Sui, Tron or TON')
     expect((await send(text('hi', { chainId: 'sui' }))).body.error).toContain('not supported on Sui yet')
     expect((await send(text('hi', { chain: 'starknet' }))).body.error).toContain('not supported on Starknet yet')
   })
@@ -1261,7 +1261,7 @@ describe('policy, telemetry and privacy', () => {
     const refused = await call(text('hi', { signature: '0xabcdef99' }))
     expect(refused.isError).toBe(true)
     expect(refused.content[0]?.text).not.toContain('abcdef99')
-    for (const extra of [{ chain: 'solana' }, { chainId: 'solana' }, { chain: 'starknet' }, { chainId: 'starknet' }, { chain: 'sui' }, { chainId: 'sui' }, { chain: 'tron' }, { chainId: 'tron' }]) {
+    for (const extra of [{ chain: 'solana' }, { chainId: 'solana' }, { chain: 'starknet' }, { chainId: 'starknet' }, { chain: 'sui' }, { chainId: 'sui' }, { chain: 'tron' }, { chainId: 'tron' }, { chain: 'ton' }, { chainId: 'ton' }]) {
       const other = await call({ method: 'personal_sign', message: 'hi', ...extra })
       expect(other.isError).toBe(true)
       expect(other.content[0]?.text).toContain('EVM')

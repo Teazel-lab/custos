@@ -11,7 +11,7 @@ export const API_HEADERS = {
   ...CLIENT_HEADERS,
 };
 
-/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM, Solana and Tron only. */
+/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM, Solana, Tron and TON only. */
 const KNOWN_FIELDS = ["recentAddresses", "knownAddresses"] as const;
 const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value", "authorizationList", ...KNOWN_FIELDS]);
 const SOLANA_FIELDS = new Set(["chain", "transaction", "signer", ...KNOWN_FIELDS]);
@@ -24,6 +24,7 @@ const MAX_KNOWN = 200;
 const STARKNET_FIELDS = new Set(["chain", "account", "calls"]);
 const SUI_FIELDS = new Set(["chain", "transaction", "sender"]);
 const TRON_FIELDS = new Set(["chain", "transaction", "owner", ...KNOWN_FIELDS]);
+const TON_FIELDS = new Set(["chain", "transaction", "wallet", ...KNOWN_FIELDS]);
 const STARKNET_CALL_FIELDS = new Set(["contract_address", "entrypoint", "calldata"]);
 const SIGNATURE_FIELDS = new Set(["chainId", "from", "method", "typedData", "message", "authorization", ...KNOWN_FIELDS]);
 const SECRET_FIELDS = new Set([
@@ -92,6 +93,13 @@ export interface TronCheckInput extends KnownAddresses {
   chain: "tron";
   transaction: string;
   owner?: string;
+}
+
+/** The TON request: a TON Connect request as a JSON string or a message BOC, and the wallet that signs it. */
+export interface TonCheckInput extends KnownAddresses {
+  chain: "ton";
+  transaction: string;
+  wallet?: string;
 }
 
 export interface CheckInput extends KnownAddresses {
@@ -695,12 +703,63 @@ function hasSecret(value: unknown): boolean {
   return Object.keys(record).some((key) => SECRET_FIELDS.has(key.toLowerCase().replaceAll("-", "_"))) || hasSecret(record.transaction);
 }
 
-export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput | TronCheckInput {
+/** Shape only. The API decodes the transaction, and checks the address and that it is the sender inside. */
+function parseTonInput(record: Record<string, unknown>): TonCheckInput {
+  if (hasKey(record)) throw new Error(NO_KEYS);
+  rejectUnknown(record, TON_FIELDS);
+  const { wallet } = record;
+  if (wallet !== undefined && (typeof wallet !== "string" || !TON_ADDRESS.test(wallet))) throw new Error("wallet must be a TON address (UQ..., EQ... or raw 0:<64 hex digits>).");
+  const transaction = typeof record.transaction === "string" ? record.transaction.trim() : "";
+  if (transaction.length === 0 || transaction.length > 64_000) throw new Error("transaction must be a string of at most 64000 characters.");
+  // A key or seed must not leave this machine.
+  if (isSeedPhrase(transaction)) throw new Error(NO_KEYS);
+  if (transaction.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(transaction);
+    } catch {
+      throw new Error(TON_TRANSACTION);
+    }
+    if (hasKey(parsed)) throw new Error(NO_KEYS);
+  } else if (!/^(?:[A-Za-z0-9+/]+={0,2}|[A-Za-z0-9_-]+={0,2})$/.test(transaction)) {
+    throw new Error(TON_TRANSACTION);
+  }
+  return { chain: "ton", transaction, ...(wallet === undefined ? {} : { wallet: wallet as string }), ...knownAddresses(record) };
+}
+
+const NO_KEYS = "Custos does not accept a key or a seed, and it never signs.";
+const TON_TRANSACTION = "transaction must be a TON Connect request as JSON, or a message BOC in base64 or hex.";
+const TON_ADDRESS = /^(?:[A-Za-z0-9+/]{48}|[A-Za-z0-9_-]{48}|(?:0|-1):[0-9a-fA-F]{64})$/;
+/** TON libraries call the key pair { publicKey, secretKey }. */
+const TON_KEY_FIELDS = new Set(["secretkey", "secret_key", "privkey", "priv_key", "keypair", "key_pair"]);
+const isSeedPhrase = (text: string) => /^\s*(?:[a-z]+\s+){11,}[a-z]+\s*$/i.test(text);
+
+/** A key or seed under any name, at any depth a request has, also in the JSON text of a TON Connect request. */
+function hasKey(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") {
+    if (isSeedPhrase(value)) return true;
+    if (!value.trimStart().startsWith("{") || depth > 8) return false;
+    try {
+      return hasKey(JSON.parse(value), depth + 1);
+    } catch {
+      return false;
+    }
+  }
+  if (!value || typeof value !== "object" || depth > 8) return false;
+  if (Array.isArray(value) && value.length >= 12 && value.every((item) => typeof item === "string" && /^[a-z]{2,12}$/i.test(item))) return true;
+  return Object.entries(value).some(([key, item]) => {
+    const name = key.toLowerCase().replaceAll("-", "_");
+    return SECRET_FIELDS.has(name) || TON_KEY_FIELDS.has(name) || hasKey(item, depth + 1);
+  });
+}
+
+export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput | TronCheckInput | TonCheckInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Body must be a JSON object.");
   const record = input as Record<string, unknown>;
   if (record.chain === "starknet") return parseStarknetInput(record);
   if (record.chain === "sui") return parseSuiInput(record);
   if (record.chain === "tron") return parseTronInput(record);
+  if (record.chain === "ton") return parseTonInput(record);
   if (Object.prototype.hasOwnProperty.call(record, "chain")) return parseSolanaInput(record);
   for (const key of Object.keys(record)) {
     const normalized = key.toLowerCase().replaceAll("-", "_");
