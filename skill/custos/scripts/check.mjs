@@ -7,6 +7,7 @@
  * node scripts/check.mjs log --chain 56 --from 0x... --to 0x... --data 0x --value 0 --verdict safe [--complete false]
  *   Prints the unsigned CustosHub logCheck() transaction and a ready `baw contract-call preview` command that
  *   record the check on-chain. It only prints. It never runs baw, never signs, and never sends.
+ * CUSTOS_API_KEY, when set, is sent with a check so it counts against that Custos account. It is not a wallet key.
  * CUSTOS_API_URL overrides the default https://api.custosprotocol.com. It must be https, or http on this machine.
  */
 import { realpathSync } from "node:fs";
@@ -41,6 +42,14 @@ function apiBase() {
   const local = url?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (url?.protocol !== "https:" && !local) fail("CUSTOS_API_URL must be https. Nothing was checked. Do not sign.");
   return raw.replace(/\/$/, "");
+}
+
+/** Never prints the value: it could be a wallet key pasted by mistake. */
+export function authHeaders(env = process.env) {
+  const key = env.CUSTOS_API_KEY?.trim();
+  if (!key) return {};
+  if (!/^custos_[0-9a-f]{24}_[0-9a-f]{64}$/.test(key)) fail("CUSTOS_API_KEY is not a Custos API key. It was not sent. Nothing was checked. Do not sign.");
+  return { authorization: `Bearer ${key}` };
 }
 
 function parseArgs(argv) {
@@ -150,7 +159,7 @@ async function main() {
   assertBody(payload);
   const response = await fetch(`${apiBase()}/check`, {
     method: "POST",
-    headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill" },
+    headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill", ...authHeaders() },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(20_000),
   });
@@ -171,6 +180,7 @@ async function main() {
     complete: body.complete,
     reasons: body.reasons,
     providers: body.providers,
+    ...(body.billing ? { billing: body.billing } : {}),
   }, null, 2));
   process.exit(action === "allow" ? 0 : action === "warn" ? 2 : 3);
 }

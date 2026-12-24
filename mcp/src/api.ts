@@ -1,10 +1,11 @@
+import { authHeaders, checkBilling, type CheckBilling } from "./billing.js";
 import { CLIENT_HEADERS, USER_AGENT } from "./version.js";
 
 /** Live Custos API. Override with CUSTOS_API_URL for a local worker. It must be https, or http on this machine. */
 export const PRODUCTION_API_URL = "https://api.custosprotocol.com";
 
 /** On every request to the API. */
-const API_HEADERS = {
+export const API_HEADERS = {
   accept: "application/json",
   "user-agent": USER_AGENT,
   ...CLIENT_HEADERS,
@@ -94,6 +95,8 @@ export interface CheckResult {
   explanation: string;
   /** One plain-English line for the whole result. Absent on older API responses. */
   summary?: string;
+  /** What this check cost, when the API meters it. Never part of the verdict. */
+  billing?: CheckBilling;
 }
 
 export const SIGN_METHODS = ["eth_signTypedData_v4", "eth_signTypedData_v3", "eth_signTypedData", "personal_sign", "eth_sign"] as const;
@@ -119,6 +122,8 @@ export interface SignatureCheckResult {
   signature: Record<string, unknown>;
   explanation: string;
   summary?: string;
+  /** What this check cost, when the API meters it. Never part of the verdict. */
+  billing?: CheckBilling;
 }
 
 export interface ReportResult {
@@ -253,9 +258,10 @@ export function apiBase(env: NodeJS.ProcessEnv = process.env): string {
 export async function checkTransaction(input: unknown, options: RequestOptions = {}): Promise<CheckResult> {
   const tx = parseCheckInput(input);
   const base = options.baseUrl ?? apiBase(options.env);
+  const auth = authHeaders(options.env);
   const response = await (options.fetch ?? fetch)(`${base}/check`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...API_HEADERS },
+    headers: { "content-type": "application/json", ...API_HEADERS, ...auth },
     body: JSON.stringify(tx),
     signal: AbortSignal.timeout(20_000),
   });
@@ -267,9 +273,10 @@ export async function checkTransaction(input: unknown, options: RequestOptions =
 export async function checkSignature(input: unknown, options: RequestOptions = {}): Promise<SignatureCheckResult> {
   const body = parseSignatureInput(input);
   const base = options.baseUrl ?? apiBase(options.env);
+  const auth = authHeaders(options.env);
   const response = await (options.fetch ?? fetch)(`${base}/check-signature`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...API_HEADERS },
+    headers: { "content-type": "application/json", ...API_HEADERS, ...auth },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
   });
@@ -690,6 +697,7 @@ function parseCheckResult(value: unknown): CheckResult {
     },
     explanation: body.explanation,
     ...plainText("summary", body.summary),
+    ...checkBilling(body.billing),
   };
 }
 

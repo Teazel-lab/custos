@@ -769,6 +769,70 @@ The cron and the client list fit the Free limit at about 570 writes a day when n
 
 `wrangler deploy` attaches the cron from `wrangler.jsonc`. Uploading the script through the Cloudflare API does not read that file, so set the schedule separately with `PUT /accounts/{account_id}/workers/scripts/custos-check/schedules` and the body `[{"cron":"*/5 * * * *"}]`. To run it locally, start `npx wrangler dev --test-scheduled` and request `http://localhost:8787/__scheduled?cron=*/5+*+*+*+*`.
 
+### Prepaid checks
+
+**Off by default.** While `BILLING_ENABLED` is unset, the API is free, keyless and unmetered, an `Authorization` header is ignored, and the routes and tools in this section do not exist. This holds for callers with a key too: nobody is metered while the flag is off.
+
+With the flag on, each account gets 25 free checks per UTC calendar month. After those, a check costs $0.005 from a prepaid balance. There are no subscriptions. Free checks that are not used do not carry over. Prepaid checks never expire. An account is identified by its API key only, never by IP address.
+
+| Route | API key | Purpose |
+| --- | --- | --- |
+| `POST /v1/accounts` | No | Creates an account. Returns `accountId` and `apiKey`. The key is shown once; Custos stores only its SHA-256 hash. |
+| `GET /v1/account` (also `GET /v1/balance`) | Yes | `freeMonthlyRemaining`, `freeMonthlyLimit`, `freeResetsAt`, `prepaidChecks`, `prepaidUsd`, `totalChecksRemaining`, `lastCheckAt`, `lastReminderAt`, and `balanceReminder` when it is due. |
+| `POST /v1/deposit` | Yes | Adds prepaid checks with an [x402](https://www.x402.org) payment. |
+
+Send the key as `Authorization: Bearer custos_...`. It is not a wallet key. Custos never asks for a private key or seed phrase.
+
+```bash
+curl -s -X POST http://localhost:8787/v1/accounts
+curl -s http://localhost:8787/v1/account -H "authorization: Bearer $CUSTOS_API_KEY"
+curl -s -X POST http://localhost:8787/v1/deposit -H "authorization: Bearer $CUSTOS_API_KEY" \
+  -H 'content-type: application/json' -d '{"amountUsd":"5"}'
+```
+
+**What counts as a check.** `POST /check` and `POST /check-signature`, and the hosted tools `custos_check` and `custos_check_signature`. Each costs one check on every supported chain, from the same balance: free checks first, then prepaid ones. Every other route and tool stays free and needs no key. A request that returns no verdict (a bad body, an error, a rate limit) is not charged. An answer from the cache is charged like any other.
+
+**What a check adds.** A metered answer has one more field, `billing`: `source` (`free`, `prepaid`, or `unmetered`), `freeMonthlyRemaining`, `prepaidChecks`, `totalChecksRemaining`, and `balanceReminder` when it is due. The verdict, reasons and every other field are the same with billing on or off.
+
+**Refusals.** All of them mean the request is unchecked: do not sign it.
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| 401 | `api_key_required` | No API key. With `BILLING_ALLOW_KEYLESS` on, the check runs for free instead. |
+| 401 | `invalid_api_key` | The `Authorization` header is not a valid Custos API key. |
+| 402 | `checks_exhausted` | No free and no prepaid checks left. The body has `freeResetsAt` and where to deposit. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. |
+
+If the billing database does not answer, a request with a well-formed key is still checked, is not charged, and has `billing.source` `unmetered`. A billing outage must not take the safety check down.
+
+**Depositing.** The minimum is $1, which buys 200 checks. `POST /v1/deposit` without a payment answers `402` with the x402 terms: version 1 in the body (paid with `X-PAYMENT`) and version 2 in the `PAYMENT-REQUIRED` header (paid with `PAYMENT-SIGNATURE`). The scheme is `exact`, in USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) on Base mainnet. Payments go to this wallet only:
+
+```
+0x46812349266F3D638871080CdF10e8502DC57d03
+```
+
+The address is a constant in the code, so no setting can redirect a payment. A plain transfer to it is not credited: a deposit must go through the endpoint, which is how Custos knows the account.
+
+- Recipient, network, asset, amount and dates are compared first. Then the facilitator verifies the signature, the payment is reserved in D1, the facilitator settles it, and the account is credited. Any error, timeout or mismatch means no credit.
+- One payment (payer and EIP-3009 nonce) is credited at most once, to one account, also when it is sent many times at once. Sending a credited payment again returns `already_credited`.
+- `502` `settlement_unresolved` means the facilitator gave no clear answer, so the USDC may have moved. Send the same request with the same payment header again. Do not sign a new payment.
+- Balances are integer micro-USD. A part below $0.005 stays on the balance and counts with the next deposit.
+
+**Balance reminder.** An account that has prepaid checks and has made no check for more than 30 days gets a `balanceReminder` in its next balance or check answer, at most once per 30 days. Custos stores no contact details and sends no email. The Cron Trigger logs the number of due accounts once a day and changes nothing. `runReminders` in `api/src/billing/reminders.ts` takes a hook for a delivery channel, and none is built in.
+
+**Storage.** Accounts, balances and deposits are in D1 (`BILLING_DB`). KV is eventually consistent, so two checks could spend the same credit. In D1 each charge is one conditional `UPDATE`, and a payment is a primary key.
+
+**Turning it on.** `api/wrangler.jsonc` deploys as it is, without a D1 database, and billing stays off. The D1 binding is commented out because wrangler does not deploy a binding whose database does not exist.
+
+1. `cd api && npx wrangler d1 create custos-billing`. Answer no if it offers to edit the config.
+2. In `api/wrangler.jsonc`, uncomment `d1_databases` and put the printed id in `database_id`.
+3. `npx wrangler d1 migrations apply custos-billing --remote`
+4. `npx wrangler deploy`. Billing is still off.
+5. Add `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and, last, `BILLING_ENABLED` to `vars` in `api/wrangler.jsonc`, and deploy again. A variable set only in the dashboard is lost on the next deploy.
+
+Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
+
+For local work, uncomment the same block, run `npx wrangler d1 migrations apply custos-billing --local`, and put the variables in `api/.dev.vars`.
+
 ### Setup
 
 ```bash
@@ -818,6 +882,10 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `LLM_BASE_URL`, `LLM_MODEL` | No | Non-secret Worker vars. Defaults are `https://api.openai.com/v1` and `gpt-4o-mini`. |
 | `GOPLUS_APP_KEY` | No | GoPlus app key. Used only when `GOPLUS_APP_SECRET` is set as well. |
 | `GOPLUS_APP_SECRET` | No | GoPlus app secret. Used only when `GOPLUS_APP_KEY` is set as well. Never logged. |
+| `BILLING_ENABLED` | No | Worker var. `true` or `1` turns on accounts, deposits and metering (see Prepaid checks). If empty, the API is free, keyless and unmetered. |
+| `BILLING_ALLOW_KEYLESS` | No | Worker var, used only with billing on. `true` or `1` still answers checks without an API key, unmetered. If empty, they get a `401`. |
+| `X402_FACILITATOR_URL` | For deposits | Worker var. The https base URL of an x402 facilitator that settles USDC on Base mainnet. There is no default. If empty, `POST /v1/deposit` answers `503` and asks for no payment. |
+| `X402_FACILITATOR_TOKEN` | No | Secret. A static bearer token for that facilitator. Never logged. |
 
 The `CACHE` binding in `api/wrangler.jsonc` already points at the existing production KV namespace `CUSTOS_CACHE` (id `e571571f8c054693888c30ba0ec9a26c`). Only create a new one for a fresh account, then replace that id:
 
@@ -825,7 +893,7 @@ The `CACHE` binding in `api/wrangler.jsonc` already points at the existing produ
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional). Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts` and `POST /v1/deposit` (10 requests per 60 seconds, `1007`, optional). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test
@@ -955,6 +1023,8 @@ Tests: `cd hooks && npm test`.
 `mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
 
 `custos_check_signature` calls `POST /check-signature` (see Signature requests) before a message or typed data is signed. It is both in the package and hosted.
+
+`custos_balance` and `custos_deposit` read the check balance and return deposit instructions (see Prepaid checks). They never pay or sign. The hosted server lists them only while billing is on, and reads the API key from the `Authorization` header. The package lists them only when `CUSTOS_API_KEY` is set, and sends that key with checks and balance reads.
 
 `custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 

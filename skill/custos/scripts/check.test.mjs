@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { actionFor, logBody } from "./check.mjs";
+import { actionFor, authHeaders, logBody } from "./check.mjs";
 
 const FROM = "0x0000000000000000000000000000000000000001";
 const TO = "0x0000000000000000000000000000000000000002";
@@ -166,4 +166,55 @@ test("refuses a plain http API address and makes no request", async () => {
       assert.match(stderr, /must be https/, url);
     }
   }
+});
+
+const API_KEY = `custos_${"a".repeat(24)}_${"b".repeat(64)}`;
+
+test("CUSTOS_API_KEY is sent as a bearer token, and only when it is set", () => {
+  assert.deepEqual(authHeaders({}), {});
+  assert.deepEqual(authHeaders({ CUSTOS_API_KEY: "  " }), {});
+  assert.deepEqual(authHeaders({ CUSTOS_API_KEY: ` ${API_KEY} ` }), { authorization: `Bearer ${API_KEY}` });
+});
+
+/** Runs one check with an API key against a server that gives `status` and `body`. */
+async function checkWithKey(key, status, body) {
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(req.headers.authorization);
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const before = process.env.CUSTOS_API_KEY;
+  process.env.CUSTOS_API_KEY = key;
+  try {
+    return { ...await runCheck(server.address().port), seen };
+  } finally {
+    if (before === undefined) delete process.env.CUSTOS_API_KEY;
+    else process.env.CUSTOS_API_KEY = before;
+    server.close();
+  }
+}
+
+test("a metered check prints what is left and keeps the action of the verdict", async () => {
+  const billing = { source: "free", freeMonthlyRemaining: 24, prepaidChecks: 0, totalChecksRemaining: 24 };
+  const result = await checkWithKey(API_KEY, 200, { verdict: "warn", complete: true, reasons: [], providers: {}, billing });
+  assert.equal(result.code, 2, result.stderr);
+  assert.deepEqual(result.seen, [`Bearer ${API_KEY}`]);
+  assert.deepEqual(JSON.parse(result.stdout).billing, billing);
+});
+
+test("no checks left is a failed check, never an allow", async () => {
+  const result = await checkWithKey(API_KEY, 402, { error: "No checks left, so this request is unchecked. Do not sign it.", code: "checks_exhausted" });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /No checks left/);
+});
+
+test("a wallet key in CUSTOS_API_KEY is neither sent nor printed", async () => {
+  const wallet = `0x${"9".repeat(64)}`;
+  const result = await checkWithKey(wallet, 200, { verdict: "safe", complete: true });
+  assert.equal(result.code, 1);
+  assert.deepEqual(result.seen, []);
+  assert.match(result.stderr, /not a Custos API key/);
+  assert.ok(!(result.stdout + result.stderr).includes("9999"));
 });

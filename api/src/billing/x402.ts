@@ -1,0 +1,205 @@
+import { withTimeout } from '../time'
+import type { AppEnv } from '../types'
+import { checksFor, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, NETWORK_V1, NETWORK_V2, PAY_TO, usd, USDC_BASE, USDC_DOMAIN } from './config'
+
+/**
+ * The x402 "exact" scheme for USDC on Base, for POST /v1/deposit only. Version 1 is the X-PAYMENT header and a JSON
+ * body. Version 2 is the PAYMENT-SIGNATURE and PAYMENT-REQUIRED headers. Both carry the same EIP-3009 authorization.
+ * Everything that can be read from the payment is compared here first. The facilitator then checks the signature and
+ * the payer's balance (/verify) and sends the transfer (/settle).
+ */
+const DESCRIPTION = 'Prepaid Custos pre-sign checks'
+const TIMEOUT_SECONDS = 120
+const VERIFY_MS = 10_000
+const SETTLE_MS = 45_000
+const MAX_HEADER = 16_384
+
+export type Version = 1 | 2
+
+export interface Payment {
+  version: Version
+  payload: Record<string, unknown>
+  payer: string
+  amount: number
+  /** Names the payment itself, however the header is encoded. */
+  id: string
+  validAfter: bigint
+  validBefore: bigint
+}
+
+/** The payment is not one Custos accepts. The message is safe to show. */
+export class PaymentRejected extends Error {}
+
+export function requirements(version: Version, amount: number, resource: string): Record<string, unknown> {
+  const common = { scheme: 'exact', asset: USDC_BASE, payTo: PAY_TO, maxTimeoutSeconds: TIMEOUT_SECONDS, extra: { ...USDC_DOMAIN } }
+  return version === 1
+    ? { ...common, network: NETWORK_V1, maxAmountRequired: String(amount), resource, description: describe(amount), mimeType: 'application/json' }
+    : { ...common, network: NETWORK_V2, amount: String(amount) }
+}
+
+function describe(amount: number): string {
+  return `${DESCRIPTION}: ${checksFor(amount)} checks for $${usd(amount)}`
+}
+
+/** The 402 answer to a deposit request. The body is version 1 and the header is version 2, so either client works. */
+export function paymentRequired(amount: number, resource: string, error: string): Response {
+  const v2 = {
+    x402Version: 2,
+    error,
+    resource: { url: resource, description: describe(amount), mimeType: 'application/json' },
+    accepts: [requirements(2, amount, resource)],
+  }
+  return new Response(JSON.stringify({ x402Version: 1, error, accepts: [requirements(1, amount, resource)] }), {
+    status: 402,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'PAYMENT-REQUIRED': encode(v2) },
+  })
+}
+
+export function encode(value: unknown): string {
+  return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))))
+}
+
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+const same = (value: unknown, expected: string): boolean => typeof value === 'string' && value.toLowerCase() === expected.toLowerCase()
+
+/** Null when the request carries no payment. Throws PaymentRejected for anything but USDC on Base, to PAY_TO, for at least $1. */
+export function readPayment(request: Request): Payment | null {
+  const v2 = request.headers.get('PAYMENT-SIGNATURE')
+  const header = v2 ?? request.headers.get('X-PAYMENT')
+  if (header === null) return null
+  const version: Version = v2 === null ? 1 : 2
+  let payload: Record<string, unknown>
+  try {
+    if (header.length > MAX_HEADER) throw new Error('too long')
+    payload = record(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(header.trim()), (char) => char.charCodeAt(0)))))
+  } catch {
+    throw new PaymentRejected('The payment header is not base64 JSON.')
+  }
+  if (payload.x402Version !== version) throw new PaymentRejected(`The payment must be x402 version ${version} for this header.`)
+  const terms = version === 1 ? payload : record(payload.accepted)
+  if (terms.scheme !== 'exact') throw new PaymentRejected('The payment scheme must be "exact".')
+  if (terms.network !== (version === 1 ? NETWORK_V1 : NETWORK_V2)) throw new PaymentRejected('The payment must be on Base mainnet.')
+
+  const inner = record(payload.payload)
+  const auth = record(inner.authorization)
+  const { from, to, value, validAfter, validBefore, nonce } = auth
+  if (
+    typeof inner.signature !== 'string' || !/^0x(?:[0-9a-fA-F]{2}){65,}$/.test(inner.signature) ||
+    typeof from !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(from) ||
+    typeof nonce !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(nonce) ||
+    typeof value !== 'string' || !/^\d{1,30}$/.test(value) ||
+    !uint(validAfter) || !uint(validBefore)
+  ) {
+    throw new PaymentRejected('The payment is not a signed USDC transfer authorization (EIP-3009).')
+  }
+  if (!same(to, PAY_TO)) throw new PaymentRejected('The payment is to the wrong recipient.')
+  if (BigInt(value) < BigInt(MIN_DEPOSIT_MICROS)) throw new PaymentRejected('The payment is below the $1 minimum.')
+  if (BigInt(value) > BigInt(MAX_DEPOSIT_MICROS)) throw new PaymentRejected('The payment is above the largest deposit Custos accepts.')
+  // Version 1 does not name the asset. There, /verify checks the signature against the asset in `requirements`.
+  if (version === 2) {
+    if (!same(terms.asset, USDC_BASE)) throw new PaymentRejected('The payment must be in USDC on Base.')
+    if (!same(terms.payTo, PAY_TO)) throw new PaymentRejected('The payment is to the wrong recipient.')
+    if (terms.amount !== value) throw new PaymentRejected('The signed amount does not match the accepted amount.')
+  }
+  return {
+    version,
+    payload,
+    payer: from.toLowerCase(),
+    amount: Number(value),
+    id: `${NETWORK_V1}:${from.toLowerCase()}:${nonce.toLowerCase()}`,
+    validAfter: BigInt(validAfter),
+    validBefore: BigInt(validBefore),
+  }
+}
+
+/** Only for a payment that was never sent to be settled. An expired one that was may still have moved money. */
+export function checkTimes(payment: Payment, now: number): void {
+  const seconds = BigInt(Math.floor(now / 1000))
+  if (payment.validAfter > seconds) throw new PaymentRejected('The payment is not valid yet.')
+  if (payment.validBefore <= seconds) throw new PaymentRejected('The payment has expired.')
+}
+
+function uint(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{1,78}$/.test(value)
+}
+
+/** The facilitator base URL, or null when it is not set or is not https. There is no default: deposits stay closed until one is chosen. */
+export function facilitatorUrl(env: AppEnv): string | null {
+  try {
+    const url = new URL(env.X402_FACILITATOR_URL?.trim() ?? '')
+    return url.protocol === 'https:' ? url.toString().replace(/\/+$/, '') : null
+  } catch {
+    return null
+  }
+}
+
+async function call(env: AppEnv, path: 'verify' | 'settle', payment: Payment, resource: string, ms: number): Promise<{ status: number; body: Record<string, unknown> }> {
+  const base = facilitatorUrl(env)
+  if (!base) throw new Error('no facilitator')
+  return withTimeout(async (signal) => {
+    const response = await fetch(`${base}/${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        ...(env.X402_FACILITATOR_TOKEN ? { authorization: `Bearer ${env.X402_FACILITATOR_TOKEN}` } : {}),
+      },
+      body: JSON.stringify({
+        x402Version: payment.version,
+        paymentPayload: payment.payload,
+        paymentRequirements: requirements(payment.version, payment.amount, resource),
+      }),
+      // A redirect would send the payment, and the token, to another host.
+      redirect: 'manual',
+      signal,
+    })
+    return { status: response.status, body: record(await response.json()) }
+  }, ms, `facilitator ${path}`)
+}
+
+/** Facilitator text is not ours. Only a plain error code is repeated. */
+function reason(value: unknown): string {
+  return typeof value === 'string' && /^[a-z0-9_]{1,80}$/i.test(value) ? ` (${value})` : ''
+}
+
+/** Returns when the facilitator says the payment is valid. PaymentRejected means it said no. Any other error means it did not answer. */
+export async function verifyPayment(env: AppEnv, payment: Payment, resource: string): Promise<void> {
+  const { status, body } = await call(env, 'verify', payment, resource, VERIFY_MS)
+  if (body.isValid === false) throw new PaymentRejected(`The payment did not verify${reason(body.invalidReason)}.`)
+  if (status !== 200 || body.isValid !== true) throw new Error('unexpected verify answer')
+  if (body.payer !== undefined && !same(body.payer, payment.payer)) throw new Error('verify named another payer')
+}
+
+export type Settlement = { state: 'settled'; txHash: string } | { state: 'failed'; reason: string } | { state: 'unresolved' }
+
+/** Reasons a facilitator gives when it does not know whether the transfer went out. They are not a "no". */
+const UNCLEAR = /pending|time(?:d_?)?out|unexpected|unknown|undefined/i
+
+/** Never throws. Anything but a clear yes or a clear no is `unresolved`: the transfer may or may not have been sent. */
+export async function settlePayment(env: AppEnv, payment: Payment, resource: string): Promise<Settlement> {
+  try {
+    const { status, body } = await call(env, 'settle', payment, resource, SETTLE_MS)
+    const { transaction, network, payer } = body
+    if (body.success === false && status < 500 && !transaction && !UNCLEAR.test(String(body.errorReason))) {
+      return { state: 'failed', reason: reason(body.errorReason) }
+    }
+    if (
+      status === 200 && body.success === true && typeof transaction === 'string' && /^0x[0-9a-fA-F]{64}$/.test(transaction) &&
+      (network === NETWORK_V1 || network === NETWORK_V2) && (payer === undefined || same(payer, payment.payer))
+    ) {
+      return { state: 'settled', txHash: transaction.toLowerCase() }
+    }
+  } catch {
+    // A timeout, a network error, or a body that is not JSON.
+  }
+  return { state: 'unresolved' }
+}
+
+/** The receipt header an x402 client reads after a paid request. */
+export function receiptHeader(payment: Payment, txHash: string): [string, string] {
+  return [
+    payment.version === 1 ? 'X-PAYMENT-RESPONSE' : 'PAYMENT-RESPONSE',
+    encode({ success: true, transaction: txHash, network: payment.version === 1 ? NETWORK_V1 : NETWORK_V2, payer: payment.payer }),
+  ]
+}
