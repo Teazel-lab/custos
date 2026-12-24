@@ -208,6 +208,7 @@ describe('FAQ', () => {
     expect(text).toContain('Starknet mainnet')
     expect(text).toContain('Sui mainnet')
     expect(text).toContain('Tron mainnet')
+    expect(text).toContain('TON mainnet')
     expect(text).toMatch(/custosprotocol-mcp/)
   })
 

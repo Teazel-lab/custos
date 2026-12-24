@@ -21,6 +21,7 @@ export const CHAIN_NAMES: Readonly<Record<string, string>> = {
   starknet: 'Starknet',
   sui: 'Sui',
   tron: 'Tron',
+  ton: 'TON',
   '999': 'HyperEVM',
   '43114': 'Avalanche',
   '10': 'Optimism',

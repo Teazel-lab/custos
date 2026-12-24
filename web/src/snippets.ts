@@ -22,6 +22,11 @@ export const CHECK_TRON = `curl -s -X POST ${API_BASE}/check \\
   -H 'Content-Type: application/json' \\
   -d '{"chain":"tron","transaction":"RAW_DATA_HEX","owner":"TYOUR_ADDRESS"}'`
 
+/** A TON Connect sendTransaction request. The amount is in nanograms, so this sends 1 GRAM. */
+export const CHECK_TON = `curl -s -X POST ${API_BASE}/check \\
+  -H 'Content-Type: application/json' \\
+  -d '{"chain":"ton","transaction":{"network":"-239","messages":[{"address":"RECIPIENT_ADDRESS","amount":"1000000000"}]},"wallet":"UQ_YOUR_ADDRESS"}'`
+
 export const CHECK_FETCH = `const response = await fetch("${API_BASE}/check", {
   method: "POST",
   headers: { "content-type": "application/json" },

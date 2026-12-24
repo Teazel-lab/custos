@@ -123,6 +123,8 @@ function coinId(chain: ChainKey, platform: Platform, asset: string): string | nu
   if (chain === 'tron') return asset === TRX || asset === WTRX ? platform.native : null
   // The ERC-20 interface of Arc's native USDC is the same coin.
   if (chain === 5042 && asset.toLowerCase() === ARC_USDC) return platform.native
+  // TON is not an EVM chain and has no entry in PLATFORMS, so nothing asks for it. It never reaches the EVM names below.
+  if (chain === 'ton') return null
   return asset === nativeSymbol(chain) || asset.toLowerCase() === wrappedNative(chain) ? platform.native : null
 }
 

@@ -37,6 +37,7 @@ import {
   CHECK_STARKNET,
   CHECK_SUI,
   CHECK_TRON,
+  CHECK_TON,
   HOOK_SETTINGS,
   MCP_CLAUDE_CODE,
   MCP_CLAUDE_DESKTOP,
@@ -55,6 +56,7 @@ import solanaMark from './assets/solana-logomark.svg'
 import starknetMark from './assets/starknet-symbol.svg'
 import suiMark from './assets/sui-droplet.svg'
 import tronMark from './assets/tron.svg'
+import tonMark from './assets/ton-symbol.svg'
 import avalancheMark from './assets/avalanche.svg'
 import hyperevmMark from './assets/hyperevm.svg'
 import optimismMark from './assets/optimism.svg'
@@ -106,7 +108,7 @@ export function renderLanding(root: HTMLElement): () => void {
                 el('p', { class: 'hero-trust', text: "When money is involved, trust isn't optional." }),
                 el('p', {
                   class: 'lede',
-                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui or Tron and flags drainers, unlimited approvals and scam addresses before any funds move.',
+                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron or TON and flags drainers, unlimited approvals and scam addresses before any funds move.',
                 }),
                 el('div', { class: 'hero-actions', children: [primary, secondary] }),
                 featureRow(),
@@ -165,7 +167,7 @@ export function renderLanding(root: HTMLElement): () => void {
           attrs: { id: 'docs' },
           children: [
             el('h2', { text: 'Docs' }),
-            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338, plus from, to, data, and value. For Solana mainnet, POST /check with chain "solana", transaction (the base64 serialized transaction) and signer (the base58 public key) instead of the EVM fields. On Solana the transaction is simulated and GoPlus is the only reputation source (ScamSniffer, Honeypot.is and the Custos registry do not cover it), so a token or address GoPlus cannot answer for makes the check incomplete. For Starknet mainnet, POST /check with chain "starknet", account (the 0x address of the account contract) and calls (each with contract_address, entrypoint and calldata). On Starknet the calls are simulated and decoded, but no reputation source covers it, so a check with an unknown token, spender, recipient or contract is incomplete. For Sui mainnet, POST /check with chain "sui", transaction (the base64 BCS TransactionData, the unsigned bytes from tx.build()) and sender (the 0x address that sends it). On Sui the commands are read and simulated and GoPlus checks the coins, but no source covers addresses or packages, so a check with a recipient or an app package is incomplete. For Tron mainnet, POST /check with chain "tron", transaction (the unsigned transaction from TronWeb, or its raw_data_hex) and optionally owner (the T... address of the wallet). On Tron the bytes are decoded, contract calls are simulated, and GoPlus checks TRC-20 tokens and addresses. A permission update that lets another address control the wallet is danger. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui and Tron have no registry. On Arc and World Chain (480), GoPlus covers token risk only (no address security, no Honeypot.is), so a check there with a spender or contract is incomplete. On Elysium (99901), HyperEVM (999) and peaq (3338), neither GoPlus nor Honeypot.is covers the chain, so a check there with a token, spender or contract is incomplete. On Robinhood Chain (4663), Avalanche (43114) and Optimism (10), GoPlus covers token and spender risk, Honeypot.is does not cover the chain, and approvals come from recent logs only. The docs page has the skill, the MCP config, and the verdict rules.' }),
+            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338, plus from, to, data, and value. For Solana mainnet, POST /check with chain "solana", transaction (the base64 serialized transaction) and signer (the base58 public key) instead of the EVM fields. On Solana the transaction is simulated and GoPlus is the only reputation source (ScamSniffer, Honeypot.is and the Custos registry do not cover it), so a token or address GoPlus cannot answer for makes the check incomplete. For Starknet mainnet, POST /check with chain "starknet", account (the 0x address of the account contract) and calls (each with contract_address, entrypoint and calldata). On Starknet the calls are simulated and decoded, but no reputation source covers it, so a check with an unknown token, spender, recipient or contract is incomplete. For Sui mainnet, POST /check with chain "sui", transaction (the base64 BCS TransactionData, the unsigned bytes from tx.build()) and sender (the 0x address that sends it). On Sui the commands are read and simulated and GoPlus checks the coins, but no source covers addresses or packages, so a check with a recipient or an app package is incomplete. For Tron mainnet, POST /check with chain "tron", transaction (the unsigned transaction from TronWeb, or its raw_data_hex) and optionally owner (the T... address of the wallet). On Tron the bytes are decoded, contract calls are simulated, and GoPlus checks TRC-20 tokens and addresses. A permission update that lets another address control the wallet is danger. For TON mainnet, POST /check with chain "ton", transaction (the TON Connect sendTransaction request, or a message BOC in base64 or hex) and wallet (the UQ... or EQ... address that signs). On TON every message is read, jetton wallets are confirmed with their jetton master and the request is simulated, but no source covers addresses, so a check with a recipient is incomplete. A request that hands over the wallet or sends its whole balance is danger. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron and TON have no registry. On Arc and World Chain (480), GoPlus covers token risk only (no address security, no Honeypot.is), so a check there with a spender or contract is incomplete. On Elysium (99901), HyperEVM (999) and peaq (3338), neither GoPlus nor Honeypot.is covers the chain, so a check there with a token, spender or contract is incomplete. On Robinhood Chain (4663), Avalanche (43114) and Optimism (10), GoPlus covers token and spender risk, Honeypot.is does not cover the chain, and approvals come from recent logs only. The docs page has the skill, the MCP config, and the verdict rules.' }),
             el('pre', { text: CHECK_CURL }),
             el('div', { class: 'row', children: [routeLink('/docs', 'Open the docs', 'button ghost'), externalLink(GITHUB_URL, 'GitHub', 'button ghost')] }),
           ],
@@ -176,7 +178,7 @@ export function renderLanding(root: HTMLElement): () => void {
       class: 'panel',
       children: [
         el('h2', { text: 'Contracts' }),
-        el('p', { text: 'BNB Chain and BSC testnet are live. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui and Tron have no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
+        el('p', { text: 'BNB Chain and BSC testnet are live. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron and TON have no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
         contracts,
       ],
     }),
@@ -274,7 +276,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'auto' },
       children: [
         el('h2', { text: 'Automatic pre-sign protection' }),
-        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, or Tron transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
+        el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, or TON transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
         el('h3', { text: 'Claude Code hook' }),
         el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, stops the command on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.' }),
         el('pre', { text: HOOK_SETTINGS }),
@@ -321,7 +323,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'api' },
       children: [
         el('h2', { text: 'API' }),
-        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. For Solana, send chain "solana" with transaction and signer instead. For Starknet, send chain "starknet" with account and calls. For Sui, send chain "sui" with transaction and sender. For Tron, send chain "tron" with transaction and, if you like, owner. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui and Tron have no registry.' }),
+        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. For Solana, send chain "solana" with transaction and signer instead. For Starknet, send chain "starknet" with account and calls. For Sui, send chain "sui" with transaction and sender. For Tron, send chain "tron" with transaction and, if you like, owner. For TON, send chain "ton" with transaction and wallet. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron and TON have no registry.' }),
         el('h3', { text: 'curl' }),
         el('pre', { text: CHECK_CURL }),
         el('h3', { text: 'fetch' }),
@@ -332,6 +334,8 @@ export function renderDocs(root: HTMLElement): () => void {
         el('pre', { text: CHECK_SUI }),
         el('h3', { text: 'Tron' }),
         el('pre', { text: CHECK_TRON }),
+        el('h3', { text: 'TON' }),
+        el('pre', { text: CHECK_TON }),
       ],
     }),
   )
@@ -1003,6 +1007,7 @@ function networksStrip(): HTMLElement {
       starknetName(),
       suiName(),
       tronName(),
+      tonName(),
     ],
   })
 }
@@ -1083,6 +1088,17 @@ function tronName(): HTMLElement {
     children: [
       el('img', { class: 'chain-logo', attrs: { src: tronMark, alt: '', width: '2094', height: '2094', 'aria-hidden': 'true' } }),
       el('span', { text: 'Tron' }),
+    ],
+  })
+}
+
+/** TON is API and MCP only, so it is not a ChainId. Official TON symbol from ton.org, unaltered. */
+function tonName(): HTMLElement {
+  return el('span', {
+    class: 'chain-label',
+    children: [
+      el('img', { class: 'chain-logo', attrs: { src: tonMark, alt: '', width: '86', height: '86', 'aria-hidden': 'true' } }),
+      el('span', { text: 'TON' }),
     ],
   })
 }
@@ -1199,7 +1215,7 @@ function useCases(): HTMLElement {
   const cards: Array<{ title: string; body: string; href: string; link: string; code?: string }> = [
     {
       title: 'Add the skill',
-      body: 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, or Tron, it POSTs the transaction and follows the verdict.',
+      body: 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, or TON, it POSTs the transaction and follows the verdict.',
       href: '/docs#skill',
       link: 'Skill install',
     },

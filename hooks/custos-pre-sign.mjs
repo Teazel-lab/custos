@@ -310,7 +310,7 @@ const WORLD_NAMES = new Set(["480", "0x1e0", "world", "worldchain", "world-chain
 /** peaq mainnet (3338). Its agung testnet (9990) stays uncovered. */
 const PEAQ_NAMES = new Set(["3338", "0xd0a", "peaq", "peaq-mainnet", "peaq_mainnet"]);
 const TESTNET = /testnet|sepolia|goerli|holesky|chapel|prebsc|fuji|avax-test|amoy|mumbai|agung/;
-const OTHER_NETWORK = /(?:^|[^a-z])(?:solana|starknet|sui|tron|trongrid|linea|scroll|zksync)(?:[^a-z]|$)/;
+const OTHER_NETWORK = /(?:^|[^a-z])(?:solana|starknet|sui|tron|trongrid|ton|toncenter|tonapi|linea|scroll|zksync)(?:[^a-z]|$)/;
 const BSC_TOKENS = ["bsc", "bnb", "binance", "bnbchain"];
 const ARB_TOKENS = ["arb", "arb1", "arbitrum"];
 const POLYGON_TOKENS = ["polygon", "matic"];
@@ -403,7 +403,7 @@ const NAMED_HOSTS = [
   "alchemy.com", "infura.io", "publicnode.com", "drpc.org", "quiknode.pro", "nodereal.io", "nodies.app", "ankr.com", "blastapi.io",
   "onfinality.io", "llamarpc.com", "1rpc.io", "pokt.network", "bnbchain.org", "binance.org", "base.org", "arbitrum.io", "optimism.io",
   "polygon.technology", "zkevm-rpc.com", "avax.network", "avax-test.network", "arc.network", "arc.io", "kinetiq.xyz", "robinhood.com",
-  "hyperliquid.xyz", "hyperliquid-testnet.xyz", "peaq.network", "peaq.xyz", "linea.build", "scroll.io", "zksync.io", "solana.com", "starknet.io", "sui.io", "trongrid.io", "tron.network",
+  "hyperliquid.xyz", "hyperliquid-testnet.xyz", "peaq.network", "peaq.xyz", "linea.build", "scroll.io", "zksync.io", "solana.com", "starknet.io", "sui.io", "trongrid.io", "tron.network", "toncenter.com", "tonapi.io",
 ];
 /** Of those, the ones that choose the network by the path. */
 const PATH_HOSTS = ["ankr.com", "nodies.app", "1rpc.io"];

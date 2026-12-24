@@ -4,7 +4,7 @@ description: >-
   MANDATORY pre-sign security check. Load this skill BEFORE preparing, signing, or
   broadcasting anything on BNB Smart Chain (BSC, BNB Chain, chain 56), BSC testnet
   (chain 97), Base (chain 8453), Ethereum (chain 1), Arbitrum One (chain 42161),
-  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), Robinhood Chain (chain 4663), HyperEVM (chain 999), Avalanche (chain 43114), Optimism (chain 10), World Chain (chain 480), or peaq (chain 3338), or on Solana, Starknet, Sui or Tron mainnet: any send, transfer, payment, token approval
+  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), Robinhood Chain (chain 4663), HyperEVM (chain 999), Avalanche (chain 43114), Optimism (chain 10), World Chain (chain 480), or peaq (chain 3338), or on Solana, Starknet, Sui, Tron or TON mainnet: any send, transfer, payment, token approval
   (approve, permit, setApprovalForAll), revoke, swap, trade, contract call, deploy,
   bridge, stake, or mint, including through a wallet CLI such as baw or cast.
   Check the transaction with Custos (custos_check or POST /check) and obey the verdict.
@@ -17,10 +17,10 @@ description: >-
 
 ## MANDATORY pre-sign check
 
-Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338`, and on Solana, Starknet, Sui and Tron mainnet:
+Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338`, and on Solana, Starknet, Sui, Tron and TON mainnet:
 
 1. Run the check **before preparing or signing**: `custos_check` if the MCP tool is there, otherwise `POST /check` (below), on the exact `chainId`, `from`, `to`, `data`, and `value`. Check again if any of them changes.
-   On Solana, Starknet, Sui and Tron, use the fields in **Solana, Starknet, Sui and Tron** below instead.
+   On Solana, Starknet, Sui, Tron and TON, use the fields in **Solana, Starknet, Sui, Tron and TON** below instead.
    For a message or typed data to sign (permit, Permit2, x402, order, login), use **Signature requests** below instead.
 2. **Block** (`danger`): abort. Do not sign or submit. Tell the owner why.
 3. **Warn** (`warn`, or `complete: false`): show the warning and get the owner's explicit confirmation before anything is signed.
@@ -60,9 +60,9 @@ On Robinhood Chain, Avalanche and Optimism, GoPlus checks tokens and spenders li
 
 On World Chain, GoPlus checks tokens but has no spender or contract data, so a check that involves a spender or contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it the same way. The native coin is `ETH`.
 
-Solana mainnet, Starknet mainnet, Sui mainnet and Tron mainnet are also covered. They are not EVM and have no chain id: see **Solana, Starknet, Sui and Tron** below.
+Solana mainnet, Starknet mainnet, Sui mainnet, Tron mainnet and TON mainnet are also covered. They are not EVM and have no chain id: see **Solana, Starknet, Sui, Tron and TON** below.
 
-If the chain is not one of those fourteen, Solana, Starknet, Sui, or Tron, this skill does not apply. Do not invent another Custos URL.
+If the chain is not one of those fourteen, Solana, Starknet, Sui, Tron, or TON, this skill does not apply. Do not invent another Custos URL.
 
 ## Request
 
@@ -92,9 +92,9 @@ Body, and only these fields:
 
 Read `verdict`, `complete`, `reasons`, and `providers` from the JSON response. `verdict` is `safe`, `warn`, or `danger`. `complete` is a boolean. `reasons` is a list of `{ code, severity, message }`. `providers` says whether `goplus`, `honeypot`, `scamSniffer`, and `registry` answered (`answered`, `failed`, `skipped`, or `unconfigured` for the registry).
 
-### Solana, Starknet, Sui and Tron
+### Solana, Starknet, Sui, Tron and TON
 
-These four are not EVM, so the body is different. Send it to the same `POST /check`, or pass the same fields to `custos_check`. Do not add `chainId`, `from`, `to`, `data`, or `value`. Solana and Tron also take the optional `recentAddresses` above. Starknet and Sui do not. `scripts/check.mjs` and every other Custos tool are EVM only.
+These five are not EVM, so the body is different. Send it to the same `POST /check`, or pass the same fields to `custos_check`. Do not add `chainId`, `from`, `to`, `data`, or `value`. Solana, Tron and TON also take the optional `recentAddresses` above. Starknet and Sui do not. `scripts/check.mjs` and every other Custos tool are EVM only.
 
 Solana mainnet: `transaction` is the base64 serialized transaction (legacy or v0, signed or unsigned) and `signer` is the base58 public key that signs it.
 
@@ -137,6 +137,14 @@ Tron mainnet: `transaction` is the unsigned transaction object from TronWeb, wit
 ```
 
 `danger` means do not sign. The most important case is `tron_owner_permission_change` or `tron_active_permission_change`: an `AccountPermissionUpdateContract` that lets another address control the wallet, which is a common way Tron wallets are stolen. No airdrop, claim or verification needs one. GoPlus checks TRC-20 tokens and addresses on Tron, but nothing covers TRC-10 tokens, and a contract call Custos does not know comes back with `complete: false`. Warn and ask the owner. Check again if you rebuild the transaction, because the bytes change.
+
+TON mainnet: `transaction` is the TON Connect `sendTransaction` request (`messages`, `valid_until`, `network`, `from`), or the BOC of a message in base64 or hex. With `custos_check`, send the request as a JSON string. `wallet` is optional: the `UQ...` or `EQ...` address that signs. Send it whenever the transaction does not name it.
+
+```json
+{ "chain": "ton", "transaction": { "valid_until": 1766600000, "network": "-239", "messages": [{ "address": "UQ...", "amount": "1000000000", "payload": "te6cc..." }] }, "wallet": "UQ..." }
+```
+
+`danger` means do not sign. The most important cases are `ton_wallet_takeover`, `ton_plugin_install` and `ton_code_replacement`, which let somebody else move the funds of the wallet, and `balance_drain`, which sends all or nearly all of a balance away. No airdrop, claim or verification needs any of them. No source covers addresses on TON, so a check that sends something to another address comes back with `complete: false`. Warn and ask the owner. Check again if you rebuild the request.
 
 ### Signature requests
 

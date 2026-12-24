@@ -51,7 +51,7 @@ describe('Tron on the site', () => {
       expect(read('src', file), file).toContain('chain "tron"')
       expect(read('src', file), file).toContain('CHECK_TRON')
     }
-    expect(TERMS.flatMap((section) => section.blocks.flat()).join('\n')).toContain('Sui mainnet and Tron mainnet')
+    expect(TERMS.flatMap((section) => section.blocks.flat()).join('\n')).toContain('Sui mainnet, Tron mainnet and TON mainnet')
     expect(LEGAL_UPDATED).toBe('16 December 2026')
     expect(read('public', 'llms.txt')).toContain('Tron mainnet')
     expect(read('public', 'llms-full.txt')).toContain('"chain": "tron"')

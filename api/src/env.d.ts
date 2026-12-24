@@ -66,6 +66,12 @@ declare global {
     TRON_RPC_URL?: string
     /** Optional TronGrid key. Sent to trongrid.io only, as the TRON-PRO-API-KEY header. */
     TRONGRID_API_KEY?: string
+    /** TON mainnet HTTP API in the form of TON Center. Its zero state must be the mainnet one. Empty uses https://toncenter.com, with https://tonapi.io as the fallback. */
+    TON_RPC_URL?: string
+    /** Optional TON Center key. Sent to toncenter.com only, as the X-API-Key header. */
+    TONCENTER_API_KEY?: string
+    /** Optional tonapi key. Sent to tonapi.io only, as a bearer token. */
+    TONAPI_KEY?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */

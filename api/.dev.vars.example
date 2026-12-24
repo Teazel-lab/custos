@@ -135,6 +135,14 @@ TRON_RPC_URL=
 # Optional TronGrid key. Sent to trongrid.io only, as the TRON-PRO-API-KEY header.
 TRONGRID_API_KEY=
 
+# TON mainnet HTTP API in the form of TON Center: the base URL that has /api/v2, /api/v3 and /api/emulate/v1 below it. Its zero
+# state must be the mainnet one or it is not used. Empty, wrong-chain or failing falls back to https://toncenter.com, then https://tonapi.io.
+TON_RPC_URL=
+# Recommended. TON Center takes one call a second without a key, and a check needs 3 to 6. Sent to toncenter.com only, as the X-API-Key header.
+TONCENTER_API_KEY=
+# Optional tonapi key. Sent to tonapi.io only, as a bearer token.
+TONAPI_KEY=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 
