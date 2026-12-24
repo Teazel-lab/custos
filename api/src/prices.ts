@@ -18,8 +18,9 @@ import type { AppEnv, ChainKey, KvStore } from './types'
  *    minute for each IP address, and every Worker on that address shares them.
  *
  * One lookup makes at most two requests, one per endpoint. An answer has three states, and the difference matters:
- * `priced` is a fresh price, `unpriced` means that CoinGecko answered and does not list the token, and `unknown` is
- * everything else (a timeout, a 429, an old price, an answer that makes no sense). Nothing may be concluded from `unknown`.
+ * `priced` is a fresh price, `unpriced` means that CoinGecko answered and does not list the token at all, and `unknown` is
+ * everything else (a timeout, a 429, an old price, a listed token without a price, an answer that makes no sense). Nothing
+ * may be concluded from `unknown`.
  */
 const PUBLIC_URL = 'https://api.coingecko.com/api/v3'
 const PRO_URL = 'https://pro-api.coingecko.com/api/v3'
@@ -292,12 +293,16 @@ function rowsOf(text: string): Map<string, unknown> | null {
 
 type Reading = { state: 'priced'; usd: number; updatedAt: number } | { state: 'unpriced' } | { state: 'failed' }
 
+/**
+ * Only a missing row means that a token is not listed. A row without a price is a token CoinGecko knows and has no price
+ * for right now, which says nothing about its worth. So does a price of 0: a listed token that is worth next to nothing has
+ * a tiny price (`precision=full`), and 0 may just as well stand for a market without data.
+ */
 function read(row: unknown): Reading {
   if (row === undefined) return { state: 'unpriced' }
   if (!row || typeof row !== 'object') return { state: 'failed' }
   const { usd, last_updated_at: updatedAt } = row as Record<string, unknown>
-  if (usd === undefined || usd === null || usd === 0) return { state: 'unpriced' }
-  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return { state: 'failed' }
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd <= 0) return { state: 'failed' }
   // Without a time nobody can say that the price is fresh.
   if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt) || updatedAt <= 0) return { state: 'failed' }
   return { state: 'priced', usd, updatedAt }

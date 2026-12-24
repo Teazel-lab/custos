@@ -302,9 +302,11 @@ describe('when CoinGecko does not help', () => {
 
   it.each<[string, unknown, string]>([
     ['is not listed', undefined, 'unpriced'],
-    ['has an empty row', {}, 'unpriced'],
-    ['has no price', { usd: null, last_updated_at: NOW / 1000 }, 'unpriced'],
-    ['costs nothing', { usd: 0, last_updated_at: NOW / 1000 }, 'unpriced'],
+    ['has an empty row', {}, 'unknown'],
+    ['has no price', { usd: null, last_updated_at: NOW / 1000 }, 'unknown'],
+    ['has no price field', { last_updated_at: NOW / 1000 }, 'unknown'],
+    ['costs nothing', { usd: 0, last_updated_at: NOW / 1000 }, 'unknown'],
+    ['costs next to nothing', { usd: 1e-18, last_updated_at: NOW / 1000 }, 'priced'],
     ['has a price without a time', { usd: 5 }, 'unknown'],
     ['has a time that is no number', { usd: 5, last_updated_at: 'now' }, 'unknown'],
     ['has a negative price', { usd: -5, last_updated_at: NOW / 1000 }, 'unknown'],
@@ -328,10 +330,14 @@ describe('when CoinGecko does not help', () => {
   })
 
   it('caches a price it could not read for a minute only', async () => {
-    install(() => Response.json({ [PROBE]: { usd: 1, last_updated_at: seconds() }, [TOKEN]: 'no' }))
-    const kv = new Kv()
-    await lookupPrices(env(kv), 1, [TOKEN])
-    expect(kv.puts.map((item) => item.ttl)).toEqual([PRICE_FAILED_TTL_SECONDS])
+    for (const row of ['no', {}, { usd: null }, { usd: 0 }]) {
+      install(() => Response.json({ [PROBE]: { usd: 1, last_updated_at: seconds() }, [TOKEN]: row }))
+      const kv = new Kv()
+      await lookupPrices(env(kv), 1, [TOKEN])
+      expect(kv.puts.map((item) => item.ttl)).toEqual([PRICE_FAILED_TTL_SECONDS])
+      // Another isolate reads the same from KV.
+      expect(states(await lookupPrices(env(kv.elsewhere()), 1, [TOKEN]))).toEqual({ [TOKEN]: 'unknown' })
+    }
   })
 })
 
@@ -425,10 +431,30 @@ describe('comparing what leaves with what comes back', () => {
     ['an incoming price is unknown', { out: [flow('A', 1)], in: [flow('B', 1), flow('LOST', 1)] }],
     ['an asset was not looked up', { out: [flow('A', 1)], in: [flow('C', 1)] }],
     ['a trusted incoming token is not listed', { out: [flow('A', 1)], in: [flow('JUNK', 1, { vouched: true })] }],
+    ['nobody could say whether an unlisted incoming token is trusted', { out: [flow('A', 1)], in: [flow('JUNK', 1, { unchecked: true })] }],
     ['the decimals of a priced asset are unknown', { out: [flow('A', 1)], in: [flow('B', 1, { decimals: null })] }],
     ['an amount is beyond any number', { out: [{ ...flow('A', 1), amount: 10n ** 400n }], in: [flow('B', 1)] }],
   ])('has no opinion when %s', (_name, flows) => {
     expect(compareValue(prices, flows)).toBeNull()
+  })
+
+  it('still compares a priced token when nobody could say whether it is trusted', () => {
+    expect(compareValue(prices, { out: [flow('A', 1)], in: [flow('B', 1, { unchecked: true })] })).toMatchObject({ lopsided: true })
+  })
+
+  it('says that a token is not listed instead of what it is worth', () => {
+    const value = (...back: Flow[]) => compareValue(prices, { out: [flow('A', 1)], in: back }) as ValueUsd
+    const texts = (item: ValueUsd) => [lopsidedText(item), valueMismatch(item, 'warn').message, valueMismatch(item, 'warn').explanation]
+    for (const text of [...texts(value(flow('JUNK', 1))), ...texts(value(flow('B', 3), flow('JUNK', 1)))]) {
+      expect(text).toContain('One asset you get is not listed on CoinGecko, so it counts as nothing.')
+      expect(text).not.toMatch(/less than 50%|looks like/)
+    }
+    for (const text of texts(value(flow('JUNK', 1), flow('JUNK', 2)))) expect(text).toContain('2 assets you get are not listed on CoinGecko, so they count as nothing.')
+    // With a price for everything the ratio is known.
+    const known = texts(value(flow('B', 3)))
+    for (const text of known) expect(text).not.toContain('not listed')
+    expect(known[0]).toContain('less than 50%')
+    expect(known[1]).toContain('less than 50%')
   })
 
   it('only names an asset that is a real part of what leaves', () => {

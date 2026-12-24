@@ -62,7 +62,7 @@ export function valueFlows(outcome: SuiOutcome, facts: Facts, tokens?: SuiTokenR
   if (incoming.some(([type]) => facts.released.has(type) || facts.reached.has(type))) return null
   const flow = (asset: string, amount: bigint) => {
     const record = tokens?.records.get(asset)
-    return { asset, amount, decimals: knownCoin(asset)?.decimals ?? recordDecimals(record), vouched: isTrustedCoin(asset, record) }
+    return { asset, amount, decimals: knownCoin(asset)?.decimals ?? recordDecimals(record), vouched: isTrustedCoin(asset, record), unchecked: tokens?.failed.has(asset) }
   }
   return { out: outflows(facts).map(([type, amount]) => flow(type, amount)), in: incoming.map(([type, amount]) => flow(type, amount)) }
 }

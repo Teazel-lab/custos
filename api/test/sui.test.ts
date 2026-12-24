@@ -1459,7 +1459,7 @@ describe('Sui drains that try to look like something else', () => {
         expect(JSON.stringify(after)).not.toContain('Custos has no price')
       })
 
-      it.each([['worth far less', { [COIN]: 0.001 }, 'about $1.00 comes back'], ['that CoinGecko does not list', {}, 'nothing with a known price comes back']])('calls a swap of the whole balance for a coin %s a drain', async (_name, usd, text) => {
+      it.each([['worth far less', { [COIN]: 0.001 }, 'about $1.00 comes back'], ['that CoinGecko does not list', {}, 'not listed on CoinGecko, so it counts as nothing']])('calls a swap of the whole balance for a coin %s a drain', async (_name, usd, text) => {
         expect((await swap()).verdict).toBe('warn')
         const out = await priced(usd)
         expect(out).toMatchObject({ verdict: 'danger', complete: false, valueUsd: { lopsided: true } })
@@ -1502,6 +1502,15 @@ describe('Sui drains that try to look like something else', () => {
         const before = await make()
         expect(before.verdict).toBe('warn')
         expect(settled(await priced({ [COIN]: 0.0001 }, make))).toEqual(settled(before))
+      })
+
+      it('does not call a coin untrusted when GoPlus could not be asked about it', async () => {
+        const down = () => swap({ ...lookups, [COIN]: 'down' })
+        const before = await down()
+        expect(before.verdict).toBe('warn')
+        expect(settled(await priced({}, down))).toEqual(settled(before))
+        // GoPlus answered and has no record: that is not an outage.
+        expect((await priced({}, () => swap({ ...lookups, [COIN]: 'none' }))).valueUsd).toMatchObject({ lopsided: true })
       })
 
       it('never lowers a drain because prices call the return fair', async () => {

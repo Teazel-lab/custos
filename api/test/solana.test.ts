@@ -598,7 +598,7 @@ describe('POST /check, Solana verdicts', () => {
         expect(settled(rest)).toEqual(settled(await plain()))
       })
 
-      it.each([['worth far less', { [MINT]: RIGGED }, 'about $10.00 comes back'], ['that CoinGecko does not list', {}, 'nothing with a known price comes back']])('calls a swap of the whole balance for a token %s a drain', async (_name, usd, text) => {
+      it.each([['worth far less', { [MINT]: RIGGED }, 'about $10.00 comes back'], ['that CoinGecko does not list', {}, 'not listed on CoinGecko, so it counts as nothing']])('calls a swap of the whole balance for a token %s a drain', async (_name, usd, text) => {
         expect((await plain()).verdict).toBe('warn')
         const json = await priced(usd)
         expect(json.verdict).toBe('danger')
@@ -618,6 +618,17 @@ describe('POST /check, Solana verdicts', () => {
       it('does not call a trusted token worthless because CoinGecko does not list it', async () => {
         const run = () => swap('1000000000', trusted)
         expect(settled(await priced({}, run))).toEqual(settled(await plain(run)))
+      })
+
+      it('does not call a token untrusted when GoPlus could not be asked about it', async () => {
+        const down = () => swap('1000000000', {}, { tokenDown: true })
+        const before = await plain(down)
+        expect(before.verdict).toBe('warn')
+        expect(settled(await priced({}, down))).toEqual(settled(before))
+        // A price CoinGecko does have needs nobody to vouch for the token.
+        expect((await priced({ [MINT]: RIGGED }, down)).verdict).toBe('danger')
+        // GoPlus answered and has no record: that is not an outage.
+        expect((await priced({}, () => swap('1000000000'))).valueUsd).toMatchObject({ lopsided: true })
       })
 
       it.each(NO_PRICES)('changes nothing on %s', async (_name, world) => {

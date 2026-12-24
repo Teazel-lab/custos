@@ -15,6 +15,7 @@ const V2_ROUTER = '0x7a250d5630b4cf539739df2c5dacb4c659f2488d'
 const UNIVERSAL_ROUTER = '0x66a9893cc07d91d95644aedd05d03f95e1dba8af'
 const PERMIT2 = '0x000000000022d473030f116ddee9f6b43ac78ba3'
 const ARC_USDC = '0x3600000000000000000000000000000000000000'
+const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2'
 const NATIVE = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 const ETH = 10n ** 18n
@@ -84,7 +85,12 @@ function env(kv = new Kv(), extra: Partial<AppEnv> = {}): AppEnv {
 /** swapExactETHForTokens on the Uniswap V2 router. */
 const v2 = (to = USER, router = V2_ROUTER) => ({
   chainId: 1, from: USER, to: router, value: ETH.toString(),
-  data: `0x7ff36ab5${word(0n)}${word(128n)}${word(to)}${word(9_999_999_999n)}${word(2n)}${word('0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2')}${word(TOKEN)}`,
+  data: `0x7ff36ab5${word(0n)}${word(128n)}${word(to)}${word(9_999_999_999n)}${word(2n)}${word(WETH)}${word(TOKEN)}`,
+})
+/** swapExactTokensForETH on the Uniswap V2 router. */
+const sale = () => ({
+  chainId: 1, from: USER, to: V2_ROUTER, value: '0',
+  data: `0x18cbafe5${word(ETH)}${word(0n)}${word(160n)}${word(USER)}${word(9_999_999_999n)}${word(2n)}${word(TOKEN)}${word(WETH)}`,
 })
 const callTo = (to: string, extra: Record<string, unknown> = {}) => ({ chainId: 1, from: USER, to, value: ETH.toString(), data: '0xdeadbeef', ...extra })
 /** 1 ETH goes to the pool and `amount` of `asset` comes back. */
@@ -152,7 +158,7 @@ describe('EVM swaps in USD', () => {
     const before = await check(v2())
     const { result } = await priced({}, v2())
     expect(result.valueUsd).toMatchObject({ in: 0, lopsided: true, assets: [{}, { asset: TOKEN, priceUsd: null, valueUsd: 0, priceUpdatedAt: null }] })
-    expect(find(result)).toMatchObject({ severity: 'warn', explanation: expect.stringContaining('no price for one asset') })
+    expect(find(result)).toMatchObject({ severity: 'warn', explanation: expect.stringContaining('One asset you get is not listed on CoinGecko') })
     expect(result.verdict).toBe('warn')
     expect(others(result)).toEqual(before.reasons)
     // Its decimals do not matter then.
@@ -173,6 +179,35 @@ describe('EVM swaps in USD', () => {
     const { result: silent, urls } = await priced({}, v2())
     expect(silent).not.toHaveProperty('valueUsd')
     expect(urls).toEqual([])
+  })
+
+  it('does not call an ordinary sale rigged when the node lists token events but no native transfers', async () => {
+    const sold = [log(TOKEN, USER, POOL, 1_000n * ETH), log(WETH, POOL, V2_ROUTER, ETH)]
+    // Also with a small reward in another token next to the payment nobody sees.
+    for (const logs of [sold, [...sold, log(ETH_USDC, APP, USER, 1n)]]) {
+      install({ logs })
+      const before = await check(sale())
+      const { result, urls } = await priced({ [TOKEN]: 3, [ETH_USDC]: 1 }, sale())
+      expect(settled(result)).toEqual(settled(before))
+      expect(urls).toEqual([])
+    }
+  })
+
+  it('calls a sale that pays nothing danger when native transfers are listed, or in a trace', async () => {
+    const sold = [log(TOKEN, USER, POOL, 1_000n * ETH), log(WETH, POOL, V2_ROUTER, ETH)]
+    install({ logs: [...sold, log(NATIVE, V2_ROUTER, APP, ETH)] })
+    const { result } = await priced({ [TOKEN]: 3 }, sale())
+    expect(result.simulation.mode).toBe('simulate')
+    expect(find(result)).toMatchObject({ severity: 'danger', message: expect.stringContaining('and nothing comes back') })
+    install({ trace: { type: 'CALL', from: USER, to: V2_ROUTER, value: '0x0', logs: sold } })
+    const traced = (await priced({ [TOKEN]: 3 }, sale(), env(new Kv(), { TRACE_RPC_URL_1: TRACE }))).result
+    expect(traced.simulation.mode).toBe('trace')
+    expect(find(traced)?.severity).toBe('danger')
+    // A fair one is compared as before.
+    install({ logs: [...sold, log(NATIVE, V2_ROUTER, USER, ETH)] })
+    const fair = (await priced({ [TOKEN]: 3 }, sale())).result
+    expect(fair.valueUsd).toMatchObject({ out: 3000, in: 3000, lopsided: false })
+    expect(find(fair)).toBeUndefined()
   })
 
   it('says nothing about the ratio of a small swap', async () => {

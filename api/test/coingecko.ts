@@ -7,6 +7,8 @@ export interface CoinGecko {
   usd?: Record<string, number>
   /** Seconds since CoinGecko last updated the prices. */
   age?: number
+  /** The row of every token in `usd` instead of its price. Native coins and the probe keep theirs. */
+  row?: unknown
   /** Answers every request with this status instead. */
   status?: number
   /** Answers every request with this text instead. */
@@ -34,7 +36,7 @@ export function answerPrices(world: CoinGecko, url: string): Response {
   const probe = Object.values(PLATFORMS).find((item) => item.id === platform)?.probe
   for (const address of searchParams.get('contract_addresses')?.split(',') ?? []) {
     const found = listed.find(([name]) => name.toLowerCase() === address.toLowerCase())
-    if (found) rows[address.toLowerCase()] = row(found[1])
+    if (found) rows[address.toLowerCase()] = world.row !== undefined && address !== probe ? world.row : row(found[1])
     else if (address === probe) rows[address.toLowerCase()] = row(1)
   }
   return Response.json(rows)
@@ -54,6 +56,10 @@ export const NO_PRICES: [name: string, world: () => Omit<CoinGecko, 'urls' | 'us
   ['an error with status 200', () => ({ text: '{"status":{"error_code":10005,"error_message":"no"}}' })],
   ['an empty answer', () => ({ text: '{}' })],
   ['prices that are too old', () => ({ age: 3_600 })],
+  ['a listed token with an empty row', () => ({ row: {} })],
+  ['a listed token whose price is null', () => ({ row: { usd: null, last_updated_at: Math.floor(Date.now() / 1000) } })],
+  ['a listed token without a price field', () => ({ row: { last_updated_at: Math.floor(Date.now() / 1000) } })],
+  ['a listed token with a price of 0', () => ({ row: { usd: 0, last_updated_at: Math.floor(Date.now() / 1000) } })],
 ]
 
 /** A check without what differs between two runs of the same one. */

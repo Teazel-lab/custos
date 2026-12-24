@@ -197,7 +197,8 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     }),
   )
   const failedMints = tokenRead.failed
-  const value = flows ? compareValue(prices, { out: flows.out, in: flows.in.map((flow) => ({ ...flow, vouched: trustedMints.has(flow.asset) })) }) : null
+  const back = flows?.in.map((flow) => ({ ...flow, vouched: trustedMints.has(flow.asset), unchecked: failedMints.has(flow.asset) }))
+  const value = flows && back ? compareValue(prices, { out: flows.out, in: back }) : null
   const analysis = analyze({ ...base, trustedMints, cleanMints, failedMints, late, value })
   analysis.gaps.forEach((gap) => gaps.add(gap))
   const lookalike = findLookalikes(input.known, analysis.counterparties)

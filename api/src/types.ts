@@ -226,7 +226,7 @@ export interface ValueUsd {
     direction: 'out' | 'in'
     /** Net, in base units. */
     amount: string
-    /** Null for something that comes back and that CoinGecko does not list. It counts as 0. */
+    /** Null for something that comes back and that CoinGecko does not list at all. It counts as 0. */
     priceUsd: number | null
     valueUsd: number
     priceUpdatedAt: string | null

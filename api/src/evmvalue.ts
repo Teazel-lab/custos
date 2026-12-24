@@ -6,7 +6,7 @@ import { lookupPrices } from './prices'
 import { plainRpc, rpc, rpcMatchesChain } from './rpc'
 import type { SimulationResult } from './simulate'
 import { isPermit2, knownSpender } from './spenders'
-import { swapRecipient } from './token'
+import { swapRecipient, swapsForNative } from './token'
 import type { AppEnv, ChainId, Reason, Tx, ValueUsd } from './types'
 import { compareValue, isComparable, valueMismatch, type Flow, type Flows } from './value'
 
@@ -30,6 +30,8 @@ export async function evmValue(env: AppEnv, tx: Tx, sim: SimulationResult, signa
   const none = { value: null, reasons: [] }
   const flows = evmFlows(tx, sim)
   if (!flows || flows.out.length === 0) return none
+  // Without any native transfer in the list, the node may have left out the payment for an ordinary sale.
+  if (swapsForNative(tx) && !showsNative(tx.chainId, sim)) return none
   const paysSender = swapRecipient(tx) === tx.from.toLowerCase()
   // A V2 swap to the sender that returns nothing at all is the worst rate there is. Some nodes list no token events; then
   // nothing can be said.
@@ -51,6 +53,11 @@ export async function evmValue(env: AppEnv, tx: Tx, sim: SimulationResult, signa
   const isSwap = paysSender || (knownSpender(tx.chainId, tx.to) !== null && !isPermit2(tx.to))
   const isPriced = value.assets.every((item) => item.priceUsd !== null)
   return { value, reasons: [valueMismatch(value, isSwap && isPriced ? 'danger' : 'warn')] }
+}
+
+/** A trace shows every native transfer. A node that answers eth_simulateV1 may list token events only. */
+function showsNative(chainId: ChainId, { simulation }: SimulationResult): boolean {
+  return simulation.mode === 'trace' || simulation.assetChanges.some((change) => change.asset === nativeSymbol(chainId))
 }
 
 /** Net change per asset for the sender. Null when the listed changes cannot be added up. */

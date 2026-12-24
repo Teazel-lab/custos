@@ -21,6 +21,8 @@ export interface Flow {
   decimals: number | null
   /** On a trusted list. When CoinGecko does not list such a token, the price is missing, and the token is not worthless. */
   vouched?: boolean
+  /** The trusted list did not answer for it, so nobody knows whether it is vouched for. */
+  unchecked?: boolean
 }
 
 export interface Flows {
@@ -35,18 +37,19 @@ export function isComparable(flows: Flows | null): flows is Flows {
 
 /**
  * Null when a price is missing, old or failed, when the decimals of a priced token are not known, or when something that
- * leaves has no price. Something that comes back and that CoinGecko does not list counts as worth nothing.
+ * leaves has no price. Something that comes back and that CoinGecko does not list counts as worth nothing, unless it is on
+ * a trusted list or that list could not be asked.
  */
 export function compareValue(prices: Prices, flows: Flows): ValueUsd | null {
   if (flows.out.length === 0) return null
   const assets: ValueUsd['assets'] = []
   const totals = { out: 0, in: 0 }
   for (const direction of ['out', 'in'] as const) {
-    for (const { asset, amount, decimals, vouched } of flows[direction]) {
+    for (const { asset, amount, decimals, vouched, unchecked } of flows[direction]) {
       const price = prices.get(asset)
       if (!price || price.state === 'unknown') return null
       if (price.state === 'unpriced') {
-        if (direction === 'out' || vouched) return null
+        if (direction === 'out' || vouched || unchecked) return null
         assets.push({ asset, direction, amount: amount.toString(), priceUsd: null, valueUsd: 0, priceUpdatedAt: null })
         continue
       }
@@ -97,20 +100,26 @@ export function valueSentence(value: ValueUsd): string {
   return `By CoinGecko prices, about ${usdText(value.out)} leaves the wallet and ${backText(value)} comes back.`
 }
 
+/** Why something that comes back counts as nothing. Not listed is not the same as worthless, so the text says which it is. */
+function unlistedNote(value: ValueUsd): string {
+  const count = unpricedBack(value)
+  return count === 1 ? 'One asset you get is not listed on CoinGecko, so it counts as nothing.' : `${count} assets you get are not listed on CoinGecko, so they count as nothing.`
+}
+
 /** Follows the facts of a drain that what comes back does not make up for. */
 export function lopsidedText(value: ValueUsd): string {
+  if (unpricedBack(value) > 0) return `${valueSentence(value)} ${unlistedNote(value)} That can be a drain or a rigged pool.`
   return `${valueSentence(value)} That is less than ${LOPSIDED_PERCENT}% of what you send, so it looks like a drain or a rigged pool.`
 }
 
 /** For a lopsided trade that no other rule calls a drain. */
 export function valueMismatch(value: ValueUsd, severity: Extract<Severity, 'warn' | 'danger'>): Reason & { explanation: string } {
-  const count = unpricedBack(value)
-  const message = `${valueSentence(value)} That is less than ${LOPSIDED_PERCENT}% of what is sent.`
-  const what = count === 1 ? 'one asset you get, so it counts' : `${count} assets you get, so they count`
+  const isUnlisted = unpricedBack(value) > 0
+  const message = `${valueSentence(value)} ${isUnlisted ? unlistedNote(value) : `That is less than ${LOPSIDED_PERCENT}% of what is sent.`}`
   const note = severity === 'danger'
     ? 'A fair swap returns close to what you pay, so this looks like a rigged pool.'
-    : count > 0
-      ? `CoinGecko has no price for ${what} as nothing. That is common for NFTs, new tokens and vault shares. Make sure it is what you want.`
+    : isUnlisted
+      ? `${unlistedNote(value)} That is common for NFTs, new tokens and vault shares. Make sure it is what you want.`
       : 'A fair swap returns close to what you pay. Make sure you know what else you get for it.'
   return { code: 'value_mismatch', severity, message, explanation: `${valueSentence(value)} ${note}` }
 }
