@@ -1,14 +1,14 @@
 import { addressDataMissing, tokenDataMissing } from '../chains'
 import {
-  ADDRESS_CAP, applyReputationCap, dedupe, failedAddresses, failedRegistry, failedTokens, judge, scanTokens, TOKEN_CAP,
+  ADDRESS_CAP, applyReputationCap, dedupe, failedTokens, judge, scanTokens, TOKEN_CAP,
   tokenDataUnavailableReason, unsupportedTestnet, worse,
 } from '../check'
 import { delegationReasons, readDelegates } from '../delegation'
 import { findLookalikes, type Role } from '../lookalike'
 import { approvalToEoa, eoaDelegated, providerReason } from '../messages'
 import { readPolicy } from '../policy'
-import { registrySignal } from '../registry'
-import { checkAddresses, checkTokens } from '../reputation'
+import { failedRegistry, registrySignal } from '../registry'
+import { checkAddresses, checkTokens, failedAddresses } from '../reputation'
 import { codeKind, getCode, type CodeKind } from '../rpc'
 import { supplyApprovals } from '../supply'
 import type { AppEnv, ChainId, Lookalike, Providers, Reason, TokenReportSummary, Verdict } from '../types'

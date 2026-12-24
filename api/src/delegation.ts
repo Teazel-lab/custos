@@ -1,10 +1,12 @@
 import { isAddress } from './abi'
 import { chainProfile, isChainId } from './chains'
 import { HttpError } from './http'
+import { providerReason } from './messages'
 import { shortAddress } from './plain'
-import { checkAddresses } from './reputation'
+import { failedRegistry, registrySignal, type RegistryState } from './registry'
+import { checkAddresses, failedAddresses } from './reputation'
 import { codeKind, getCode, type CodeKind } from './rpc'
-import type { AppEnv, Authorization, ChainId, Reason } from './types'
+import type { AppEnv, Authorization, ChainId, ProviderState, Reason } from './types'
 
 /**
  * EIP-7702: an authorization is the tuple (chain id, address, nonce). Once signed, it makes the signing wallet run the code
@@ -59,9 +61,18 @@ export interface Delegate {
   authorization: Authorization
   /** `unknown` when the code could not be read, on a chain Custos does not cover, or past DELEGATE_CAP. */
   kind: CodeKind
-  /** Reputation findings on the chain of the authorization, when that is not the chain of the check. */
+  /**
+   * Findings on the chain of the authorization, when that is not the chain of the check, and every lookup that did not
+   * answer. A `provider_failed` here keeps the result out of the cache, so that a retry asks again.
+   */
   reasons: Reason[]
+  /** Who answered on the chain of the authorization. `skipped` when that is the chain of the check, which has its own lookups. */
+  goplus: ProviderState
+  scamSniffer: ProviderState
+  registry: RegistryState
 }
+
+const SKIPPED = { reasons: [] as Reason[], goplus: 'skipped', scamSniffer: 'skipped', registry: 'skipped' } as const
 
 /** The chain whose code the delegation would run. An authorization for every chain, or for a chain it does not name, is read on the chain of the check. */
 function lookupChain(authorization: Authorization, chainId: ChainId): ChainId | null {
@@ -72,7 +83,7 @@ function lookupChain(authorization: Authorization, chainId: ChainId): ChainId | 
 
 /**
  * Reads the code behind each delegate: at most DELEGATE_CAP eth_getCode calls, through the shared code cache. An
- * authorization for another covered chain is also looked up in the address reputation there. Never throws.
+ * authorization for another covered chain is also looked up in the address reputation and the Custos registry there. Never throws.
  */
 export async function readDelegates(env: AppEnv, chainId: ChainId, authorizations: Authorization[], signal: AbortSignal): Promise<Delegate[]> {
   const distinct = new Map(authorizations.map((item) => [`${item.address}|${item.chainId}`, item]))
@@ -81,14 +92,28 @@ export async function readDelegates(env: AppEnv, chainId: ChainId, authorization
   return Promise.all([...distinct.values()].map(async (authorization) => {
     const chain = lookupChain(authorization, chainId)
     if (isRevocation(authorization) || chain === null || !wanted.includes(authorization.address) || ++lookups > DELEGATE_CAP) {
-      return { authorization, kind: 'unknown' as const, reasons: [] }
+      return { authorization, kind: 'unknown' as const, ...SKIPPED }
     }
     const [kind, elsewhere] = await Promise.all([
       getCode(env, chain, authorization.address, signal).then(codeKind, () => 'unknown' as const),
-      chain === chainId ? [] : checkAddresses(env, chain, [authorization.address], signal).then((found) => found.reasons, () => []),
+      chain === chainId ? SKIPPED : reputationOn(env, chain, authorization.address, signal),
     ])
-    return { authorization, kind, reasons: elsewhere.filter((reason) => reason.severity === 'danger') }
+    return { authorization, ...elsewhere, kind, reasons: kind === 'unknown' ? [...elsewhere.reasons, codeUnread()] : elsewhere.reasons }
   }))
+}
+
+/** What the address reputation and the registry of another chain say about a delegate. Notes about coverage are left out: they are about the check's own chain. */
+async function reputationOn(env: AppEnv, chain: ChainId, address: string, signal: AbortSignal): Promise<Omit<Delegate, 'authorization' | 'kind'>> {
+  const [found, registry] = await Promise.all([
+    checkAddresses(env, chain, [address], signal).catch(() => failedAddresses([address])),
+    registrySignal(env, chain, [address], signal).catch(failedRegistry),
+  ])
+  const reasons = [...registry.reasons, ...found.reasons].filter((reason) => reason.severity === 'danger' || FLAG_CODES.has(reason.code) || reason.code === 'provider_failed')
+  return { reasons, goplus: found.goplus, scamSniffer: found.scamSniffer, registry: registry.state }
+}
+
+function codeUnread(): Reason {
+  return { ...providerReason('Code lookup'), explanation: 'Custos could not read the code of an EIP-7702 delegate, so it could not see whether there is a contract at that address.' }
 }
 
 /** Reputation findings about an address. A delegate gets the whole account, so even one community report counts here. */

@@ -2,7 +2,7 @@ import type { Approval, AssetChange, Reason } from '../types'
 import { decodeIx, innerInstructions, isDecodedProgram, isPlainTokenOut, isUndecoded, tokenFlow, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
 import type { Role } from '../lookalike'
 import { nonceAdvance, nonceReason } from './nonce'
-import { isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
+import { ATA_PROGRAM, isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
 import { shortKey, solText, tokenText } from './plain'
 import { callFlows, paymentFor, takenBy, type Payment } from './swap'
 import type { RpcAccount, SimulationValue } from './rpc'
@@ -206,8 +206,10 @@ export function analyze(input: AnalyzeInput): Analysis {
     } else if (op.kind === 'closeAccount') {
       if (!mine(op.authority, op.account, op.cosigners) || op.destination === signer) continue
       // The signer only holds the close authority: the account is somebody else's, and its rent goes back to that owner.
+      // Not when the account changes hands on the way: it may be the signer's by the time it is closed.
       const owner = ownerBefore(op.account)
-      if (owner !== null && owner !== signer && owner === op.destination) continue
+      const handedOver = ops.some((other) => other.kind === 'setAuthority' && other.target === op.account)
+      if (owner !== null && owner !== signer && owner === op.destination && !handedOver) continue
       add(`close:${op.account}`, {
         code: 'close_account_to_other',
         severity: 'danger',
@@ -556,6 +558,9 @@ export function analyze(input: AnalyzeInput): Analysis {
   for (let i = 0; i < Math.max(...queues.map((queue) => queue.length)); i++) queues.forEach((queue) => queue[i]?.forEach((address) => recipients.add(address)))
   for (const [at, bal] of bals) if (bal.post > bal.pre && accounts[at] !== undefined) paidAccounts.add(accounts[at] as string)
   for (const address of passedOn(ops, top, paidAccounts, (account) => account === signer || staysOwn(account))) recipients.add(address)
+  // Without a simulation nothing shows who owns a token account that is opened here, but the message itself does.
+  const wallets = openedFor(top)
+  for (const account of [...tokenOuts.map((flow) => flow.to), ...funded.keys()]) wallets.get(account ?? '')?.forEach((wallet) => recipients.add(wallet))
   const recipientList = [...recipients].filter((address) => address !== signer && !knownProgram(address))
   /** Who the signer paid the most of this asset, as the instructions say. Someone paid in another asset is never named for it. */
   const payeeOf = (asset: string): string => {
@@ -640,6 +645,8 @@ export function analyze(input: AnalyzeInput): Analysis {
       ...does((op) => (op.kind === 'sysTransfer' && op.lamports > 0n && (op.source === signer || op.base === signer) && op.destination !== signer && !staysOwn(op.destination)) ||
         (op.kind === 'create' && op.lamports > 0n && op.source === signer && given(op.account)), 'a SOL transfer'),
       ...(tokenOuts.some((flow) => flow.to !== null && given(flow.to)) ? ['a token transfer'] : []),
+      // Read from the instruction, so a burn counts without a simulation and however little it takes.
+      ...(tokenOuts.some((flow) => flow.to === null) ? ['a token burn'] : []),
       ...(approvalList.length > 0 ? ['a token approval'] : []),
       ...does((op) => (op.kind === 'setAuthority' && mine(op.authority, op.target, op.cosigners) && op.newAuthority !== signer) ||
         (op.kind === 'handover' && heldBy(op.authority, signer) && op.newAuthority !== signer) ||
@@ -733,6 +740,22 @@ function passedOn(ops: Op[], top: Ix[], paid: Set<string>, own: (account: string
       else if (op.kind === 'assign' && held.has(op.account) && !isDecodedProgram(op.owner)) out.add(op.owner)
     }
     for (const flow of moves) if (flow.from && flow.to && flow.amount > 0n && held.has(flow.from)) pass(flow.to)
+  }
+  return out
+}
+
+/**
+ * The wallet behind each token account that a top-level Associated Token Account instruction opens: Create (no data, or 0) and
+ * CreateIdempotent (1) have the accounts [payer, token account, wallet, mint, ...]. The program refuses a wallet that is not the
+ * owner, and then the whole transaction fails.
+ * https://github.com/solana-program/associated-token-account/blob/main/interface/src/instruction.rs
+ */
+function openedFor(top: Ix[]): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  for (const { programId, accounts, data } of top) {
+    const [, account, wallet] = accounts
+    if (programId !== ATA_PROGRAM || (data?.[0] ?? 0) > 1 || !account || !wallet) continue
+    out.set(account, [...(out.get(account) ?? []), wallet])
   }
   return out
 }

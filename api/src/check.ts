@@ -6,8 +6,8 @@ import { explain, stateCompleteness } from './explain'
 import { HttpError } from './http'
 import { evmAddress, findLookalikes, knownKey, KNOWN_FIELDS, parseKnownAddresses, type Role } from './lookalike'
 import { providerReason, tokenDataUnavailable, UNSUPPORTED_TESTNET } from './messages'
-import { REGISTRIES, registrySignal, type RegistryState } from './registry'
-import { checkAddresses, checkTokens, type AddressReputation, type TokenReputation } from './reputation'
+import { failedRegistry, REGISTRIES, registrySignal, type RegistryState } from './registry'
+import { checkAddresses, checkTokens, failedAddresses, type AddressReputation, type TokenReputation } from './reputation'
 import { addressDataMissing, CHAIN_ERROR, chainProfile, isChainId, tokenDataMissing } from './chains'
 import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
@@ -81,10 +81,11 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     ...(tokenDataMissing(tx.chainId) || addressDataMissing(tx.chainId) ? [tokenDataUnavailableReason(tx.chainId)] : []),
   ])
   const providers: Providers = {
-    goplus: worse(tokenRep.goplus, extraTokens.goplus, addressRep.goplus, extraAddresses.goplus),
+    // A delegate may be looked up on another chain than the rest. A miss there is a miss of this check.
+    goplus: worse(tokenRep.goplus, extraTokens.goplus, addressRep.goplus, extraAddresses.goplus, ...delegates.map((item) => item.goplus)),
     honeypot: worse(tokenRep.honeypot, extraTokens.honeypot),
-    scamSniffer: worse(addressRep.scamSniffer, extraAddresses.scamSniffer),
-    registry: registryState(registry.state, extraRegistry.state),
+    scamSniffer: worse(addressRep.scamSniffer, extraAddresses.scamSniffer, ...delegates.map((item) => item.scamSniffer)),
+    registry: registryState(registry.state, extraRegistry.state, ...delegates.map((item) => item.registry)),
   }
   const tokenGap =
     decodedTokens.length > tokens.length ||
@@ -214,10 +215,10 @@ export function worse(...states: ProviderState[]): ProviderState {
   return 'skipped'
 }
 
-function registryState(first: RegistryState, extra: RegistryState): Providers['registry'] {
-  if (first === 'failed' || extra === 'failed') return 'failed'
-  if (first === 'unconfigured' || extra === 'unconfigured') return 'unconfigured'
-  if (first === 'answered' || extra === 'answered') return 'answered'
+function registryState(...states: RegistryState[]): Providers['registry'] {
+  if (states.includes('failed')) return 'failed'
+  if (states.includes('unconfigured')) return 'unconfigured'
+  if (states.includes('answered')) return 'answered'
   return 'skipped'
 }
 
@@ -235,15 +236,6 @@ export function failedTokens(tokens: string[]): TokenReputation {
     uncovered: unique(tokens),
     honeypot: 'failed',
     goplus: 'failed',
-  }
-}
-
-export function failedAddresses(addresses: string[]): AddressReputation {
-  return {
-    reasons: [providerReason('Address reputation')],
-    scamSniffer: 'failed',
-    goplus: 'failed',
-    goplusFailed: unique(addresses),
   }
 }
 
@@ -296,10 +288,6 @@ async function addressKind(env: AppEnv, tx: Tx, address: string, signal: AbortSi
   } catch {
     return 'unknown' as const
   }
-}
-
-export function failedRegistry(): { reasons: Reason[]; state: RegistryState } {
-  return { reasons: [providerReason('Registry')], state: 'failed' }
 }
 
 export function tokenDataUnavailableReason(chainId: ChainId): Reason {

@@ -97,6 +97,11 @@ export async function registrySignal(
   return { reasons, state: failed ? 'failed' : 'answered' }
 }
 
+/** The answer when the whole lookup threw. */
+export function failedRegistry(): { reasons: Reason[]; state: RegistryState } {
+  return { reasons: [providerReason('Registry')], state: 'failed' }
+}
+
 export async function reportFor(env: AppEnv, chainId: ChainId, address: string): Promise<ReportResponse> {
   const view = await readRegistry(env, chainId, address)
   const response: ReportResponse = {

@@ -76,7 +76,7 @@ export interface SignatureDetails {
   /** Message requests: the start of the text, as sent by the app. It is untrusted. */
   text?: string
   textTruncated?: boolean
-  /** EIP-7702: the code the wallet would run, and whether this takes a delegation away instead. */
+  /** EIP-7702: the code the wallet would run, and whether this takes a delegation away instead. In a message it only says what the payload names. */
   authorization?: Authorization & { revokes: boolean }
 }
 

@@ -4,7 +4,7 @@ import { handle } from '../src/index'
 import { findLookalikes } from '../src/lookalike'
 import { base58Decode, base58Encode, base64Encode, readCompactU16, writeCompactU16 } from '../src/solana/bytes'
 import { parseSolanaTx, runSolanaCheck } from '../src/solana/check'
-import { JUPITER_V6_PROGRAM, MEMO_V4_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, UPGRADEABLE_LOADER, VOTE_PROGRAM } from '../src/solana/programs'
+import { ATA_PROGRAM, JUPITER_V6_PROGRAM, MEMO_V4_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, UPGRADEABLE_LOADER, VOTE_PROGRAM } from '../src/solana/programs'
 import { parseTransaction } from '../src/solana/tx'
 import { counterKey, normalizeChains, readUsage, recordCheck } from '../src/telemetry'
 import type { AppEnv, CheckResponse } from '../src/types'
@@ -2024,6 +2024,20 @@ describe('durable nonce, closed accounts and address poisoning on Solana', () =>
     }
   })
 
+  it.each([['Burn', token([1, 7, 0], [8, ...u64(1n)])], ['BurnChecked', token([1, 7, 0], [15, ...u64(1n), 6])]])('returns danger for a durable nonce with a %s, however small, also when the RPC or the simulation is down', async (_name, ix) => {
+    for (const program of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+      for (const world of [{}, { simStatus: 503 }, { rpcStatus: 503 }] as World[]) {
+        const json = await run([advance(), ix], { program, world })
+        expect(json.verdict).toBe('danger')
+        expect(json.reasons.find((item) => item.code === 'durable_nonce_drain')?.message).toContain('a token burn')
+        copyIsClean(json)
+      }
+      expect(codes(await run([ix], { program, world: { rpcStatus: 503 } }))).not.toContain('durable_nonce_drain')
+    }
+    // Burning nothing gives nothing away.
+    expect(codes(await run([advance(), token([1, 7, 0], [8, ...u64(0n)])], { world: { rpcStatus: 503 } }))).toContain('durable_nonce')
+  })
+
   it('returns danger when a lookup table hides the instruction beside the nonce', async () => {
     const tx = buildTx({
       keys: [SIGNER, NONCE, SYSVAR, SYSTEM_PROGRAM, TOKEN_PROGRAM], readonlyUnsigned: 3,
@@ -2101,6 +2115,21 @@ describe('durable nonce, closed accounts and address poisoning on Solana', () =>
       expect(codes(await run([token([1, 2, 0], [9])], { program, owner: DEST, world: { rpcStatus: 503 } }))).toContain('close_account_to_other')
     })
 
+    it('flags the rent when the account changes hands in the same transaction', async () => {
+      // DEST's account, handed to the signer (who signs too), then closed to DEST.
+      const close = token([1, 2, 0], [9])
+      for (const kind of [2, 3]) {
+        const json = await run([token([1, 2], [6, kind, 1, ...bytes(SIGNER)]), close], { program, owner: DEST })
+        expect(json.verdict).toBe('danger')
+        expect(codes(json)).toContain('close_account_to_other')
+        copyIsClean(json)
+      }
+      const inner = [{ index: 0, instructions: [{ programId: program, parsed: { type: 'setAuthority', info: { account: TOKEN_ACCOUNT, authority: DEST, authorityType: 'accountOwner', newAuthority: SIGNER } } }] }]
+      expect(codes(await run([other([1, 2], [1]), close], { program, owner: DEST, inner }))).toContain('close_account_to_other')
+      // A change to another account says nothing about this one.
+      expect(codes(await run([token([4, 0], [6, 3, 1, ...bytes(SIGNER)]), close], { program, owner: DEST }))).not.toContain('close_account_to_other')
+    })
+
     it('sees it in an inner instruction', async () => {
       const inner = [{ index: 0, instructions: [{ programId: program, parsed: { type: 'closeAccount', info: { account: TOKEN_ACCOUNT, destination: DEST, owner: SIGNER } } }] }]
       expect(codes(await run([other([0, 1], [1])], { program, inner }))).toContain('close_account_to_other')
@@ -2141,6 +2170,45 @@ describe('durable nonce, closed accounts and address poisoning on Solana', () =>
       const states = [wallet(SOL), tokenAccount(SIGNER, '1000'), tokenAccount(FAKE, '0')]
       const json = await run([token([1, 2, 0], [3, ...u64(5n)])], { extra: { knownAddresses: [REAL] }, world: { pre: [...states, null, tokenAccount(SIGNER, '5')], sim: { pre: [SOL, 1, 1], post: [SOL - 5000, 1, 1], noTokens: true, accounts: [...states, null, tokenAccount(SIGNER, '5')] } } })
       expect(json.lookalikes?.[0]).toMatchObject({ address: FAKE, lookalikeOf: REAL })
+    })
+
+    describe('a token account that the transaction opens for the recipient', () => {
+      const NEW = key(40)
+      // 0 signer, 1 own token account, 2 new token account, 3 wallet, 4 mint, 5 system, 6 token program, 7 associated token program
+      const open = (walletAt: number, data: number[] = [1]): Ix => ({ program: 7, accounts: [0, 2, walletAt, 4, 5, 6], data })
+      const pay: Ix = { program: 6, accounts: [1, 4, 2, 0], data: [12, ...u64(5n), 6] }
+      const send = async (ixs: Ix[], world: World, recipient = FAKE) => {
+        install({ pre: [wallet(SOL), tokenAccount(SIGNER, '1000'), null], ...world })
+        const tx = buildTx({ keys: [SIGNER, TOKEN_ACCOUNT, NEW, recipient, MINT, SYSTEM_PROGRAM, TOKEN_PROGRAM, ATA_PROGRAM], readonlyUnsigned: 5, ixs })
+        return (await check({ ...body(tx), recentAddresses: [REAL] })).json
+      }
+      const down: [string, World][] = [
+        ['the simulation is down', { simStatus: 503 }],
+        ['the RPC is down', { rpcStatus: 503 }],
+        ['the simulation fails', { sim: { err: { InstructionError: [1, { Custom: 1 }] } } }],
+      ]
+
+      it.each(down)('is danger for a lookalike wallet when %s', async (_name, world) => {
+        for (const data of [[1], [0], []]) {
+          const json = await send([open(3, data), pay], world)
+          expect(json.verdict).toBe('danger')
+          expect(json.lookalikes).toEqual([{ address: FAKE, lookalikeOf: REAL, role: 'recipient', matchingStart: 4, matchingEnd: 4 }])
+          copyIsClean(json)
+        }
+        // SOL that is wrapped for the recipient goes the same way.
+        const wrapped = await send([open(3), { program: 5, accounts: [0, 2], data: [...u32(2), ...u64(5n)] }], world)
+        expect(wrapped.lookalikes?.[0]).toMatchObject({ address: FAKE })
+      })
+
+      it.each(down)('looks up the wallet, and leaves an honest one alone, when %s', async (_name, world) => {
+        const honest = await send([open(3), pay], world, REAL)
+        expect(codes(honest)).not.toContain('address_lookalike')
+        expect(goplusCalls.some((url) => url.includes(REAL))).toBe(true)
+        expect((await send([open(3), pay], { ...world, flagged: new Set([FOREIGN]) }, FOREIGN)).verdict).toBe('danger')
+        // RecoverNested has other accounts, and an account that is not paid is nobody's payment.
+        expect(await send([open(3, [2]), pay], world)).not.toHaveProperty('lookalikes')
+        expect(await send([open(3)], world)).not.toHaveProperty('lookalikes')
+      })
     })
 
     it('keeps case, and does not flag the known address itself', async () => {

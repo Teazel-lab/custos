@@ -41,7 +41,8 @@ export function decodeAuthorization(bytes: Uint8Array): Authorization | null {
 
 /**
  * One EIP-7702 authorization to sign. What its delegate is, a contract, a wallet or a flagged address, needs the network, so
- * those reasons are added by runSignatureCheck. `disguised` says that it was sent as a message to sign.
+ * those reasons are added by runSignatureCheck. `disguised` says that it was sent as a message to sign. That is never how a
+ * wallet takes a delegation away, so only a real authorization request to do so is safe.
  */
 export function analyzeAuthorization(request: SignatureRequest, authorization: Authorization, disguised: boolean): Analysis {
   const revokes = isRevocation(authorization)
@@ -49,9 +50,11 @@ export function analyzeAuthorization(request: SignatureRequest, authorization: A
   const scope = authorization.chainId === '0' ? ' on every chain that supports EIP-7702' : authorization.chainId === null ? '' : ` on ${isChainId(named) ? chainProfile(named).name : `chain ${authorization.chainId}`}`
   const out: Analysis = {
     details: { method: request.method, kind: 'eip7702_authorization', recognized: true, permissions: [], deadline: null, authorization: { ...authorization, revokes } },
-    action: revokes
-      ? `This signature removes the EIP-7702 delegation of your wallet${scope}`
-      : `This signature hands control of your wallet to the code at ${shortAddress(authorization.address)}${scope}`,
+    action: !revokes
+      ? `This signature hands control of your wallet to the code at ${shortAddress(authorization.address)}${scope}`
+      : disguised
+        ? 'This message is an encoded account authorization (EIP-7702), not text. Signing it as a message is not how a wallet removes a delegation'
+        : `This signature removes the EIP-7702 delegation of your wallet${scope}`,
     reasons: [],
     // Reputation is read on the chain where the authorization works, when Custos covers it.
     chainId: isChainId(named) ? named : request.chainId,
@@ -61,16 +64,19 @@ export function analyzeAuthorization(request: SignatureRequest, authorization: A
     addresses: revokes ? [] : [authorization.address],
     checkCode: false,
     // Custos does not read what the delegate's code would do.
-    gap: !revokes,
-    authorization,
+    gap: !revokes || disguised,
+    // Left out so that no reason says a delegation is removed: a signed message is not a request to do that.
+    ...(revokes && disguised ? {} : { authorization }),
   }
-  if (revokes) return out
   if (disguised) {
     out.reasons.push({
       code: 'raw_transaction', severity: 'danger', message: 'The message is an encoded account authorization (EIP-7702), not text.',
-      explanation: 'This message is an encoded account authorization in disguise. Signing it could put someone else\'s code in control of your wallet.',
+      explanation: revokes
+        ? 'This message is an encoded account authorization in disguise. It names no new code, but signing it as a message is not how a delegation is removed, so whoever asks for this wants something else.'
+        : 'This message is an encoded account authorization in disguise. Signing it could put someone else\'s code in control of your wallet.',
     })
   }
+  if (revokes) return out
   if (authorization.chainId !== null && authorization.chainId !== '0' && authorization.chainId !== String(request.chainId)) {
     out.reasons.push({
       code: 'signature_chain_mismatch', severity: 'warn', message: `The authorization is for chain ${authorization.chainId}, but this request is for chain ${request.chainId}.`,

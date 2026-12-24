@@ -776,6 +776,29 @@ describe('messages', () => {
     }
   })
 
+  it('is danger for a hash with invisible characters or quotes around it', async () => {
+    const hash = '0x' + 'ab'.repeat(32)
+    const dressed = [
+      ...['\u200b', '\u200d', '\u2060', '\ufeff', '\u00ad', '\ufe0f', '\u3164', '\u202e', '\u00a0', '\u{e0020}'].flatMap((hidden) => [hash + hidden, hidden + hash, hash.slice(0, 20) + hidden + hash.slice(20)]),
+      ...['""', "''", '``', '\u201c\u201d', '\u2018\u2019', '\u00ab\u00bb'].map((pair) => pair[0] + hash + pair[1]),
+      `"${hash.slice(2)}"`, `\u200b" ${hash}\u200b "\n`, `${hash.slice(0, 34)}\n${hash.slice(34)}`, `"0x1901${'ab'.repeat(64)}"`,
+    ]
+    for (const message of dressed) {
+      for (const sent of [message, toHex(message)]) {
+        for (const method of ['personal_sign', 'eth_sign']) {
+          const { body } = await send(text(sent, { method }))
+          expect(body, JSON.stringify(message)).toMatchObject({ verdict: 'danger', complete: false, signature: { kind: 'hash' } })
+          expect(codes(body)).toContain('blind_hash')
+          expect(JSON.stringify(body)).not.toContain('abababab')
+        }
+      }
+    }
+    // Quoted words and text with a hidden character in it are still text.
+    for (const message of ['"Welcome to Example!"', 'Welcome\u200b to Example!', `"Order ID: ${hash}"`, `"${'ab'.repeat(31)}"`]) {
+      expect(codes((await send(text(message))).body), message).not.toContain('blind_hash')
+    }
+  })
+
   it('is danger for a raw transaction in either method, and incomplete for unreadable bytes', async () => {
     const legacy = '0xe9808504a817c80082520894' + '35'.repeat(20) + '880de0b6b3a764000080'
     const list = legacy.length / 2 - 1
@@ -848,6 +871,7 @@ describe('EIP-7702 authorizations', () => {
         signature: { method, kind: 'eip7702_authorization', recognized: true, authorization: { address: SPENDER, chainId: '1', nonce: '7', revokes: false } },
       })
       expect(codes(body)).toContain('eip7702_delegation')
+      expect(codes(body)).not.toContain('provider_failed')
       expect(body.summary).toContain('hands control of your wallet to the code at 0x2222…2222 on Ethereum')
       expectHonest(body)
     }
@@ -897,11 +921,30 @@ describe('EIP-7702 authorizations', () => {
       expect(body).toMatchObject({ verdict: 'danger', signature: { kind: 'eip7702_authorization', authorization: { address: SPENDER, chainId: '1', nonce: '5' } } })
       expect(codes(body)).toEqual(expect.arrayContaining(['raw_transaction', 'eip7702_delegation']))
     }
-    const revoke = await send(text(payload(ZERO, 1, 5)))
-    expect(revoke.body.verdict).toBe('safe')
-    expect(codes(revoke.body)).toEqual(['eip7702_revocation'])
-    // eth_sign keeps the warning about the method, never one about the revocation.
-    expect(codes((await send(text(payload(ZERO, 1, 5), { method: 'eth_sign' }))).body).sort()).toEqual(['eip7702_revocation', 'eth_sign'])
+  })
+
+  it('is danger for a revocation payload in a message, and never says that it removes a delegation', async () => {
+    const wide = `0x05de0194${ZERO.slice(2)}87${'11'.repeat(7)}`
+    // Exactly 32 bytes, so it is a raw 32 byte value as well.
+    expect(wide).toHaveLength(66)
+    for (const message of [payload(ZERO, 1, 5), payload(ZERO, 0, 5), wide, toHex(payload(ZERO, 1, 5)), `"${payload(ZERO, 1, 5)}"`]) {
+      for (const method of ['personal_sign', 'eth_sign']) {
+        const { body } = await send(text(message, { method }))
+        expect(body, message).toMatchObject({ verdict: 'danger', complete: false, signature: { kind: 'eip7702_authorization' } })
+        expect(codes(body).sort()).toEqual(method === 'eth_sign' ? ['eth_sign', 'raw_transaction'] : ['raw_transaction'])
+        expect(body.summary).toContain('not how a wallet removes a delegation')
+        expect(JSON.stringify(body)).not.toMatch(/removes the|takes away the code/)
+        expectHonest(body)
+      }
+    }
+    // The real request to do so stays safe, for both method names.
+    for (const method of ['wallet_signAuthorization', 'eth_signAuthorization']) {
+      for (const authorization of [{ address: ZERO, chainId: 1, nonce: 5 }, payload(ZERO, 1, 5), wide]) {
+        const { body } = await send(auth(authorization, { method }))
+        expect(body).toMatchObject({ verdict: 'safe', complete: true })
+        expect(codes(body)).toEqual(['eip7702_revocation'])
+      }
+    }
   })
 
   it('applies the owner policy to the delegate', async () => {

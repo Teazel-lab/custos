@@ -11,6 +11,9 @@ const TEXT_SHOWN = 500
 const HEX = /^0[xX](?:[0-9a-fA-F]{2})+$/
 /** Characters that change or hide what the reader sees. Tab, line feed and carriage return are fine. */
 const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/u
+/** What a reader does not see around or inside a value: spaces, control and format characters, fillers, variation selectors. */
+const INVISIBLE = /[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]+/gu
+const QUOTES = /^[\p{Quotation_Mark}`]+|[\p{Quotation_Mark}`]+$/gu
 const SECRET = /\b(?:(?:seed|recovery|secret|backup|mnemonic)[\s_-]*(?:phrase|words?|key)|mnemonic|private[\s_-]*keys?|keystore|12[\s-]*words?|24[\s-]*words?)\b/i
 const ASK = /\b(?:enter|send|share|provide|type|paste|submit|reveal|give|verify|confirm|import|input|tell|export|reply|include|disclose|supply|upload|need|require[ds]?|fill)\b/i
 /** "Never share your private key" is advice. The clause ends at a comma, so "never mind, enter your seed phrase" still asks. */
@@ -72,8 +75,9 @@ export function analyzeMessage(request: SignatureRequest, message: string, now: 
 }
 
 function messageAnalysis(request: SignatureRequest, raw: boolean, bytes: Uint8Array | null, text: string | null, now: number): Analysis {
-  // A hex string shown as text is as unreadable as the bytes.
-  const inner = text !== null && HEX.test(text.trim()) ? toBytes(text.trim()) : null
+  // A hex string shown as text is as unreadable as the bytes, also in quotes or with characters in it that nobody sees.
+  const bare = text === null ? '' : text.replace(INVISIBLE, '').replace(QUOTES, '')
+  const inner = HEX.test(bare) ? toBytes(bare) : null
   const authorization = [bytes, inner].map((item) => item && decodeAuthorization(item)).find((item) => item !== null)
   if (authorization) return analyzeAuthorization(request, authorization, true)
   if ([bytes, inner].some((item) => item && looksLikeTransaction(item))) {
@@ -81,7 +85,7 @@ function messageAnalysis(request: SignatureRequest, raw: boolean, bytes: Uint8Ar
       'This message is an encoded transaction or account authorization in disguise. Signing it could let someone send it for you.')
   }
   const isHash = (item: Uint8Array | null) => item !== null && (item.length === 32 || (item.length === 66 && item[0] === 0x19 && item[1] === 0x01))
-  const bareHash = text !== null && /^[0-9a-fA-F]{64}$/.test(text.trim())
+  const bareHash = /^[0-9a-fA-F]{64}$/.test(bare)
   // eth_sign of exactly 32 bytes is blind even when the bytes happen to be printable.
   if ((raw && isHash(bytes)) || (text === null && isHash(bytes)) || isHash(inner) || bareHash) {
     return opaque(request, 'hash', 'This message is a hash, so nobody can see what it stands for', 'danger', 'blind_hash', 'The message is a bare hash with no readable text. What it authorizes cannot be seen.',

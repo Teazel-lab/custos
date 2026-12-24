@@ -3,6 +3,7 @@ import { clearGoPlusRateLimitForTests } from '../src/goplus'
 import { parseTx, requestHash } from '../src/check'
 import { handle } from '../src/index'
 import { evmAddress, findLookalikes, KNOWN_CAP, parseKnownAddresses } from '../src/lookalike'
+import { REGISTRIES } from '../src/registry'
 import type { AppEnv, CheckResponse } from '../src/types'
 
 /** EIP-7702 delegations and address poisoning in POST /check and hosted MCP. Everything runs in memory: no network. */
@@ -30,6 +31,11 @@ interface World {
   /** Registry report counts. */
   reports?: Record<string, number>
   logs?: { address: string; topics: string[]; data: string }[]
+  /** Chain ids whose GoPlus address lookups fail. */
+  goplusDown?: number[]
+  scamDown?: boolean
+  /** The registry calls fail. */
+  registryDown?: boolean
 }
 
 let requests: { url: string; method: string; address?: string }[] = []
@@ -51,13 +57,19 @@ function install(world: World = {}): void {
       }
       if (body.method === 'eth_simulateV1') return ok([{ calls: [{ status: '0x1', returnData: '0x', logs: world.logs ?? [] }] }])
       if (body.method === 'eth_call') {
-        const data = (body.params[0] as { data: string }).data
+        const { to, data } = body.params[0] as { to: string; data: string }
+        if (to === REGISTRIES[56]) {
+          requests.push({ url, method: 'registry', address: `0x${data.slice(-40)}` })
+          if (world.registryDown) return new Response('down', { status: 500 })
+        }
         const reported = Object.entries(world.reports ?? {}).find(([item]) => data.endsWith(item.slice(2)))
         return ok('0x' + word(BigInt(reported?.[1] ?? 0)) + word(BigInt(reported?.[1] ?? 0)) + '0'.repeat(64 * 4))
       }
       return Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'no' } })
     }
     requests.push({ url, method: 'GET' })
+    if (url.includes('/address_security/') && world.goplusDown?.some((chainId) => url.includes(`chain_id=${chainId}`))) return new Response('down', { status: 500 })
+    if (url.includes('scamsniffer') && world.scamDown) return new Response('down', { status: 500 })
     if (url.includes('/address_security/')) return Response.json({ code: 1, result: { phishing_activities: world.flagged?.some((item) => url.includes(item)) ? '1' : '0', honeypot_related_address: '0' } })
     if (url.includes('/token_security/')) return Response.json({ code: 1, result: { [TOKEN]: { is_honeypot: '0', cannot_sell_all: '0' } } })
     if (url.includes('scamsniffer')) return Response.json(world.scam ?? [])
@@ -177,6 +189,80 @@ describe('EIP-7702 delegations in POST /check', () => {
     expect(find(result, 'eip7702_delegation')?.message).toContain('on Base, not on')
     expect(requests.some((item) => item.url === BASE && item.method === 'eth_getCode' && item.address === DELEGATE)).toBe(true)
     expect(requests.some((item) => item.url.includes(DELEGATE) && item.url.includes('chain_id=8453'))).toBe(true)
+  })
+
+  describe('an authorization for another chain than the check', () => {
+    const elsewhere = { chainId: 8453, authorizationList: [{ address: DELEGATE, chainId: 56, nonce: 1 }] }
+    const stored = (e: ReturnType<typeof env>) => [...e.CACHE.store.keys()].filter((key) => key.startsWith('check:'))
+
+    it.each([1, 4, 5, 50])('is danger when the registry of the chain it names has %i report(s) on the delegate', async (count) => {
+      install({ code: plainWallet, reports: { [DELEGATE]: count } })
+      const { result } = await check(elsewhere)
+      expect(result).toMatchObject({ verdict: 'danger', complete: false, providers: { registry: 'answered' } })
+      expect(find(result, 'eip7702_delegate_flagged')).toMatchObject({ severity: 'danger' })
+      expect(find(result, 'registry_reports')?.message).toContain(`${count} report(s) on ${DELEGATE}`)
+      expect(requests.filter((item) => item.method === 'registry').every((item) => item.url === BSC && item.address === DELEGATE)).toBe(true)
+      expectCopy(result)
+    })
+
+    it.each([['GoPlus', { flagged: [DELEGATE] }], ['ScamSniffer', { scam: [DELEGATE] }]] as [string, World][])('is danger when %s flags the delegate', async (_name, world) => {
+      install({ code: plainWallet, ...world })
+      expect(codes((await check(elsewhere)).result)).toContain('eip7702_delegate_flagged')
+    })
+
+    it('stays a warning without reports, says who answered, and is cached', async () => {
+      install({ code: plainWallet })
+      const e = env()
+      const { result } = await check(elsewhere, e)
+      expect(result).toMatchObject({ verdict: 'warn', complete: false, providers: { goplus: 'answered', scamSniffer: 'answered', registry: 'answered' } })
+      expect(codes(result)).not.toContain('provider_failed')
+      expect(stored(e)).toHaveLength(1)
+      // Nothing is read on BNB Chain when the authorization is for the chain of the check.
+      requests = []
+      await check({ ...elsewhere, authorizationList: [{ address: DELEGATE, chainId: 8453 }] })
+      expect(requests.some((item) => item.url === BSC)).toBe(false)
+    })
+
+    it.each([
+      ['GoPlus', 'goplus', { goplusDown: [56] }, { flagged: [DELEGATE] }],
+      ['ScamSniffer', 'scamSniffer', { scamDown: true }, null],
+      ['Registry', 'registry', { registryDown: true }, { reports: { [DELEGATE]: 1 } }],
+    ] as [string, 'goplus' | 'scamSniffer' | 'registry', World, World | null][])('says so when %s does not answer there, and does not cache the result', async (name, provider, down, flagged) => {
+      install({ code: plainWallet, ...down })
+      const e = env()
+      const { result } = await check(elsewhere, e)
+      expect(result).toMatchObject({ verdict: 'warn', complete: false, providers: { [provider]: 'failed' } })
+      expect(result.reasons.some((reason) => reason.code === 'provider_failed' && reason.message.startsWith(`${name} did not answer`))).toBe(true)
+      expect(stored(e)).toEqual([])
+      expectCopy(result)
+      if (!flagged) return
+      // The retry asks again, and sees what the first one missed.
+      install({ code: plainWallet, ...flagged })
+      const retry = await check(elsewhere, e)
+      expect(retry.result).toMatchObject({ verdict: 'danger', providers: { [provider]: 'answered' } })
+      expect(codes(retry.result)).toContain('eip7702_delegate_flagged')
+    })
+  })
+
+  it('does not cache a result when the code of a delegate could not be read', async () => {
+    for (const chainId of [56, 8453]) {
+      const e = env()
+      const request = { authorizationList: [{ address: DELEGATE, chainId }] }
+      install({ code: { ...plainWallet, [DELEGATE]: null } })
+      const { result } = await check(request, e)
+      expect(result.verdict).toBe('danger')
+      expect(codes(result)).toEqual(expect.arrayContaining(['eip7702_delegate_unchecked', 'provider_failed']))
+      expect([...e.CACHE.store.keys()].filter((key) => key.startsWith('check:'))).toEqual([])
+      expectCopy(result)
+      install({ code: plainWallet })
+      const retry = await check(request, e)
+      expect(retry.result.verdict).toBe('warn')
+      expect(codes(retry.result)).not.toContain('eip7702_delegate_unchecked')
+    }
+    // A chain Custos does not cover has nothing to retry.
+    install({ code: plainWallet })
+    const uncovered = await check({ authorizationList: [{ address: DELEGATE, chainId: 424242 }] })
+    expect(codes(uncovered.result)).not.toContain('provider_failed')
   })
 
   it('judges every entry of a list, and bounds the lookups', async () => {
