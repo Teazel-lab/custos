@@ -406,6 +406,8 @@ function nativeRules({ tx, account }: AnalyzeInput, out: Analysis): void {
   }
 }
 
+const TO_ZERO = 'If you do not trust that address, set the allowance to zero instead.'
+
 function approvalRules({ tx, facts, tokens, spenders, supplies }: AnalyzeInput, out: Analysis): void {
   const { owner } = tx.contract
   for (const { token, owner: from, spender, amount, operator } of facts.approvals) {
@@ -417,6 +419,8 @@ function approvalRules({ tx, facts, tokens, spenders, supplies }: AnalyzeInput, 
     // A DAI style permit has no amount: it is all or nothing.
     const unlimited = operator || amount === null || isUnlimited(token, amount) || (supply !== undefined && amount >= supply)
     out.approvals.push({ token, owner: from, spender, amount: amount?.toString() ?? null, operator, unlimited })
+    // What the simulation says is left after a decrease. It is no new right, and as dangerous as one.
+    const left = facts.call?.lowers === true && facts.call.revokes === spender && token === addressIn(tx.contract.value, 'contract_address') && from === owner && !operator
     if (amount === 0n) {
       out.actions.push(`sets the ${coin} allowance of ${who} to zero`)
       out.reasons.push(reason('tron_approval_revoke', 'info', `Allowance on ${token} for ${spender} set to zero.`, `This removes the ${coin} allowance of ${who}.`))
@@ -428,16 +432,20 @@ function approvalRules({ tx, facts, tokens, spenders, supplies }: AnalyzeInput, 
         `This lets ${who} move every NFT you hold in ${shortTron(token)}, now and later, until you remove it.`))
     } else if (unlimited) {
       const known = tronSpender(spender)
-      out.actions.push(`lets ${who} spend an unlimited amount of ${coin}`)
+      out.actions.push(`${left ? 'still ' : ''}lets ${who} spend an unlimited amount of ${coin}`)
       out.reasons.push(known
-        ? reason('unlimited_approval_known', 'warn', `Unlimited allowance on ${token} to ${known} (${spender}). Prefer approving only the amount you need.`,
-          `This lets ${who} spend all of the ${coin} in ${mine}, now and later, whenever a Permit2 signature of yours allows it. Approving only the amount you need is safer.`)
-        : reason('unlimited_approval', 'danger', `Unlimited allowance on ${token} to ${spender}.`,
-          `This lets ${who} take all of the ${coin} in ${mine} at any time, now and later, without asking again.`))
+        ? reason('unlimited_approval_known', 'warn', left ? `The allowance on ${token} to ${known} (${spender}) is still unlimited after this decrease.` : `Unlimited allowance on ${token} to ${known} (${spender}). Prefer approving only the amount you need.`,
+          left ? `This is meant to lower an allowance, but ${who} could still spend all of the ${coin} in ${mine} afterwards, whenever a Permit2 signature of yours allows it. ${TO_ZERO}`
+            : `This lets ${who} spend all of the ${coin} in ${mine}, now and later, whenever a Permit2 signature of yours allows it. Approving only the amount you need is safer.`)
+        : reason('unlimited_approval', 'danger', left ? `The allowance on ${token} to ${spender} is still unlimited after this decrease.` : `Unlimited allowance on ${token} to ${spender}.`,
+          left ? `This is meant to lower an allowance, but ${who} could still take all of the ${coin} in ${mine} afterwards, at any time and without asking again. ${TO_ZERO}`
+            : `This lets ${who} take all of the ${coin} in ${mine} at any time, now and later, without asking again.`))
     } else {
       const text = amountLabel(token, amount as bigint, symbol)
-      out.actions.push(`lets ${who} spend ${text}`)
-      out.reasons.push(reason('approval', 'warn', `Allowance of ${amount} on ${token} to ${spender}.`, `This lets ${who} take ${text} from ${mine} later. Make sure you trust that address.`))
+      out.actions.push(`${left ? 'still ' : ''}lets ${who} spend ${text}`)
+      out.reasons.push(left
+        ? reason('approval', 'warn', `Allowance of ${amount} on ${token} to ${spender} is left after this decrease.`, `After this ${who} can still take ${text} from ${mine}. ${TO_ZERO}`)
+        : reason('approval', 'warn', `Allowance of ${amount} on ${token} to ${spender}.`, `This lets ${who} take ${text} from ${mine} later. Make sure you trust that address.`))
     }
     const isContract = spenders.get(spender)
     if (isContract === false) {

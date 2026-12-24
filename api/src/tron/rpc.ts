@@ -123,9 +123,11 @@ function whole(raw: unknown): bigint {
 
 function permission(raw: unknown): Values {
   const record = object(raw)
-  if (!record || !Array.isArray(record.keys)) throw new Error('tron permission')
+  const threshold = whole(record?.threshold)
+  // Tron keeps no permission without a threshold, and nothing could be compared with one.
+  if (!record || !Array.isArray(record.keys) || threshold === 0n) throw new Error('tron permission')
   return {
-    threshold: whole(record.threshold),
+    threshold,
     operations: typeof record.operations === 'string' ? record.operations.toLowerCase() : '',
     keys: record.keys.map((item: unknown) => {
       const address = tronAddress(object(item)?.address)
@@ -274,15 +276,22 @@ const EVENT_WORDS: ReadonlyMap<string, number> = new Map([
   [TRANSFER, 3], [TRANSFER_SINGLE, 5], [TRANSFER_BATCH, 3], [APPROVAL, 3], [APPROVAL_FOR_ALL, 3], [PERMIT2_APPROVAL, 4], [PERMIT2_PERMIT, 4], ...[...OWNERSHIP].map((topic) => [topic, 2] as const),
 ])
 
-/** One event log. False when it cannot be read. A log without topics is valid, and none of the events Custos knows. */
+/** Everything java-tron puts in a log. */
+const LOG_FIELDS = new Set(['address', 'topics', 'data'])
+
+/**
+ * One event log. False when it cannot be read, or not in full: a field Custos does not know can hold the topics or the amount.
+ * A log without topics is valid, and none of the events Custos knows.
+ */
 function readEvent(log: Body, owner: string, out: Effects, seen: Set<string>): boolean {
   const token = anyAddress(log.address)
   const topics = Array.isArray(log.topics) ? log.topics.map(bareHex) : []
   const data = bareHex(log.data)
   if (!token || (!Array.isArray(log.topics) && log.topics !== undefined && log.topics !== null)) return false
   if (topics.some((topic) => !/^[0-9a-f]{64}$/.test(topic)) || hexBytes(data) === null || (typeof log.data !== 'string' && log.data !== undefined && log.data !== null)) return false
+  const clear = Object.keys(log).every((name) => LOG_FIELDS.has(name))
   const kind = topics[0]
-  if (!kind) return true
+  if (!kind) return clear
   // Old tokens do not index the parties, so they are read from the data.
   const words = [...topics.slice(1).map((topic) => BigInt(`0x${topic}`)), ...decodeWords(data)]
   if (words.length < (EVENT_WORDS.get(kind) ?? 0)) return false
@@ -306,7 +315,7 @@ function readEvent(log: Body, owner: string, out: Effects, seen: Set<string>): b
     const reason = ownershipTransfer(evmHex(token), toAddress(words[1]!))
     out.reasons.push({ ...reason, message: tronText(reason.message) })
   }
-  return true
+  return clear
 }
 
 /** One view call on a node already verified as mainnet. Null when it cannot be read. */

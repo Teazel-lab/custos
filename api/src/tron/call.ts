@@ -38,6 +38,8 @@ export interface TronCall {
   reasons: Reason[]
   /** Who the call takes an allowance or a right from. The zero address when it gives one to nobody. */
   revokes: string | null
+  /** Takes away a part of an allowance, so the rest of it can stay. */
+  lowers: boolean
   /** Turns TRX into WTRX or back. `movements` is then all there is. */
   wraps: boolean
 }
@@ -71,10 +73,10 @@ const tron = (hex: string) => addressFromEvm(hex) as string
 export function readCall(owner: string, contract: string, data: string, callValue = 0n): TronCall {
   const selector = selectorOf(data)
   const known = selector === INCREASE_APPROVAL ? INCREASE_ALLOWANCE + data.slice(8) : data
-  const out: TronCall = { name: NAMES.get(selector) ?? null, selector, decoded: false, approvals: [], movements: [], receivers: [], reasons: [], revokes: null, wraps: false }
+  const out: TronCall = { name: NAMES.get(selector) ?? null, selector, decoded: false, approvals: [], movements: [], receivers: [], reasons: [], revokes: null, lowers: false, wraps: false }
   if (DECREASE.has(selector)) {
     const spender = addressAt(data, 0)
-    if (spender && wordAt(data, 1) !== null) return { ...out, decoded: true, revokes: tron(spender) }
+    if (spender && wordAt(data, 1) !== null) return { ...out, decoded: true, revokes: tron(spender), lowers: true }
     return out
   }
   if (WRAP.has(selector) && contract === WTRX) {

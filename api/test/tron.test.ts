@@ -6,7 +6,7 @@ import { keccak256 } from '../src/keccak'
 import { addressBytes, addressFromBytes, addressFromEvm, BLACK_HOLE, bytesToHex, evmHex, hexBytes, sha256, tronAddress } from '../src/tron/address'
 import { TOKEN_CAP } from '../src/tron/check'
 import { isTronBody, MAX_TRON_TX, parseTronTx } from '../src/tron/parse'
-import { operationIds } from '../src/tron/permissions'
+import { operationIds, permissionRules } from '../src/tron/permissions'
 import { resetTronRpcCache, TRON_PUBLIC_RPCS, tronRpcs } from '../src/tron/rpc'
 import { USDC, WTRX } from '../src/tron/tokens'
 import { counterKey, normalizeChains, readUsage } from '../src/telemetry'
@@ -404,6 +404,31 @@ describe('TRC-20 calls', () => {
     expect(codes(await check(body(trigger(USDT, calldata('66188463', APP, 5n)))))).toEqual(['tron_approval_revoke'])
   })
 
+  it('says what is left of an allowance after a decrease, as severe as a new one', async () => {
+    for (const selector of ['66188463', 'a457c2d7']) {
+      const lower = body(trigger(USDT, calldata(selector, APP, 5n)))
+      install({ contracts: [APP], logs: [approvalEvent(USDT, WALLET, APP, MAX - 5n)] })
+      const unlimited = await check(lower)
+      expect(codes(unlimited, 'danger')).toEqual(['unlimited_approval'])
+      expect(unlimited.reasons[0]?.message).toContain('still unlimited after this decrease')
+      expect(unlimited.reasons[0]?.explanation).toContain('set the allowance to zero instead')
+      expect(unlimited.summary).toContain('still lets')
+      expect(unlimited.simulation.approvals).toMatchObject([{ spender: APP, unlimited: true }])
+      install({ contracts: [APP], logs: [approvalEvent(USDT, WALLET, APP, 7n * ONE)] })
+      const limited = await check(lower)
+      expect(codes(limited, 'danger')).toEqual([])
+      expect(limited.reasons.find((item) => item.code === 'approval')?.explanation).toContain('can still take 7 USDT')
+      // A right for somebody else is a new one.
+      install({ contracts: [APP, TOKEN], logs: [approvalEvent(USDT, WALLET, TOKEN, MAX)] })
+      expect((await check(lower)).reasons[0]?.message).toMatch(/^Unlimited allowance on/)
+    }
+    // Permit2 keeps its warning.
+    install({ contracts: [PERMIT2], logs: [approvalEvent(USDT, WALLET, PERMIT2, MAX - 5n)] })
+    const known = await check(body(trigger(USDT, calldata('66188463', PERMIT2, 5n))))
+    expect(codes(known, 'warn')).toEqual(['unlimited_approval_known'])
+    expect(known.reasons[0]?.explanation).toContain('meant to lower')
+  })
+
   it('is danger for any approval to a plain account', async () => {
     const result = await check(body(approve(USDT, STRANGER, 5n * ONE)))
     expect(codes(result, 'danger')).toEqual(['approval_to_eoa'])
@@ -611,13 +636,40 @@ describe('AccountPermissionUpdateContract', () => {
     expect(codes(await check(update(permission([[A, 1], [B, 1]], 2), [active])), 'danger')).toEqual([])
   })
 
+  it('reads an update that puts the own key of the wallet on an owner permission it was not on', async () => {
+    const [A, B] = [FRIEND, APP]
+    const active = permission([[A, 1], [B, 1]], 2, ALL_RIGHTS)
+    const strangers = permission([[STRANGER, 1]], 1, ALL_RIGHTS)
+    const both: [string, number][] = [[A, 1], [B, 1]]
+    for (const [name, before, after, actives, danger] of [
+      ['joins two others', permission(both, 2), permission([...both, [WALLET, 1]], 2), [active], []],
+      ['joins with less weight', permission([[A, 1]]), permission([[A, 2], [WALLET, 1]], 2), [active], []],
+      ['joins while a stranger gets every active right', permission(both, 2), permission([...both, [WALLET, 1]], 2), [active, strangers], ['tron_active_permission_change']],
+      ['joins without weight', permission(both, 2), permission([...both, [WALLET, 0]], 2), [active], []],
+      ['had no weight', permission([...both, [WALLET, 0]], 2), permission([...both, [WALLET, 1]], 2), [active], []],
+      ['joins and can act alone', permission(both, 2), permission([...both, [WALLET, 2]], 2), [active], []],
+      ['joins while the others need more', permission(both, 2), permission([...both, [WALLET, 1]], 3), [active], []],
+      ['joins while one of the others leaves', permission(both, 2), permission([[A, 1], [WALLET, 1]], 2), [active], []],
+      ['joins while the others need less', permission(both, 2), permission([...both, [WALLET, 1]], 1), [active], ['tron_owner_permission_change']],
+      ['is the only one, below the threshold', permission(both, 2), permission([[WALLET, 1]], 2), [myActive], []],
+      ['is on neither', permission(both, 2), permission(both, 2), [active], []],
+    ] as [string, Json, Json, Json[], string[]][]) {
+      install({ account: { owner_permission: before, active_permission: [active] } })
+      const result = await check(update(after, actives))
+      expect(codes(result, 'danger'), name).toEqual(danger)
+      expect(result, name).toMatchObject({ verdict: danger.length > 0 ? 'danger' : 'warn', complete: true })
+      // The own key gains rights here, so nothing may say that it counts for less.
+      expect(codes(result), name).not.toContain('tron_owner_key_weaker')
+    }
+  })
+
   it('says when the own key of the wallet loses its active rights', async () => {
     const shared = permission([[WALLET, 1], [FRIEND, 1]], 2)
     const both = permission([[WALLET, 1], [FRIEND, 1]], 2, ALL_RIGHTS)
-    const friends = permission([[FRIEND, 1]], 2, ALL_RIGHTS)
-    // It keeps its place on the owner permission, so it is a warning.
-    install({ account: { owner_permission: shared, active_permission: [both] } })
-    const off = await check(update(shared, [friends]))
+    // It keeps its place on the owner permission, so it is a warning. The other two could act together before.
+    const three: [string, number][] = [[WALLET, 1], [FRIEND, 1], [APP, 1]]
+    install({ account: { owner_permission: permission(three, 2), active_permission: [permission(three, 2, ALL_RIGHTS)] } })
+    const off = await check(update(permission(three, 2), [permission(three.slice(1), 2, ALL_RIGHTS)]))
     expect(codes(off, 'danger')).toEqual([])
     expect(codes(off, 'warn')).toEqual(['tron_own_key_removed', 'tron_permission_update'])
     // It was on the active permission only, so nothing is left.
@@ -680,6 +732,98 @@ describe('AccountPermissionUpdateContract', () => {
     const missing = await check(update(null, [myActive]))
     expect(codes(missing, 'warn')).toEqual(['tron_permission_invalid'])
     expect(missing.complete).toBe(false)
+  })
+
+  it('is danger when two existing keys can act together without the wallet for the first time', async () => {
+    const [A, B, C] = [FRIEND, APP, TOKEN]
+    const withA = permission([[WALLET, 1], [A, 1]], 2)
+    const withB = (operations = ALL_RIGHTS) => permission([[WALLET, 1], [B, 1]], 2, operations)
+    const pair = (operations = ALL_RIGHTS) => permission([[A, 1], [B, 1]], 2, operations)
+    install({ account: { owner_permission: withA, active_permission: [withB()] } })
+    const result = await check(update(withA, [withB(), pair()]))
+    expect(result).toMatchObject({ verdict: 'danger', complete: true })
+    expect(codes(result, 'danger')).toEqual(['tron_active_permission_change'])
+    expect(result.reasons[0]?.explanation).toContain('can act together without your signature')
+    expect(result.reasons[0]?.message).toContain(`${A}, ${B}`)
+    // One right is enough. Voting is not a danger. With the wallet still needed, nothing changes.
+    expect(codes(await check(update(withA, [withB(), pair(rights(1))])), 'danger')).toEqual(['tron_active_permission_change'])
+    const vote = await check(update(withA, [withB(), pair(rights(4))]))
+    expect(codes(vote, 'danger')).toEqual([])
+    expect(codes(vote, 'warn')).toEqual(['tron_active_permission_change', 'tron_permission_update'])
+    expect(codes(await check(update(withA, [withB(), permission([[WALLET, 1], [A, 1], [B, 1]], 3, ALL_RIGHTS)])), 'danger')).toEqual([])
+    // A missing bitmap is every right.
+    const blind = await check(update(withA, [withB(), permission([[A, 1], [B, 1]], 2)]))
+    expect(codes(blind, 'danger')).toEqual(['tron_active_permission_change'])
+    expect(blind.complete).toBe(false)
+    // What the two could do together before is not new, and one more right is.
+    install({ account: { owner_permission: withA, active_permission: [withB(), pair(rights(1))] } })
+    expect(codes(await check(update(withA, [withB(), pair(rights(1))])), 'danger')).toEqual([])
+    const more = await check(update(withA, [withB(), pair(rights(1, 31))]))
+    expect(codes(more, 'danger')).toEqual(['tron_active_permission_change'])
+    expect(more.reasons[0]?.message).toContain('approving every TRC-20 token')
+    expect(more.reasons[0]?.message).not.toContain('send TRX')
+    // Owners who reach the threshold together already have every right.
+    const owners = permission([[WALLET, 1], [A, 1], [B, 1]], 2)
+    install({ account: { owner_permission: owners, active_permission: [myActive] } })
+    expect(codes(await check(update(owners, [myActive, pair()])), 'danger')).toEqual([])
+    // Three keys had to agree, and now two of them are enough. Only those two are named.
+    install({ account: { owner_permission: withA, active_permission: [withB(), permission([[A, 1], [B, 1], [C, 1]], 3, ALL_RIGHTS)] } })
+    const fewer = await check(update(withA, [permission([[A, 2], [B, 2], [C, 1]], 4, ALL_RIGHTS)]))
+    expect(codes(fewer, 'danger')).toEqual(['tron_active_permission_change'])
+    expect(fewer.reasons.find((item) => item.severity === 'danger')?.message).toContain(`${A}, ${B} act together`)
+  })
+
+  it('never calls an update safe that Tron would refuse', async () => {
+    const shared = permission([[WALLET, 1], [FRIEND, 1]], 2)
+    install({ account: { owner_permission: shared, active_permission: [myActive] } })
+    const high = await check(update(permission([[WALLET, 1]], 2), [myActive]))
+    expect(high).toMatchObject({ verdict: 'warn', complete: true })
+    expect(codes(high, 'warn')).toEqual(['tron_permission_invalid'])
+    expect(codes(high)).not.toContain('tron_permission_self')
+    expect(high.reasons.find((item) => item.code === 'tron_permission_invalid')?.message).toContain('needs a weight of 2, and all its keys together have 1')
+    install()
+    for (const [name, tx, text] of [
+      ['active threshold', update(mine, [permission([[WALLET, 1]], 2, ALL_RIGHTS)]), 'needs a weight of 2'],
+      ['active without keys', update(mine, [myActive, permission([], 1, ALL_RIGHTS)]), 'has no keys'],
+      ['active without a threshold', update(mine, [permission([[WALLET, 1]], 0, ALL_RIGHTS)]), 'has no threshold'],
+      ['a key without weight', update(mine, [myActive, permission([[WALLET, 0]], 1, ALL_RIGHTS)]), 'has a key without weight'],
+      ['a key listed twice', update(permission([[WALLET, 1], [WALLET, 1]], 2), [myActive]), 'lists a key twice'],
+      ['an owner bitmap', update(permission([[WALLET, 1]], 1, ALL_RIGHTS), [myActive]), 'operations bitmap'],
+      ['nine active permissions', update(mine, Array.from({ length: 9 }, () => myActive)), 'more than 8 active permissions'],
+      ['a witness threshold', update(mine, [myActive], { witness: permission([[WALLET, 1]], 2) }), 'The witness permission needs a weight of 2'],
+    ] as [string, unknown, string][]) {
+      const result = await check(tx)
+      expect(result.verdict, name).toBe('warn')
+      expect(codes(result, 'warn'), name).toEqual(['tron_permission_invalid'])
+      expect(result.reasons.map((item) => item.message).join(' '), name).toContain(text)
+    }
+    // It never hides the danger next to it.
+    expect((await check(update(permission([[STRANGER, 1]], 2), [myActive]))).verdict).toBe('danger')
+  })
+
+  it('answers every combination of current and new keys', async () => {
+    const people = [WALLET, FRIEND, APP]
+    const sets = Array.from({ length: 27 }, (_, i) => people.flatMap((who, at): [string, number][] => {
+      const weight = Math.floor(i / 3 ** at) % 3
+      return weight > 0 ? [[who, weight]] : []
+    })).filter((keys) => keys.length > 0)
+    const plain = (keys: [string, number][], threshold: number, operations = '') => ({ threshold: BigInt(threshold), operations, keys: keys.map(([address, weight]) => ({ address, weight: BigInt(weight) })) })
+    for (const old of sets) for (const oldThreshold of [1, 2, 3]) for (const now of sets) for (const threshold of [1, 2, 3]) {
+      const before = { owner: plain(old, oldThreshold), actives: [plain(old, oldThreshold, ALL_RIGHTS)] }
+      const others = now.filter(([who]) => who !== WALLET)
+      for (const value of [
+        { owner: plain(now, threshold), witness: null, actives: [plain([[WALLET, 1]], 1, ALL_RIGHTS)] },
+        { owner: plain([[WALLET, 1]], 1), witness: null, actives: [plain(now, threshold, ALL_RIGHTS)] },
+      ]) {
+        const { reasons } = permissionRules(WALLET, value, before)
+        const name = JSON.stringify({ old, oldThreshold, now, threshold })
+        expect(reasons.length, name).toBeGreaterThan(0)
+        // Whoever can newly act without the wallet is a danger, and only an update for the wallet alone passes without a warning.
+        const total = (keys: [string, number][]) => keys.reduce((all, [who, weight]) => all + (others.some(([other]) => other === who) ? weight : 0), 0)
+        if (total(now) >= threshold && total(old) < oldThreshold) expect(reasons.some((item) => item.severity === 'danger'), name).toBe(true)
+        if (reasons.every((item) => item.severity === 'info')) expect([others.length, now[0]![1] >= threshold], name).toEqual([0, true])
+      }
+    }
   })
 
   it('decodes the same update from raw hex', async () => {
@@ -952,10 +1096,16 @@ describe('Tron RPC', () => {
       ['garbage', { foo: 'bar' }], ['null', null], ['text', 'log'], ['no address', { ...hidden, address: undefined }], ['a bad address', { ...hidden, address: 'zz' }], ['a short topic', { ...hidden, topics: ['ddf252ad'] }],
       ['a topic that is a number', { ...hidden, topics: [hidden.topics[0], 5, 6] }], ['topics that are text', { ...hidden, topics: hidden.topics.join('') }], ['data that is not hex', { ...hidden, data: 'xyz' }],
       ['half a byte of data', { ...hidden, data: '0' }], ['data that is a number', { ...hidden, data: 5 }], ['no amount', { ...hidden, data: '' }], ['an approval without an amount', { ...approvalEvent(USDT, WALLET, APP, MAX), data: undefined }],
+      // The topics or the amount can be under a name Custos does not know.
+      ['topics under another name', { address: hidden.address, topic_list: hidden.topics, data: hidden.data }], ['data under another name', { address: hidden.address, topics: [], raw: hidden.data }],
     ] as [string, unknown][]) {
       await incomplete(`only ${name}`, { logs: [log] })
       await incomplete(`also ${name}`, { logs: [good, log] })
     }
+    await incomplete('one more field', { logs: [{ ...good, extra: 1 }] })
+    // What can be read of such a log still counts.
+    install({ logs: [good, { ...hidden, extra: 1 }] })
+    expect(await check(body(tx))).toMatchObject({ verdict: 'danger', complete: false })
     await incomplete('logs that are not a list', { logs: { 0: good } as unknown as unknown[] })
     const inner = paid(APP, WALLET, 5)
     for (const [name, call] of [
