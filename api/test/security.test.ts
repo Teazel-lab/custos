@@ -386,12 +386,14 @@ describe('EIP-7702 authorizationList', () => {
   const body = { chainId: 56, from: USER, to: USER, data: '0x', value: '0' }
   const post = (payload: unknown) => handle(new Request('https://custos.test/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }), env())
 
-  it('returns danger for a delegation, and never a complete result', async () => {
+  it('is never safe or complete for a delegation, and danger when the chain is not named', async () => {
     install()
     const response = await post({ ...body, authorizationList: [{ address: ATTACKER, chainId: 56, nonce: 1, r: '0x1', s: '0x2', yParity: 0 }] })
     const result = await response.json() as CheckResponse
     expect(response.status).toBe(200)
-    expect(result.verdict).toBe('danger')
+    // A contract on one named chain is a warning. drainer.test.ts has the cases that are danger.
+    expect(result.verdict).toBe('warn')
+    expect((await (await post({ ...body, authorizationList: [{ address: ATTACKER }] })).json() as CheckResponse).verdict).toBe('danger')
     expect(result.complete).toBe(false)
     expect(result.reasons.find((reason) => reason.code === 'eip7702_delegation')?.message).toContain(ATTACKER)
   })

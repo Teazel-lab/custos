@@ -1,11 +1,16 @@
 import { isAddress } from '../abi'
 import { CHAIN_ERROR, isChainId } from '../chains'
+import { parseAuthorization } from '../delegation'
 import { HttpError } from '../http'
-import type { ChainId } from '../types'
+import { evmAddress, KNOWN_FIELDS, parseKnownAddresses, type KnownAddresses } from '../lookalike'
+import type { Authorization, ChainId } from '../types'
+import { decodeAuthorization } from './authorization'
 
 export const TYPED_DATA_METHODS = ['eth_signTypedData_v4', 'eth_signTypedData_v3', 'eth_signTypedData'] as const
 export const MESSAGE_METHODS = ['personal_sign', 'eth_sign'] as const
-export const SIGN_METHODS = [...TYPED_DATA_METHODS, ...MESSAGE_METHODS] as const
+/** EIP-7702. No standard names the method yet, so both names in use are accepted. */
+export const AUTHORIZATION_METHODS = ['wallet_signAuthorization', 'eth_signAuthorization'] as const
+export const SIGN_METHODS = [...TYPED_DATA_METHODS, ...MESSAGE_METHODS, ...AUTHORIZATION_METHODS] as const
 export type SignMethod = (typeof SIGN_METHODS)[number]
 
 export const MAX_MESSAGE = 32_768
@@ -29,7 +34,7 @@ export interface TypedData {
   message: Record<string, unknown>
 }
 
-/** What POST /check-signature analyses. Exactly one of typedData, legacy and message is set. */
+/** What POST /check-signature analyses. Exactly one of typedData, legacy, message and authorization is set. */
 export interface SignatureRequest {
   chainId: ChainId
   /** The wallet that would sign, when the caller named it. */
@@ -39,16 +44,23 @@ export interface SignatureRequest {
   /** The array form of the first eth_signTypedData. It has no domain and no struct names. */
   legacy: boolean
   message: string | null
+  authorization: Authorization | null
+  /** Addresses the caller knows (lookalike.ts). Never logged. */
+  known?: KnownAddresses
 }
 
 export const SIGNATURE_SHAPE =
   'Send { "chainId": 56, "from": "0x...", "method": "eth_signTypedData_v4", "typedData": { "types": {}, "domain": {}, "primaryType": "Permit", "message": {} } } ' +
-  'or { "chainId": 56, "from": "0x...", "method": "personal_sign", "message": "plain text or 0x hex" }.'
+  'or { "chainId": 56, "from": "0x...", "method": "personal_sign", "message": "plain text or 0x hex" } ' +
+  'or { "chainId": 56, "from": "0x...", "method": "wallet_signAuthorization", "authorization": { "address": "0x...", "chainId": 56, "nonce": 0 } }.'
 
 export const SIGNATURE_SECRET =
   'This API does not accept keys, seed phrases or signatures. Send only the request that is waiting to be signed. This check does not sign anything.'
 
-const FIELDS = new Set(['chainId', 'from', 'address', 'method', 'typedData', 'message'])
+const FIELDS = new Set(['chainId', 'from', 'address', 'method', 'typedData', 'message', 'authorization', ...KNOWN_FIELDS])
+/** The signed tuple of EIP-7702 and nothing else. A signature is refused here, as everywhere in this request. */
+const AUTHORIZATION_FIELDS = new Set(['address', 'contractAddress', 'chainId', 'nonce'])
+const AUTHORIZATION_SIGNATURE = ['r', 's', 'v', 'yParity']
 
 /** The name patterns below run on a field name in lowercase with everything but letters and digits removed. */
 const KEY_NAME = /priv(?:ate)?key|mnemonic|phrase|passw(?:or)?d|keystore|(?:seed|secret|backup|recovery|wallet)(?:key|words?)|[xyzt]prv/
@@ -147,7 +159,13 @@ export function parseSignatureRequest(body: unknown): SignatureRequest {
   const from = walletField(body.from, 'from')
   const address = walletField(body.address, 'address')
   if (from && address && from !== address) throw new HttpError(400, 'from and address name different wallets. Send one of them.')
-  const request = { chainId: body.chainId, from: from ?? address, method, typedData: null, legacy: false, message: null }
+  const known = parseKnownAddresses(body, evmAddress)
+  const request = { chainId: body.chainId, from: from ?? address, method, typedData: null, legacy: false, message: null, authorization: null, ...(known ? { known } : {}) }
+  if ((AUTHORIZATION_METHODS as readonly string[]).includes(method)) {
+    if (body.typedData !== undefined || body.message !== undefined) throw new HttpError(400, `${method} takes authorization, not typedData or message. ${SIGNATURE_SHAPE}`)
+    return { ...request, authorization: authorizationField(body.authorization) }
+  }
+  if (body.authorization !== undefined) throw new HttpError(400, `${method} does not take authorization. ${SIGNATURE_SHAPE}`)
   if ((MESSAGE_METHODS as readonly string[]).includes(method)) {
     if (body.typedData !== undefined) throw new HttpError(400, `${method} takes message, not typedData. ${SIGNATURE_SHAPE}`)
     return { ...request, message: messageField(body.message) }
@@ -165,6 +183,20 @@ export function parseSignatureRequest(body: unknown): SignatureRequest {
     return { ...request, legacy: true }
   }
   return { ...request, typedData: parseTypedData(typedData) }
+}
+
+/** The authorization as an object, or as the 0x05 payload that is hashed and signed. */
+function authorizationField(value: unknown): Authorization {
+  if (typeof value === 'string') {
+    // The payload is at most 67 bytes.
+    const bytes = /^0x(?:[0-9a-fA-F]{2}){1,67}$/.test(value) ? Uint8Array.from(value.slice(2).match(/../g) ?? [], (pair) => Number.parseInt(pair, 16)) : null
+    const decoded = bytes && decodeAuthorization(bytes)
+    if (!decoded) throw new HttpError(400, `authorization is not an EIP-7702 payload (0x05 and the RLP list of chain ID, address and nonce). ${SIGNATURE_SHAPE}`)
+    return decoded
+  }
+  if (!isRecord(value)) throw new HttpError(400, `authorization must be an object. ${SIGNATURE_SHAPE}`)
+  if (AUTHORIZATION_SIGNATURE.some((key) => own(value, key) !== undefined)) throw refuse()
+  return parseAuthorization(value, 'authorization', AUTHORIZATION_FIELDS)
 }
 
 function walletField(value: unknown, name: string): string | null {

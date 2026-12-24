@@ -2,7 +2,7 @@ import { addressAt, isAddress, isCleanAddressWord, isUnlimitedAmount, selectorOf
 import { wrappedNative } from './chains'
 import { HUB_56 } from './hub'
 import {
-  accountDelegation, APPROVAL, APPROVAL_FOR_ALL, contractUpgrade, creditDelegation, operatorAuthorized, ownershipTransfer,
+  APPROVAL, APPROVAL_FOR_ALL, contractUpgrade, creditDelegation, operatorAuthorized, ownershipTransfer,
   PERMIT, PERMIT2, PERMIT_BATCH_UNREADABLE, roleGranted, TRANSFER_FROM, unlimitedApproval, voteDelegation,
 } from './messages'
 import { REGISTRIES } from './registry'
@@ -253,11 +253,8 @@ export function decodeCalldata(tx: Tx): DecodedCall {
   const control = CONTROL_RULES.get(selector)
   if (control) decodeControl(tx, control, reasons, spenders)
 
-  for (const delegate of tx.delegates ?? []) {
-    if (delegate === ZERO) continue
-    reasons.push(accountDelegation(delegate))
-    spenders.add(delegate)
-  }
+  // Looked up like a spender. What is said about them depends on their code (delegation.ts).
+  for (const { address } of tx.authorizations ?? []) if (address !== ZERO) spenders.add(address)
 
   return {
     reasons,

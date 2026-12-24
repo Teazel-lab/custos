@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearGoPlusRateLimitForTests } from '../src/goplus'
 import { handle } from '../src/index'
+import { findLookalikes } from '../src/lookalike'
 import { base58Decode, base58Encode, base64Encode, readCompactU16, writeCompactU16 } from '../src/solana/bytes'
 import { parseSolanaTx, runSolanaCheck } from '../src/solana/check'
 import { JUPITER_V6_PROGRAM, MEMO_V4_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, UPGRADEABLE_LOADER, VOTE_PROGRAM } from '../src/solana/programs'
@@ -991,7 +992,7 @@ describe('POST /check, Solana verdicts', () => {
     it('leaves ordinary instructions alone', async () => {
       for (const [program, accounts, data] of [
         [STAKE_PROGRAM, [1, 2, 0], u32(5)], // Deactivate
-        [SYSTEM_PROGRAM, [1, 2, 0], u32(4)], // AdvanceNonceAccount
+        [SYSTEM_PROGRAM, [1], u32(8)], // Allocate
         [MEMO_V4_PROGRAM, [0], [104, 105]],
       ] as const) {
         const json = await run(program, [...accounts], [...data])
@@ -1935,5 +1936,243 @@ describe('GET /token stays EVM only', () => {
   it('does not accept a Solana mint', async () => {
     const response = await handle(new Request(`https://custos.test/token/solana/${MINT}`), env())
     expect(response.status).toBe(400)
+  })
+})
+
+describe('durable nonce, closed accounts and address poisoning on Solana', () => {
+  const NONCE = key(20)
+  const SYSVAR = key(21)
+  const OWN_ACCOUNT = key(22)
+  const SOL = Number(10n * LAMPORTS)
+  const bytes = (address: string) => [...(base58Decode(address) as Uint8Array)]
+  const u32 = (value: number) => [value, 0, 0, 0]
+  // 0 signer, 1 token account, 2 destination, 3 nonce, 4 own second account, 5 sysvar, 6 foreign, 7 mint, 8 system, 9 token program, 10 other program
+  const KEYS = [SIGNER, TOKEN_ACCOUNT, DEST, NONCE, OWN_ACCOUNT, SYSVAR, FOREIGN, MINT, SYSTEM_PROGRAM]
+  const system = (accounts: number[], data: number[]): Ix => ({ program: 8, accounts, data })
+  const token = (accounts: number[], data: number[]): Ix => ({ program: 9, accounts, data })
+  const other = (accounts: number[], data: number[]): Ix => ({ program: 10, accounts, data })
+  const advance = (authority = 0): Ix => system([3, 5, authority], u32(4))
+
+  interface Options { program?: string; world?: World; extra?: Record<string, unknown>; owner?: string; inner?: unknown[]; dest?: string; out?: bigint }
+  const run = async (ixs: Ix[], { program = TOKEN_PROGRAM, world = {}, extra = {}, owner = SIGNER, inner, dest = DEST, out = 0n }: Options = {}) => {
+    const keys = [...KEYS, program, OTHER_PROGRAM].map((item) => (item === DEST ? dest : item))
+    const states = [wallet(SOL), tokenAccount(owner, '1000'), wallet(1), null, tokenAccount(SIGNER, '5')]
+    install({
+      pre: states,
+      sim: { pre: [SOL, 2_039_280, 1, 1, 2_039_280, 1, 1, 1, 1, 1, 1], post: [SOL - 5000 - Number(out), 2_039_280, 1, 1, 2_039_280, 1, 1, 1, 1, 1, 1], accounts: states, inner },
+      ...world,
+    })
+    return (await check({ ...body(buildTx({ keys, readonlyUnsigned: 6, ixs })), ...extra })).json
+  }
+  const copyIsClean = (json: CheckResponse) => {
+    const copy = [json.summary, json.explanation, ...json.reasons.flatMap((reason) => [reason.message, reason.explanation])].join('\n')
+    expect(copy).not.toMatch(/[–—]| - /)
+    expect(copy).not.toMatch(/custos (?:has )?block(?:s|ed)/i)
+    // An explanation that was cut off ends in an ellipsis.
+    for (const reason of json.reasons) expect(reason.explanation).toMatch(/\.$/)
+  }
+
+  it('warns about a standalone AdvanceNonceAccount, whoever controls the nonce', async () => {
+    for (const authority of [0, 6]) {
+      const json = await run([advance(authority)])
+      expect(json.verdict).toBe('warn')
+      expect(json.complete).toBe(true)
+      expect(codes(json)).toContain('durable_nonce')
+      expect(codes(json)).not.toContain('durable_nonce_drain')
+      expect(json.reasons.find((item) => item.code === 'durable_nonce')?.explanation).toContain(authority === 0 ? 'You control the nonce' : 'not you')
+      copyIsClean(json)
+    }
+  })
+
+  const paired: [string, Ix, string, Partial<Options>?][] = [
+    ['a SOL transfer', system([0, 2], [...u32(2), ...u64(5n)]), 'a SOL transfer', { out: 5n }],
+    ['CreateAccount for somebody else', system([0, 2], [...u32(0), ...u64(5n), ...u64(0n), ...bytes(SYSTEM_PROGRAM)]), 'a SOL transfer'],
+    ['a token Transfer', token([1, 2, 0], [3, ...u64(5n)]), 'a token transfer'],
+    ['a token TransferChecked', token([1, 7, 2, 0], [12, ...u64(5n), 6]), 'a token transfer'],
+    ['Approve', token([1, 6, 0], [4, ...u64(5n)]), 'a token approval'],
+    ['ApproveChecked', token([1, 7, 6, 0], [13, ...u64(5n), 6]), 'a token approval'],
+    ['SetAuthority', token([1, 0], [6, 2, 1, ...bytes(FOREIGN)]), 'a change of who controls an account'],
+    ['SetAuthority of a mint', token([7, 0], [6, 0, 1, ...bytes(FOREIGN)]), 'a change of who controls an account'],
+    ['CloseAccount to the signer', token([1, 0, 0], [9]), 'the closing of a token account'],
+    ['CloseAccount to somebody else', token([1, 2, 0], [9]), 'the closing of a token account'],
+    ['AuthorizeNonceAccount', system([3, 0], [...u32(7), ...bytes(FOREIGN)]), 'a change of who controls an account'],
+    ['WithdrawNonceAccount', system([3, 2, 5, 5, 0], [...u32(5), ...u64(5n)]), 'a withdrawal'],
+    ['a transfer inside a program', other([0, 1], [1]), 'a token transfer', { inner: [{ index: 1, instructions: [{ programId: TOKEN_PROGRAM, parsed: { type: 'transfer', info: { source: TOKEN_ACCOUNT, destination: DEST, authority: SIGNER, amount: '5' } } }] }] }],
+    ['an outflow no instruction explains', other([0, 1], [1]), 'funds leaving your wallet', { out: 1_000_000n }],
+  ]
+  it.each(paired)('returns danger for a durable nonce with %s', async (_name, ix, what, options = {}) => {
+    for (const program of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+      for (const authority of [0, 6]) {
+        const json = await run([advance(authority), ix], { program, ...options })
+        expect(json.verdict).toBe('danger')
+        const reason = json.reasons.find((item) => item.code === 'durable_nonce_drain')
+        expect(reason?.severity).toBe('danger')
+        expect(reason?.message).toContain(what)
+        expect(codes(json)).not.toContain('durable_nonce')
+        copyIsClean(json)
+      }
+      // Without the nonce the same instruction never gets the finding.
+      expect(codes(await run([ix], { program, ...options }))).not.toContain('durable_nonce_drain')
+    }
+  })
+
+  it('still sees the pattern when the simulation and the account state are down', async () => {
+    for (const ix of [system([0, 2], [...u32(2), ...u64(5n)]), token([1, 2, 0], [3, ...u64(5n)]), token([1, 2, 0], [9])]) {
+      const json = await run([advance(), ix], { world: { rpcStatus: 503 } })
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('durable_nonce_drain')
+    }
+  })
+
+  it('returns danger when a lookup table hides the instruction beside the nonce', async () => {
+    const tx = buildTx({
+      keys: [SIGNER, NONCE, SYSVAR, SYSTEM_PROGRAM, TOKEN_PROGRAM], readonlyUnsigned: 3,
+      ixs: [{ program: 3, accounts: [1, 2, 0], data: u32(4) }, { program: 4, accounts: [5, 6, 0], data: [3, ...u64(5n)] }],
+      lookups: [{ table: TABLE, writable: [0, 1], readonly: [] }],
+    })
+    install({ simStatus: 503 })
+    const { json } = await check(body(tx))
+    expect(json.verdict).toBe('danger')
+    expect(json.reasons.find((item) => item.code === 'durable_nonce_drain')?.message).toContain('could not read')
+  })
+
+  it('stays a warning for a nonce with a memo, a price, or SOL and tokens that stay with the signer', async () => {
+    const memo: Ix = { program: 9, accounts: [0], data: [104, 105] }
+    expect((await run([advance(), memo], { program: MEMO_V4_PROGRAM })).verdict).toBe('warn')
+    for (const ix of [system([0, 0], [...u32(2), ...u64(5n)]), system([0, 4], [...u32(2), ...u64(5n)]), token([1, 4, 0], [3, ...u64(5n)]), token([1, 0], [5]), system([0, 2], [...u32(2), ...u64(0n)])]) {
+      const json = await run([advance(), ix])
+      expect(json.verdict).toBe('warn')
+      expect(codes(json)).toContain('durable_nonce')
+    }
+  })
+
+  it('warns when a new nonce account is put under the control of somebody else', async () => {
+    const create = (authority: string) => [system([0, 3], [...u32(0), ...u64(1_500_000n), ...u64(80n), ...bytes(SYSTEM_PROGRAM)]), system([3, 5, 5], [...u32(6), ...bytes(authority)])]
+    const foreign = await run(create(FOREIGN), { out: 1_500_000n })
+    expect(foreign.verdict).toBe('warn')
+    expect(foreign.reasons.find((item) => item.code === 'nonce_authority_other')?.message).toContain(FOREIGN)
+    copyIsClean(foreign)
+    expect(codes(await run(create(SIGNER), { out: 1_500_000n }))).not.toContain('nonce_authority_other')
+    // Handing over an existing one stays danger.
+    const handed = await run([system([3, 0], [...u32(7), ...bytes(FOREIGN)])])
+    expect(handed.verdict).toBe('danger')
+    expect(codes(handed)).toContain('authority_transfer')
+  })
+
+  describe.each([['SPL Token', TOKEN_PROGRAM], ['Token-2022', TOKEN_2022_PROGRAM]])('CloseAccount in %s', (_name, program) => {
+    it('is danger when the rent goes to a third party', async () => {
+      const json = await run([token([1, 2, 0], [9])], { program })
+      expect(json.verdict).toBe('danger')
+      expect(codes(json)).toContain('close_account_to_other')
+      expect(codes(json)).not.toContain('close_account_drain')
+      expect(json.reasons.find((item) => item.code === 'close_account_to_other')?.message).toContain(DEST)
+      copyIsClean(json)
+    })
+
+    it('says so when the account is also emptied or handed over', async () => {
+      for (const [ix, text] of [
+        [token([1, 2, 0], [3, ...u64(1000n)]), 'moves the tokens out of'],
+        [token([1, 7, 2, 0], [12, ...u64(1000n), 6]), 'moves the tokens out of'],
+        [token([1, 7, 0], [8, ...u64(1000n)]), 'moves the tokens out of'],
+        [token([1, 0], [6, 3, 1, ...bytes(FOREIGN)]), 'changes who controls'],
+      ] as [Ix, string][]) {
+        const json = await run([ix, token([1, 2, 0], [9])], { program })
+        expect(json.verdict).toBe('danger')
+        expect(codes(json)).toEqual(expect.arrayContaining(['close_account_to_other', 'close_account_drain']))
+        expect(json.reasons.find((item) => item.code === 'close_account_drain')?.message).toContain(text)
+        copyIsClean(json)
+      }
+      // Tokens that leave another account say nothing about this one.
+      expect(codes(await run([token([4, 2, 0], [3, ...u64(5n)]), token([1, 2, 0], [9])], { program }))).not.toContain('close_account_drain')
+    })
+
+    it('leaves the owner who gets the rent back alone', async () => {
+      const json = await run([token([1, 0, 0], [9])], { program })
+      expect(json.verdict).toBe('safe')
+      expect(json.complete).toBe(true)
+      const emptied = await run([token([1, 4, 0], [3, ...u64(1000n)]), token([1, 0, 0], [9])], { program })
+      expect(codes(emptied).filter((code) => code.startsWith('close_account'))).toEqual([])
+    })
+
+    it('does not flag the rent of somebody else\'s account that goes back to its owner', async () => {
+      expect(codes(await run([token([1, 2, 0], [9])], { program, owner: DEST }))).not.toContain('close_account_to_other')
+      // To anyone else it stays danger, and so does an owner that could not be read.
+      expect(codes(await run([token([1, 2, 0], [9])], { program, owner: FOREIGN }))).toContain('close_account_to_other')
+      expect(codes(await run([token([1, 2, 0], [9])], { program, owner: DEST, world: { rpcStatus: 503 } }))).toContain('close_account_to_other')
+    })
+
+    it('sees it in an inner instruction', async () => {
+      const inner = [{ index: 0, instructions: [{ programId: program, parsed: { type: 'closeAccount', info: { account: TOKEN_ACCOUNT, destination: DEST, owner: SIGNER } } }] }]
+      expect(codes(await run([other([0, 1], [1])], { program, inner }))).toContain('close_account_to_other')
+    })
+  })
+
+  describe('known addresses', () => {
+    const REAL = key(33)
+    const FAKE = (() => {
+      const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+      const swap = (char: string) => alphabet[(alphabet.indexOf(char) + 1) % 58] as string
+      return REAL.slice(0, 4) + [...REAL.slice(4, -4)].map(swap).join('') + REAL.slice(-4)
+    })()
+
+    it('has a valid pair to test with', () => {
+      expect(base58Decode(FAKE)).toHaveLength(32)
+      expect(FAKE).not.toBe(REAL)
+      expect([FAKE.slice(0, 4), FAKE.slice(-4)]).toEqual([REAL.slice(0, 4), REAL.slice(-4)])
+    })
+
+    it.each([
+      ['a SOL transfer', system([0, 2], [...u32(2), ...u64(5n)]), 'recipient'],
+      ['a token transfer', token([1, 2, 0], [3, ...u64(5n)]), 'recipient'],
+      ['a delegate', token([1, 2, 0], [4, ...u64(5n)]), 'spender'],
+      ['a new account owner', token([1, 0], [6, 2, 1, ...bytes(FAKE)]), 'recipient'],
+      ['the rent of a closed account', token([1, 2, 0], [9]), 'recipient'],
+    ] as [string, Ix, string][])('returns danger when %s goes to a lookalike', async (_name, ix, role) => {
+      const json = await run([ix], { dest: FAKE, extra: { recentAddresses: [FOREIGN, REAL] } })
+      expect(json.verdict).toBe('danger')
+      expect(json.lookalikes).toEqual([{ address: FAKE, lookalikeOf: REAL, role, matchingStart: 4, matchingEnd: 4 }])
+      const reason = json.reasons.find((item) => item.code === 'address_lookalike')
+      for (const text of [reason?.message, reason?.explanation]) for (const address of [FAKE, REAL]) expect(text).toContain(address)
+      copyIsClean(json)
+      expect(await run([ix], { dest: FAKE })).not.toHaveProperty('lookalikes')
+    })
+
+    it('compares the owner of the token account that is paid, too', async () => {
+      const states = [wallet(SOL), tokenAccount(SIGNER, '1000'), tokenAccount(FAKE, '0')]
+      const json = await run([token([1, 2, 0], [3, ...u64(5n)])], { extra: { knownAddresses: [REAL] }, world: { pre: [...states, null, tokenAccount(SIGNER, '5')], sim: { pre: [SOL, 1, 1], post: [SOL - 5000, 1, 1], noTokens: true, accounts: [...states, null, tokenAccount(SIGNER, '5')] } } })
+      expect(json.lookalikes?.[0]).toMatchObject({ address: FAKE, lookalikeOf: REAL })
+    })
+
+    it('keeps case, and does not flag the known address itself', async () => {
+      const pay = [system([0, 2], [...u32(2), ...u64(5n)])]
+      const same = await run(pay, { dest: REAL, extra: { recentAddresses: [REAL] }, out: 5n })
+      expect(same.verdict).toBe('safe')
+      expect(codes(same)).not.toContain('address_lookalike')
+      const flip = (text: string) => [...text].map((char) => (char === char.toLowerCase() ? char.toUpperCase() : char.toLowerCase())).join('')
+      const known = findLookalikes({ list: [REAL], skipped: 0 }, new Map([[flip(FAKE.slice(0, 4)) + FAKE.slice(4), 'recipient']]))
+      expect(known.lookalikes).toEqual([])
+    })
+
+    it('ignores entries that are not Solana addresses, and rejects a list that is not one', async () => {
+      const pay = [system([0, 2], [...u32(2), ...u64(5n)])]
+      const json = await run(pay, { dest: FAKE, extra: { recentAddresses: ['0x' + '1'.repeat(40), 7, null, REAL] } })
+      expect(json.verdict).toBe('danger')
+      expect(json.reasons.find((item) => item.code === 'known_addresses_partial')?.message).toContain('3 entries')
+      const bad = await check({ ...body(solTransfer(1n)), recentAddresses: REAL })
+      expect(bad.status).toBe(400)
+    })
+
+    it('has its own cache entry, and costs no extra lookups', async () => {
+      const kv = new Kv()
+      const states = [wallet(SOL), wallet(1)]
+      const tx = buildTx({ keys: [SIGNER, FAKE, SYSTEM_PROGRAM], readonlyUnsigned: 1, ixs: [transfer(0, 1, 5n)] })
+      install({ pre: states, sim: { pre: [SOL, 1, 1], post: [SOL - 5005, 6, 1], accounts: states } })
+      expect((await check(body(tx), env(kv))).json.verdict).toBe('safe')
+      const count = calls.length
+      expect((await check({ ...body(tx), recentAddresses: [REAL] }, env(kv))).json.verdict).toBe('danger')
+      expect(calls.length).toBe(count * 2)
+      expect((await check(body(tx), env(kv))).json).not.toHaveProperty('lookalikes')
+      expect(calls.length).toBe(count * 2)
+    })
   })
 })

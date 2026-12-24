@@ -1,5 +1,6 @@
 import { HttpError } from '../http'
 import type { Reason, Severity } from '../types'
+import { analyzeAuthorization, decodeAuthorization } from './authorization'
 import { isRecord, looksLikeSeedPhrase, own, parseTypedData, SIGNATURE_SECRET, type SignatureRequest } from './parse'
 import { clean } from './plain'
 import { parseSiwe, siweProblems } from './siwe'
@@ -7,7 +8,7 @@ import { analyzeTypedData } from './typed'
 import type { Analysis, SignatureKind } from './types'
 
 const TEXT_SHOWN = 500
-const HEX = /^0x(?:[0-9a-fA-F]{2})+$/
+const HEX = /^0[xX](?:[0-9a-fA-F]{2})+$/
 /** Characters that change or hide what the reader sees. Tab, line feed and carriage return are fine. */
 const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/u
 const SECRET = /\b(?:(?:seed|recovery|secret|backup|mnemonic)[\s_-]*(?:phrase|words?|key)|mnemonic|private[\s_-]*keys?|keystore|12[\s-]*words?|24[\s-]*words?)\b/i
@@ -73,6 +74,8 @@ export function analyzeMessage(request: SignatureRequest, message: string, now: 
 function messageAnalysis(request: SignatureRequest, raw: boolean, bytes: Uint8Array | null, text: string | null, now: number): Analysis {
   // A hex string shown as text is as unreadable as the bytes.
   const inner = text !== null && HEX.test(text.trim()) ? toBytes(text.trim()) : null
+  const authorization = [bytes, inner].map((item) => item && decodeAuthorization(item)).find((item) => item !== null)
+  if (authorization) return analyzeAuthorization(request, authorization, true)
   if ([bytes, inner].some((item) => item && looksLikeTransaction(item))) {
     return opaque(request, 'raw_transaction', 'This message is a raw transaction', 'danger', 'raw_transaction', 'The message is an encoded transaction or account authorization, not text.',
       'This message is an encoded transaction or account authorization in disguise. Signing it could let someone send it for you.')
@@ -81,10 +84,10 @@ function messageAnalysis(request: SignatureRequest, raw: boolean, bytes: Uint8Ar
   const bareHash = text !== null && /^[0-9a-fA-F]{64}$/.test(text.trim())
   // eth_sign of exactly 32 bytes is blind even when the bytes happen to be printable.
   if ((raw && isHash(bytes)) || (text === null && isHash(bytes)) || isHash(inner) || bareHash) {
-    return opaque(request, 'hash', 'This message is a hash, so nobody can see what it stands for', raw ? 'danger' : 'warn', 'blind_hash', 'The message is a bare hash. What it authorizes cannot be seen.',
+    return opaque(request, 'hash', 'This message is a hash, so nobody can see what it stands for', 'danger', 'blind_hash', 'The message is a bare hash with no readable text. What it authorizes cannot be seen.',
       raw
-        ? 'This asks you to sign a bare hash. It could be the hash of a transaction that empties your wallet, and there is no way to see that.'
-        : 'This asks you to sign a bare hash, so there is no way to see what it stands for.')
+        ? 'This is blind signing: it asks you to sign a bare hash. It could be the hash of a transaction that empties your wallet, and there is no way to see that. Drainers use this trick.'
+        : 'This is blind signing: it asks you to sign a bare hash with no readable text. It could stand for an order or a permission that empties your wallet, and there is no way to see that. Drainers use this trick.')
   }
   if (text === null || inner) {
     return opaque(request, 'unreadable', 'This message is raw data that cannot be read as text', raw ? 'danger' : 'warn', 'unreadable_message', 'The message is not readable text, so what it authorizes cannot be seen.',

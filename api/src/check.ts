@@ -1,8 +1,10 @@
 import { addressAt, isAddress, MAX_UINT, selectorOf } from './abi'
 import { cacheGet, cachePut } from './cache'
 import { decodeCalldata, isDecodedCall, type DecodedCall } from './calldata'
+import { delegationReasons, parseAuthorization, readDelegates } from './delegation'
 import { explain, stateCompleteness } from './explain'
 import { HttpError } from './http'
+import { evmAddress, findLookalikes, knownKey, KNOWN_FIELDS, parseKnownAddresses, type Role } from './lookalike'
 import { providerReason, tokenDataUnavailable, UNSUPPORTED_TESTNET } from './messages'
 import { REGISTRIES, registrySignal, type RegistryState } from './registry'
 import { checkAddresses, checkTokens, type AddressReputation, type TokenReputation } from './reputation'
@@ -11,7 +13,7 @@ import { codeKind, getCode } from './rpc'
 import { callModeReasons, simulate, type SimulationResult } from './simulate'
 import { supplyApprovals } from './supply'
 import { isErc721, scanTargets, scanToken } from './token'
-import type { AppEnv, ChainId, CheckResponse, ProviderState, Providers, Reason, TokenReportSummary, Tx, Verdict } from './types'
+import type { AppEnv, Authorization, ChainId, CheckResponse, ProviderState, Providers, Reason, TokenReportSummary, Tx, Verdict } from './types'
 
 export const TOKEN_CAP = 5
 export const ADDRESS_CAP = 8
@@ -21,9 +23,7 @@ const SAFE_TRANSFER = '42842e0e'
 const SAFE_TRANSFER_DATA = 'b88d4fde'
 const DEADLINE_MS = 10_000
 const ZERO = '0x' + '0'.repeat(40)
-const ALLOWED_FIELDS = new Set(['chainId', 'from', 'to', 'data', 'value', 'authorizationList'])
-/** One EIP-7702 authorization, in viem's or an RPC's spelling. Only the address is used. */
-const AUTHORIZATION_FIELDS = new Set(['address', 'contractAddress', 'chainId', 'nonce', 'r', 's', 'v', 'yParity'])
+const ALLOWED_FIELDS = new Set(['chainId', 'from', 'to', 'data', 'value', 'authorizationList', ...KNOWN_FIELDS])
 const AUTHORIZATION_CAP = 16
 
 export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promise<CheckResponse> {
@@ -36,11 +36,12 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   // record instead of a second call) and does not wait for simulation or the other reads.
   const tokenRepP = checkTokens(env, tx.chainId, tokens, deadline, tx.to).catch(() => failedTokens(tokens))
   const scanning = tokenRepP.then(() => tokenScans(env, tx, deadline)).catch(() => ({ reasons: [] as Reason[], reports: [] as TokenReportSummary[] }))
-  const [sim, registry, addressRep, tokenRep] = await Promise.all([
+  const [sim, registry, addressRep, tokenRep, delegates] = await Promise.all([
     settleSimulation(env, tx, decoded, deadline),
     registrySignal(env, tx.chainId, addresses, deadline).catch(() => failedRegistry()),
     checkAddresses(env, tx.chainId, addresses, deadline).catch(() => failedAddresses(addresses)),
     tokenRepP,
+    readDelegates(env, tx.chainId, tx.authorizations ?? [], deadline),
   ])
 
   const simulatedTokens = unique(sim.tokens).filter((token) => !decodedTokens.includes(token))
@@ -62,7 +63,10 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     supplyApprovals(env, tx, sim.simulation.approvals, deadline).catch(() => [] as Reason[]),
   ])
 
+  const lookalike = findLookalikes(tx.known, targetsOf(tx, decoded, sim))
   const reasons = dedupe([
+    ...delegationReasons(tx.chainId, delegates, [...registry.reasons, ...addressRep.reasons]),
+    ...lookalike.reasons,
     ...decoded.reasons,
     ...sim.reasons,
     ...supply,
@@ -90,7 +94,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   const checkedAddresses = new Set([...addresses, ...moreAddresses])
   const addressGap = await goplusAddressGap(env, tx, decoded, sim, [addressRep, extraAddresses], checkedAddresses, deadline)
   // What an EIP-7702 delegate or new contract code would do is not simulated.
-  const unseen = sim.undecoded === true || decoded.reasons.some((reason) => UNSEEN_CODES.has(reason.code))
+  const unseen = sim.undecoded === true || reasons.some((reason) => UNSEEN_CODES.has(reason.code))
   const judged = applyReputationCap(judge(reasons), providers, tokenGap || addressGap || unseen)
   const result: CheckResponse = {
     verdict: judged.verdict,
@@ -103,7 +107,27 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
     checkedAt: new Date().toISOString(),
   }
   if (scan.reports.length > 0) result.tokenReports = scan.reports
+  if (lookalike.lookalikes.length > 0) result.lookalikes = lookalike.lookalikes
   return result
+}
+
+/** Whoever this transaction pays, approves or calls, from the calldata and the simulation. Only read when the caller sent known addresses. */
+function targetsOf(tx: Tx, decoded: DecodedCall, sim: SimulationResult): Map<string, Role> {
+  const targets = new Map<string, Role>()
+  if (!tx.known) return targets
+  const from = tx.from.toLowerCase()
+  const add = (address: string, role: Role) => {
+    const target = address.toLowerCase()
+    if (isAddress(target) && target !== ZERO && target !== from && !targets.has(target)) targets.set(target, role)
+  }
+  const mine = sim.simulation.approvals.filter((approval) => approval.owner.toLowerCase() === from)
+  for (const approval of [...decoded.approvals, ...mine]) add(approval.spender, 'spender')
+  for (const { address } of tx.authorizations ?? []) add(address, 'contract')
+  if (tx.value > 0n || selectorOf(tx.data).length === 0) add(tx.to, 'recipient')
+  for (const address of [...decoded.spenders, ...sim.spenders]) add(address, 'recipient')
+  for (const change of sim.simulation.assetChanges) if (change.from.toLowerCase() === from) add(change.to, 'recipient')
+  add(tx.to, 'contract')
+  return targets
 }
 
 /** Reasons that name code Custos has not read. */
@@ -299,30 +323,19 @@ export function parseTx(body: unknown): Tx {
   const to = addressField(record.to, 'to')
   const data = dataField(record.data)
   const value = valueField(record.value)
-  const delegates = delegatesField(record.authorizationList)
-  return { chainId: record.chainId, from, to, data, value, ...(delegates.length > 0 ? { delegates } : {}) }
+  const authorizations = authorizationsField(record.authorizationList)
+  const known = parseKnownAddresses(record, evmAddress)
+  return { chainId: record.chainId, from, to, data, value, ...(authorizations.length > 0 ? { authorizations } : {}), ...(known ? { known } : {}) }
 }
 
-/** The delegate of each entry of an EIP-7702 `authorizationList`. Missing or empty means the transaction has none. */
-function delegatesField(value: unknown): string[] {
+/** The entries of an EIP-7702 `authorizationList`. Missing or empty means the transaction has none. */
+function authorizationsField(value: unknown): Authorization[] {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) throw new HttpError(400, 'authorizationList must be an array.')
   if (value.length > AUTHORIZATION_CAP) throw new HttpError(400, `authorizationList holds at most ${AUTHORIZATION_CAP} entries.`)
   return value.map((entry: unknown) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new HttpError(400, 'authorizationList must hold objects.')
-    const record = entry as Record<string, unknown>
-    // The name is not repeated: a caller may have put a secret here by mistake.
-    if (Object.keys(record).some((key) => !AUTHORIZATION_FIELDS.has(key))) throw new HttpError(400, 'Unknown authorizationList field.')
-    // Libraries disagree on which of the two is signed (viem takes contractAddress first), so they must not differ.
-    const named = [record.address, record.contractAddress].filter((address) => address !== undefined && address !== null)
-    const delegates = named.map((address) => {
-      if (typeof address !== 'string' || !isAddress(address)) throw new HttpError(400, 'Each authorizationList entry needs a 20-byte hex address.')
-      return address.toLowerCase()
-    })
-    const [delegate] = delegates
-    if (delegate === undefined) throw new HttpError(400, 'Each authorizationList entry needs a 20-byte hex address.')
-    if (delegates.some((address) => address !== delegate)) throw new HttpError(400, 'An authorizationList entry has an address and a contractAddress that differ.')
-    return delegate
+    return parseAuthorization(entry as Record<string, unknown>, 'Each authorizationList entry')
   })
 }
 
@@ -340,7 +353,7 @@ export interface CachedCheck {
  * A provider miss must not sit in the cache, or the next identical request skips the retry.
  */
 export async function cachedCheck(env: AppEnv, tx: Tx): Promise<CachedCheck> {
-  const cacheKey = `check:${await requestHash(tx)}`
+  const cacheKey = await cacheKeyOf(tx)
   const cached = await cacheGet(env.CACHE, cacheKey)
   if (cached !== null) {
     try {
@@ -376,9 +389,23 @@ export function logCheck(route: 'check' | 'mcp', plan: string, tx: Tx, result: C
 export async function requestHash(tx: Tx): Promise<string> {
   const base = `${tx.chainId}|${tx.from}|${tx.to}|${tx.data}|${tx.value.toString()}`
   // Appended only when present, so the hash of every other request (which agents sign) stays the same.
-  const canonical = tx.delegates?.length ? `${base}|7702:${tx.delegates.join(',')}` : base
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))
+  return sha256(tx.authorizations?.length ? `${base}|7702:${tx.authorizations.map((item) => item.address).join(',')}` : base)
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * The request hash, plus what changes the answer but is not part of the hash agents sign: the chain of each EIP-7702
+ * authorization, and the known addresses. Without either it is the plain hash.
+ */
+async function cacheKeyOf(tx: Tx): Promise<string> {
+  const hash = await requestHash(tx)
+  const chains = (tx.authorizations ?? []).some((item) => item.chainId !== null) ? `chains:${tx.authorizations?.map((item) => item.chainId).join(',')}` : ''
+  const extra = [chains, knownKey(tx.known)].filter((part) => part !== '').join('|')
+  return `check:${extra ? await sha256(`${hash}|${extra}`) : hash}`
 }
 
 async function settleSimulation(

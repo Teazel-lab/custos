@@ -1,4 +1,4 @@
-import type { ChainId, Reason } from '../types'
+import type { Authorization, ChainId, Reason } from '../types'
 
 export type SignatureKind =
   | 'erc2612_permit'
@@ -16,6 +16,7 @@ export type SignatureKind =
   | 'text'
   | 'hash'
   | 'raw_transaction'
+  | 'eip7702_authorization'
   | 'unreadable'
 
 export interface Expiry {
@@ -75,6 +76,8 @@ export interface SignatureDetails {
   /** Message requests: the start of the text, as sent by the app. It is untrusted. */
   text?: string
   textTruncated?: boolean
+  /** EIP-7702: the code the wallet would run, and whether this takes a delegation away instead. */
+  authorization?: Authorization & { revokes: boolean }
 }
 
 export interface Analysis {
@@ -93,4 +96,6 @@ export interface Analysis {
   checkCode: boolean
   /** Something could not be decoded or checked, so the result is incomplete and never safe. */
   gap: boolean
+  /** The EIP-7702 authorization to look up. */
+  authorization?: Authorization
 }

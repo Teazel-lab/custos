@@ -2,6 +2,7 @@ import { cacheGet, cachePut } from '../cache'
 import { applyReputationCap, dedupe, judge } from '../check'
 import { explain, stateCompleteness } from '../explain'
 import { HttpError } from '../http'
+import { findLookalikes, knownKey, KNOWN_FIELDS, parseKnownAddresses, type KnownAddresses } from '../lookalike'
 import { providerReason } from '../messages'
 import type { AppEnv, CheckResponse, ProviderState, Providers, Reason, SolanaTx } from '../types'
 import { analyze } from './analyze'
@@ -22,7 +23,7 @@ const TOKEN_CAP = 5
 const ADDRESS_CAP = 128
 const DEADLINE_MS = 12_000
 const CHECK_TTL = 60
-const ALLOWED_FIELDS = new Set(['chain', 'transaction', 'signer'])
+const ALLOWED_FIELDS = new Set(['chain', 'transaction', 'signer', ...KNOWN_FIELDS])
 
 export const SOLANA_COVERAGE =
   'ScamSniffer, Honeypot.is and the Custos registry do not cover Solana, so GoPlus is the only reputation source for this check.'
@@ -30,6 +31,8 @@ export const SOLANA_COVERAGE =
 export interface ParsedSolana {
   request: SolanaTx
   parsed: ParsedTransaction
+  /** Addresses the caller knows: wallets or token accounts. Never logged. */
+  known?: KnownAddresses
 }
 
 /** A body that names a `chain` is a Solana request. EVM bodies use `chainId` and never `chain`. */
@@ -59,7 +62,9 @@ export function parseSolanaTx(body: unknown): ParsedSolana {
     throw new HttpError(400, err instanceof TxParseError ? err.message : 'transaction could not be parsed.')
   }
   if (!signerKeys(parsed).includes(signer)) throw new HttpError(400, 'signer must be one of the transaction signers.')
-  return { request: { chain: 'solana', signer, transaction }, parsed }
+  // Base58 is case sensitive, so an entry is compared as it was written.
+  const known = parseKnownAddresses(record, (entry) => (isPubkey(entry) ? entry : null))
+  return { request: { chain: 'solana', signer, transaction }, parsed, ...(known ? { known } : {}) }
 }
 
 /** Static writable accounts, the signer first, capped at what one RPC call reads. */
@@ -181,7 +186,8 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
   const failedMints = tokenRead.failed
   const analysis = analyze({ ...base, trustedMints, cleanMints, failedMints, late })
   analysis.gaps.forEach((gap) => gaps.add(gap))
-  reasons.push(...analysis.reasons)
+  const lookalike = findLookalikes(input.known, analysis.counterparties)
+  reasons.push(...lookalike.reasons, ...analysis.reasons)
   const added = analysis.sensitive.filter((address) => !first.sensitive.includes(address))
   const addedNow = added.slice(0, ADDRESS_CAP - addresses.length)
   if (added.length > addedNow.length) gaps.add('address_cap')
@@ -225,6 +231,7 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     },
     explanation: stateCompleteness(judged.complete, await explain(env, judged.verdict, all, deadline)),
     checkedAt: new Date().toISOString(),
+    ...(lookalike.lookalikes.length > 0 ? { lookalikes: lookalike.lookalikes } : {}),
   }
   return withSolanaPlainEnglish(signer, result)
 }
@@ -246,15 +253,15 @@ export interface CachedSolanaCheck {
   hit: boolean
 }
 
-export async function solanaRequestHash(request: SolanaTx): Promise<string> {
-  const canonical = `solana|${request.signer}|${request.transaction}`
+export async function solanaRequestHash(request: SolanaTx, known?: KnownAddresses): Promise<string> {
+  const canonical = `solana|${request.signer}|${request.transaction}${known ? `|${knownKey(known)}` : ''}`
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 /** The same 60s request-hash cache as EVM checks. A check with a provider miss or a gap is not stored. */
 export async function cachedSolanaCheck(env: AppEnv, input: ParsedSolana): Promise<CachedSolanaCheck> {
-  const key = `check:${await solanaRequestHash(input.request)}`
+  const key = `check:${await solanaRequestHash(input.request, input.known)}`
   const cached = await cacheGet(env.CACHE, key)
   if (cached !== null) {
     try {
