@@ -13,8 +13,8 @@ import { supplyApprovals } from './supply'
 import { isErc721, scanTargets, scanToken } from './token'
 import type { AppEnv, ChainId, CheckResponse, ProviderState, Providers, Reason, TokenReportSummary, Tx, Verdict } from './types'
 
-const TOKEN_CAP = 5
-const ADDRESS_CAP = 8
+export const TOKEN_CAP = 5
+export const ADDRESS_CAP = 8
 const TRANSFER = 'a9059cbb'
 const TRANSFER_FROM = '23b872dd'
 const SAFE_TRANSFER = '42842e0e'
@@ -119,17 +119,25 @@ const AMBIGUOUS = new Set(['095ea7b3', '23b872dd'])
  * danger scan adds reasons, and only its warn/danger reasons, so a clean token leaves the verdict alone. A
  * failed scan adds nothing: this can raise a verdict, never lower one. Chain 97 has no token reputation data.
  */
-async function tokenScans(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<{ reasons: Reason[]; reports: TokenReportSummary[] }> {
-  if (!chainProfileHasTokens(tx.chainId)) return { reasons: [], reports: [] }
-  const targets = scanTargets(tx)
-  const settled = await Promise.all(targets.map((token) => scanToken(env, tx.chainId, token, signal).catch(() => null)))
+async function tokenScans(env: AppEnv, tx: Tx, signal: AbortSignal): Promise<TokenScans> {
   // approve and transferFrom share their selectors with ERC-721. Their bytecode hits (mint, pause) are not a token risk there.
-  const ambiguous = AMBIGUOUS.has(selectorOf(tx.data))
+  return scanTokens(env, tx.chainId, scanTargets(tx), AMBIGUOUS.has(selectorOf(tx.data)), signal)
+}
+
+export interface TokenScans {
+  reasons: Reason[]
+  reports: TokenReportSummary[]
+}
+
+/** The scan behind tokenScans, for tokens that are already known. Signature checks use it too. */
+export async function scanTokens(env: AppEnv, chainId: ChainId, targets: string[], ambiguous: boolean, signal: AbortSignal): Promise<TokenScans> {
+  if (!chainProfileHasTokens(chainId)) return { reasons: [], reports: [] }
+  const settled = await Promise.all(targets.map((token) => scanToken(env, chainId, token, signal).catch(() => null)))
   const nft = new Map<string, boolean>()
   await Promise.all(
     settled.map(async (report) => {
       if (report && ambiguous && report.sources.goplus !== 'ok' && report.verdict !== 'safe') {
-        nft.set(report.address, await isErc721(env, tx.chainId, report.address, signal))
+        nft.set(report.address, await isErc721(env, chainId, report.address, signal))
       }
     }),
   )
@@ -176,7 +184,7 @@ export function applyReputationCap(
   return { verdict: 'warn', score: Math.min(judged.score, 85), complete: false }
 }
 
-function worse(...states: ProviderState[]): ProviderState {
+export function worse(...states: ProviderState[]): ProviderState {
   if (states.includes('failed')) return 'failed'
   if (states.includes('answered')) return 'answered'
   return 'skipped'
@@ -197,7 +205,7 @@ function emptyAddresses(): AddressReputation {
   return { reasons: [], scamSniffer: 'skipped', goplus: 'skipped', goplusFailed: [] }
 }
 
-function failedTokens(tokens: string[]): TokenReputation {
+export function failedTokens(tokens: string[]): TokenReputation {
   return {
     reasons: [providerReason('Token reputation')],
     uncovered: unique(tokens),
@@ -206,7 +214,7 @@ function failedTokens(tokens: string[]): TokenReputation {
   }
 }
 
-function failedAddresses(addresses: string[]): AddressReputation {
+export function failedAddresses(addresses: string[]): AddressReputation {
   return {
     reasons: [providerReason('Address reputation')],
     scamSniffer: 'failed',
@@ -266,15 +274,15 @@ async function addressKind(env: AppEnv, tx: Tx, address: string, signal: AbortSi
   }
 }
 
-function failedRegistry(): { reasons: Reason[]; state: RegistryState } {
+export function failedRegistry(): { reasons: Reason[]; state: RegistryState } {
   return { reasons: [providerReason('Registry')], state: 'failed' }
 }
 
-function tokenDataUnavailableReason(chainId: ChainId): Reason {
+export function tokenDataUnavailableReason(chainId: ChainId): Reason {
   return { code: 'token_data_unavailable', severity: 'info', message: tokenDataUnavailable(chainId) }
 }
 
-function unsupportedTestnet(): Reason {
+export function unsupportedTestnet(): Reason {
   return { code: 'unsupported_on_testnet', severity: 'info', message: UNSUPPORTED_TESTNET }
 }
 

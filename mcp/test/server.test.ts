@@ -38,7 +38,7 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const instructions = session.client.getInstructions() ?? "";
-      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check", "get explicit user consent"]) {
+      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check", "get explicit user consent", "custos_check_signature", "chain solana: transaction, signer", "starknet: account, calls", "sui: transaction, sender", "do not sign or submit", "times out"]) {
         expect(instructions).toContain(phrase);
       }
       expect(instructions.length).toBeLessThanOrEqual(1200);
@@ -51,11 +51,11 @@ describe("stdio tools", () => {
     }
   });
 
-  it("lists the eight tools", async () => {
+  it("lists the ten tools", async () => {
     const session = await connect(vi.fn());
     try {
       const listed = await session.client.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_get_policy", "custos_get_reputation", "custos_list_approvals", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
+      expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_check_signature", "custos_get_policy", "custos_get_reputation", "custos_list_approvals", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
       expect(check?.description).toContain("Danger stops the signer even when complete is false");
       expect(check?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/);
@@ -269,6 +269,72 @@ describe("stdio tools", () => {
     });
   });
 
+  describe("custos_check_signature", () => {
+    const TYPED = { types: { Permit: [{ name: "spender", type: "address" }] }, domain: { chainId: 1 }, primaryType: "Permit", message: { spender: TO } };
+    const ANSWER = {
+      chainId: 1, verdict: "danger", score: 30, complete: true,
+      providers: { goplus: "answered", honeypot: "answered", scamSniffer: "answered", registry: "skipped" },
+      reasons: [{ code: "unlimited_approval", severity: "danger", message: "Unlimited token allowance.", explanation: "This gives 0x0000…0002 unlimited access." }],
+      signature: { method: "eth_signTypedData_v4", kind: "erc2612_permit", recognized: true, permissions: [{ token: TO, spender: TO, unlimited: true }], deadline: null },
+      explanation: "Verdict: danger.", summary: "Danger: do not sign this.", checkedAt: "2026-12-23T00:00:00.000Z",
+    };
+    const call = async (fetchMock: typeof fetch, args: Record<string, unknown>) => {
+      const session = await connect(fetchMock);
+      try {
+        return await session.client.callTool({ name: "custos_check_signature", arguments: args }) as ToolResult;
+      } finally {
+        await session.close();
+      }
+    };
+
+    it("posts typed data or a message to /check-signature and returns what was decoded", async () => {
+      const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json(ANSWER));
+      const result = await call(fetchMock as typeof fetch, { chainId: 1, from: FROM, method: "eth_signTypedData_v4", typedData: TYPED });
+      expect(result.isError).toBeUndefined();
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(`${PRODUCTION_API_URL}/check-signature`);
+      expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ chainId: 1, from: FROM, method: "eth_signTypedData_v4", typedData: TYPED });
+      expect(result.structuredContent).toMatchObject({ verdict: "danger", complete: true, summary: ANSWER.summary, signature: ANSWER.signature });
+      await call(fetchMock as typeof fetch, { chainId: 1, method: "personal_sign", message: "Hello" });
+      expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ chainId: 1, method: "personal_sign", message: "Hello" });
+    });
+
+    it("is read-only and has the same description as the hosted tool", async () => {
+      const session = await connect(vi.fn());
+      try {
+        const tool = (await session.client.listTools()).tools.find((item) => item.name === "custos_check_signature");
+        expect(tool?.annotations?.readOnlyHint).toBe(true);
+        expect(tool?.description).toMatch(/^MUST be called before signing any off-chain message or typed data/);
+        const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
+        const block = /const SIGNATURE_DESCRIPTION =\n([\s\S]*?)\n\n/.exec(hosted)?.[1] ?? "";
+        expect([...block.matchAll(/^ +'(.*)'(?: \+)?$/gm)].map((match) => match[1]).join("")).toBe(tool?.description);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("refuses a signature, a key, another chain and a mixed request before any API call", async () => {
+      const fetchMock = vi.fn();
+      const message = { chainId: 1, method: "personal_sign", message: "Hello" };
+      for (const args of [
+        { ...message, signature: "0x1234abcd" }, { ...message, privateKey: "0x1234abcd" }, { ...message, chainId: "solana" }, { ...message, chainId: "starknet" }, { ...message, chainId: "sui" }, { ...message, chain: "sui" }, { ...message, chainId: 250 },
+        { ...message, typedData: TYPED }, { chainId: 1, method: "eth_signTypedData_v4" }, { chainId: 1, method: "personal_sign" }, { ...message, method: "eth_sendTransaction" },
+      ]) {
+        const result = await call(fetchMock as typeof fetch, args);
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result)).not.toContain("1234abcd");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("fails, and does not look safe, when the API errors or answers without the decoded signature", async () => {
+      const { signature: _signature, ...rest } = ANSWER;
+      for (const answer of [Response.json({ error: "Not found." }, { status: 404 }), Response.json({ ...rest, verdict: "safe" })]) {
+        const result = await call(vi.fn(async () => answer) as typeof fetch, { chainId: 1, method: "personal_sign", message: "Hello" });
+        expect(result.isError).toBe(true);
+      }
+    });
+  });
+
   describe("Sui", () => {
     const SENDER = `0x${"a11ce".padStart(64, "0")}`;
     const good = { chain: "sui", transaction: "AAAACACB", sender: SENDER };
@@ -345,6 +411,7 @@ describe("stdio tools", () => {
           ["custos_get_policy", { address: FROM, chainId: "sui" }],
           ["custos_get_reputation", { address: FROM, chainId: "sui" }],
           ["custos_report", { address: FROM, chainId: "sui" }],
+          ["custos_check_signature", { method: "personal_sign", message: "Hello", chainId: "sui" }],
         ] as const) {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
           expect(result.isError, name).toBe(true);

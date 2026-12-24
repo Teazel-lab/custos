@@ -4,7 +4,7 @@ import { resetReputationCaches } from '../src/agentrep'
 import { handle } from '../src/index'
 import type { AppEnv } from '../src/types'
 
-const PRESIGN = ['custos_check', 'BSC, 56', 'Base (8453)', 'setApprovalForAll', 'BLOCK', 'WARN', 'unchecked', 'Never send a private key', 'Never activate() automatically', 'OFFER custos_log_check']
+const PRESIGN = ['custos_check', 'BSC, 56', 'Base (8453)', 'setApprovalForAll', 'BLOCK', 'WARN', 'unchecked', 'Never send a private key', 'Never activate() automatically', 'OFFER custos_log_check', 'custos_check_signature', 'chain solana: transaction, signer', 'starknet: account, calls', 'sui: transaction, sender', 'do not sign or submit', 'times out']
 const FROM = '0x0000000000000000000000000000000000000001'
 const TO = '0x0000000000000000000000000000000000000002'
 
@@ -122,7 +122,7 @@ describe('hosted MCP', () => {
 
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
-    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check', "custos_list_approvals", "custos_get_reputation"])
+    expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check', "custos_list_approvals", "custos_get_reputation", 'custos_check_signature'])
     expect(tools[0]?.description).toContain('Danger stops the signer even when complete is false')
     expect(tools[0]?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/)
     expect(tools[0]?.description).toContain('On BLOCK (verdict danger) stop')

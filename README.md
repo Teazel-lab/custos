@@ -323,6 +323,52 @@ GoPlus covers Sui for coins only (`/api/v1/sui/token_security`, one call per coi
 
 The endpoint is used only after its `chainIdentifier` is the mainnet one (remembered per isolate). The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `sui` beside the chain ids); a check whose simulation, balance read or GoPlus lookup was unavailable or partial is not cached. Balances are read in queries of less than 5,000 bytes, the limit of the official endpoint, and one that fails does not affect the others. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports and `log-check` answer 400 for Sui. On the hosted and stdio MCP servers `custos_check` accepts the Sui shape and every other tool rejects Sui with a plain message.
 
+### Signature requests
+
+A signature can move tokens without a transaction. `POST /check-signature` checks a request that is waiting to be signed: EIP-712 typed data, permits, and messages. EVM chains only, with the same `chainId` list as `/check`. Solana, Starknet and Sui get a 400.
+
+```json
+{
+  "chainId": 1,
+  "from": "0x<wallet that would sign, optional>",
+  "method": "eth_signTypedData_v4",
+  "typedData": { "types": {}, "domain": {}, "primaryType": "Permit", "message": {} }
+}
+```
+
+- `method` is `eth_signTypedData_v4`, `eth_signTypedData_v3`, `eth_signTypedData`, `personal_sign`, or `eth_sign`. The typed data methods take `typedData` (an object, or the same as a JSON string). The other two take `message` (plain text or 0x hex, at most 32,768 characters). `address` is accepted as another name for `from`.
+- Unknown fields are a 400. Send the request, never the result, and never a key. These are a 400 as well, at any depth of the request or its typed data, and are never echoed:
+  - a field whose name says it holds a key, a seed phrase or a signature, such as `privKey`, `pk`, `walletSeed`, `recoveryKey`, `mnemonicPhrase`, `ownerSig` or `signatureHex`. Names that only describe one, such as `sigDeadline`, `signatureType` or `secretHash`, are fine.
+  - text that is nothing but 12, 15, 18, 21 or 24 short lowercase words, or a 65-byte signature in hex.
+  - 32 bytes of hex in typed data where the signed type does not hold 32 bytes: a string, an address, or a field that `types` does not declare. In a `bytes32`, `bytes` or integer field, or in a field named as a hash, ID, nonce, root, salt or digest, Custos cannot tell a key from a hash, so it is accepted. A 32-byte `message` is not a 400 either: it is reported as a hash and not echoed.
+- This is a safety net, not a filter to rely on: it cannot recognize every secret.
+
+The response has the `/check` fields `verdict`, `score`, `complete`, `providers`, `reasons` (each with an `explanation`), `explanation`, `summary`, and `checkedAt`. `signature` takes the place of `simulation`: `{ method, kind, recognized, primaryType?, domain?, permissions, deadline, order?, text? }`. Each entry of `permissions` has `token`, `owner`, `spender`, `amount` (raw units), `amountText` (for example `100 USDC`, when the decimals are known), `unlimited`, and for a Permit2 allowance its `expiration`. Names and text in `signature` come from the app that asked and are untrusted.
+
+Custos decodes ERC-20 `Permit` (EIP-2612 and DAI style), NFT permits, Permit2 (`PermitSingle`, `PermitBatch`, `PermitTransferFrom`, `PermitBatchTransferFrom` and their witness variants), ERC-3009 transfer authorizations (x402 payments), and Seaport orders.
+
+| Request | Verdict |
+| --- | --- |
+| Unlimited permission to an unknown spender (the amounts `/check` calls unlimited: 2^120 or more, the largest value of a 96-bit field, or at least the whole supply of the token; or DAI `allowed: true`), or control of a whole NFT collection | `danger` |
+| Unlimited permission to a known router or to Permit2 | `warn`, as for an on-chain approval |
+| Limited permission, or a signed payment (ERC-3009) | `warn` |
+| Spender is a plain wallet, or an address is flagged by GoPlus, ScamSniffer or the registry, or the token is a honeypot | `danger` |
+| A known permission with a missing or unreadable owner, token, spender, amount, nonce or deadline, or an on or off flag that is not a real boolean (or 0 or 1) | `danger`, incomplete |
+| A Permit2 transfer with a witness | at least `warn`, incomplete. Custos decodes the transfer but not the extra terms in the witness |
+| Seaport order | `warn`, or `danger` when it pays the signer nothing |
+| Any other typed data | `warn`, incomplete. Custos says that it could not decode what the signature authorizes |
+| `eth_sign` of a 32-byte hash, a raw transaction in a message, or a message that asks for a key or seed phrase | `danger` |
+| `personal_sign` of a hash or of unreadable bytes | `warn`, incomplete |
+| A plain Sign-In with Ethereum login (see below) | `safe` |
+| Any other Sign-In with Ethereum login | `warn`, and incomplete when `from` is missing |
+| Any other text message | `warn` |
+
+A login is `safe` only when all of this is true: `from` is sent and is the wallet in the login, the chain is the request's, `URI` is a plain web link to the same host as the domain (a leading `www.` is ignored), with nothing before an `@` sign, its times are valid, and nothing in it goes beyond a plain login. For the last part Custos reads the statement, the whole link, the nonce, the request ID and every resource, and removes percent-encoding until the text stops changing. Another address, an amount, or a word such as send, transfer, sell, approve, authorize, owner, sign or permit is a `warn`, also when words are joined, as in `iagreetosendallmyeth`. So is any letter outside plain ASCII, a link with encoded spaces, a statement with words outside a short list of usual login words, a request ID that is not one plain identifier, and a resource that is not a plain `https`, `http`, `ipfs`, `ipns` or `ar` link. This is strict on purpose, so some honest logins are a `warn`.
+
+More findings are added as `warn`: the domain names another chain (`signature_chain_mismatch`) or none, the contract is not the canonical Permit2, the request is about another wallet, or the deadline or allowance never ends or is more than 31 days away. A deadline that has passed is only noted. When the domain names another chain that Custos covers, tokens and spenders are looked up there, because that is where the signature works.
+
+The owner's spending policy applies too: the blocklist, the allowlist, and `denyUnlimitedApprovals`, for the wallet that owns the tokens. Value limits do not, because a signature carries no native value. Checks share the `/check` rate limit and are counted in `/stats` under their chain. They do not enter the audit trail or the verdict store. The request itself is never cached, stored, or logged. All text comes from templates, with no model.
+
 ### Token scanner
 
 `GET /token/:chainId/:address` (chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338) scans one token and returns `{ chainId, address, score, verdict, reasons, signals, sources, updatedAt }`. `score` is 0 to 100, higher is riskier. `verdict` is `safe`, `warn`, or `danger`. Each reason is `{ code, severity, message }`. It is read-only, has its own smaller `TOKEN_LIMIT` (20 per minute per IP, because a new address costs a GoPlus call), skips GoPlus while its rate-limit breaker is open, and a repeat scan is served from KV for 10 minutes (60 seconds when a source was down).
@@ -906,7 +952,9 @@ Tests: `cd hooks && npm test`.
 
 ## MCP
 
-`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
+`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
+
+`custos_check_signature` calls `POST /check-signature` (see Signature requests) before a message or typed data is signed. It is both in the package and hosted.
 
 `custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 

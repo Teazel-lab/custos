@@ -6,7 +6,8 @@ By using this package you agree to the Custos [Terms of Use](https://custosproto
 
 - `custos_check_transaction` action: checks a transaction (`chainId`, `from`, `to`, `data`, `value`) with `POST /check` and returns JSON with `status` (`allow`, `warn`, `block`, `unchecked`), the API `verdict` (`safe`, `warn`, `danger`), the plain-English `summary`, every reason with its `explanation`, and a ready-to-show `text`. `chainId` and `from` default to the wallet provider's network and address.
 - `custos_scan_token` action: read-only token risk scan with `GET /token/{chainId}/{address}`.
-- Optional guard mode: `withCustosGuard(walletProvider)` checks calls to the EVM wallet provider's `sendTransaction`, `signTransaction`, and `nativeTransfer`. It does not cover every way AgentKit can send a transaction: see [what guard mode does not intercept](#what-guard-mode-does-not-intercept).
+- `custos_check_signature` action: checks EIP-712 typed data or a message with `POST /check-signature` before it is signed, and also returns the decoded token, amount, spender, and deadline.
+- Optional guard mode: `withCustosGuard(walletProvider)` checks calls to the EVM wallet provider's `sendTransaction`, `signTransaction`, `nativeTransfer`, `signTypedData`, and `signMessage`. It does not cover every way AgentKit can send a transaction: see [what guard mode does not intercept](#what-guard-mode-does-not-intercept).
 
 Custos never signs, sends, or broadcasts anything, and needs no key. This package has no runtime dependencies of its own, adds no analytics, and only calls the Custos API.
 
@@ -53,7 +54,7 @@ A `custos_check_transaction` result looks like this (shortened):
 }
 ```
 
-The action schemas are strict: only the listed fields are accepted. You can also call the client directly with `createClient().check({ chainId, from, to, data, value })`.
+The action schemas are strict: only the listed fields are accepted. You can also call the client directly with `createClient().check({ chainId, from, to, data, value })` or `createClient().checkSignature({ chainId, from, typedData })`.
 
 ## Guard mode
 
@@ -82,15 +83,18 @@ AgentKit turns an action's thrown error into a message for the model, so the age
 
 UNCHECKED covers: network error, timeout (`timeoutMs`, default 20 s), HTTP 429 rate limit, any other HTTP error, a response that is not JSON or not in the expected shape, a chain other than 56, 97, or 8453, a non-EVM network, a transaction with no `to` (contract deployment), an amount that is not a whole number of wei, and input that is invalid or looks like a secret. Calldata of exactly 32 bytes is also refused as UNCHECKED, because it is the size of a private key; this fails closed for the rare real call of that length. UNCHECKED is never treated as safe and never blocked silently.
 
+### Signatures
+
+`signTypedData` and `signMessage` are checked with `POST /check-signature` before the provider signs, with the same rules as the table above and the same `confirm` function (`outcome.kind` is `"signature"`). Permits, Permit2 allowances, and x402 payment authorizations are never better than WARN, so without a `confirm` function they are held. That includes the x402 action, which signs through the provider. A message of exactly 32 bytes is not sent to Custos, because it is the size of a private key: it is UNCHECKED.
+
 ### What guard mode does not intercept
 
-Guard mode wraps exactly three methods on the wallet provider instance you pass: `sendTransaction`, `signTransaction`, and `nativeTransfer`. Action providers that send through those methods (for example the wallet, ERC-20, and WETH providers) are checked. Anything that sends another way is not. In AgentKit 0.10.4 that includes:
+Guard mode wraps exactly five methods on the wallet provider instance you pass: `sendTransaction`, `signTransaction`, `nativeTransfer`, `signTypedData`, and `signMessage`. Action providers that send through those methods (for example the wallet, ERC-20, and WETH providers) are checked. Anything that sends another way is not. In AgentKit 0.10.4 that includes:
 
 - **Legacy CDP wallet trade and deploy actions.** `LegacyCdpWalletProvider.createTrade`, `deployToken`, `deployContract`, and `deployNFT` call the CDP wallet directly. The built-in `trade`, `deploy_token`, `deploy_contract`, and `deploy_nft` actions use them and are **not checked**.
 - **Legacy CDP smart wallet user operations.** `LegacyCdpSmartWalletProvider.sendUserOperation` is public and can batch several calls. It is **not checked**. (That provider's `sendTransaction` and `nativeTransfer` are checked.)
 - **Swaps and spend permissions executed by the CDP SDK.** The CDP EVM wallet `swap` action sends its Permit2 approval through `sendTransaction` (checked), but the swap itself runs through the CDP SDK's `account.swap` (**not checked**). The CDP smart wallet `swap` runs through `smartAccount.swap` (**not checked**). The `use_spend_permission` actions run through the CDP SDK's `useSpendPermission` (**not checked**).
-- **Anything built on `toSigner()`.** `toSigner()` returns a signer that can sign and send onchain transactions, not only off-chain signatures. For example the Clanker action provider builds its own viem wallet client from `walletProvider.toSigner()` and deploys tokens with it: **not checked**.
-- **Message and typed-data signing.** `signMessage`, `signTypedData`, and `sign(hash)` are not intercepted, so permits, x402 payments, and other signed messages are not checked, even when they authorize spending.
+- **Raw hash signing.** `sign(hash)` is not intercepted, on the provider or on the signer from `toSigner()`. A hash can stand for anything, a transaction included, and nothing in it can be decoded. The other methods of the `toSigner()` signer (`signTransaction`, `signTypedData`, and `signMessage`) call the provider's own guarded methods in AgentKit 0.10.4, so they are checked. That covers action providers that build their own viem client from it, such as Clanker.
 - **Other instances and clients.** It patches the one provider instance you pass, in place, and returns it (providers keep their clients in private fields, so a Proxy would break them). Other instances, and the underlying viem or CDP client used directly, are not guarded.
 
 This list is what we found in AgentKit 0.10.4's built-in providers; other versions and third-party action providers can send in other ways too. If your agent uses any of these, call `custos_check_transaction` before them, or leave those action providers out. Guard mode never answers a confirmation itself, never turns a wallet confirmation off, never signs, and never sends anything on its own: it only decides whether the original method is called.

@@ -6,7 +6,8 @@ By using this package you agree to the Custos [Terms of Use](https://custosproto
 
 - `custos_check_transaction` tool: checks a transaction (`chainId`, `from`, `to`, `data`, `value`) with `POST /check` and returns `status` (`allow`, `warn`, `block`, `unchecked`), the API `verdict` (`safe`, `warn`, `danger`), the plain-English `summary`, every reason with its `explanation`, and a ready-to-show `text`. `chainId` and `from` default to the wallet's chain and address.
 - `custos_scan_token` tool: read-only token risk scan with `GET /token/{chainId}/{address}`.
-- Optional guard mode: `withCustosGuard(wallet)` checks calls to the EVM wallet's `sendTransaction` (and `sendBatchOfTransactions` on smart wallet clients). Message and typed-data signing, and plugins that send another way, are not checked: see below.
+- `custos_check_signature` tool: checks EIP-712 typed data or a message with `POST /check-signature` before it is signed, and also returns the decoded token, amount, spender, and deadline.
+- Optional guard mode: `withCustosGuard(wallet)` checks calls to the EVM wallet's `sendTransaction` (and `sendBatchOfTransactions` on smart wallet clients), `signTypedData`, and `signMessage`. Plugins that send or sign another way are not checked: see below.
 
 Custos never signs, sends, or broadcasts anything, and needs no key. This package has no runtime dependencies of its own and only calls the Custos API.
 
@@ -55,7 +56,7 @@ A `custos_check_transaction` result looks like this (shortened):
 }
 ```
 
-The tool schemas are strict: only the listed fields are accepted. You can also call the client directly with `createClient().check({ chainId, from, to, data, value })`.
+The tool schemas are strict: only the listed fields are accepted. You can also call the client directly with `createClient().check({ chainId, from, to, data, value })` or `createClient().checkSignature({ chainId, from, typedData })`.
 
 ## Guard mode
 
@@ -87,7 +88,7 @@ UNCHECKED covers: network error, timeout (`timeoutMs`, default 20 s), HTTP 429 r
 What guard mode intercepts, and what it does not:
 
 - It patches the one wallet instance you pass, in place, and returns it. GOAT's viem wallet keeps its client in private fields, so a Proxy would break it. Other wallet instances, and the underlying viem `walletClient` used directly, are not guarded.
-- It does not intercept `signMessage` or `signTypedData`, so permits, x402 payment authorizations, and other signed messages are not checked, even when they authorize spending.
+- `signTypedData` and `signMessage` are checked with `POST /check-signature` before the wallet signs, with the same table and the same `confirm` function (`outcome.kind` is `"signature"`). Permits, Permit2 allowances, and x402 payment authorizations are never better than WARN, so without a `confirm` function they are held. A message of exactly 32 bytes is not sent to Custos, because it is the size of a private key: it is UNCHECKED.
 - A plugin that signs with its own client or calls a third-party API that executes a trade server-side is not seen.
 - It never answers a confirmation itself, never turns a wallet confirmation off, never signs, and never sends anything on its own: it only decides whether the original `sendTransaction` is called.
 

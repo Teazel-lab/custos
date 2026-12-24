@@ -23,3 +23,13 @@ test("every agent package README links to the Custos terms and states the suppor
     assert.match(readme, /\(56\).*\(97\).*\(8453\)/, dir);
   }
 });
+
+test("the plugins refuse the same field names as the API", () => {
+  const api = read("../api/src/signature/parse.ts");
+  const core = read(`${CANONICAL}/src/custos.ts`);
+  for (const name of ["KEY_NAME", "SECRET_NAME", "ABOUT", "SHORT_KEY_NAME"]) {
+    const pattern = (source) => source.match(new RegExp(`^const ${name} = (/.+/);?$`, "m"))?.[1];
+    assert.ok(pattern(api), name);
+    assert.equal(pattern(core), pattern(api), name);
+  }
+});

@@ -2,7 +2,7 @@
  * Custos core shared by custosprotocol-elizaos-plugin, custosprotocol-goat-plugin and custosprotocol-agentkit.
  * The three copies must stay identical (plugins/agent-core.sync.test.mjs checks it).
  *
- * Zero dependencies. It only calls the Custos API (POST /check, GET /token/:chainId/:address).
+ * Zero dependencies. It only calls the Custos API (POST /check, POST /check-signature, GET /token/:chainId/:address).
  * It never signs, never sends, never reads a key, and refuses any input that looks like a key, seed, or mnemonic.
  *
  *   verdict "danger" (even with complete false)          -> "block"      the action is not started
@@ -59,8 +59,54 @@ export interface TransactionLike {
   value?: string | number | bigint;
 }
 
+export const TYPED_DATA_METHODS = ["eth_signTypedData_v4", "eth_signTypedData_v3", "eth_signTypedData"] as const;
+export const MESSAGE_METHODS = ["personal_sign", "eth_sign"] as const;
+export const SIGN_METHODS = [...TYPED_DATA_METHODS, ...MESSAGE_METHODS] as const;
+export type SignMethod = (typeof SIGN_METHODS)[number];
+
+/** An EIP-712 request, as viem and ethers take it. Amounts may be bigint, and bytes may be Uint8Array. */
+export interface TypedDataLike {
+  types: Record<string, unknown>;
+  domain?: Record<string, unknown>;
+  primaryType: string;
+  message: Record<string, unknown>;
+}
+
+/** A signature request that is waiting to be signed. Give typedData or message, not both. Never a signature. */
+export interface SignatureLike {
+  chainId: number | string | bigint;
+  /** The wallet that would sign. */
+  from?: string;
+  /** Default: eth_signTypedData_v4 for typedData, personal_sign for message. */
+  method?: SignMethod;
+  /** The EIP-712 object, or the same as a JSON string. */
+  typedData?: TypedDataLike | string;
+  /** Plain text, 0x hex, or raw bytes. */
+  message?: string | Uint8Array;
+}
+
+/** Exactly what POST /check-signature takes. */
+export interface SignatureInput {
+  chainId: ChainId;
+  from?: string;
+  method: SignMethod;
+  typedData?: unknown;
+  message?: string;
+}
+
+/** What a signature request would authorize, as the API decoded it. Names and text come from the app that asked. */
+export interface SignatureDetails {
+  kind?: string;
+  /** False when Custos could not decode the request. */
+  recognized?: boolean;
+  permissions?: { token?: string; spender?: string; amount?: string | null; amountText?: string | null; unlimited?: boolean }[];
+  deadline?: { unix?: string; iso?: string | null; expired?: boolean; never?: boolean } | null;
+  [field: string]: unknown;
+}
+
 export interface CheckOutcome {
-  kind: "transaction";
+  /** "signature" for a message or typed data, "transaction" for everything else. */
+  kind: "transaction" | "signature";
   status: GuardStatus;
   /** The API verdict as sent. Absent when unchecked. */
   verdict?: string;
@@ -72,8 +118,10 @@ export interface CheckOutcome {
   uncheckedReason?: UncheckedReason;
   /** A short, safe error description when unchecked. Never contains user input. */
   error?: string;
-  /** The normalized request, when the input was valid. */
+  /** The normalized transaction, when the input was valid. Not set for a signature request. */
   request?: CheckInput;
+  /** Only for a checked signature request. */
+  signature?: SignatureDetails;
   terms: string;
 }
 
@@ -110,7 +158,20 @@ export interface ClientIdentity {
 }
 
 const SECRET_KEY = /(private[-_ ]?key|^key$|^pk$|seed|mnemonic|secret|passphrase|password|pairing|keystore)/i;
+/**
+ * The name patterns of the API (api/src/signature/parse.ts), so that what the API would refuse never leaves the machine.
+ * They must stay the same as the API's (plugins/agent-core.sync.test.mjs checks it). KEY_NAME, SECRET_NAME, and ABOUT run
+ * on a name in lowercase with everything but letters and digits removed.
+ */
+const KEY_NAME = /priv(?:ate)?key|mnemonic|phrase|passw(?:or)?d|keystore|(?:seed|secret|backup|recovery|wallet)(?:key|words?)|[xyzt]prv/;
+const SECRET_NAME = /(?:seed|secret)(?:s|hex|bytes|value)?$|signature|signed(?:message|transaction|tx)|(?<!multi)sig(?:s|r|v|hex|bytes|data)?$/;
+/** Facts about a signature or secret that contracts really hash: signatureType, sigDeadline, secretHash. */
+const ABOUT = /(?:hash(?:es)?|type|deadline|expiry|expires?|expiration|time|timestamp|at|until|before|after|nonce|count|length|threshold|version|validator|verifier|scheme|kind|id|index|required|algorithm|standard)$/;
+const SHORT_KEY_NAME = /(?:^|[^a-zA-Z])[pPsS][kK][^a-zA-Z]*$|[a-z][PS][kK][^a-zA-Z]*$/;
 const ALLOWED_KEYS = new Set(["chainId", "from", "to", "data", "value"]);
+const SIGNATURE_KEYS = new Set(["chainId", "from", "method", "typedData", "message"]);
+/** The API's limit for a message, in characters. */
+const MAX_MESSAGE = 32_768;
 const ZERO = "0x" + "0".repeat(40);
 const MAX_UINT256 = (1n << 256n) - 1n;
 const MAX_DEPTH = 16;
@@ -160,13 +221,34 @@ function looksLikeMnemonic(text: string): boolean {
   return words.length >= 12 && words.length <= 24 && words.every((w) => /^[a-z]{3,8}$/.test(w));
 }
 
+const flatName = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** True for a field name that says it holds a key or a seed phrase: privKey, recoveryKey, backupPhrase, xprv. */
+export function isKeyName(name: string): boolean {
+  return SECRET_KEY.test(name) || KEY_NAME.test(flatName(name)) || SHORT_KEY_NAME.test(name);
+}
+
+/** True for a field name that says it holds a signature: signature, ownerSig, signatureHex. Not for sigDeadline or signatureType. */
+export function isSignatureName(name: string): boolean {
+  const flat = flatName(name);
+  return SECRET_NAME.test(flat) && !ABOUT.test(flat);
+}
+
+/** A struct definition in `types`. Its key is a type name, such as PostWithSig, and it holds no values. */
+function isFieldList(value: unknown): boolean {
+  return (
+    Array.isArray(value) && value.length > 0 &&
+    value.every((item) => !!item && typeof item === "object" && typeof item.name === "string" && typeof item.type === "string" && !("value" in item))
+  );
+}
+
 /** True when the value, at any depth, has a secret-looking key, or a string that looks like a seed phrase. */
 export function containsSecret(value: unknown, depth = 0): boolean {
   if (depth > MAX_DEPTH) return true;
   if (typeof value === "string") return looksLikeMnemonic(value);
   if (Array.isArray(value)) return value.some((v) => containsSecret(v, depth + 1));
   if (value && typeof value === "object") {
-    return Object.entries(value).some(([k, v]) => SECRET_KEY.test(k) || containsSecret(v, depth + 1));
+    return Object.entries(value).some(([k, v]) => SECRET_KEY.test(k) || (isKeyName(k) && !isFieldList(v)) || containsSecret(v, depth + 1));
   }
   return false;
 }
@@ -244,6 +326,76 @@ export function normalizeTransaction(input: unknown): CheckInput | { unsupported
     data: dataField(record.data),
     value: valueField(record.value),
   };
+}
+
+/** True when a signature is in the input. Custos checks a request before it is signed and never takes the result. */
+function containsSignature(value: unknown, depth = 0): boolean {
+  if (depth > MAX_DEPTH || !value || typeof value !== "object" || value instanceof Uint8Array) return false;
+  if (Array.isArray(value)) return value.some((v) => containsSignature(v, depth + 1));
+  return Object.entries(value).some(([k, v]) => (isSignatureName(k) && v !== undefined && !isFieldList(v)) || containsSignature(v, depth + 1));
+}
+
+const toHex = (bytes: Uint8Array): string => `0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+
+/** Typed data as plain JSON: bigint to a decimal string, bytes to hex. Throws for a value whose signed form is not certain. */
+function toJson(value: unknown, depth = 0): unknown {
+  if (depth > MAX_DEPTH) throw new CustosInputError("The typed data is nested too deeply.");
+  if (value === null || typeof value === "string" || typeof value === "boolean" || value === undefined) return value;
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (value instanceof Uint8Array) return toHex(value);
+  if (Array.isArray(value)) return value.map((item) => toJson(item, depth + 1));
+  if (typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toJson(v, depth + 1)]));
+  throw new CustosInputError("The typed data holds a value that is not a string, whole number, boolean, bytes, list, or object.");
+}
+
+/** The four signed fields of a wallet's typed-data argument. Anything else (such as viem's `account`) is not signed and not sent. */
+export function typedDataFields(data: unknown): unknown {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const { types, domain, primaryType, message } = data as Record<string, unknown>;
+  return { types, domain: domain ?? {}, primaryType, message };
+}
+
+/**
+ * Validate a signature request before anything is sent. Throws CustosInputError for bad or secret-looking input.
+ * Returns { unsupported: chainId } for a chain Custos does not cover, without any request.
+ */
+export function normalizeSignature(input: unknown): SignatureInput | { unsupported: number } {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new CustosInputError("The signature request must be an object with chainId, from, method, and typedData or message.");
+  const record = { ...(input as Record<string, unknown>) };
+  if (typeof record.typedData === "string") {
+    try {
+      record.typedData = JSON.parse(record.typedData);
+    } catch {
+      throw new CustosInputError("typedData is not valid JSON.", containsSecret(record) ? "secret_refused" : "invalid_input");
+    }
+  }
+  if (record.message instanceof Uint8Array) record.message = toHex(record.message);
+  if (containsSecret(record)) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
+  // The old list format names its fields in a value: { type, name, value }.
+  const names = Array.isArray(record.typedData) ? record.typedData.map((field: { name?: unknown } | null) => String(field?.name ?? "")) : [];
+  if (names.some(isKeyName)) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
+  if (containsSignature(record) || names.some(isSignatureName)) throw new CustosInputError("Custos does not accept a signature. Send only the request that is waiting to be signed.");
+  for (const [key, v] of Object.entries(record)) {
+    if (!SIGNATURE_KEYS.has(key) && v !== undefined) throw new CustosInputError("Unknown signature request field. Allowed: chainId, from, method, typedData, message.");
+  }
+  const chainId = parseChainId(record.chainId);
+  if (!isSupportedChain(chainId)) return { unsupported: chainId };
+  const { typedData, message } = record;
+  if ((typedData === undefined) === (message === undefined)) throw new CustosInputError("Send typedData or message, and not both.");
+  const method = (record.method ?? (typedData === undefined ? "personal_sign" : "eth_signTypedData_v4")) as SignMethod;
+  const allowed: readonly string[] = typedData === undefined ? MESSAGE_METHODS : TYPED_DATA_METHODS;
+  if (!allowed.includes(method)) throw new CustosInputError(`method must be ${allowed.join(", ")} for ${typedData === undefined ? "a message" : "typed data"}.`);
+  const base = { chainId, ...(record.from === undefined ? {} : { from: addressField(record.from, "from") }), method };
+  if (typedData !== undefined) {
+    if (!typedData || typeof typedData !== "object") throw new CustosInputError("typedData must be an object with types, domain, primaryType, and message.");
+    return { ...base, typedData: toJson(typedData) };
+  }
+  if (typeof message !== "string" || message.trim() === "" || message === "0x") throw new CustosInputError("message must be text, 0x hex, or bytes, and not empty.");
+  if (message.length > MAX_MESSAGE) throw new CustosInputError("The message is too long to check.");
+  // Exactly 32 bytes of hex is the size of a private key. It could be a hash, but it is not sent anywhere to find out.
+  if (/^(?:0x)?[0-9a-fA-F]{64}$/.test(message.trim())) throw new CustosInputError(SECRET_MESSAGE, "secret_refused");
+  return { ...base, message };
 }
 
 function text(value: unknown): string | undefined {
@@ -365,17 +517,48 @@ export class CustosClient {
         error: `Custos does not cover chain ${tx.unsupported}. It checks BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.`,
       };
     }
-    const fetched = await this.request("/check", { method: "POST", body: tx });
-    if ("failure" in fetched) return { ...base, status: "unchecked", uncheckedReason: fetched.failure, error: fetched.error, request: tx };
-    const status = statusForCheck(fetched.body);
-    const body = fetched.body as Record<string, unknown>;
-    if (status === "malformed") {
-      return { ...base, status: "unchecked", uncheckedReason: "malformed_response", error: "The Custos response was not in the expected shape.", request: tx };
+    return this.submit("/check", tx, { ...base, request: tx });
+  }
+
+  /**
+   * POST /check-signature, for typed data (Permit, Permit2, x402, orders) and messages. Never throws: bad input, failures,
+   * and uncovered chains come back as status "unchecked". The request itself is not echoed in the outcome.
+   */
+  async checkSignature(input: unknown): Promise<CheckOutcome> {
+    const base = { kind: "signature" as const, reasons: [] as Reason[], terms: TERMS_URL };
+    let request: SignatureInput | { unsupported: number };
+    try {
+      request = normalizeSignature(input);
+    } catch (err) {
+      const e = err instanceof CustosInputError ? err : new CustosInputError("The signature request could not be read.");
+      return { ...base, status: "unchecked", uncheckedReason: e.reason, error: e.message };
     }
-    const outcome: CheckOutcome = { ...base, status, verdict: String(body.verdict), reasons: parseReasons(body.reasons), request: tx };
-    if (typeof body.complete === "boolean") outcome.complete = body.complete;
-    const summary = text(body.summary);
+    if ("unsupported" in request) {
+      return {
+        ...base,
+        status: "unchecked",
+        uncheckedReason: "unsupported_chain",
+        error: `Custos does not cover chain ${request.unsupported}. It checks signature requests on BNB Smart Chain (56), BSC testnet (97), and Base (8453) today.`,
+      };
+    }
+    return this.submit("/check-signature", request, base);
+  }
+
+  private async submit(path: string, body: unknown, base: Pick<CheckOutcome, "kind" | "reasons" | "terms" | "request">): Promise<CheckOutcome> {
+    const fetched = await this.request(path, { method: "POST", body });
+    if ("failure" in fetched) return { ...base, status: "unchecked", uncheckedReason: fetched.failure, error: fetched.error };
+    const status = statusForCheck(fetched.body);
+    if (status === "malformed") {
+      return { ...base, status: "unchecked", uncheckedReason: "malformed_response", error: "The Custos response was not in the expected shape." };
+    }
+    const answer = fetched.body as Record<string, unknown>;
+    const outcome: CheckOutcome = { ...base, status, verdict: String(answer.verdict), reasons: parseReasons(answer.reasons) };
+    if (typeof answer.complete === "boolean") outcome.complete = answer.complete;
+    const summary = text(answer.summary);
     if (summary) outcome.summary = summary;
+    if (base.kind === "signature" && answer.signature && typeof answer.signature === "object" && !Array.isArray(answer.signature)) {
+      outcome.signature = answer.signature as SignatureDetails;
+    }
     return outcome;
   }
 
@@ -430,12 +613,14 @@ const ADVICE: Record<GuardStatus, string> = {
 
 /** Plain-English text for an agent or a user: label, summary, every reason with its explanation, and what to do. */
 export function formatOutcome(outcome: Outcome): string {
-  const lines = [`Custos: ${LABEL[outcome.status]}${outcome.verdict ? ` (verdict ${outcome.verdict}${outcome.kind === "transaction" && outcome.complete === false ? ", incomplete" : ""})` : ""}`];
+  const signature = outcome.kind === "signature";
+  const label = signature && outcome.status === "block" ? "DANGER" : LABEL[outcome.status];
+  const lines = [`Custos: ${label}${outcome.verdict ? ` (verdict ${outcome.verdict}${outcome.kind !== "token" && outcome.complete === false ? ", incomplete" : ""})` : ""}`];
   if (outcome.summary) lines.push(outcome.summary);
   if (outcome.error) lines.push(outcome.error);
   if (outcome.kind === "token" && typeof outcome.score === "number") lines.push(`Risk score: ${outcome.score}/100 (higher is riskier).`);
   for (const r of outcome.reasons) lines.push(`- [${r.severity}] ${r.message}${r.explanation ? ` ${r.explanation}` : ""}`);
-  lines.push(ADVICE[outcome.status]);
+  lines.push(signature && outcome.status === "block" ? "Do not sign this. Tell the user the reasons." : ADVICE[outcome.status]);
   lines.push(`Custos Terms: ${TERMS_URL}`);
   return lines.join("\n");
 }
@@ -452,7 +637,8 @@ export interface ConfirmationRequest {
 
 /**
  * Must ask a human and resolve to exactly `true` only on their explicit yes. Never answer it from code or a model.
- * Anything other than `true` (false, "yes", 1, a throw, a timeout) holds the transaction.
+ * Anything other than `true` (false, "yes", 1, a throw, a timeout) holds the transaction or signature.
+ * `request.outcome.kind` says which of the two it is.
  */
 export type ConfirmFn = (request: ConfirmationRequest) => Promise<boolean> | boolean;
 
@@ -468,10 +654,11 @@ export class CustosGuardError extends Error {
     readonly status: "block" | "needs_confirmation",
     readonly outcome: CheckOutcome,
   ) {
+    const [what, nothing] = outcome.kind === "signature" ? ["signature request", "Nothing was signed."] : ["transaction", "Nothing was signed or sent."];
     super(
       status === "block"
-        ? `Custos returned a danger verdict for this transaction. Nothing was signed or sent.\n${formatOutcome(outcome)}`
-        : `Custos needs the user's explicit confirmation before this transaction goes on. Nothing was signed or sent.\n${formatOutcome(outcome)}`,
+        ? `Custos returned a danger verdict for this ${what}. ${nothing}\n${formatOutcome(outcome)}`
+        : `Custos needs the user's explicit confirmation before this ${what} goes on. ${nothing}\n${formatOutcome(outcome)}`,
     );
     this.name = "CustosGuardError";
   }
@@ -484,7 +671,15 @@ export class CustosGuardError extends Error {
  * It never signs or sends; going on still goes through the wallet's own confirmation.
  */
 export async function guardTransaction(client: CustosClient, tx: unknown, options: Pick<GuardOptions, "confirm" | "onOutcome"> = {}): Promise<CheckOutcome> {
-  const outcome = await client.check(tx);
+  return decide(await client.check(tx), options);
+}
+
+/** The same decision for a message or typed data that is about to be signed. It never signs; going on still goes through the wallet. */
+export async function guardSignature(client: CustosClient, request: unknown, options: Pick<GuardOptions, "confirm" | "onOutcome"> = {}): Promise<CheckOutcome> {
+  return decide(await client.checkSignature(request), options);
+}
+
+async function decide(outcome: CheckOutcome, options: Pick<GuardOptions, "confirm" | "onOutcome">): Promise<CheckOutcome> {
   try {
     options.onOutcome?.(outcome);
   } catch {

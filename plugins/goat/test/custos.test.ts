@@ -8,7 +8,9 @@ import {
   apiBase,
   containsSecret,
   formatOutcome,
+  guardSignature,
   guardTransaction,
+  normalizeSignature,
   normalizeTransaction,
   type ConfirmationRequest,
 } from "../src/custos.js";
@@ -251,6 +253,136 @@ describe("guardTransaction", () => {
 
   it("ignores errors thrown by onOutcome", async () => {
     await expect(guardTransaction(client(SAFE), TX, { onOutcome: () => { throw new Error("log"); } })).resolves.toMatchObject({ status: "allow" });
+  });
+});
+
+describe("signature requests", () => {
+  const TYPED = {
+    types: { Permit: [{ name: "owner", type: "address" }, { name: "spender", type: "address" }, { name: "value", type: "uint256" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] },
+    domain: { name: "USD Coin", chainId: 56, verifyingContract: TO },
+    primaryType: "Permit",
+    message: { owner: FROM, spender: TO, value: 5n, nonce: 0n, deadline: 1_900_000_000n },
+  };
+  const SIGN = { chainId: 56, from: FROM, typedData: TYPED };
+  const SIG_DANGER = { ...DANGER, signature: { kind: "erc2612_permit", recognized: true, permissions: [{ token: TO, spender: TO, unlimited: true }], deadline: null } };
+
+  it("posts typed data to /check-signature with bigint amounts as decimal strings", async () => {
+    const fetch = mockFetch(json({ ...WARN, signature: SIG_DANGER.signature }));
+    const outcome = await new CustosClient(ID, { fetch, apiUrl: "https://example.test" }).checkSignature({ ...SIGN, chainId: "0x38" });
+    expect(fetch.mock.calls[0]![0]).toBe("https://example.test/check-signature");
+    expect(JSON.parse(String(fetch.mock.calls[0]![1]?.body))).toEqual({
+      chainId: 56, from: FROM, method: "eth_signTypedData_v4",
+      typedData: { ...TYPED, message: { owner: FROM, spender: TO, value: "5", nonce: "0", deadline: "1900000000" } },
+    });
+    expect(outcome).toMatchObject({ kind: "signature", status: "warn", summary: WARN.summary, signature: { kind: "erc2612_permit" } });
+    expect(outcome.request).toBeUndefined();
+  });
+
+  it("posts a message as text, hex, or bytes, and typed data given as a JSON string", () => {
+    expect(normalizeSignature({ chainId: 56, message: "Hello" })).toEqual({ chainId: 56, method: "personal_sign", message: "Hello" });
+    expect(normalizeSignature({ chainId: 56, method: "eth_sign", message: new Uint8Array([1, 255]) })).toEqual({ chainId: 56, method: "eth_sign", message: "0x01ff" });
+    expect(normalizeSignature({ chainId: 8453, typedData: '{"primaryType":"Mail"}' })).toEqual({ chainId: 8453, method: "eth_signTypedData_v4", typedData: { primaryType: "Mail" } });
+    expect(normalizeSignature({ chainId: 1, message: "Hello" })).toEqual({ unsupported: 1 });
+  });
+
+  it("maps danger to block without saying that Custos blocked it", async () => {
+    const outcome = await new CustosClient(ID, { fetch: mockFetch(json(SIG_DANGER)) }).checkSignature(SIGN);
+    expect(outcome.status).toBe("block");
+    const shown = `${formatOutcome(outcome)}\n${new CustosGuardError("block", outcome).message}`;
+    expect(shown).toMatch(/Custos: DANGER \(verdict danger, incomplete\)/);
+    expect(shown).toMatch(/Nothing was signed\./);
+    expect(shown).not.toMatch(/block/i);
+  });
+
+  it.each([
+    ["a private key field", { ...SIGN, privateKey: "0x" + "ab".repeat(32) }],
+    ["a mnemonic inside typed data", { ...SIGN, typedData: { ...TYPED, message: { note: "abandon ability able about above absent absorb abstract absurd abuse access accident" } } }],
+    ["a 32-byte message", { chainId: 56, message: "0x" + "ab".repeat(32) }],
+    ["32 raw bytes", { chainId: 56, message: new Uint8Array(32).fill(0xab) }],
+  ])("refuses secret-looking input (%s) before any request", async (_label, input) => {
+    const fetch = mockFetch(json(SAFE));
+    const outcome = await new CustosClient(ID, { fetch }).checkSignature(input);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ status: "unchecked", uncheckedReason: "secret_refused" });
+    expect(JSON.stringify(outcome)).not.toMatch(/abababab|abandon/);
+  });
+
+  const holding = (name: string) => ({ ...SIGN, typedData: { ...TYPED, message: { ...TYPED.message, inner: [{ [name]: "0x1234" }] } } });
+
+  it.each([
+    "privKey", "priv_key", "recoveryKey", "backupPhrase", "backupWords", "xprv", "zprv", "walletKey", "pk", "ownerSk", "passwd", "secretBytes",
+  ])("refuses a typed data field named %s before any request", async (name) => {
+    const fetch = mockFetch(json(SAFE));
+    const client = new CustosClient(ID, { fetch });
+    const list = { chainId: 56, method: "eth_signTypedData", typedData: [{ type: "string", name, value: "0x1234" }] };
+    for (const input of [holding(name), { ...SIGN, typedData: JSON.stringify(holding(name).typedData, (_k, v) => (typeof v === "bigint" ? String(v) : v)) }, { ...SIGN, [name]: "0x1234" }, list]) {
+      const outcome = await client.checkSignature(input);
+      expect(outcome).toMatchObject({ status: "unchecked", uncheckedReason: "secret_refused" });
+      expect(JSON.stringify(outcome)).not.toContain("0x1234");
+    }
+    expect((await client.check({ ...TX, [name]: "0x1234" })).uncheckedReason).toBe("secret_refused");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["ownerSig", "signatureHex", "signatures", "permit_signature", "sigBytes", "signedMessage", "signedTx"])("refuses a typed data field named %s before any request", async (name) => {
+    const fetch = mockFetch(json(SAFE));
+    const client = new CustosClient(ID, { fetch });
+    for (const input of [holding(name), { ...SIGN, [name]: "0x1234" }, { chainId: 56, method: "eth_signTypedData", typedData: [{ type: "bytes", name, value: "0x1234" }] }]) {
+      const outcome = await client.checkSignature(input);
+      expect(outcome).toMatchObject({ status: "unchecked", uncheckedReason: "invalid_input" });
+      expect(JSON.stringify(outcome)).not.toContain("0x1234");
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("still sends fields that only describe a signature or key, and a struct named after one", async () => {
+    const fetch = mockFetch(json(WARN));
+    const client = new CustosClient(ID, { fetch });
+    for (const name of ["sigDeadline", "signatureType", "signatureExpiry", "multisig", "task", "pkHash", "keyId", "design", "tokenId"]) {
+      expect(await client.checkSignature(holding(name)), name).toMatchObject({ status: "warn" });
+    }
+    const types = { ...TYPED.types, PostWithSig: [{ name: "id", type: "uint256" }], WalletKey: [{ name: "id", type: "uint256" }] };
+    expect(await client.checkSignature({ ...SIGN, typedData: { ...TYPED, types } })).toMatchObject({ status: "warn" });
+    expect(await client.checkSignature({ ...SIGN, typedData: { ...TYPED, message: { PostWithSig: [{ name: "id", type: "bytes", value: "0x1234" }] } } })).toMatchObject({ status: "unchecked" });
+    expect(fetch).toHaveBeenCalledTimes(10);
+  });
+
+  it("refuses a signature and invalid input, as unchecked and without a request", async () => {
+    const fetch = mockFetch(json(SAFE));
+    const client = new CustosClient(ID, { fetch });
+    const bad = [
+      null, { unreadable: true }, { ...SIGN, signature: "0x1234" }, { ...SIGN, typedData: { ...TYPED, message: { sig: "0x1234" } } }, { ...SIGN, message: "both" }, { chainId: 56 },
+      { chainId: 56, message: "" }, { chainId: 56, message: "x".repeat(32_769) }, { ...SIGN, method: "personal_sign" }, { chainId: 56, message: "hi", method: "eth_signTypedData_v4" },
+      { ...SIGN, typedData: "{nope" }, { ...SIGN, typedData: { ...TYPED, message: { value: 1.5 } } }, { ...SIGN, typedData: { ...TYPED, message: { value: 2 ** 60 } } }, { ...SIGN, typedData: null },
+    ];
+    for (const input of bad) {
+      const outcome = await client.checkSignature(input);
+      expect(outcome).toMatchObject({ kind: "signature", status: "unchecked", uncheckedReason: "invalid_input" });
+      expect(JSON.stringify(outcome)).not.toContain("0x1234");
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("reports an uncovered chain, a failure, and a malformed answer as unchecked, never safe", async () => {
+    expect(await new CustosClient(ID, { fetch: mockFetch(json(SAFE)) }).checkSignature({ ...SIGN, chainId: 1 })).toMatchObject({ status: "unchecked", uncheckedReason: "unsupported_chain" });
+    // An API that does not have the endpoint yet answers 404.
+    expect(await new CustosClient(ID, { fetch: mockFetch(json({ error: "Not found." }, 404)) }).checkSignature(SIGN)).toMatchObject({ status: "unchecked", uncheckedReason: "api_error" });
+    expect(await new CustosClient(ID, { fetch: mockFetch(json({ verdict: "safe" })) }).checkSignature(SIGN)).toMatchObject({ status: "unchecked", uncheckedReason: "malformed_response" });
+  });
+
+  it("guardSignature uses the same confirmation rules as transactions", async () => {
+    const client = (body: unknown) => new CustosClient(ID, { fetch: mockFetch(json(body)) });
+    const confirm = vi.fn(async (_req: ConfirmationRequest) => true);
+    await expect(guardSignature(client(SAFE), SIGN, { confirm })).resolves.toMatchObject({ status: "allow" });
+    await expect(guardSignature(client(SIG_DANGER), SIGN, { confirm })).rejects.toMatchObject({ status: "block" });
+    expect(confirm).not.toHaveBeenCalled();
+    await expect(guardSignature(client(WARN), SIGN)).rejects.toMatchObject({ status: "needs_confirmation" });
+    await expect(guardSignature(client(WARN), { unreadable: true })).rejects.toMatchObject({ status: "needs_confirmation", outcome: { status: "unchecked" } });
+    for (const answer of [false, "yes", 1, undefined]) {
+      await expect(guardSignature(client(WARN), SIGN, { confirm: async () => answer as unknown as boolean })).rejects.toBeInstanceOf(CustosGuardError);
+    }
+    await expect(guardSignature(client(WARN), SIGN, { confirm })).resolves.toMatchObject({ status: "warn" });
+    expect(confirm.mock.calls[0]![0].outcome.kind).toBe("signature");
   });
 });
 
