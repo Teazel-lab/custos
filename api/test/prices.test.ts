@@ -7,6 +7,7 @@ import {
 import { NATIVE_MINT } from '../src/solana/programs'
 import { SN_ETH, SN_STRK, SN_USDC } from '../src/starknet/tokens'
 import { SUI_TYPE, USDC_TYPE } from '../src/sui/address'
+import { TRX, USDC as TRON_USDC, USDT as TRON_USDT, WTRX } from '../src/tron/tokens'
 import type { AppEnv, ChainKey, KvStore, ValueUsd } from '../src/types'
 import { compareValue, isLopsidedFor, LOPSIDED_PERCENT, lopsidedText, MIN_VALUE_USD, usdText, valueMismatch, valueSentence, type Flow } from '../src/value'
 
@@ -75,19 +76,19 @@ describe('CoinGecko platforms and native coins', () => {
     [56, 'binance-smart-chain', 'binancecoin'], [8453, 'base', 'ethereum'], [1, 'ethereum', 'ethereum'], [42161, 'arbitrum-one', 'ethereum'],
     [137, 'polygon-pos', 'polygon-ecosystem-token'], [5042, 'arc', 'usd-coin'], [99901, 'elysium-kinetiq', 'hyperliquid'], [4663, 'robinhood', 'ethereum'],
     [999, 'hyperevm', 'hyperliquid'], [43114, 'avalanche', 'avalanche-2'], [10, 'optimistic-ethereum', 'ethereum'], [480, 'world-chain', 'ethereum'],
-    [3338, 'peaq', 'peaq-2'], ['solana', 'solana', 'solana'], ['starknet', 'starknet', 'starknet'], ['sui', 'sui', 'sui'],
+    [3338, 'peaq', 'peaq-2'], ['solana', 'solana', 'solana'], ['starknet', 'starknet', 'starknet'], ['sui', 'sui', 'sui'], ['tron', 'tron', 'tron'],
   ]
 
   it('covers every mainnet Custos supports and nothing else', () => {
-    const mainnets = [...CHAIN_IDS.filter((id) => !chainProfile(id).testnet), 'solana', 'starknet', 'sui'].map(String).sort()
-    expect(mainnets).toHaveLength(16)
+    const mainnets = [...CHAIN_IDS.filter((id) => !chainProfile(id).testnet), 'solana', 'starknet', 'sui', 'tron'].map(String).sort()
+    expect(mainnets).toHaveLength(17)
     expect(expected.map(([chain]) => String(chain)).sort()).toEqual(mainnets)
     expect(Object.keys(PLATFORMS).sort()).toEqual(mainnets)
   })
 
   it.each(expected)('asks for chain %s on platform %s and for its coin %s', async (chain, platform, coin) => {
-    const token = chain === 'solana' ? 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN' : chain === 'sui' ? `0x${'7'.repeat(64)}::moon::MOON` : chain === 'starknet' ? SN_USDC : TOKEN
-    const native = chain === 'solana' ? 'SOL' : chain === 'sui' ? SUI_TYPE : chain === 'starknet' ? SN_STRK : nativeSymbol(chain)
+    const token = chain === 'solana' ? 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN' : chain === 'sui' ? `0x${'7'.repeat(64)}::moon::MOON` : chain === 'starknet' ? SN_USDC : chain === 'tron' ? TRON_USDC : TOKEN
+    const native = chain === 'solana' ? 'SOL' : chain === 'sui' ? SUI_TYPE : chain === 'starknet' ? SN_STRK : chain === 'tron' ? TRX : nativeSymbol(chain)
     install((url) => Response.json(Object.fromEntries(asked(url).map((id) => [id, { usd: 2, last_updated_at: seconds() }]))))
     expect(states(await lookupPrices(env(), chain, [native, token]))).toEqual({ [native]: 'priced', [token]: 'priced' })
     expect(sent).toHaveLength(2)
@@ -106,11 +107,12 @@ describe('CoinGecko platforms and native coins', () => {
   })
 
   it('prices wrapped native coins as the native coin', async () => {
-    install(lists({ ethereum: 3000, solana: 200, starknet: 0.1, 'usd-coin': 1 }))
+    install(lists({ ethereum: 3000, solana: 200, starknet: 0.1, tron: 0.3, 'usd-coin': 1 }))
     const weth = wrappedNative(1) as string
     expect((await lookupPrices(env(), 1, ['ETH', weth])).get(weth)).toMatchObject({ usd: 3000 })
     expect((await lookupPrices(env(), 'solana', [NATIVE_MINT])).get(NATIVE_MINT)).toMatchObject({ usd: 200 })
     expect((await lookupPrices(env(), 'starknet', [SN_ETH])).get(SN_ETH)).toMatchObject({ usd: 3000 })
+    expect((await lookupPrices(env(), 'tron', [WTRX])).get(WTRX)).toMatchObject({ usd: 0.3 })
     const arc = '0x3600000000000000000000000000000000000000'
     expect((await lookupPrices(env(), 5042, ['USDC', arc])).get(arc)).toMatchObject({ usd: 1 })
     expect(sent.every((item) => item.url.includes('/simple/price?'))).toBe(true)
@@ -122,6 +124,12 @@ describe('CoinGecko platforms and native coins', () => {
     install((url) => Response.json(Object.fromEntries(asked(url).filter((id) => id === short(SN_USDC) || id === short(coin)).map((id) => [id, { usd: 1, last_updated_at: seconds() }]))))
     expect(states(await lookupPrices(env(), 'starknet', [SN_USDC]))).toEqual({ [SN_USDC]: 'priced' })
     expect(states(await lookupPrices(env(), 'sui', [coin, USDC_TYPE]))).toEqual({ [coin]: 'priced', [USDC_TYPE]: 'unpriced' })
+  })
+
+  it('asks for TRC-20 tokens with their case, and never for a TRC-10 token', async () => {
+    install(lists({ [TRON_USDT]: 1 }))
+    expect(states(await lookupPrices(env(), 'tron', [TRON_USDT, TRON_USDC, 'trc10:1002000']))).toEqual({ [TRON_USDT]: 'priced', [TRON_USDC]: 'unpriced', 'trc10:1002000': 'unknown' })
+    expect(sent.map((item) => asked(new URL(item.url)))).toEqual([[TRON_USDT, TRON_USDC]])
   })
 })
 
