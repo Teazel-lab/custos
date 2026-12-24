@@ -220,6 +220,12 @@ export class Slice {
 
   bytes(count: number): Uint8Array {
     if (this.bits < count * 8) fail('The data ends too early.')
+    // Text is long and starts at a whole byte, so it is copied instead of read bit by bit.
+    if ((this.at & 7) === 0) {
+      const from = this.at >> 3
+      this.at += count * 8
+      return this.cell.bytes.slice(from, from + count)
+    }
     return Uint8Array.from({ length: count }, () => this.num(8))
   }
 

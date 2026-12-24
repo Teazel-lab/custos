@@ -3,10 +3,10 @@ import { HttpError } from '../http'
 import { KNOWN_FIELDS, parseKnownAddresses, type KnownAddresses } from '../lookalike'
 import { WALLET_SENTENCE } from '../messages'
 import { friendly, mainnetAddress, parseAddress, workchainOf } from './address'
-import { Builder, parseRoot, toBase64, toBoc, TonParseError, type Cell } from './cell'
+import { Builder, parseRoot, Slice, toBase64, toBoc, TonParseError, type Cell } from './cell'
 import { readMessage, readStateInit, type InternalMessage, type StateInit, type TonMessage } from './tlb'
-import { readBody } from './body'
-import { readBatch, readRequests, V5_INTERNAL, type Control, type WalletRequest } from './wallet'
+import { bodyReader } from './body'
+import { readBatch, readRequests, V5_INTERNAL, withoutSignature, type Control, type WalletRequest } from './wallet'
 
 /** The `chain` value that selects a TON mainnet check. EVM checks keep their numeric `chainId`. */
 export const TON = 'ton'
@@ -49,7 +49,7 @@ export interface ParsedTon {
   /** Code and data the external message brings to its own address. */
   deploy: StateInit | null
   validUntil: number | null
-  /** The external message as base64, for the simulation. */
+  /** The external message as base64, for the simulation, with zeros for the signature. Null when Custos cannot tell where that is. */
   boc: string | null
   /** Fields next to the known ones, which a wallet could read and Custos does not. */
   unknownFields: string[]
@@ -317,7 +317,9 @@ function bocRequest(text: string, wallet: string | null): ParsedTon {
   }
   if (message?.kind === 'external') {
     base.forms.set(message.to!, false)
-    return { ...base, ...walletBody(message.body), type: 'external_message', sender: message.to, deploy: message.init, boc: toBase64(toBoc(root)) }
+    const read = walletBody(message.body)
+    const boc = read.request && toBase64(toBoc(withBody(root, message.body, withoutSignature(message.body, read.request))))
+    return { ...base, ...read, type: 'external_message', sender: message.to, deploy: message.init, boc }
   }
   if (message?.kind === 'internal') {
     // What signMessage answers: a message to the wallet of the user, which carries the signed request.
@@ -328,6 +330,17 @@ function bocRequest(text: string, wallet: string | null): ParsedTon {
   const request = requests[0]
   if (!request) return bad(NO_FORM)
   return { ...base, ...expand(request), type: 'wallet_request', sender: null }
+}
+
+/** The same message with another body of the same size. */
+function withBody(root: Cell, body: Cell, next: Cell): Cell {
+  if (body === next) return root
+  const out = new Builder()
+  // A body in a cell of its own is the last reference. Any other one is the end of the message.
+  const apart = root.refs.at(-1) === body
+  const [bits, refs] = apart ? [root.length, root.refs.length - 1] : [root.length - body.length, root.refs.length - body.refs.length]
+  out.inline(new Slice(root).until(bits, refs))
+  return (apart ? out.ref(next) : out.inline(next)).end()
 }
 
 function walletBody(body: Cell): Pick<ParsedTon, 'sends' | 'controls' | 'request' | 'unknownRequest' | 'validUntil'> {
@@ -354,36 +367,50 @@ const MAX_NESTING = 3
  */
 function unfold(first: TonSend[], firstControls: Control[], sender: string | null): { sends: TonSend[]; controls: Control[] } {
   const [sends, controls] = [[...first], [...firstControls]]
+  // Cells can be shared, so many messages can hold one large request. Equal ones are opened once.
+  const read = bodyReader()
+  const opened = new Map<string, Opened>()
   let level = first
   for (let depth = 0; level.length > 0; depth++) {
     const inner: TonSend[] = []
     for (const send of level) {
-      const kind = send.body === null ? null : readBody(send.body).kind
+      const kind = read(send.body).kind
       // Only the wallet itself may send it a batch, so without a known sender the receiver is the wallet.
       if (kind !== 'highload_batch' && (kind !== 'wallet_request' || sender === null)) continue
       if (sender !== null && send.to !== sender) continue
-      try {
-        const requests = kind === 'highload_batch' ? [readBatch(send.body!)] : readRequests(send.body!)
-        if (requests.length !== 1 || depth >= MAX_NESTING) throw new TonParseError('unread')
-        const found = actionsOf(requests[0]!)
-        inner.push(...found.sends)
-        controls.push(...found.controls)
-      } catch (err) {
-        if (!(err instanceof TonParseError)) throw err
-        inner.push(UNREADABLE)
+      const { id } = send.body!
+      const found = depth >= MAX_NESTING ? UNOPENED : opened.get(id) ?? open(send.body!, kind)
+      if (depth < MAX_NESTING) opened.set(id, found)
+      // Checked before anything is added, so that a small input cannot grow into a huge list.
+      if (sends.length + inner.length + controls.length + found.sends.length + found.controls.length > MAX_TOTAL) {
+        return bad(`Custos reads at most ${MAX_TOTAL} messages and wallet changes in one request.`)
       }
+      inner.push(...found.sends)
+      controls.push(...found.controls)
     }
     sends.push(...inner)
-    if (sends.length > MAX_TOTAL) return bad(`Custos reads at most ${MAX_TOTAL} messages in one request.`)
     level = inner
   }
   return { sends, controls }
+}
+
+type Opened = { sends: TonSend[]; controls: Control[] }
+
+function open(body: Cell, kind: 'highload_batch' | 'wallet_request'): Opened {
+  try {
+    const requests = kind === 'highload_batch' ? [readBatch(body)] : readRequests(body)
+    return requests.length === 1 ? actionsOf(requests[0]!) : UNOPENED
+  } catch (err) {
+    if (err instanceof TonParseError) return UNOPENED
+    throw err
+  }
 }
 
 /** A highload v3 batch can hold 254 messages, and a highload v2 request too. */
 const MAX_TOTAL = 600
 
 const UNREADABLE: TonSend = { to: null, value: 0n, bounce: false, mode: null, body: null, init: null, extra: [], readable: false }
+const UNOPENED: Opened = { sends: [UNREADABLE], controls: [] }
 
 /** The messages and changes of a request. A log entry goes to nobody and is left out. */
 function actionsOf(request: Pick<WalletRequest, 'sends' | 'controls'>): { sends: TonSend[]; controls: Control[] } {

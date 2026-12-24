@@ -133,6 +133,18 @@ export function readBody(cell: Cell | null, level = 0): TonBody {
   return { kind: 'unknown', op, name }
 }
 
+/** `readBody` that reads equal cells once. A small input can point many messages at one large body. */
+export function bodyReader(): (cell: Cell | null) => TonBody {
+  const seen = new Map<string, TonBody>()
+  return (cell) => {
+    if (cell === null) return readBody(null)
+    const { id } = cell
+    const body = seen.get(id) ?? readBody(cell)
+    seen.set(id, body)
+    return body
+  }
+}
+
 function forwardPayload(slice: Slice, level: number): TonBody {
   const cell = either(slice)
   return level >= MAX_FORWARD && !cell.empty ? { kind: 'unknown', op: null, name: null } : readBody(cell, level + 1)

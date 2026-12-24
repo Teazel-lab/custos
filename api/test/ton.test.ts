@@ -5,7 +5,7 @@ import { crc16, friendly, mainnetAddress, parseAddress, ZERO_ADDRESS } from '../
 import { OP, readBody } from '../src/ton/body'
 import { Builder, bytesToHex, crc32c, fromBase64, MAX_CELLS, parseBoc, parseRoot, toBase64, toBoc, TonParseError, type Cell } from '../src/ton/cell'
 import { isTonBody, MAX_TON_TX, parseTonTx } from '../src/ton/parse'
-import { resetTonRpcCache, TONAPI, TONCENTER } from '../src/ton/rpc'
+import { readAccounts, resetTonRpcCache, session, TONAPI, TONCENTER } from '../src/ton/rpc'
 import { sha256 } from '../src/ton/sha256'
 import { readActions, readDict, readMessage } from '../src/ton/tlb'
 import { USDT } from '../src/ton/tokens'
@@ -33,6 +33,7 @@ const bitsOnly = (cell: Cell): Cell => {
   for (let i = 0; i < cell.length; i++) b.bit((cell.bytes[i >> 3]! >> (7 - (i & 7))) & 1)
   return b.end()
 }
+const SIGNATURE = Uint8Array.from({ length: 64 }, (_, i) => i + 1)
 const boc = (cell: Cell, extra: Json = {}) => request(b64(cell), extra)
 const bad = (bytes: Uint8Array, why: RegExp) => expect(() => parseBoc(bytes), why.source).toThrow(why)
 
@@ -290,6 +291,14 @@ describe('wallet requests', () => {
   it('refuse a layout that leaves bits or references over', () => {
     const extra = (cell: Cell) => new Builder().inline(cell).bit(1).end()
     const ref = (cell: Cell) => new Builder().inline(cell).ref(new Builder().end()).end()
+    // Also in the last cell of a chain of wallet changes, which nothing after it checks.
+    const chain = (tail: (b: Builder) => Builder) => {
+      const last = tail(new Builder().uint(3, 8).address(FRIEND)).end()
+      return new Builder().uint(0x7369676e, 32).uint(1, 32).uint(SOON, 32).uint(5, 32).bit(0).bit(1).uint(2, 8).address(APP).ref(last).bytes(new Uint8Array(64)).end()
+    }
+    expect(readRequests(chain((b) => b))[0]!.controls).toHaveLength(2)
+    expect(readRequests(chain((b) => b.bit(1)))).toHaveLength(0)
+    expect(readRequests(chain((b) => b.uint(0, 8)))).toHaveLength(0)
     for (const cell of [v3([{ to: FRIEND }]), v4([{ to: FRIEND }]), v5([{ to: FRIEND }]), v4Plugin(2, APP), highload3({ to: FRIEND })]) {
       expect(readRequests(cell)).toHaveLength(1)
       expect(readRequests(extra(cell))).toHaveLength(0)
@@ -649,6 +658,27 @@ describe('jettons', () => {
     expect(codes(await check(request(connect([msg(eq(wallet), ONE, jettonBody(null, 5n))]))), 'warn')).toContain('ton_no_receiver')
   })
 
+  it('say where the attached GRAM goes, also without a return address, without a receiver and on a burn', async () => {
+    install({ jettons: usdt() })
+    const run = (body: Cell, value = ONE / 2n) => check(request(connect([msg(eq(wallet), value, body)])))
+    const kept = await run(jettonBody(WALLET, 5n, { response: null }))
+    expect(kept).toMatchObject({ verdict: 'safe', complete: true })
+    expect(kept.reasons).toMatchObject([{ code: 'ton_excess_kept', severity: 'info', message: expect.stringContaining('500000000 nanograms'), explanation: expect.stringContaining('0.5 GRAM') }])
+    expect(codes(await run(jettonBody(WALLET, 5n)))).not.toContain('ton_excess_kept')
+    // The rest of a burn goes to whoever the message names, and that address is not checked.
+    const burn = (response: string | null) => opBody(OP.jettonBurn, (b) => b.coins(5n).address(response).maybeRef(null))
+    expect(await run(burn(WALLET))).toMatchObject({ complete: true })
+    const away = await run(burn(STRANGER), 2n * ONE)
+    expect(away).toMatchObject({ verdict: 'warn', complete: false, coverage: { addressReputation: 'missing', unchecked: [uq(STRANGER)] } })
+    expect(codes(away)).toEqual(expect.arrayContaining(['ton_burn', 'ton_large_attached', 'ton_excess_elsewhere']))
+    expect(codes(await run(burn(null)))).toContain('ton_excess_kept')
+    const nobody = await run(jettonBody(null, 5n, { response: STRANGER }))
+    expect(codes(nobody)).toEqual(expect.arrayContaining(['ton_no_receiver', 'ton_excess_elsewhere']))
+    expect(nobody).toMatchObject({ complete: false, coverage: { addressReputation: 'missing' } })
+    install({ jettons: usdt(), accounts: { [STRANGER]: { scam: true } } })
+    expect(codes(await run(burn(STRANGER)), 'danger')).toEqual(['address_malicious'])
+  })
+
   it('come as TON Connect items too, and Custos finds the jetton wallet', async () => {
     install({ jettons: usdt(100n) })
     const item = { type: 'jetton', master: eq(USDT), destination: uq(FRIEND), amount: '95' }
@@ -782,8 +812,85 @@ describe('changes to the wallet', () => {
     expect(codes(result)).not.toContain('ton_plugin_unknown')
     install()
     expect(codes(await check(boc(external(v4Plugin(3, APP)))), 'warn')).toContain('ton_plugin_unknown')
+    // A v5 wallet sends nothing to an extension it removes, so this pays nobody.
     v5World(v5Data({ helper: APP }))
-    expect(codes(await check(boc(external(v5([], { extended: [{ remove: APP }] })))), 'danger')).toEqual([])
+    expect(await check(boc(external(v5([], { extended: [{ remove: APP }] }))))).toMatchObject({ verdict: 'safe', complete: true, messages: [] })
+  })
+
+  describe('that also send GRAM', () => {
+    const LARGE = 49n * ONE
+    const v4World = (helper?: string) => install({ accounts: { [WALLET]: { data: v4Data(helper ? { helper } : {}) } } })
+    const incomplete = { verdict: 'warn', complete: false, coverage: { addressReputation: 'missing' } }
+    const inReasons = (result: Awaited<ReturnType<typeof check>>, amount: string) => result.reasons.some((item) => item.explanation.includes(amount))
+
+    it('to a v4 plugin that is removed are never safe, and name the amount', async () => {
+      v4World(APP)
+      const result = await check(boc(external(v4Plugin(3, APP, LARGE))))
+      expect(result).toMatchObject({ ...incomplete, coverage: { addressReputation: 'missing', unchecked: [eq(APP)] } })
+      expect(codes(result, 'warn')).toEqual(['ton_plugin_value'])
+      expect(result.summary).toMatch(/removes the plugin \S+ and sends 49 GRAM to the plugin/)
+      expect(result.reasons[0]).toMatchObject({ code: 'ton_plugin_value', message: expect.stringContaining('49000000000 nanograms'), explanation: expect.stringContaining('49 GRAM') })
+      // The usual amount for fees is no finding, but the plugin still gets it.
+      const small = await check(boc(external(v4Plugin(3, APP))))
+      expect(small).toMatchObject(incomplete)
+      expect(codes(small, 'warn')).toEqual([])
+      expect(small.reasons.find((item) => item.code === 'ton_plugin_value')).toMatchObject({ severity: 'info', explanation: expect.stringContaining('0.1 GRAM') })
+      expect(small.summary).toContain('sends 0.1 GRAM to the plugin')
+      for (const [value, severity] of [[ONE / 2n, 'info'], [ONE / 2n + 1n, 'warn']] as const) {
+        expect((await check(boc(external(v4Plugin(3, APP, value))))).reasons.find((item) => item.code === 'ton_plugin_value')?.severity, String(value)).toBe(severity)
+      }
+      // Without GRAM it still gets a message.
+      const none = await check(boc(external(v4Plugin(3, APP, 0n))))
+      expect(none).toMatchObject(incomplete)
+      expect(codes(none)).not.toContain('ton_plugin_value')
+    })
+
+    it('to a v4 plugin that is not installed are incomplete too', async () => {
+      v4World()
+      const result = await check(boc(external(v4Plugin(3, APP, LARGE))))
+      expect(result).toMatchObject(incomplete)
+      expect(codes(result, 'warn')).toEqual(expect.arrayContaining(['ton_plugin_unknown', 'ton_plugin_value']))
+      expect(result.summary).toContain('49 GRAM')
+      expect(inReasons(result, '49 GRAM')).toBe(true)
+    })
+
+    it('to a v5 extension that is removed are never safe, whatever the message says', async () => {
+      for (const [body, warns] of [[opBody(OP.pluginDestruct), ['ton_plugin_message']], [opBody(OP.pluginNote), ['ton_plugin_message']], [opBody(OP.pluginFunds), ['ton_plugin_message']], [undefined, []]] as const) {
+        v5World(v5Data({ helper: APP }))
+        const result = await check(boc(external(v5([{ to: APP, value: LARGE, body }], { extended: [{ remove: APP }] }))))
+        expect(result).toMatchObject({ ...incomplete, score: 85 })
+        expect(codes(result, 'warn')).toEqual(warns)
+        expect(result.summary).toContain('49 GRAM')
+        expect(inReasons(result, '49 GRAM')).toBe(true)
+      }
+    })
+
+    it('are judged like a plain transfer of the same amount', async () => {
+      const result = await check(boc(external(v4([{ to: APP, value: LARGE }]))))
+      expect(result).toMatchObject({ ...incomplete, score: 85 })
+      expect(result.summary).toContain('49 GRAM')
+      expect(inReasons(result, '49 GRAM')).toBe(true)
+    })
+
+    it('to a plugin that is installed are danger, and name the amount', async () => {
+      const init = stateInit(comment('plugin code'), null)
+      for (const cell of [v4Plugin(2, APP, LARGE), v4Deploy(init, LARGE)]) {
+        const result = await check(boc(external(cell)))
+        expect(result).toMatchObject({ verdict: 'danger', complete: false, coverage: { addressReputation: 'missing' } })
+        expect(codes(result, 'danger')).toEqual(['ton_plugin_install'])
+        expect(result.summary).toContain('49 GRAM')
+        expect(inReasons(result, '49 GRAM')).toBe(true)
+      }
+    })
+
+    it('and code to an extension that is removed say that a contract is deployed', async () => {
+      const init = stateInit(comment('some code'), null)
+      const to = `0:${init.id}`
+      install({ accounts: { [WALLET]: { code: code('v5r1'), data: v5Data({ helper: to }) }, [to]: { status: 'uninit', code: null } } })
+      const result = await check(boc(external(v5([{ to, value: ONE, init }], { extended: [{ remove: to }] }))))
+      expect(result).toMatchObject(incomplete)
+      expect(codes(result, 'warn')).toEqual(['ton_contract_deploy'])
+    })
   })
 
   it('that replace its code are danger in every place a list of actions can be', async () => {
@@ -825,6 +932,37 @@ describe('messages inside messages', () => {
     const result = await check(request(connect([msg(WALLET, ONE, broken)])))
     expect(codes(result, 'warn')).toContain('ton_unreadable_message')
     expect(result.complete).toBe(false)
+  })
+
+  it('stop at 600 messages and changes, and open a shared request once', async () => {
+    const nested = (outer: number, inner: Cell) => external(v5(Array.from({ length: outer }, () => ({ to: WALLET, body: inner }))))
+    const sends = (count: number) => v5(Array.from({ length: count }, () => ({ to: FRIEND, value: 1n })), { prefix: 0x73696e74 })
+    // 6 messages to the own wallet and 6 times 99 in them are 600.
+    expect(parseTonTx(boc(nested(6, sends(99)))).sends).toHaveLength(600)
+    expect(() => parseTonTx(boc(nested(6, sends(100))))).toThrow(/at most 600/)
+    const changes = v5([], { prefix: 0x73696e74, extended: Array.from({ length: 200 }, (_, i) => ({ add: person(i + 1) })) })
+    expect(parseTonTx(boc(nested(2, changes))).controls).toHaveLength(400)
+    expect(() => parseTonTx(boc(nested(250, changes)))).toThrow(/at most 600/)
+    // The worst input: 250 times the same request, with 250 messages of 64 extra currencies each. Reading a cell is counted, not timed.
+    const dict = (left: number, levels: number): Cell => {
+      if (levels === 0) return new Builder().uint(3, 2).bit(0).uint(left, left.toString(2).length).uint(1, 5).uint(1, 8).end()
+      const child = dict(left - 1, levels - 1)
+      return new Builder().uint(0, 2).ref(child).ref(child).end()
+    }
+    const extra = dict(32, 6)
+    const heavy = v5(Array.from({ length: 250 }, () => ({ to: FRIEND, value: 1n, extra })), { prefix: 0x73696e74 })
+    const reads = (outer: number) => {
+      const read = vi.spyOn(Object.getPrototypeOf(heavy) as Cell, 'read')
+      try {
+        parseTonTx(boc(nested(outer, heavy)))
+      } catch (err) {
+        expect((err as Error).message).toMatch(/at most 600/)
+      }
+      const count = read.mock.calls.length
+      read.mockRestore()
+      return count
+    }
+    expect(reads(250)).toBeLessThan(reads(1) * 1.2)
   })
 
   it('stop opening after a few levels', async () => {
@@ -1011,17 +1149,86 @@ describe('simulation', () => {
     }
   })
 
-  it('is the only source for a wallet request Custos cannot read', async () => {
+  it('is not asked for a wallet request Custos cannot read, because it may hold a valid signature', async () => {
     const own = { [WALLET]: { code: comment('a wallet of its own') } }
-    const odd = external(new Builder().uint(1, 45).ref(comment('x')).end())
-    // The mock finds no messages in it either, so the messages are put in here.
-    install({ accounts: own, trace: ([first]) => [{ ...first!, out_msgs: [message(WALLET, STRANGER, 95n * ONE), message(WALLET, FRIEND, ONE, comment('hi'))] }] })
-    const result = await check(boc(odd))
-    expect(codes(result, 'danger')).toEqual(['balance_drain'])
+    install({ accounts: own })
+    const result = await check(boc(external(new Builder().bytes(SIGNATURE).uint(1, 45).ref(comment('x')).end())))
+    expect(result).toMatchObject({ verdict: 'warn', complete: false, messages: [], coverage: { simulation: 'not_possible' } })
     expect(codes(result, 'warn')).toEqual(['ton_unknown_request', 'ton_unknown_wallet_code'])
-    expect(result.messages).toHaveLength(2)
-    install({ accounts: own, trace: null })
-    expect(await check(boc(odd))).toMatchObject({ verdict: 'warn', complete: false, messages: [] })
+    expect(calls.some((call) => call.path.includes('emulate'))).toBe(false)
+  })
+})
+
+describe('signatures', () => {
+  const zeros = new Uint8Array(64)
+  const plain = (cell: Cell) => bytesToHex(cell.bytes)
+  const sentTo = (base: string) => calls.find((call) => call.url === base && call.path.includes('emulate'))?.body?.boc
+
+  it('of an external message are zeros before it goes to an API', async () => {
+    const outs: Out[] = [{ to: FRIEND }]
+    const makers = [
+      ['v3r2', (signature: Uint8Array) => v3(outs, { signature }), v3Data()], ['v4r2', (signature: Uint8Array) => v4(outs, { signature }), v4Data()],
+      ['v5r1', (signature: Uint8Array) => v5(outs, { signature }), v5Data()], ['highload v3', (signature: Uint8Array) => highload3({ to: FRIEND }, { signature }), null],
+    ] as const
+    for (const [version, make, data] of makers) {
+      install({ accounts: { [WALLET]: { code: code(version), data } } })
+      for (const down of [[], [TONCENTER]]) {
+        resetCalls()
+        resetTonRpcCache()
+        install({ accounts: { [WALLET]: { code: code(version), data } }, down })
+        const result = await check(boc(external(make(SIGNATURE))))
+        expect(result.coverage.simulation, version).toBe('ok')
+        expect(sentTo(down.length > 0 ? TONAPI : TONCENTER), version).toBe(b64(external(make(zeros))))
+        for (const call of calls) expect(JSON.stringify(call.body) + call.path, version).not.toContain(b64(external(make(SIGNATURE))))
+      }
+    }
+  })
+
+  it('are zeros in real messages of every version, and nothing else in them changes', () => {
+    let seen = 0
+    for (const { name, boc: text } of REAL_MESSAGES) {
+      if (name === 'v5beta') continue
+      const parsed = parseTonTx(request(text))
+      if (name === 'walletTg') {
+        expect(parsed.boc, name).toBeNull()
+        continue
+      }
+      seen += 1
+      const again = parseTonTx(request(parsed.boc!))
+      expect(parsed.request!.signed, name).toBe(true)
+      expect(again.request!.signed, name).toBe(false)
+      expect(plain(parseRoot(parsed.boc!)), name).not.toContain(bytesToHex(parsed.request!.signature!))
+      // What was signed, the code that comes with it and the receiver are the same.
+      expect(bytesToHex(again.request!.signedHash), name).toBe(bytesToHex(parsed.request!.signedHash))
+      expect([again.sender, again.deploy?.id, again.sends.length], name).toEqual([parsed.sender, parsed.deploy?.id, parsed.sends.length])
+    }
+    expect(seen).toBeGreaterThan(5)
+  })
+
+  it('are found in a body that is written into the message itself', async () => {
+    const write = (signature: Uint8Array) => new Builder().uint(2, 2).uint(0, 2).address(WALLET).coins(0n).bit(0).bit(0).inline(v4([{ to: FRIEND }], { signature })).end()
+    const result = await check(boc(write(SIGNATURE)))
+    expect(result.coverage.simulation).toBe('ok')
+    expect(sentTo(TONCENTER)).toBe(b64(write(zeros)))
+  })
+
+  it('inside another message are never sent on', async () => {
+    const inner = (signature: Uint8Array) => v5([{ to: WALLET }], { prefix: 0x73696e74, signature })
+    const unread = new Builder().inline(inner(SIGNATURE)).bit(1).end()
+    const world = { accounts: { [WALLET]: { code: code('v5r1'), data: v5Data() } } }
+    for (const [name, body] of [
+      ['TON Connect', request(connect([msg(WALLET, ONE, inner(SIGNATURE))]))], ['for another wallet', request(connect([msg(eq(APP), ONE, inner(SIGNATURE))]))], ['external', boc(external(v5([{ to: WALLET, body: inner(SIGNATURE) }])))],
+      ['relayed', boc(internal({ to: APP, from: WALLET, body: inner(SIGNATURE) }), { wallet: uq(WALLET) })], ['not readable', request(connect([msg(WALLET, ONE, unread)]))],
+    ] as const) {
+      resetCalls()
+      install(world)
+      const result = await check(body)
+      expect(result, name).toMatchObject({ verdict: 'warn', complete: false, coverage: { simulation: 'not_possible' } })
+      expect(calls.some((call) => call.path.includes('emulate')), name).toBe(false)
+    }
+    // Without a signature there is nothing to keep back.
+    install(world)
+    expect((await check(request(connect([msg(WALLET, ONE, inner(zeros))])))).coverage.simulation).toBe('ok')
   })
 })
 
@@ -1084,6 +1291,21 @@ describe('APIs', () => {
     install({ limited: { accountStates: 1 } })
     expect((await check(own)).verdict).toBe('safe')
     expect(calls.filter((call) => call.path.includes('accountStates'))).toHaveLength(2)
+  })
+
+  it('are not waited for once the check was stopped', async () => {
+    const stop = new AbortController()
+    let asked = 0
+    globalThis.fetch = async () => {
+      asked += 1
+      stop.abort()
+      return new Response('slow down', { status: 429 })
+    }
+    const pauses = vi.spyOn(globalThis, 'setTimeout')
+    expect(await readAccounts(session(env(), stop.signal), [WALLET])).toEqual({ kind: 'unavailable' })
+    expect(asked).toBe(1)
+    expect(pauses.mock.calls.filter(([, ms]) => (ms ?? 0) >= 1_000)).toEqual([])
+    pauses.mockRestore()
   })
 
   it('that hang do not hold back what is known', async () => {

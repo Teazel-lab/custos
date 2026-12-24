@@ -146,7 +146,7 @@ function requestRules({ tx, now, signature, labels }: AnalyzeInput, out: Analysi
     out.gaps.push({ kind: 'request' })
     out.actions.push('runs a wallet request that Custos cannot read')
     out.reasons.push(reason('ton_unknown_request', 'warn', 'The body of the external message is not the request of a wallet Custos knows.',
-      'Custos cannot read this wallet request. What it describes comes from the simulation alone, if there is one. Only sign it if you know exactly what it does.'))
+      'Custos cannot read this wallet request, and does not simulate it, because it could hold a valid signature. Only sign it if you know exactly what it does.'))
   }
   if (signature === 'invalid') {
     out.reasons.push(reason('ton_signature_mismatch', 'danger', 'The signature in the message does not belong to its content.',
@@ -438,8 +438,8 @@ function initRules({ labels, receivers, tx }: AnalyzeInput, send: ReadSend, out:
       `This message brings contract code to ${labels.short(send.to)}, but the code belongs to another address. A real app never does that. Do not sign it.`))
     return
   }
-  // A plugin that is installed with its code has a finding of its own.
-  if (tx.controls.some((control) => 'address' in control && control.address === send.to)) return
+  // A plugin that is installed with its code has a finding of its own. One that is removed does not.
+  if (tx.controls.some((control) => (control.kind === 'plugin_install' || control.kind === 'extension_add') && control.address === send.to)) return
   if (receivers.get(send.to)?.status === 'active') return
   const code = walletCode(send.init.code?.id)
   out.actions.push(code ? `puts a wallet at ${labels.short(send.to)}` : `deploys a contract at ${labels.short(send.to)}`)
@@ -469,9 +469,6 @@ function contractRules(input: AnalyzeInput, send: ReadSend, body: TonBody, out: 
   const to = send.to!
   const who = labels.short(to)
   const paid = send.value > 0n ? ` with ${gram(send.value)}` : ''
-  // The wallet writes these to a plugin itself, and the change to the wallet was judged already.
-  const control = tx.controls.some((item) => 'address' in item && item.address === to)
-  if (body.kind === 'plugin' && control) return
   party(input, out, to, 'contract')
   out.gaps.push({ kind: 'call', subject: to })
   switch (body.kind) {
@@ -494,10 +491,18 @@ function contractRules(input: AnalyzeInput, send: ReadSend, body: TonBody, out: 
       out.reasons.push(reason('ton_fake_notification', 'warn', `The message to ${labels.full(to)} pretends to be a ${body.name}, which only a token contract sends.`,
         `This tells ${who} that tokens arrived, but no tokens move. Only a token contract has a reason to send that, so this may be part of a trick.`))
       return
-    case 'plugin':
+    case 'plugin': {
+      // A v4 wallet writes this message itself when it installs or removes a plugin. A v5 wallet never does.
+      const change = body.name === 'plugin installed' ? 'plugin_install' : body.name === 'plugin removed' ? 'plugin_remove' : null
+      if (tx.controls.some((item) => item.kind === change && 'address' in item && item.address === to)) {
+        pluginValueRules(labels, send, change === 'plugin_remove', out)
+        return
+      }
       out.actions.push(`sends a plugin message to ${who}${paid}`)
-      out.reasons.push(reason('ton_plugin_message', 'warn', `The message to ${labels.full(to)} is a wallet plugin message: ${body.name}.`, `This is a message for a wallet plugin (${body.name}). Only sign it if you use that plugin.`))
+      out.reasons.push(reason('ton_plugin_message', 'warn', `The message to ${labels.full(to)} is a wallet plugin message: ${body.name}.${send.value > 0n ? ` It carries ${send.value} nanograms.` : ''}`,
+        `This is a message for a wallet plugin (${body.name})${send.value > 0n ? `, and it sends ${gram(send.value)} to ${who}` : ''}. Only sign it if you use that plugin.`))
       return
+    }
     case 'wallet_request':
       out.actions.push(`passes a ${body.name} to the wallet ${who}${paid}`)
       out.reasons.push(reason('ton_wallet_relay', 'warn', `The message brings a ${body.name} to another wallet, ${labels.full(to)}.`, `This makes another wallet (${who}) act. Only sign it if you control that wallet or relay its request on purpose.`))
@@ -516,17 +521,43 @@ function contractRules(input: AnalyzeInput, send: ReadSend, body: TonBody, out: 
   }
 }
 
+/** The GRAM a plugin gets while it is installed or removed. Whoever built the request chose the amount. */
+function pluginValueRules(labels: Labels, send: ReadSend, removed: boolean, out: Analysis): void {
+  if (send.value === 0n) return
+  const [who, what] = [labels.short(send.to!), gram(send.value)]
+  const large = send.value > LARGE_ATTACHED
+  out.actions.push(`sends ${what} to the plugin ${who}`)
+  out.reasons.push(reason('ton_plugin_value', large ? 'warn' : 'info', `${send.value} nanograms go to the plugin ${labels.full(send.to!)} while it is ${removed ? 'removed' : 'installed'}${large ? ', far more than the fees need' : ''}.`,
+    large
+      ? `This also sends ${what} to the plugin ${who}. ${removed ? 'Removing' : 'Installing'} a plugin normally costs well below 0.1 GRAM, and the plugin can keep the rest. Do not sign it unless you mean to pay that much.`
+      : `This also sends ${what} to the plugin ${who} for fees. Whether the rest comes back is up to the plugin.`))
+}
+
+/** The GRAM attached to a message for a token contract, and who gets what is left of it. `passed` goes on to the receiver of the token. */
+function attachedRules(input: AnalyzeInput, send: ReadSend, body: Extract<TonBody, { kind: 'jetton_transfer' | 'jetton_burn' | 'nft_transfer' }>, passed: bigint, out: Analysis): void {
+  const { labels, tx } = input
+  const { response } = body
+  const burn = body.kind === 'jetton_burn'
+  const what = burn ? 'burn' : 'transfer'
+  const spare = send.value - passed
+  if (response === null) {
+    if (spare > 0n) {
+      out.reasons.push(reason('ton_excess_kept', 'info', `${send.value} nanograms are attached to the ${what}, and it names no address for what is left of them.`,
+        `This attaches ${gram(send.value)} to the ${what} and names no address for the rest, so what the fees do not use stays with the token contracts and does not come back to you.`))
+    }
+  } else if (response !== tx.sender && (burn || response !== body.to)) {
+    party(input, out, response, 'recipient')
+    out.reasons.push(reason('ton_excess_elsewhere', 'info', `The GRAM left over from the ${what} goes to ${labels.full(response)}, not back to the wallet.`, `What is left of the attached GRAM goes to ${labels.short(response)} and not back to you.`))
+  }
+  if (spare > LARGE_ATTACHED) {
+    out.reasons.push(reason('ton_large_attached', 'warn', `${send.value} nanograms are attached to a token ${what}, far more than its fees need.`, `This attaches ${gram(send.value)} to a token ${what}. Fees are normally well below 0.1 GRAM, and a dishonest token contract can keep the rest.`))
+  }
+}
+
 /** What goes along with a token transfer: who gets the rest of the GRAM, and what the receiver is told. */
 function forwardRules(input: AnalyzeInput, send: ReadSend, body: Extract<TonBody, { kind: 'jetton_transfer' | 'nft_transfer' }>, out: Analysis): void {
-  const { labels, tx } = input
-  if (body.response !== null && body.response !== tx.sender && body.response !== body.to) {
-    party(input, out, body.response, 'recipient')
-    out.reasons.push(reason('ton_excess_elsewhere', 'info', `The GRAM left over from the transfer goes to ${labels.full(body.response)}, not back to the wallet.`, `What is left of the attached GRAM goes to ${labels.short(body.response)} and not back to you.`))
-  }
-  const spare = send.value - body.forwardAmount
-  if (spare > LARGE_ATTACHED) {
-    out.reasons.push(reason('ton_large_attached', 'warn', `${send.value} nanograms are attached to a token transfer, far more than its fees need.`, `This attaches ${gram(send.value)} to a token transfer. Fees are normally well below 0.1 GRAM, and a dishonest token contract can keep the rest.`))
-  }
+  const { labels } = input
+  attachedRules(input, send, body, body.forwardAmount, out)
   if (body.forwardAmount > ONE) {
     out.reasons.push(reason('ton_large_attached', 'warn', `${body.forwardAmount} nanograms are passed on to the receiver of the token.`, `This also passes ${gram(body.forwardAmount)} on to whoever receives the token.`))
   }
@@ -571,11 +602,13 @@ function jettonRules(input: AnalyzeInput, send: ReadSend, fact: JettonFact | und
     moves.push({ asset, from: tx.sender, to: null, amount: body.amount })
     out.actions.push(`burns ${text}`)
     out.reasons.push(reason('ton_burn', 'warn', `${body.amount} units of ${labels.asset(asset)} are burned.`, `This destroys ${text}. Some apps burn a token to give you what is behind it, but nothing guarantees that you get anything back.`))
+    attachedRules(input, send, body, 0n, out)
     if (body.custom) out.gaps.push({ kind: 'call', subject: contract ?? undefined })
     return
   }
   if (body.to === null) {
     fails(out, 'no receiver', 'ton_no_receiver', 'The jetton transfer has no receiver.', 'This jetton transfer goes to no address, so it would fail.')
+    forwardRules(input, send, body, out)
     return
   }
   party(input, out, body.to, 'recipient')
@@ -598,6 +631,7 @@ function nftRules(input: AnalyzeInput, send: ReadSend, body: Extract<TonBody, { 
   out.tokens.add(item)
   if (body.to === null) {
     fails(out, 'no receiver', 'ton_no_receiver', 'The NFT transfer has no receiver.', 'This NFT transfer goes to no address, so it would fail.')
+    forwardRules(input, send, body, out)
     return
   }
   party(input, out, body.to, 'recipient')

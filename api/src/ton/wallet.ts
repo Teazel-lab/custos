@@ -140,7 +140,11 @@ function extendedActions(first: Slice, out: Parsed): void {
       out.controls.push({ kind: tag === 2 ? 'extension_add' : 'extension_remove', address })
     } else if (tag === 4) out.controls.push({ kind: 'signature', allowed: slice.bit() })
     else throw new TonParseError('A wallet request has an action of an unknown type.')
-    if (slice.refs === 0) return
+    if (slice.refs === 0) {
+      // The caller finishes the first cell. Every later one ends here.
+      if (count > 0) slice.finish()
+      return
+    }
     const next = slice.next().read()
     slice.finish()
     slice = next
@@ -254,6 +258,27 @@ function readRequest(cell: Cell, layout: Layout, withSignature: boolean): Wallet
   const parsed = READERS[layout](slice)
   slice.finish()
   return { layout, signed: signature !== null && signature.some((byte) => byte !== 0), signature, signedHash, ...parsed }
+}
+
+/** The same request with zeros for its signature. Nobody can send that one. */
+export function withoutSignature(cell: Cell, { layout, signed }: WalletRequest): Cell {
+  if (!signed) return cell
+  const from = layout === 'v5' || layout === 'v5beta' ? cell.length - SIGNATURE_BITS : 0
+  const slice = new Slice(cell)
+  const out = new Builder()
+  for (let at = 0; at < cell.length; at++) {
+    const bit = slice.bit()
+    out.bit(bit && (at < from || at >= from + SIGNATURE_BITS))
+  }
+  for (const ref of cell.refs) out.ref(ref)
+  return out.end()
+}
+
+/** True when a message body is a v5 request with a signature: whoever sees it can send it. One that cannot be read counts too. */
+export function carriesSignature(body: Cell | null): boolean {
+  if (body === null || body.exotic || new Slice(body).peek32() !== V5_INTERNAL) return false
+  const requests = readRequests(body)
+  return requests.length === 0 || requests.some((request) => request.signed)
 }
 
 /** The batch a highload v3 wallet sends to itself: internal_transfer with a list of actions. */

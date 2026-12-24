@@ -5,7 +5,7 @@ import { findLookalikes, knownKey } from '../lookalike'
 import type { AppEnv, CheckResponse, Providers } from '../types'
 import { friendly, workchainOf } from './address'
 import { analyze, compareSends, type ExplainedReason, type GapKind, type JettonFact, type ReadSend, type Receiver } from './analyze'
-import { readBody } from './body'
+import { bodyReader } from './body'
 import { toBase64, toBoc } from './cell'
 import type { ParsedTon, TonRequestType, TonSend } from './parse'
 import { clip, coverageExplanation, coverageMessage, Labels, summarize } from './plain'
@@ -14,7 +14,7 @@ import {
   type Answer, type EmulateInput, type Session, type TonAccount, type Trace,
 } from './rpc'
 import { tonToken } from './tokens'
-import { readWalletState, walletCode } from './wallet'
+import { carriesSignature, readWalletState, walletCode } from './wallet'
 
 const DEADLINE_MS = 14_000
 const CHECK_TTL = 60
@@ -81,6 +81,7 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
   const on = session(env, parent ?? AbortSignal.timeout(DEADLINE_MS))
   const { sender } = tx
   const sends = await resolveItems(on, tx)
+  const readBody = bodyReader()
   const read = sends.map((send): ReadSend => ({ ...send, read: readBody(send.body) }))
   const named = [...new Set(read.flatMap((send) => [send.to, ...targets(send)]).filter((item): item is string => item !== null && item !== sender))].slice(0, ACCOUNT_CAP - 1)
   const [states, labels, trace, jettons] = await Promise.all([
@@ -102,7 +103,7 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
     const body = message.body ?? null
     read.push({
       to: message.to, value: message.value, bounce: true, mode: 0, body, init: null, extra: [], readable: true,
-      hidden: !tx.unknownRequest, read: message.body === undefined ? { kind: 'unknown', op: null, name: null } : readBody(body),
+      hidden: true, read: message.body === undefined ? { kind: 'unknown', op: null, name: null } : readBody(body),
     })
   }
   const receivers = receiversOf(named, states, labels)
@@ -172,6 +173,7 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
 function targets(send: ReadSend): (string | null)[] {
   const body = send.read
   if (body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') return [body.to, body.response]
+  if (body.kind === 'jetton_burn') return [body.response]
   return body.kind === 'ownership' ? [body.to] : []
 }
 
@@ -234,6 +236,9 @@ async function simulate(on: Session, tx: ParsedTon, sends: ReadSend[]): Promise<
 }
 
 function emulateInput(tx: ParsedTon, sends: ReadSend[]): EmulateInput | null {
+  // A valid signature never leaves Custos: whoever has it can send the request before the user has seen the verdict. The one of
+  // the message itself is zeros already. One in a message inside it stays part of what is compared, so nothing is simulated.
+  if (sends.some((send) => send.read.kind === 'wallet_request' && carriesSignature(send.body))) return null
   if (tx.boc !== null) return { kind: 'boc', boc: tx.boc }
   // The API builds the wallet request itself, always with mode 3, so anything else would simulate another request.
   if (tx.sender === null || tx.controls.length > 0 || sends.length === 0 || sends.length > EMULATE_MESSAGES) return null

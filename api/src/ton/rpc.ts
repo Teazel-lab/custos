@@ -61,6 +61,8 @@ function headersFor(env: AppEnv, url: string): Record<string, string> {
 
 const wait = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
+    // The event does not fire again for a signal that is already aborted.
+    if (signal?.aborted) return reject(new Error('aborted'))
     const timer = setTimeout(resolve, ms)
     signal?.addEventListener('abort', () => {
       clearTimeout(timer)
@@ -330,7 +332,8 @@ export type EmulateInput =
   | { kind: 'connect'; from: string; validUntil: number | null; messages: { address: string; amount: string; payload?: string; stateInit?: string }[] }
 
 /**
- * Runs the request on the current state of mainnet, without a valid signature. TON Center takes an external message or a
+ * Runs the request on the current state of mainnet, without a valid signature: the caller replaces it with zeros, and both APIs
+ * are told to ignore it. TON Center takes an external message or a
  * TON Connect request. tonapi takes only the first.
  */
 export function emulate(on: Session, input: EmulateInput): Promise<Answer<Trace>> {
