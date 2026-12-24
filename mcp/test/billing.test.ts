@@ -233,8 +233,27 @@ describe("plans", () => {
       await expect(readPlans({ fetch: api({ ...LIST, ...wrong }).fetch, env: ENV })).rejects.toThrow("Do not pay.");
     }
     for (const wrong of [{ plans: "x" }, { plans: [{ ...PLAN, checks: "many" }] }, { rules: [5] }]) {
-      await expect(readPlans({ fetch: api({ ...LIST, ...wrong }).fetch, env: ENV })).rejects.toThrow("expected shape");
+      await expect(readPlans({ fetch: api({ ...LIST, ...wrong }).fetch, env: ENV })).rejects.toThrow("The plan list response was not in the expected shape.");
     }
+  });
+
+  it("are refused by custos_plans when any price is not the known one", async () => {
+    const all = PLANS.map((plan) => ({ ...PLAN, id: plan.id, amountAtomic: String(plan.priceMicros), priceUsd: `${plan.priceMicros / 1_000_000}.00` }));
+    expect((await readPlans({ fetch: api({ ...LIST, plans: all }).fetch, env: ENV })).plans).toEqual(all);
+    for (const wrong of [{ amountAtomic: "109000001" }, { amountAtomic: "29000000" }, { amountAtomic: "109000000.0" }, { priceUsd: "99.00" }, { priceUsd: "" }, { id: "unlimited" }]) {
+      const { fetch } = api({ ...LIST, plans: all.map((plan) => (plan.id === "team" ? { ...plan, ...wrong } : plan)) });
+      const result = await (await connect(fetch, ENV)).callTool({ name: "custos_plans", arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(JSON.stringify(result.content)).toContain("Do not pay.");
+    }
+  });
+
+  it("custos_deposit passes on that an extra key cannot deposit", async () => {
+    const error = "Only the primary API key of the account can do this.";
+    const result = await (await connect(api({ error, code: "primary_key_required" }, 403).fetch, ENV)).callTool({ name: "custos_deposit", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain(error);
   });
 
   it.each(["starter", "team", "company"])("custos_subscribe gives instructions for the exact price of %s, and never sends a payment", async (id) => {
@@ -271,7 +290,8 @@ describe("plans", () => {
     expect(result.structuredContent).toEqual({ ...body, keys: [PRIMARY, EXTRA] });
     expect(JSON.stringify(result)).not.toContain(KEY);
     expect(mock.mock.calls[0]?.[0]).toBe("https://api.custosprotocol.com/v1/account/keys");
-    await expect(readKeys({ fetch: api({ ...body, keys: [{ id: 5 }] }).fetch, env: ENV })).rejects.toThrow("expected shape");
+    await expect(readKeys({ fetch: api({ ...body, keys: [{ id: 5 }] }).fetch, env: ENV })).rejects.toThrow("The key list response was not in the expected shape.");
+    await expect(readKeys({ fetch: api({ ...body, keys: "x" }).fetch, env: ENV })).rejects.toThrow("The key list response was not in the expected shape.");
   });
 
   it("show in the balance and in the billing field, and an answer without them stays valid", async () => {
@@ -281,8 +301,8 @@ describe("plans", () => {
       const result = await (await connect(api(body).fetch, ENV)).callTool({ name: "custos_balance", arguments: {} });
       expect(result.structuredContent).toEqual(body);
     }
-    for (const bad of [{ plan: "team" }, { plan: { id: "team" } }, { planChecksRemaining: -1 }]) {
-      await expect(readBalance({ fetch: api({ ...full, ...bad }).fetch, env: ENV })).rejects.toThrow("expected shape");
+    for (const bad of [{ plan: "team" }, { plan: { id: "team" } }, { planChecksRemaining: -1 }, { apiKeys: [{ id: 5 }] }]) {
+      await expect(readBalance({ fetch: api({ ...full, ...bad }).fetch, env: ENV })).rejects.toThrow("The balance response was not in the expected shape.");
     }
     const billing = { source: "plan", planChecksRemaining: 22_999, freeMonthlyRemaining: 25, prepaidChecks: 0, totalChecksRemaining: 23_024 };
     const checked = await (await connect(api({ ...CHECK, billing }).fetch, ENV)).callTool({ name: "custos_check", arguments: TX });

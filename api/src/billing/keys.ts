@@ -63,7 +63,7 @@ export async function createKey(db: BillingDb, account: Account, name: string, n
     apiKey,
     accountId: account.id,
     createdAt: iso(key.created_at),
-    note: 'Save the API key now. It is shown once, and Custos stores only a hash of it. It shares the checks and the balance of the account, and cannot manage keys or plans.',
+    note: 'Save the API key now. It is shown once, and Custos stores only a hash of it. It shares the checks and the balance of the account, and cannot deposit, pay for plans or manage keys.',
   }
 }
 

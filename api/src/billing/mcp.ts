@@ -99,6 +99,7 @@ const DEPOSIT_TOOL = {
   description:
     'Get the instructions for a prepaid Custos deposit over x402: USDC on Base, at least $1, $0.005 per check. ' +
     'It returns instructions only. It does not pay, sign, or send anything. ' +
+    'Only the primary API key of the account can deposit: with an extra key it returns an error. ' +
     'While an earlier deposit of the account is still being confirmed, it returns an error that says so: do not sign a new payment then. ' +
     'Never sign a deposit without the explicit yes of the user to the amount and the recipient.',
   inputSchema: {
@@ -223,8 +224,8 @@ export async function runBillingTool(name: string, env: AppEnv, args: object, re
       const instructions = depositInstructions(depositAmount(args as Record<string, unknown>) ?? MIN_DEPOSIT_MICROS)
       // Needs no key. With one, the account may have a deposit that is still open.
       if (apiKeyOf(request) === null) return instructions
-      const { db, account } = await signIn(request, env)
-      const open = await openDepositOf(db, account.id)
+      const caller = await signIn(request, env)
+      const open = await openDepositOf(caller.db, requirePrimary(caller).id)
       if (open) throw depositUnconfirmed(open)
       return instructions
     }
@@ -261,7 +262,7 @@ function depositInstructions(amount: number): object {
     balanceUrl: ACCOUNT_URL,
     instructions:
       `1. If there is no API key yet, create an account with POST ${ACCOUNTS_URL} and save the key it returns. ` +
-      `2. With an x402 client, POST ${DEPOSIT_URL} with the header "Authorization: Bearer <API key>" and the body {"amountUsd":"${usd(amount)}"}. The 402 answer has the payment terms. ` +
+      `2. With an x402 client, POST ${DEPOSIT_URL} with the header "Authorization: Bearer <primary API key>" and the body {"amountUsd":"${usd(amount)}"}. The 402 answer has the payment terms. ` +
       `3. Show the user the amount and the recipient, and wait for an explicit yes. ` +
       `4. The x402 client signs the USDC authorization in the user's own wallet and sends the request again with the payment header. ` +
       `5. Read the new balance with custos_balance.`,

@@ -25,8 +25,10 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
     return noStore(json(await readBalance(request, env)))
   })
   if (route === 'POST /v1/deposit') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
-    const { db, account } = await signIn(request, env)
-    return deposit(request, env, db, account, depositAmount(await readFields(request, ['amountUsd'])), ctx)
+    const caller = await signIn(request, env)
+    // An unclear payment closes the whole account for new ones, so a leaked extra key must not be able to send any.
+    const account = requirePrimary(caller)
+    return deposit(request, env, caller.db, account, depositAmount(await readFields(request, ['amountUsd'])), ctx)
   })
   if (route === 'GET /v1/plans') return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => noStore(json(plansView())))
   if (route === 'POST /v1/subscribe') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {

@@ -65,7 +65,7 @@ export function apiKeyOf(request: Request): string | null {
   return key
 }
 
-/** The caller of a request. `primary` is false for an extra key, which cannot manage keys or plans. */
+/** The caller of a request. `primary` is false for an extra key, which cannot pay for anything or manage keys. */
 export interface Caller {
   account: Account
   primary: boolean
@@ -100,7 +100,7 @@ function keyPaused(): BillingError {
   )
 }
 
-/** For what only the owner of the account may do. A leaked extra key must not be able to make or revoke keys. */
+/** For what only the owner of the account may do. A leaked extra key must not be able to make or revoke keys, or to open a payment. */
 export function requirePrimary(caller: Caller): Account {
   if (caller.primary) return caller.account
   throw new BillingError(403, 'primary_key_required', 'Only the primary API key of the account can do this. It is the key that was shown when the account was created.')

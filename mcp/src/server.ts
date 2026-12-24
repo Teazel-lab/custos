@@ -669,6 +669,7 @@ function registerBilling(server: McpServer, options: RequestOptions): void {
       description:
         "Get the instructions for a prepaid Custos deposit over x402: USDC on Base, at least $1, $0.005 per check. " +
         "It returns instructions only. It does not pay, sign, or send anything. " +
+        "Only the primary API key of the account can deposit: with an extra key it returns an error. " +
         "While an earlier deposit of the account is still being confirmed, it returns an error that says so: do not sign a new payment then. " +
         "Never sign a deposit without the explicit yes of the user to the amount and the recipient.",
       inputSchema: depositInput,
@@ -690,6 +691,7 @@ function registerBilling(server: McpServer, options: RequestOptions): void {
       title: "List the plans",
       description:
         "List the Custos plans: price in USDC, checks within 30 days, API keys and rate limit of each, and the rules for renewing and changing. " +
+        "It returns an error when a price is not the one this package knows: do not pay then. " +
         "It does not pay, sign, or send anything.",
       inputSchema: z.object({}).strict(),
       outputSchema: plansOutput,

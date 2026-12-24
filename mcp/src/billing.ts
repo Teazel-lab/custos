@@ -225,14 +225,21 @@ export async function depositInstructions(amountUsd: string | undefined, options
   };
 }
 
-/** GET /v1/plans. Refuses a list that names another wallet or asset. */
+/** GET /v1/plans. Refuses a list that names another wallet or asset, or a plan whose price is not the one in PLANS. */
 export async function readPlans(options: RequestOptions = {}): Promise<PlansResult> {
   const { plans, payTo, asset, network, subscribeUrl, rules } = record(await get("/v1/plans", "Plan lookup failed.", options));
   if (!same(payTo, PAY_TO) || !same(asset, USDC_BASE) || network !== NETWORK) {
     throw new Error("The plans name a wallet, asset or network that this package does not expect. Do not pay. Update custosprotocol-mcp or contact Custos.");
   }
-  if (!Array.isArray(plans) || typeof subscribeUrl !== "string" || !Array.isArray(rules) || !rules.every((rule) => typeof rule === "string")) throw new Error(SHAPE);
-  return { plans: plans.map(parsePlan), payTo: PAY_TO, asset: USDC_BASE, network: NETWORK, subscribeUrl, rules: rules as string[] };
+  if (!Array.isArray(plans) || typeof subscribeUrl !== "string" || !Array.isArray(rules) || !rules.every((rule) => typeof rule === "string")) throw malformed("plan list");
+  const listed = plans.map(parsePlan);
+  for (const { id, priceUsd, amountAtomic } of listed) {
+    const known = PLANS.find((plan) => plan.id === id);
+    if (!known || amountAtomic !== String(known.priceMicros) || priceUsd !== usd(known.priceMicros)) {
+      throw new Error("The plan list has a plan or price that this package does not expect. Do not pay. Update custosprotocol-mcp or contact Custos.");
+    }
+  }
+  return { plans: listed, payTo: PAY_TO, asset: USDC_BASE, network: NETWORK, subscribeUrl, rules: rules as string[] };
 }
 
 /** Checks the terms of POST /v1/subscribe against the plans above and returns instructions. */
@@ -268,8 +275,8 @@ export async function subscribeInstructions(planId: string, options: RequestOpti
 /** The keys of the account, by id and name. For the primary API key only. */
 export async function readKeys(options: RequestOptions = {}): Promise<KeysResult> {
   const { accountId, plan, maxActiveKeys, keys } = record(await get("/v1/account/keys", "Key lookup failed.", options));
-  if (typeof accountId !== "string" || !(plan === null || typeof plan === "string") || !isCount(maxActiveKeys) || !Array.isArray(keys)) throw new Error(SHAPE);
-  return { accountId, plan, maxActiveKeys, keys: keys.map(parseKey) };
+  if (typeof accountId !== "string" || !(plan === null || typeof plan === "string") || !isCount(maxActiveKeys) || !Array.isArray(keys)) throw malformed("key list");
+  return { accountId, plan, maxActiveKeys, keys: keys.map((key) => parseKey(key, "key list")) };
 }
 
 /** The `billing` field of a check response, or nothing. A bad one is dropped: it must never cost the caller the verdict. */
@@ -286,7 +293,7 @@ export function checkBilling(value: unknown): { billing?: CheckBilling } {
   return { billing };
 }
 
-const SHAPE = "The balance response was not in the expected shape.";
+const malformed = (name: "balance" | "plan list" | "key list"): Error => new Error(`The ${name} response was not in the expected shape.`);
 
 function parsePlan(value: unknown): PlanInfo {
   const { id, name, description, priceUsd, amountAtomic, periodDays, checks, maxActiveKeys, rateLimit } = record(value);
@@ -295,15 +302,15 @@ function parsePlan(value: unknown): PlanInfo {
     typeof id !== "string" || typeof name !== "string" || typeof description !== "string" || typeof priceUsd !== "string" || typeof amountAtomic !== "string" ||
     !isCount(periodDays) || !isCount(checks) || !isCount(maxActiveKeys) || !isCount(checksPerMinute) || typeof per !== "string"
   ) {
-    throw new Error(SHAPE);
+    throw malformed("plan list");
   }
   return { id, name, description, priceUsd, amountAtomic, periodDays, checks, maxActiveKeys, rateLimit: { checksPerMinute, per } };
 }
 
-/** Picks the known fields, so an answer that held a key by mistake would not pass it on. */
-function parseKey(value: unknown): ApiKeyInfo {
+/** Picks the known fields, so an answer that held a key by mistake would not pass it on. `from` is the response it is in. */
+function parseKey(value: unknown, from: "balance" | "key list"): ApiKeyInfo {
   const { id, name, primary, status, createdAt } = record(value);
-  if (typeof id !== "string" || typeof name !== "string" || typeof primary !== "boolean" || typeof status !== "string" || !isTime(createdAt)) throw new Error(SHAPE);
+  if (typeof id !== "string" || typeof name !== "string" || typeof primary !== "boolean" || typeof status !== "string" || !isTime(createdAt)) throw malformed(from);
   return { id, name, primary, status, createdAt };
 }
 
@@ -313,8 +320,8 @@ function parsePlanState(body: Record<string, unknown>): Pick<BalanceResult, "pla
   const { planChecksRemaining, maxActiveKeys, apiKeys } = body;
   const { id, checksRemaining, expiresAt } = record(body.plan);
   const active = typeof id === "string" && isCount(checksRemaining) && typeof expiresAt === "string" ? { id, checksRemaining, expiresAt } : null;
-  if ((body.plan !== null && !active) || !isCount(planChecksRemaining) || !isCount(maxActiveKeys) || !(apiKeys === undefined || Array.isArray(apiKeys))) throw new Error(SHAPE);
-  return { plan: active, planChecksRemaining, maxActiveKeys, ...(apiKeys ? { apiKeys: apiKeys.map(parseKey) } : {}) };
+  if ((body.plan !== null && !active) || !isCount(planChecksRemaining) || !isCount(maxActiveKeys) || !(apiKeys === undefined || Array.isArray(apiKeys))) throw malformed("balance");
+  return { plan: active, planChecksRemaining, maxActiveKeys, ...(apiKeys ? { apiKeys: apiKeys.map((key) => parseKey(key, "balance")) } : {}) };
 }
 
 function parseBalance(value: unknown): BalanceResult {
@@ -325,7 +332,7 @@ function parseBalance(value: unknown): BalanceResult {
     typeof freeResetsAt !== "string" || !isCount(prepaidChecks) || typeof prepaidUsd !== "string" || !isCount(totalChecksRemaining) ||
     typeof pricePerCheckUsd !== "string" || !isTime(lastCheckAt) || !isTime(lastReminderAt)
   ) {
-    throw new Error(SHAPE);
+    throw malformed("balance");
   }
   const open = parseOpenDeposit(body.openDeposit);
   const reminder = parseReminder(body.balanceReminder);

@@ -500,7 +500,12 @@ describe.each(METERED)('plan checks on %s', (_name, run) => {
     expect(seen[27]).toEqual({ source: 'prepaid', planChecksRemaining: 0, freeMonthlyRemaining: 0, prepaidChecks: 0, totalChecksRemaining: 0 })
     const refused = await run(key)
     expect(refused.ok).toBe(false)
-    expect(refused.message).toContain('No checks left, so this request is unchecked. Do not sign it.')
+    const rest = 'Pay for a 30-day plan with POST https://api.custosprotocol.com/v1/subscribe (plans and prices: https://api.custosprotocol.com/v1/plans), ' +
+      'deposit at least $1 (200 checks) with POST https://api.custosprotocol.com/v1/deposit, or wait for 25 free checks on 2027-02-01. ' +
+      'Plans and deposits need the primary API key of the account.'
+    expect(refused.message).toBe(`No checks left, so this request is unchecked. Do not sign it. The checks of the starter plan are used up. ${rest}`)
+    await set(id, `plan_expires_at = ${START}`)
+    expect((await run(key)).message).toBe(`No checks left, so this request is unchecked. Do not sign it. The starter plan ended on 2027-01-10. ${rest}`)
     // A payment for the plan makes it work again at once.
     await buy(key, 'starter')
     expect((await run(key)).billing).toMatchObject({ source: 'plan', planChecksRemaining: 5_999 })
@@ -517,6 +522,31 @@ describe.each(METERED)('plan checks on %s', (_name, run) => {
 })
 
 describe('plan metering rules', () => {
+  it('has the plan checks in the checks_exhausted body only for an account that has or had a plan', async () => {
+    const [planned, plain] = [await subscriber('team'), await newAccount()]
+    for (const { id } of [planned, plain]) await useFree(id)
+    const without = (await check(plain.key)).body
+    expect(without).not.toHaveProperty('planChecksRemaining')
+    expect(without.error).not.toMatch(/plan/)
+    const seen: Json[] = []
+    for (const change of ['plan_checks = 0', `plan_checks = 7, plan_expires_at = ${START}`]) {
+      await set(planned.id, change)
+      const { status, body } = await check(planned.key)
+      expect(status).toBe(402)
+      seen.push(body)
+    }
+    // Nothing else in the body differs.
+    for (const body of seen) expect({ ...body, error: without.error }).toEqual({ ...without, planChecksRemaining: 0 })
+
+    // While a payment is open, nothing says to pay.
+    failSettle()
+    await pay(planned.key, v1())
+    const { body } = await check(planned.key)
+    expect(body).toMatchObject({ code: 'checks_exhausted', planChecksRemaining: 0, openDeposit: { status: 'unresolved' } })
+    expect(body).not.toHaveProperty('plansUrl')
+    expect(body.error).not.toMatch(/Pay for|\/v1\//)
+  })
+
   it('gives a check back to the plan when it returns no verdict', async () => {
     const { id, key } = await subscriber('starter')
     const before = await row(id)
@@ -687,8 +717,9 @@ describe('API keys', () => {
     await useFree(id)
     expect((await checkSignature(body.apiKey)).body.billing).toMatchObject({ source: 'prepaid', prepaidChecks: 0 })
     expect((await check(key)).status).toBe(402)
-    // A deposit with an extra key goes to the same balance.
-    expect((await pay(body.apiKey, v1())).body.balance).toMatchObject({ accountId: id, prepaidChecks: 200 })
+    // A deposit with the primary key pays for the checks of the extra key too.
+    expect((await pay(key, v1())).body.balance).toMatchObject({ accountId: id, prepaidChecks: 200 })
+    expect((await check(body.apiKey)).body.billing).toMatchObject({ source: 'prepaid', prepaidChecks: 199 })
   })
 
   it('lists the primary key first and the others by age, in GET /v1/account, GET /v1/account/keys and custos_keys', async () => {
@@ -749,7 +780,7 @@ describe('API keys', () => {
     expect((await check(apiKey)).status).toBe(401)
   })
 
-  it('lets only the primary key manage keys and plans: an extra key can neither make, revoke nor see keys', async () => {
+  it('lets only the primary key pay and manage keys: an extra key can neither deposit, subscribe, nor make, revoke or see keys', async () => {
     const { id, key } = await subscriber('team')
     const [one, two] = [(await addKey(key)).body, (await addKey(key)).body]
     const before = await extraKeys()
@@ -757,18 +788,54 @@ describe('API keys', () => {
     for (const result of [
       await addKey(one.apiKey), await revoke(one.apiKey, two.id), await revoke(one.apiKey, one.id), await send('GET', '/v1/account/keys', { key: one.apiKey }),
       await subscribe(one.apiKey, 'team'), await subscribe(one.apiKey, 'team', v1(price('team'))),
+      await send('POST', '/v1/deposit', { key: one.apiKey }), await send('POST', '/v1/deposit', { key: one.apiKey, body: { amountUsd: '5' } }),
+      await pay(one.apiKey, v1()), await pay(one.apiKey, v2()),
     ]) {
       noTerms(result)
       expect({ status: result.status, code: result.body.code }).toEqual({ status: 403, code: 'primary_key_required' })
     }
-    for (const name of ['custos_keys', 'custos_subscribe']) {
-      expect((await tool(name, name === 'custos_keys' ? {} : { plan: 'team' }, one.apiKey)).message).toContain('Only the primary API key of the account can do this.')
+    for (const [name, args] of [['custos_keys', {}], ['custos_subscribe', { plan: 'team' }], ['custos_deposit', {}]] as const) {
+      const refused = await tool(name, args, one.apiKey)
+      expect(refused.ok).toBe(false)
+      expect(refused.message).toContain('Only the primary API key of the account can do this.')
     }
     expect(facilitator.calls).toHaveLength(calls)
+    expect(await deposits()).toHaveLength(1)
     expect(await extraKeys()).toEqual(before)
     const read = await balance(one.apiKey)
     expect(read).toMatchObject({ accountId: id, plan: { id: 'team' }, maxActiveKeys: 10 })
     expect(read).not.toHaveProperty('apiKeys')
+  })
+
+  it('keeps a leaked extra key from closing the account for new payments', async () => {
+    const { key } = await subscriber('team')
+    const leaked = (await addKey(key)).body.apiKey
+    failSettle()
+    for (const headers of [v1(), v2(), v1({ value: '5000000' })]) expect((await pay(leaked, headers)).body.code).toBe('primary_key_required')
+    expect(paths()).toEqual(['verify', 'settle'])
+    expect((await deposits()).filter((item) => item.status !== 'credited')).toEqual([])
+    expect(await balance(key)).not.toHaveProperty('openDeposit')
+    expect((await send('POST', '/v1/deposit', { key })).status).toBe(402)
+    expect((await subscribe(key, 'team')).status).toBe(402)
+    expect((await tool('custos_deposit', {}, key)).ok).toBe(true)
+  })
+
+  it('leaves deposits with the primary key as they were while there are extra keys, also when one is sent again', async () => {
+    const { id, key } = await subscriber('team')
+    const extra = (await addKey(key)).body.apiKey
+    const header = v1()
+    const settle = facilitator.settle
+    failSettle()
+    expect((await pay(key, header)).body.code).toBe('settlement_unresolved')
+    const open = (await deposits()).find((item) => item.plan === null)
+    facilitator.settle = settle
+    // The extra key cannot take over the retry either, and does not change the row.
+    expect((await pay(extra, header)).body.code).toBe('primary_key_required')
+    expect((await deposits()).find((item) => item.plan === null)).toEqual(open)
+    expect((await pay(key, header)).body.status).toBe('credited')
+    expect((await pay(key, header)).body.status).toBe('already_credited')
+    expect((await pay(extra, header)).body.code).toBe('primary_key_required')
+    expect((await row(id)).prepaid_micros).toBe(1_000_000)
   })
 
   it('does not touch the keys of another account, nor the primary key', async () => {
@@ -912,6 +979,16 @@ describe('hosted plan tools', () => {
     expect((await tool('custos_plans', {})).result).toEqual((await send('GET', '/v1/plans')).body)
   })
 
+  it('custos_plans has the prices that custos_subscribe and the payment terms ask for', async () => {
+    const { key } = await newAccount()
+    const { plans } = (await tool('custos_plans', {})).result
+    expect(plans).toHaveLength(SPEC.length)
+    for (const { id, amountAtomic, priceUsd } of plans) {
+      expect((await tool('custos_subscribe', { plan: id })).result).toMatchObject({ amountAtomic, amountUsd: priceUsd })
+      expect((await subscribe(key, id)).body.accepts[0].maxAmountRequired).toBe(amountAtomic)
+    }
+  })
+
   it.each(SPEC)('custos_subscribe gives instructions for %s and never pays', async (plan, micros, dollars, checks) => {
     const { key } = await newAccount()
     for (const { result } of [await tool('custos_subscribe', { plan }), await tool('custos_subscribe', { plan }, key)]) {
@@ -928,7 +1005,7 @@ describe('hosted plan tools', () => {
     const { key } = await subscriber('team')
     await addKey(key)
     const { tools } = (await rpcCall('tools/list', {})).result as { tools: Json[] }
-    for (const [name, args] of [['custos_balance', {}], ['custos_plans', {}], ['custos_subscribe', { plan: 'team' }], ['custos_keys', {}]] as const) {
+    for (const [name, args] of [['custos_balance', {}], ['custos_plans', {}], ['custos_deposit', {}], ['custos_subscribe', { plan: 'team' }], ['custos_keys', {}]] as const) {
       const { ok, result } = await tool(name, args, key)
       expect(ok).toBe(true)
       const { properties, required } = tools.find((item) => item.name === name)!.outputSchema
@@ -1095,7 +1172,12 @@ describe('plan copy', () => {
     texts.push((await subscribe(key, 'starter')).body, (await subscribe(key, 'team')).body, (await subscribe(key, 'team', v1({ value: '1' }))).body, (await subscribe(key, 'nope')).body)
     await buy(key, 'team')
     texts.push((await subscribe(key, 'company')).body, (await addKey(extra.apiKey)).body, (await revoke(key, 'primary')).body, (await revoke(key, 'x')).body, (await addKey(key, '<')).body)
+    await useFree((await balance(key)).accountId)
+    await set(extra.accountId, 'plan_checks = 0')
+    texts.push((await check(extra.apiKey)).body, (await pay(extra.apiKey, v1())).body, (await tool('custos_deposit', {}, key)).result)
     vi.setSystemTime(START + 90 * DAY)
+    await useFree(extra.accountId)
+    texts.push((await check(key)).body)
     texts.push((await check(extra.apiKey)).body, (await addKey(key)).body, (await subscribe(key, 'team', {}, { env: env({ X402_FACILITATOR_URL: undefined }) })).body)
     failSettle()
     texts.push((await subscribe(key, 'team', v1(price('team')))).body, (await subscribe(key, 'team')).body, (await subscribe(key, 'team', v1(price('team')))).body)

@@ -779,7 +779,7 @@ With the flag on, each account gets 25 free checks per UTC calendar month. After
 | --- | --- | --- |
 | `POST /v1/accounts` | No | Creates an account. Returns `accountId` and `apiKey`. The key is shown once; Custos stores only its SHA-256 hash. |
 | `GET /v1/account` (also `GET /v1/balance`) | Yes | `plan` (`id`, `checksRemaining`, `expiresAt`, or `null`), `planChecksRemaining`, `maxActiveKeys`, `freeMonthlyRemaining`, `freeMonthlyLimit`, `freeResetsAt`, `prepaidChecks`, `prepaidUsd`, `totalChecksRemaining`, `lastCheckAt`, `lastReminderAt`, `openDeposit` while a payment is still being confirmed, and `balanceReminder` when it is due. The primary key also gets `apiKeys`. |
-| `POST /v1/deposit` | Yes | Adds prepaid checks with an [x402](https://www.x402.org) payment. |
+| `POST /v1/deposit` | Primary | Adds prepaid checks with an [x402](https://www.x402.org) payment. |
 | `GET /v1/plans` | No | The plans with price, checks, key cap and rate limit, the wallet, and the rules. |
 | `POST /v1/subscribe` | Primary | Pays for a plan with an x402 payment. Body: `{"plan":"starter"}`, `"team"` or `"company"`. |
 | `GET /v1/account/keys` | Primary | The API keys of the account: `id`, `name`, `primary`, `status` (`active` or `paused`), `createdAt`. Never a key. |
@@ -800,7 +800,7 @@ curl -s -X POST http://localhost:8787/v1/account/keys -H "authorization: Bearer 
   -H 'content-type: application/json' -d '{"name":"agent 1"}'
 ```
 
-**What counts as a check.** `POST /check` and `POST /check-signature`, and the hosted tools `custos_check` and `custos_check_signature`. Each costs one check on every supported chain, from the same balance: plan checks first, then free checks, then prepaid ones. Every other route and tool is free. Those that existed before billing need no key, and neither do `POST /v1/accounts`, `GET /v1/plans` and the hosted tools `custos_deposit`, `custos_plans` and `custos_subscribe`. The other billing routes and tools need a key of the account but do not cost a check. A request that returns no verdict (a bad body, an error, a rate limit) is not charged. An answer from the cache is charged like any other.
+**What counts as a check.** `POST /check` and `POST /check-signature`, and the hosted tools `custos_check` and `custos_check_signature`. Each costs one check on every supported chain, from the same balance: plan checks first, then free checks, then prepaid ones. Every other route and tool is free. Those that existed before billing need no key, and neither do `POST /v1/accounts`, `GET /v1/plans` and the hosted tools `custos_deposit`, `custos_plans` and `custos_subscribe`. With an extra API key, `custos_deposit` and `custos_subscribe` answer with the same refusal as the routes they describe. The other billing routes and tools need a key of the account but do not cost a check. A request that returns no verdict (a bad body, an error, a rate limit) is not charged. An answer from the cache is charged like any other.
 
 **What a check adds.** A metered answer has one more field, `billing`: `source` (`plan`, `free`, `prepaid`, or `unmetered`), `planChecksRemaining` while a plan is active, `freeMonthlyRemaining`, `prepaidChecks`, `totalChecksRemaining`, and `balanceReminder` when it is due. The verdict, reasons and every other field are the same with billing on or off.
 
@@ -811,11 +811,11 @@ curl -s -X POST http://localhost:8787/v1/account/keys -H "authorization: Bearer 
 | 401 | `api_key_required` | No API key. With `BILLING_ALLOW_KEYLESS` on, the check runs for free instead. |
 | 401 | `invalid_api_key` | The `Authorization` header is not a valid Custos API key. |
 | 403 | `api_key_paused` | An extra API key that no active plan covers. The primary key still works. |
-| 402 | `checks_exhausted` | No plan, free or prepaid checks left. The body has `freeResetsAt` and where to deposit. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. While the account has an open deposit, the body has `openDeposit` instead, and does not say to deposit. |
+| 402 | `checks_exhausted` | No plan, free or prepaid checks left. The body has `freeResetsAt`, where to deposit, and `plansUrl`. When the account has or had a plan, it also has `planChecksRemaining` (`0`), and the text names the plans too. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. While the account has an open deposit, the body has `openDeposit` instead, and nothing in the answer says to deposit or to pay for a plan. |
 
 If the billing database fails, or does not answer within 2 seconds, a request with a well-formed key is still checked, is not charged, and has `billing.source` `unmetered`. A billing outage must not take the safety check down.
 
-**Depositing.** The minimum is $1, which buys 200 checks. `POST /v1/deposit` without a payment answers `402` with the x402 terms: version 1 in the body (paid with `X-PAYMENT`) and version 2 in the `PAYMENT-REQUIRED` header (paid with `PAYMENT-SIGNATURE`). The scheme is `exact`, in USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) on Base mainnet. Deposits and plan payments go to this wallet only:
+**Depositing.** The minimum is $1, which buys 200 checks. It takes the primary API key. `POST /v1/deposit` without a payment answers `402` with the x402 terms: version 1 in the body (paid with `X-PAYMENT`) and version 2 in the `PAYMENT-REQUIRED` header (paid with `PAYMENT-SIGNATURE`). The scheme is `exact`, in USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) on Base mainnet. Deposits and plan payments go to this wallet only:
 
 ```
 0x46812349266F3D638871080CdF10e8502DC57d03
@@ -854,7 +854,7 @@ The rules:
 - **A smaller plan** can start when the current one has ended. Until then the answer is the same `409`.
 - **Two payments at once.** A plan payment is reserved only while the account has no other open payment and its plan allows the change, in one D1 statement. The other payment is not settled.
 
-**API keys.** The key from `POST /v1/accounts` is the primary key. It always works, it cannot be revoked, and only it can pay for plans and list, add or revoke keys. With an extra key those routes answer `403` `primary_key_required`, so a leaked extra key cannot make or revoke keys. Extra keys can run checks, read the balance and deposit. All keys share the plan, the free checks and the prepaid balance of the account. Custos stores only the SHA-256 hash of a key.
+**API keys.** The key from `POST /v1/accounts` is the primary key. It always works, it cannot be revoked, and only it can deposit, pay for plans and list, add or revoke keys. With an extra key those routes answer `403` `primary_key_required`, and a payment on the request is neither verified nor settled. So a leaked extra key cannot make or revoke keys, and cannot leave a payment open that would close the account for new ones. Extra keys can run checks and read the balance. All keys share the plan, the free checks and the prepaid balance of the account. Custos stores only the SHA-256 hash of a key.
 
 - The cap counts the primary key and every extra key that is not revoked. At the cap, `POST /v1/account/keys` answers `409` `key_limit_reached`. Without a plan, and on `starter`, the cap is 1.
 - When a plan ends, or a smaller one follows, the oldest extra keys keep working up to the cap and the rest are paused: `403` `api_key_paused`. Nothing is deleted. A paused key works again when a plan covers it, or when older keys are revoked.
@@ -879,6 +879,13 @@ It is about prepaid checks only. A check that a plan paid for counts as a check.
 Steps 2 and 5 make one api test fail on purpose: "leaves wrangler.jsonc deployable" in `api/test/billing.test.ts`. It keeps anyone from committing an active D1 binding or billing variable by accident. Update that test in the same change.
 
 Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
+
+**Do not roll back to the Worker of PR #55 once a plan payment exists**, in any status. That Worker has deposits but no plans, and does not read `deposits.plan`:
+
+- An unresolved plan payment that its owner sends again to `POST /v1/deposit` would be credited as a prepaid deposit. The owner gets prepaid checks and no plan, and `credited_micros` no longer matches the credited deposits in the operator queries below, which leave plan payments out.
+- Plans that are paid for would stop working while their 30 days go on, and every extra API key would get a `401`.
+
+When something is wrong, remove `BILLING_ENABLED` and deploy this version again, or deploy a fix. Checks are then free and need no key. Plans, balances and open payments stay in D1, but the days of a plan go on.
 
 **Unresolved deposits (operator procedure).** This is for plan payments too: they are rows of the same table, with `plan` set. Only the credit is different, in step 8. A payment is `unresolved` when the facilitator gave no clear answer, or when the USDC moved and the credit could not be written. Its owner gets no new payment terms until it is credited or closed, so look for them every day and when a user sends a `depositId`. First ask the owner to send the same payment again, because that can settle it without you. Do the rest by hand, one deposit at a time. Run the SQL in `api/` with `npx wrangler d1 execute custos-billing --remote --command "<SQL>"`. Do not use `--file`, which makes the database unavailable while it runs.
 
