@@ -9,6 +9,8 @@ interface __BaseEnv_Env {
 	APPROVALS_LIMIT: RateLimit;
 	REPUTATION_LIMIT: RateLimit;
 	ACCOUNT_LIMIT: RateLimit;
+	TEAM_LIMIT: RateLimit;
+	COMPANY_LIMIT: RateLimit;
 	LLM_BASE_URL: "https://api.openai.com/v1";
 	LLM_MODEL: "gpt-4o-mini";
 }

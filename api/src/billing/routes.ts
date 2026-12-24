@@ -4,13 +4,16 @@ import { allowRequest } from '../ratelimit'
 import type { Background } from '../telemetry'
 import type { AppEnv } from '../types'
 import {
-  accountAndOpenDepositFor, accountFor, apiKeyOf, balanceView, BillingError, createAccount, missingKey, newAccountView, requireDb, takeReminder, unavailable,
+  apiKeyOf, balanceView, BillingError, callerOf, createAccount, missingKey, newAccountView, openDepositView, requireDb, requirePrimary, takeReminder, unavailable,
+  type Caller,
 } from './accounts'
-import { billingEnabled, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, WALLET_KEY_REFUSED } from './config'
+import { billingEnabled, findPlan, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, PLANS, WALLET_KEY_REFUSED, type Plan } from './config'
 import { deposit } from './deposit'
-import type { Account, BillingDb } from './store'
+import { createKey, keyName, keyViews, listKeys, removeKey } from './keys'
+import { plansView, subscribe } from './plans'
+import { findAccountAndKeys, type BillingDb } from './store'
 
-/** The account and deposit endpoints. Null when billing is off or the path is not one of them, so the caller answers 404 as before. */
+/** The account, payment, plan and key endpoints. Null when billing is off or the path is not one of them, so the caller answers 404 as before. */
 export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?: Background): Promise<Response | null> {
   if (!billingEnabled(env)) return null
   const route = `${request.method} ${url.pathname}`
@@ -22,8 +25,30 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
     return noStore(json(await readBalance(request, env)))
   })
   if (route === 'POST /v1/deposit') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
-    const { db, account } = await signIn(request, env)
-    return deposit(request, env, db, account, depositAmount(await readFields(request, ['amountUsd'])), ctx)
+    const caller = await signIn(request, env)
+    // An unclear payment closes the whole account for new ones, so a leaked extra key must not be able to send any.
+    const account = requirePrimary(caller)
+    return deposit(request, env, caller.db, account, depositAmount(await readFields(request, ['amountUsd'])), ctx)
+  })
+  if (route === 'GET /v1/plans') return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => noStore(json(plansView())))
+  if (route === 'POST /v1/subscribe') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
+    const caller = await signIn(request, env)
+    const account = requirePrimary(caller)
+    return subscribe(request, env, caller.db, account, planField(await readFields(request, ['plan'])), ctx)
+  })
+  if (route === 'GET /v1/account/keys') return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => {
+    return noStore(json(await readKeys(request, env)))
+  })
+  if (route === 'POST /v1/account/keys') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
+    const caller = await signIn(request, env)
+    const account = requirePrimary(caller)
+    return noStore(json(await createKey(caller.db, account, keyName((await readFields(request, ['name'])).name), Date.now()), 201))
+  })
+  const keyId = /^DELETE \/v1\/account\/keys\/([^/]+)$/.exec(route)?.[1]
+  // The larger read limit: after a leak, every key may have to go at once.
+  if (keyId) return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => {
+    const caller = await signIn(request, env)
+    return noStore(json(await removeKey(caller.db, requirePrimary(caller), keyId, Date.now())))
   })
   return null
 }
@@ -52,26 +77,42 @@ function guarded(request: Request, limiter: AppEnv['CHECK_LIMIT'], run: () => Pr
   })
 }
 
-/** The balance of the key, with the open deposit when there is one and the reminder when it is due. */
+/** The balance of the key, with the open payment when there is one and the reminder when it is due. Only the primary key sees the list of keys. */
 export async function readBalance(request: Request, env: AppEnv): Promise<Record<string, unknown>> {
   const now = Date.now()
-  const { db, key } = credentials(request, env)
-  const { account: found, open } = await accountAndOpenDepositFor(db, key)
+  const { db, account: known, primary } = await signIn(request, env)
+  // One transaction. Read one after the other, a credit that lands in between would show in neither place.
+  const { account: read, open, keys } = await findAccountAndKeys(db, known.id)
+  const found = read ?? known
   // Last, because a reminder counts as shown once it is read. It may return a newer balance than the one above. A
   // deposit credited in between then shows in both places, never in neither.
   const { account, reminder } = await takeReminder(db, found, now)
-  return { ...balanceView(account, now), ...(open ? { openDeposit: open } : {}), ...(reminder ? { balanceReminder: reminder } : {}) }
+  const openDeposit = openDepositView(open)
+  return {
+    ...balanceView(account, now),
+    ...(primary ? { apiKeys: keyViews(account, keys, now) } : {}),
+    ...(openDeposit ? { openDeposit } : {}),
+    ...(reminder ? { balanceReminder: reminder } : {}),
+  }
 }
 
-export async function signIn(request: Request, env: AppEnv): Promise<{ db: BillingDb; account: Account }> {
-  const { db, key } = credentials(request, env)
-  return { db, account: await accountFor(db, key) }
+/** The keys of the account. For its primary key only. */
+export async function readKeys(request: Request, env: AppEnv): Promise<Record<string, unknown>> {
+  const caller = await signIn(request, env)
+  return listKeys(caller.db, requirePrimary(caller), Date.now())
 }
 
-function credentials(request: Request, env: AppEnv): { db: BillingDb; key: string } {
+export async function signIn(request: Request, env: AppEnv): Promise<Caller & { db: BillingDb }> {
   const key = apiKeyOf(request)
   if (key === null) throw missingKey()
-  return { db: requireDb(env, request), key }
+  const db = requireDb(env, request)
+  return { db, ...await callerOf(db, key, Date.now()) }
+}
+
+export function planField(body: Record<string, unknown>): Plan {
+  const plan = findPlan(body.plan)
+  if (!plan) throw new HttpError(400, `plan must be one of ${PLANS.map((item) => item.id).join(', ')}.`)
+  return plan
 }
 
 async function readFields(request: Request, allowed: string[]): Promise<Record<string, unknown>> {

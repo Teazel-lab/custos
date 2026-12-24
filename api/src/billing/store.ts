@@ -1,4 +1,4 @@
-import { FREE_MONTHLY_CHECKS, PRICE_MICROS, REMINDER_MS } from './config'
+import { FREE_MAX_KEYS, FREE_MONTHLY_CHECKS, PLAN_MS, PLANS, PRICE_MICROS, REMINDER_MS, type Plan, type PlanId } from './config'
 
 /** The part of a D1 binding this folder uses. `D1Database` is assignable to it. */
 export interface BillingStatement {
@@ -28,9 +28,17 @@ export interface Account {
   last_check_at: number | null
   last_reminder_at: number | null
   remind_after: number
+  /** The current plan, or the last one once `plan_expires_at` has passed. */
+  plan: PlanId | null
+  /** Plan checks left. They count only until `plan_expires_at`. */
+  plan_checks: number
+  plan_expires_at: number
+  /** The last payment applied to the plan. */
+  plan_payment_id: string | null
 }
 
 export type DepositStatus = 'settling' | 'failed' | 'unresolved' | 'credited'
+/** One x402 payment: a prepaid deposit, or the payment for a plan when `plan` is set. */
 export interface Deposit {
   payment_id: string
   account_id: string
@@ -39,9 +47,22 @@ export interface Deposit {
   tx_hash: string | null
   created_at: number
   updated_at: number
+  plan: PlanId | null
+  /** The checks this payment buys. Set exactly when `plan` is. */
+  plan_quota: number | null
 }
 
-export type Source = 'free' | 'prepaid'
+/** An API key next to the primary one, which is `accounts.key_hash`. */
+export interface ExtraKey {
+  id: string
+  account_id: string
+  key_hash: string
+  name: string
+  created_at: number
+  revoked_at: number | null
+}
+
+export type Source = 'plan' | 'free' | 'prepaid'
 
 /** A Worker that died while settling leaves its row behind. After this long the owner may try that payment again. */
 export const STALE_SETTLING_MS = 120_000
@@ -74,9 +95,21 @@ export async function findAccountAndOpenDeposit(db: BillingDb, id: string): Prom
   return { account: (account?.results[0] ?? null) as Account | null, open: (open?.results[0] ?? null) as Deposit | null }
 }
 
-/** Takes one check: a free one while the month has any left, then a prepaid one. Null when there is neither. */
-export async function consumeCheck(db: BillingDb, id: string, now: number): Promise<{ source: Source; account: Account } | null> {
+/**
+ * Takes one check: from the plan while it is active and has any left, then a free one while the month has any, then a
+ * prepaid one. Null when there is none. `account` may be a moment old: it only saves the first statement for the
+ * accounts that have no plan.
+ */
+export async function consumeCheck(db: BillingDb, account: Account, now: number): Promise<{ source: Source; account: Account } | null> {
+  const { id } = account
   const month = monthOf(now)
+  if (account.plan_expires_at > now && account.plan_checks > 0) {
+    const planned = await one<Account>(db.prepare(
+      `UPDATE accounts SET plan_checks = plan_checks - 1, last_check_at = ?2, remind_after = ?3
+       WHERE id = ?1 AND plan_expires_at > ?2 AND plan_checks > 0 RETURNING *`,
+    ).bind(id, now, now + REMINDER_MS))
+    if (planned) return { source: 'plan', account: planned }
+  }
   // free_month never moves back, so a request that crosses midnight cannot reopen the old month.
   const free = await one<Account>(db.prepare(
     `UPDATE accounts SET free_used = CASE WHEN free_month < ?2 THEN 1 ELSE free_used + 1 END, free_month = MAX(free_month, ?2),
@@ -99,6 +132,7 @@ export async function refundCheck(db: BillingDb, before: Account, taken: { sourc
   await db.prepare(
     `UPDATE accounts SET
        prepaid_micros = prepaid_micros + CASE WHEN ?7 = 'prepaid' THEN ${PRICE_MICROS} ELSE 0 END,
+       plan_checks = plan_checks + CASE WHEN ?7 = 'plan' THEN 1 ELSE 0 END,
        free_used = CASE WHEN ?7 = 'free' AND free_month = ?6 AND free_used > 0 THEN free_used - 1 ELSE free_used END,
        last_check_at = CASE WHEN last_check_at = ?2 THEN ?3 ELSE last_check_at END,
        last_reminder_at = CASE WHEN last_check_at = ?2 THEN ?4 ELSE last_reminder_at END,
@@ -144,22 +178,46 @@ export function findOpenDeposit(db: BillingDb, accountId: string): Promise<Depos
   return one<Deposit>(selectOpenDeposit(db, accountId))
 }
 
+/** 1 for the smallest plan. Written from PLANS, so SQL and code cannot disagree about which plan is larger. */
+const rank = (column: string): string => `CASE ${column} ${PLANS.map((plan, i) => `WHEN '${plan.id}' THEN ${i + 1}`).join(' ')} ELSE 0 END`
+
+/**
+ * Whether an account can start `plan` now. The same plan can always be renewed. A larger one can start while the current
+ * one has at most 30 days left, so its own 30 days never end sooner. A smaller one has to wait.
+ */
+export function planAllowed(account: Account, plan: Plan, now: number): boolean {
+  if (account.plan_expires_at <= now || account.plan === plan.id) return true
+  return PLANS.findIndex((item) => item.id === account.plan) < PLANS.indexOf(plan) && account.plan_expires_at <= now + PLAN_MS
+}
+
+/** The same rule in SQL. ?4 is now and ?7 the plan. */
+const PLAN_ALLOWED = `(plan_expires_at <= ?4 OR plan IS ?7 OR (${rank('plan')} < ${rank('?7')} AND plan_expires_at <= ?4 + ${PLAN_MS}))`
+
 /**
  * Reserves a payment before it is settled. One statement on the primary key, so only one of any number of concurrent
- * requests gets true. A payment stays with the first account and amount it was reserved for. `retry` says what the
- * caller read: false takes a payment that is new or `failed`, true takes one whose money may already have moved
+ * requests gets true. A payment stays with the first account, amount and purpose it was reserved for. `retry` says what
+ * the caller read: false takes a payment that is new or `failed`, true takes one whose money may already have moved
  * (`unresolved`, or `settling` and stale). A row that changed since that read is not taken, so nobody settles an
  * unclear payment as if it were a new one. `now` also names this claim, for closeDeposit.
+ *
+ * A plan payment that was not sent before is taken only while the account has no other open payment and may start that
+ * plan. Both are part of the statement, so of two plan payments sent at once only one is settled.
  */
-export async function claimDeposit(db: BillingDb, paymentId: string, accountId: string, amount: number, now: number, retry: boolean): Promise<boolean> {
+export async function claimDeposit(
+  db: BillingDb, paymentId: string, accountId: string, amount: number, now: number, retry: boolean, plan: Plan | null = null,
+): Promise<boolean> {
   const row = await one(db.prepare(
-    `INSERT INTO deposits (payment_id, account_id, amount_micros, status, created_at, updated_at) VALUES (?1, ?2, ?3, 'settling', ?4, ?4)
+    `INSERT INTO deposits (payment_id, account_id, amount_micros, status, created_at, updated_at, plan, plan_quota)
+     SELECT ?1, ?2, ?3, 'settling', ?4, ?4, ?7, ?8
+     WHERE ?7 IS NULL OR ?6 = 1 OR (
+       NOT EXISTS (SELECT 1 FROM deposits WHERE account_id = ?2 AND payment_id <> ?1 AND status IN ('settling', 'unresolved'))
+       AND EXISTS (SELECT 1 FROM accounts WHERE id = ?2 AND ${PLAN_ALLOWED}))
      ON CONFLICT (payment_id) DO UPDATE SET status = 'settling', updated_at = ?4
-       WHERE deposits.account_id = ?2 AND deposits.amount_micros = ?3
+       WHERE deposits.account_id = ?2 AND deposits.amount_micros = ?3 AND deposits.plan IS ?7
          AND CASE WHEN ?6 = 1 THEN deposits.status = 'unresolved' OR (deposits.status = 'settling' AND deposits.updated_at < ?5)
            ELSE deposits.status = 'failed' END
      RETURNING payment_id`,
-  ).bind(paymentId, accountId, amount, now, now - STALE_SETTLING_MS, retry ? 1 : 0))
+  ).bind(paymentId, accountId, amount, now, now - STALE_SETTLING_MS, retry ? 1 : 0, plan?.id ?? null, plan?.checks ?? null))
   return row !== null
 }
 
@@ -182,9 +240,81 @@ export async function creditDeposit(db: BillingDb, paymentId: string, txHash: st
       `UPDATE accounts SET prepaid_micros = prepaid_micros + (SELECT amount_micros FROM deposits WHERE payment_id = ?1),
          credited_micros = credited_micros + (SELECT amount_micros FROM deposits WHERE payment_id = ?1),
          remind_after = CASE WHEN last_check_at IS NULL THEN ?2 ELSE remind_after END
-       WHERE id = (SELECT account_id FROM deposits WHERE payment_id = ?1 AND status = 'settling') RETURNING *`,
+       WHERE id = (SELECT account_id FROM deposits WHERE payment_id = ?1 AND status = 'settling' AND plan IS NULL) RETURNING *`,
     ).bind(paymentId, now + REMINDER_MS),
-    db.prepare("UPDATE deposits SET status = 'credited', tx_hash = ?2, updated_at = ?3 WHERE payment_id = ?1 AND status = 'settling'").bind(paymentId, txHash, now),
+    db.prepare("UPDATE deposits SET status = 'credited', tx_hash = ?2, updated_at = ?3 WHERE payment_id = ?1 AND status = 'settling' AND plan IS NULL").bind(paymentId, txHash, now),
   ])
   return credited?.results[0] ?? null
+}
+
+/**
+ * Applies a settled plan payment. Always gives the whole quota, whatever happened since the payment was reserved:
+ *   - no active plan: the plan starts now, for 30 days. What was left of an expired plan is gone.
+ *   - the same plan is active: 30 days are added to its end, and the quota to the checks that are left.
+ *   - another plan is active: the larger of the two applies. The quota is added to the checks that are left, and the
+ *     plan ends 30 days from now, or later when it already did.
+ * It applies nothing while the payment in `plan_payment_id` is still open. That is this payment itself when a credit by
+ * hand was cut off, which then only needs its row marked, or another one that has to be finished first. README, "Unresolved plan payments", has
+ * the same statements for an operator. Null when there was nothing to apply.
+ */
+export async function creditPlan(db: BillingDb, paymentId: string, txHash: string, now: number): Promise<Account | null> {
+  const [credited] = await db.batch<Account>([
+    db.prepare(
+      `UPDATE accounts SET
+         plan = CASE WHEN accounts.plan_expires_at > ?2 AND ${rank('accounts.plan')} > ${rank('d.plan')} THEN accounts.plan ELSE d.plan END,
+         plan_checks = CASE WHEN accounts.plan_expires_at > ?2 THEN accounts.plan_checks ELSE 0 END + d.plan_quota,
+         plan_expires_at = CASE WHEN accounts.plan_expires_at > ?2 AND accounts.plan = d.plan THEN accounts.plan_expires_at + ${PLAN_MS}
+           ELSE MAX(accounts.plan_expires_at, ?2 + ${PLAN_MS}) END,
+         plan_payment_id = d.payment_id
+       FROM deposits AS d
+       WHERE d.payment_id = ?1 AND d.status = 'settling' AND d.plan IS NOT NULL AND accounts.id = d.account_id
+         AND NOT EXISTS (SELECT 1 FROM deposits AS o WHERE o.payment_id = accounts.plan_payment_id AND o.status <> 'credited')
+       RETURNING *`,
+    ).bind(paymentId, now),
+    db.prepare(
+      `UPDATE deposits SET status = 'credited', tx_hash = ?2, updated_at = ?3
+       WHERE payment_id = ?1 AND status = 'settling' AND EXISTS (SELECT 1 FROM accounts WHERE id = deposits.account_id AND plan_payment_id = deposits.payment_id)`,
+    ).bind(paymentId, txHash, now),
+  ])
+  return credited?.results[0] ?? null
+}
+
+/** An extra key with its account, and how many keys of that account, not revoked, are older. */
+export async function findExtraKey(db: BillingDb, keyId: string): Promise<{ key: ExtraKey; older: number; account: Account } | null> {
+  const [keys, accounts] = await db.batch<unknown>([
+    db.prepare(
+      `SELECT *, (SELECT COUNT(*) FROM api_keys AS o WHERE o.account_id = k.account_id AND o.revoked_at IS NULL
+         AND (o.created_at, o.id) < (k.created_at, k.id)) AS older FROM api_keys AS k WHERE k.id = ?1`,
+    ).bind(keyId),
+    db.prepare('SELECT * FROM accounts WHERE id = (SELECT account_id FROM api_keys WHERE id = ?1)').bind(keyId),
+  ])
+  const key = keys?.results[0] as (ExtraKey & { older: number }) | undefined
+  const account = accounts?.results[0] as Account | undefined
+  return key && account ? { key, older: key.older, account } : null
+}
+
+const selectKeys = (db: BillingDb, accountId: string) =>
+  db.prepare('SELECT * FROM api_keys WHERE account_id = ?1 AND revoked_at IS NULL ORDER BY created_at, id').bind(accountId)
+
+/** An account with its open payment and its extra keys that are not revoked, oldest first, read in one transaction. */
+export async function findAccountAndKeys(db: BillingDb, id: string): Promise<{ account: Account | null; open: Deposit | null; keys: ExtraKey[] }> {
+  const [account, open, keys] = await db.batch<unknown>([selectAccount(db, id), selectOpenDeposit(db, id), selectKeys(db, id)])
+  return { account: (account?.results[0] ?? null) as Account | null, open: (open?.results[0] ?? null) as Deposit | null, keys: (keys?.results ?? []) as ExtraKey[] }
+}
+
+/** The key cap of an account's active plan at ?4, or the cap without a plan. */
+const KEY_CAP = `CASE WHEN plan_expires_at > ?4 THEN CASE plan ${PLANS.map((plan) => `WHEN '${plan.id}' THEN ${plan.maxKeys}`).join(' ')} ELSE ${FREE_MAX_KEYS} END ELSE ${FREE_MAX_KEYS} END`
+
+/** Adds a key while the account has fewer than its plan allows. One statement, so requests that race cannot pass the cap. The primary key counts as one. */
+export function insertKey(db: BillingDb, key: { id: string; accountId: string; keyHash: string; name: string }, now: number): Promise<ExtraKey | null> {
+  return one<ExtraKey>(db.prepare(
+    `INSERT INTO api_keys (id, account_id, key_hash, name, created_at) SELECT ?1, ?2, ?3, ?5, ?4
+     WHERE 1 + (SELECT COUNT(*) FROM api_keys WHERE account_id = ?2 AND revoked_at IS NULL) < (SELECT ${KEY_CAP} FROM accounts WHERE id = ?2)
+     RETURNING *`,
+  ).bind(key.id, key.accountId, key.keyHash, now, key.name))
+}
+
+/** Revokes a key of this account, for good. Repeating it keeps the first time. Null when the account has no such key. */
+export function revokeKey(db: BillingDb, accountId: string, keyId: string, now: number): Promise<ExtraKey | null> {
+  return one<ExtraKey>(db.prepare('UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?3) WHERE id = ?1 AND account_id = ?2 RETURNING *').bind(keyId, accountId, now))
 }

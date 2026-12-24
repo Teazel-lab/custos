@@ -3,7 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
 import { checkSignature, checkTransaction, listApprovals, lookupPolicy, lookupReputation, lookupReport, lookupStatus, MAX_MESSAGE, scanToken, SIGN_METHODS, type RequestOptions, type StatusResult } from "./api.js";
-import { depositInstructions, readBalance } from "./billing.js";
+import { depositInstructions, PLANS, readBalance, readKeys, readPlans, subscribeInstructions, type PlanId } from "./billing.js";
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
@@ -149,7 +149,8 @@ const logCheckOutput = z.object({
 const balanceReminder = z.object({ message: z.string(), prepaidChecks: z.number(), lastCheckAt: z.string().nullable() });
 
 const checkBilling = z.object({
-  source: z.enum(["free", "prepaid", "unmetered"]),
+  source: z.enum(["plan", "free", "prepaid", "unmetered"]),
+  planChecksRemaining: z.number().optional(),
   freeMonthlyRemaining: z.number().optional(),
   prepaidChecks: z.number().optional(),
   totalChecksRemaining: z.number().optional(),
@@ -177,10 +178,16 @@ const checkOutput = z.object({
   billing: checkBilling,
 }).strict();
 
-const openDeposit = z.object({ depositId: z.string(), amountUsd: z.string(), status: z.string(), createdAt: z.string(), message: z.string() });
+const openDeposit = z.object({ depositId: z.string(), amountUsd: z.string(), plan: z.string().optional(), status: z.string(), createdAt: z.string(), message: z.string() });
+
+const apiKeyInfo = z.object({ id: z.string(), name: z.string(), primary: z.boolean(), status: z.string(), createdAt: z.string().nullable() });
 
 const balanceOutput = z.object({
   accountId: z.string(),
+  plan: z.object({ id: z.string(), checksRemaining: z.number(), expiresAt: z.string() }).nullable().optional().describe("The active plan, or null."),
+  planChecksRemaining: z.number().optional(),
+  maxActiveKeys: z.number().optional(),
+  apiKeys: z.array(apiKeyInfo).optional().describe("Only for the primary API key. Never the keys themselves."),
   freeMonthlyRemaining: z.number(),
   freeMonthlyLimit: z.number(),
   freeResetsAt: z.string(),
@@ -211,6 +218,50 @@ const depositOutput = z.object({
   balanceUrl: z.string(),
   instructions: z.string(),
   safety: z.string(),
+}).strict();
+
+const planId = z.enum(PLANS.map((plan) => plan.id) as [PlanId, ...PlanId[]]);
+
+const plansOutput = z.object({
+  plans: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string(),
+    priceUsd: z.string(),
+    amountAtomic: z.string(),
+    periodDays: z.number(),
+    checks: z.number(),
+    maxActiveKeys: z.number(),
+    rateLimit: z.object({ checksPerMinute: z.number(), per: z.string() }),
+  })),
+  payTo: z.string(),
+  asset: z.string(),
+  network: z.string(),
+  subscribeUrl: z.string(),
+  rules: z.array(z.string()),
+}).strict();
+
+const subscribeOutput = z.object({
+  plan: z.string(),
+  amountUsd: z.string(),
+  amountAtomic: z.string(),
+  checks: z.number(),
+  periodDays: z.number(),
+  maxActiveKeys: z.number(),
+  payTo: z.string(),
+  asset: z.string(),
+  network: z.string(),
+  subscribeUrl: z.string(),
+  balanceUrl: z.string(),
+  instructions: z.string(),
+  safety: z.string(),
+}).strict();
+
+const keysOutput = z.object({
+  accountId: z.string(),
+  plan: z.string().nullable(),
+  maxActiveKeys: z.number(),
+  keys: z.array(apiKeyInfo),
 }).strict();
 
 const signatureOutput = z.object({
@@ -582,7 +633,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
     },
   );
 
-  // Both need an account, so without a key they would only be two more tools that always fail.
+  // They need an account, so without a key they would only be more tools that always fail.
   if ((options.env ?? process.env).CUSTOS_API_KEY?.trim()) registerBilling(server, options);
 
   return server;
@@ -594,9 +645,9 @@ function registerBilling(server: McpServer, options: RequestOptions): void {
     {
       title: "Read the check balance",
       description:
-        "Read how many Custos checks the account of CUSTOS_API_KEY has left: free checks this month plus prepaid checks. " +
-        "Prepaid checks never expire. " +
-        "When openDeposit is present, an earlier deposit is still being confirmed: tell the user, and do not sign a new payment yet. " +
+        "Read how many Custos checks the account of CUSTOS_API_KEY has left: checks of the active plan, free checks this month, and prepaid checks. " +
+        "It also shows the plan and when it ends. Prepaid checks never expire. " +
+        "When openDeposit is present, an earlier payment is still being confirmed: tell the user, and do not sign a new payment yet. " +
         "When balanceReminder is present, tell the user once. This does not check a transaction.",
       inputSchema: z.object({}).strict(),
       outputSchema: balanceOutput,
@@ -618,6 +669,7 @@ function registerBilling(server: McpServer, options: RequestOptions): void {
       description:
         "Get the instructions for a prepaid Custos deposit over x402: USDC on Base, at least $1, $0.005 per check. " +
         "It returns instructions only. It does not pay, sign, or send anything. " +
+        "Only the primary API key of the account can deposit: with an extra key it returns an error. " +
         "While an earlier deposit of the account is still being confirmed, it returns an error that says so: do not sign a new payment then. " +
         "Never sign a deposit without the explicit yes of the user to the amount and the recipient.",
       inputSchema: depositInput,
@@ -627,6 +679,69 @@ function registerBilling(server: McpServer, options: RequestOptions): void {
     async (args): Promise<CallToolResult> => {
       try {
         return jsonResult(await depositInstructions(args.amountUsd, options));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_plans",
+    {
+      title: "List the plans",
+      description:
+        "List the Custos plans: price in USDC, checks within 30 days, API keys and rate limit of each, and the rules for renewing and changing. " +
+        "It returns an error when a price is not the one this package knows: do not pay then. " +
+        "It does not pay, sign, or send anything.",
+      inputSchema: z.object({}).strict(),
+      outputSchema: plansOutput,
+      annotations: READ_ONLY,
+    },
+    async (): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await readPlans(options));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_subscribe",
+    {
+      title: "Get plan payment instructions",
+      description:
+        "Get the instructions to pay for a Custos plan over x402: USDC on Base, once, for 30 days. " +
+        "It returns instructions only. It does not pay, sign, or send anything. " +
+        "It returns an error while an earlier payment of the account is still being confirmed, or while the current plan does not allow this one: do not sign a new payment then. " +
+        "Never sign a payment without the explicit yes of the user to the plan, the amount and the recipient.",
+      inputSchema: z.object({ plan: planId.describe("The plan to pay for. custos_plans lists them.") }).strict(),
+      outputSchema: subscribeOutput,
+      annotations: READ_ONLY,
+    },
+    async (args): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await subscribeInstructions(args.plan, options));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "custos_keys",
+    {
+      title: "List the API keys",
+      description:
+        "List the API keys of the account of CUSTOS_API_KEY: id, name, and active or paused. It never shows a key itself. " +
+        "Works with the primary API key only. To add or revoke a key, the owner calls POST /v1/account/keys or DELETE /v1/account/keys/{id} themselves.",
+      inputSchema: z.object({}).strict(),
+      outputSchema: keysOutput,
+      annotations: READ_ONLY,
+    },
+    async (): Promise<CallToolResult> => {
+      try {
+        return jsonResult(await readKeys(options));
       } catch (err) {
         return toolError(err);
       }

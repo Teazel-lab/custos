@@ -3,6 +3,7 @@ import { reputationRoute } from './agentrep'
 import { trackAudit, walletChecks } from './audit'
 import { authorize, secretField } from './auth'
 import { billingEnabled } from './billing/config'
+import { allowCheck } from './billing/limits'
 import { meteredResponse } from './billing/meter'
 import { remindersScheduled } from './billing/reminders'
 import { billingErrors, billingRoute } from './billing/routes'
@@ -169,7 +170,7 @@ async function policyRead(request: Request, env: AppEnv, rawChain: string, rawAg
 
 async function check(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const access = authorize(request)
-  if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  if (!(await allowCheck(env.CHECK_LIMIT, request, env))) return json({ error: 'Rate limit exceeded.' }, 429)
   // Billing only wraps the check: with BILLING_ENABLED unset it calls through and changes nothing.
   return billingErrors(() => meteredResponse(request, env, ctx, () => answerCheck(request, env, access.plan, ctx)))
 }
@@ -237,7 +238,7 @@ async function starknetCheck(env: AppEnv, ctx: Background | undefined, plan: str
  */
 async function signatureCheck(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   const access = authorize(request)
-  if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+  if (!(await allowCheck(env.CHECK_LIMIT, request, env))) return json({ error: 'Rate limit exceeded.' }, 429)
   // Metered like POST /check, and like it unchanged while BILLING_ENABLED is unset.
   return billingErrors(() => meteredResponse(request, env, ctx, () => answerSignatureCheck(request, env, access.plan, ctx)))
 }

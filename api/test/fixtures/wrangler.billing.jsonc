@@ -3,6 +3,7 @@
   "name": "custos-billing-test",
   "compatibility_date": "2026-11-25",
   "d1_databases": [
-    { "binding": "BILLING_DB", "database_name": "custos-billing-test", "database_id": "local-test-only" }
+    { "binding": "BILLING_DB", "database_name": "custos-billing-test", "database_id": "local-test-only" },
+    { "binding": "UPGRADE_DB", "database_name": "custos-upgrade-test", "database_id": "local-upgrade-only" }
   ]
 }

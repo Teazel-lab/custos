@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import { checkSignature, checkTransaction, lookupStatus, PRODUCTION_API_URL } from "../src/api.js";
-import { depositInstructions, PAY_TO, readBalance, USDC_BASE } from "../src/billing.js";
+import { depositInstructions, PAY_TO, PLANS, readBalance, readKeys, readPlans, subscribeInstructions, USDC_BASE } from "../src/billing.js";
 import { createServer } from "../src/server.js";
 
 /** Written out here on purpose, so a change to the constant fails a test. */
@@ -74,7 +74,7 @@ describe("CUSTOS_API_KEY", () => {
 
   it("is never sent or repeated when it is not a Custos API key", async () => {
     const wallet = `0x${"9".repeat(64)}`;
-    for (const run of [checkTransaction.bind(null, TX), checkSignature.bind(null, SIGNATURE), readBalance, depositInstructions.bind(null, "1")]) {
+    for (const run of [checkTransaction.bind(null, TX), checkSignature.bind(null, SIGNATURE), readBalance, depositInstructions.bind(null, "1"), readPlans, readKeys, subscribeInstructions.bind(null, "team")]) {
       const { mock, fetch } = api(CHECK);
       const error = await run({ fetch, env: { CUSTOS_API_KEY: wallet } }).then(() => "", (err: Error) => err.message);
       expect(error).toContain("not a Custos API key");
@@ -123,10 +123,10 @@ describe("custos_balance and custos_deposit", () => {
   it("are listed only when a key is set", async () => {
     const names = async (env: NodeJS.ProcessEnv) => (await (await connect(vi.fn(), env)).listTools()).tools.map((tool) => tool.name);
     for (const env of [{}, { CUSTOS_API_KEY: " " }]) {
-      expect(await names(env)).not.toContain("custos_balance");
-      expect(await names(env)).not.toContain("custos_deposit");
+      const listed = await names(env);
+      for (const name of ["custos_balance", "custos_deposit", "custos_plans", "custos_subscribe", "custos_keys"]) expect(listed).not.toContain(name);
     }
-    expect((await names(ENV)).slice(-2)).toEqual(["custos_balance", "custos_deposit"]);
+    expect((await names(ENV)).slice(-5)).toEqual(["custos_balance", "custos_deposit", "custos_plans", "custos_subscribe", "custos_keys"]);
   });
 
   it("reads the balance", async () => {
@@ -158,7 +158,7 @@ describe("custos_balance and custos_deposit", () => {
   });
 
   it("says so when the API does not meter", async () => {
-    for (const run of [readBalance, depositInstructions.bind(null, "1")]) {
+    for (const run of [readBalance, depositInstructions.bind(null, "1"), readPlans, readKeys, subscribeInstructions.bind(null, "team")]) {
       await expect(run({ fetch: api({ error: "Not found." }, 404).fetch, env: ENV })).rejects.toThrow("Checks are free and need no key.");
     }
   });
@@ -199,7 +199,113 @@ describe("custos_balance and custos_deposit", () => {
   it("are documented in the README and the skill", () => {
     for (const file of ["../../README.md", "../README.md", "../../skill/custos/SKILL.md"]) {
       const text = readFileSync(new URL(file, import.meta.url), "utf8");
-      for (const phrase of ["custos_balance", "custos_deposit", "CUSTOS_API_KEY", "/v1/", "0.005", WALLET].filter((item) => item !== "/v1/" || file !== "../README.md")) expect(text, file).toContain(phrase);
+      for (const phrase of ["custos_balance", "custos_deposit", "custos_plans", "custos_subscribe", "custos_keys", "$29", "$109", "$229", "CUSTOS_API_KEY", "/v1/", "0.005", WALLET].filter((item) => item !== "/v1/" || file !== "../README.md")) expect(text, file).toContain(phrase);
     }
+  });
+});
+
+describe("plans", () => {
+  const PLAN = {
+    id: "team", name: "Team", description: "For a company.", priceUsd: "109.00", amountAtomic: "109000000", periodDays: 30, checks: 23_000, maxActiveKeys: 10,
+    rateLimit: { checksPerMinute: 300, per: "account" },
+  };
+  const LIST = { plans: [PLAN], payTo: WALLET, asset: USDC_BASE, network: "base", subscribeUrl: "https://api.custosprotocol.com/v1/subscribe", rules: ["A rule."] };
+  const PRIMARY = { id: "primary", name: "Primary key", primary: true, status: "active", createdAt: "2027-01-10T12:00:00.000Z" };
+  const EXTRA = { id: `key_${"e".repeat(24)}`, name: "agent 1", primary: false, status: "paused", createdAt: "2027-01-11T12:00:00.000Z" };
+  const price = (id: string) => String(PLANS.find((plan) => plan.id === id)!.priceMicros);
+
+  it("have the same prices, checks and key caps as the API", () => {
+    const hosted = readFileSync(new URL("../../api/src/billing/config.ts", import.meta.url), "utf8");
+    const grouped = (value: number) => value.toLocaleString("en-US").replaceAll(",", "_");
+    for (const plan of PLANS) {
+      const line = hosted.split("\n").find((item) => item.includes(`{ id: '${plan.id}'`));
+      expect(line).toContain(`priceMicros: ${grouped(plan.priceMicros)}, checks: ${grouped(plan.checks)}, maxKeys: ${plan.maxActiveKeys},`);
+    }
+    expect(PLANS.map((plan) => plan.priceMicros)).toEqual([29_000_000, 109_000_000, 229_000_000]);
+  });
+
+  it("are listed by custos_plans, unless the list names another wallet, asset or network", async () => {
+    const { mock, fetch } = api({ ...LIST, extra: 1 });
+    const result = await (await connect(fetch, ENV)).callTool({ name: "custos_plans", arguments: {} });
+    expect(result.structuredContent).toEqual(LIST);
+    expect(mock.mock.calls[0]?.[0]).toBe("https://api.custosprotocol.com/v1/plans");
+    for (const wrong of [{ payTo: TO }, { payTo: `${WALLET.slice(0, -1)}4` }, { asset: TO }, { network: "base-sepolia" }]) {
+      await expect(readPlans({ fetch: api({ ...LIST, ...wrong }).fetch, env: ENV })).rejects.toThrow("Do not pay.");
+    }
+    for (const wrong of [{ plans: "x" }, { plans: [{ ...PLAN, checks: "many" }] }, { rules: [5] }]) {
+      await expect(readPlans({ fetch: api({ ...LIST, ...wrong }).fetch, env: ENV })).rejects.toThrow("The plan list response was not in the expected shape.");
+    }
+  });
+
+  it("are refused by custos_plans when any price is not the known one", async () => {
+    const all = PLANS.map((plan) => ({ ...PLAN, id: plan.id, amountAtomic: String(plan.priceMicros), priceUsd: `${plan.priceMicros / 1_000_000}.00` }));
+    expect((await readPlans({ fetch: api({ ...LIST, plans: all }).fetch, env: ENV })).plans).toEqual(all);
+    for (const wrong of [{ amountAtomic: "109000001" }, { amountAtomic: "29000000" }, { amountAtomic: "109000000.0" }, { priceUsd: "99.00" }, { priceUsd: "" }, { id: "unlimited" }]) {
+      const { fetch } = api({ ...LIST, plans: all.map((plan) => (plan.id === "team" ? { ...plan, ...wrong } : plan)) });
+      const result = await (await connect(fetch, ENV)).callTool({ name: "custos_plans", arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(JSON.stringify(result.content)).toContain("Do not pay.");
+    }
+  });
+
+  it("custos_deposit passes on that an extra key cannot deposit", async () => {
+    const error = "Only the primary API key of the account can do this.";
+    const result = await (await connect(api({ error, code: "primary_key_required" }, 403).fetch, ENV)).callTool({ name: "custos_deposit", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain(error);
+  });
+
+  it.each(["starter", "team", "company"])("custos_subscribe gives instructions for the exact price of %s, and never sends a payment", async (id) => {
+    const { mock, fetch, headers } = api(terms({ maxAmountRequired: price(id) }), 402);
+    const result = await (await connect(fetch, ENV)).callTool({ name: "custos_subscribe", arguments: { plan: id } });
+    expect(result.structuredContent).toMatchObject({ plan: id, payTo: WALLET, asset: USDC_BASE, network: "base", amountAtomic: price(id), periodDays: 30 });
+    expect(mock.mock.calls[0]?.[0]).toBe("https://api.custosprotocol.com/v1/subscribe");
+    expect(mock.mock.calls[0]?.[1]?.body).toBe(`{"plan":"${id}"}`);
+    for (const name of ["x-payment", "payment-signature"]) expect(headers().has(name)).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(KEY);
+  });
+
+  it("custos_subscribe refuses terms that differ in recipient, asset, network or price", async () => {
+    for (const extra of [{ payTo: TO }, { payTo: `${WALLET.slice(0, -1)}4` }, { asset: TO }, { network: "base-sepolia" }, { maxAmountRequired: "109000001" }, { maxAmountRequired: "108999999" }, { scheme: "upto" }]) {
+      await expect(subscribeInstructions("team", { fetch: api(terms({ maxAmountRequired: price("team"), ...extra }), 402).fetch, env: ENV })).rejects.toThrow("Do not pay.");
+    }
+    const { mock, fetch } = api(terms(), 402);
+    await expect(subscribeInstructions("unlimited", { fetch, env: ENV })).rejects.toThrow("plan must be one of starter, team, company.");
+    expect(mock).not.toHaveBeenCalled();
+  });
+
+  it("custos_subscribe passes on why nobody should pay now", async () => {
+    for (const [status, error] of [[409, OPEN.message], [409, "The company plan is active until 2027-02-09."], [403, "Only the primary API key of the account can do this."]] as const) {
+      const result = await (await connect(api({ error }, status).fetch, ENV)).callTool({ name: "custos_subscribe", arguments: { plan: "team" } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain(error);
+    }
+  });
+
+  it("custos_keys lists the keys and drops anything else in the answer", async () => {
+    const body = { accountId: BALANCE.accountId, plan: "team", maxActiveKeys: 10, keys: [PRIMARY, { ...EXTRA, apiKey: KEY }] };
+    const { mock, fetch } = api(body);
+    const result = await (await connect(fetch, ENV)).callTool({ name: "custos_keys", arguments: {} });
+    expect(result.structuredContent).toEqual({ ...body, keys: [PRIMARY, EXTRA] });
+    expect(JSON.stringify(result)).not.toContain(KEY);
+    expect(mock.mock.calls[0]?.[0]).toBe("https://api.custosprotocol.com/v1/account/keys");
+    await expect(readKeys({ fetch: api({ ...body, keys: [{ id: 5 }] }).fetch, env: ENV })).rejects.toThrow("The key list response was not in the expected shape.");
+    await expect(readKeys({ fetch: api({ ...body, keys: "x" }).fetch, env: ENV })).rejects.toThrow("The key list response was not in the expected shape.");
+  });
+
+  it("show in the balance and in the billing field, and an answer without them stays valid", async () => {
+    const plan = { id: "team", checksRemaining: 22_999, expiresAt: "2027-02-09T12:00:00.000Z" };
+    const full = { ...BALANCE, plan, planChecksRemaining: 22_999, maxActiveKeys: 10, apiKeys: [PRIMARY, EXTRA], openDeposit: { ...OPEN, plan: "team" } };
+    for (const body of [full, { ...BALANCE, plan: null, planChecksRemaining: 0, maxActiveKeys: 1 }, BALANCE]) {
+      const result = await (await connect(api(body).fetch, ENV)).callTool({ name: "custos_balance", arguments: {} });
+      expect(result.structuredContent).toEqual(body);
+    }
+    for (const bad of [{ plan: "team" }, { plan: { id: "team" } }, { planChecksRemaining: -1 }, { apiKeys: [{ id: 5 }] }]) {
+      await expect(readBalance({ fetch: api({ ...full, ...bad }).fetch, env: ENV })).rejects.toThrow("The balance response was not in the expected shape.");
+    }
+    const billing = { source: "plan", planChecksRemaining: 22_999, freeMonthlyRemaining: 25, prepaidChecks: 0, totalChecksRemaining: 23_024 };
+    const checked = await (await connect(api({ ...CHECK, billing }).fetch, ENV)).callTool({ name: "custos_check", arguments: TX });
+    expect(checked.structuredContent).toMatchObject({ verdict: "warn", billing });
   });
 });

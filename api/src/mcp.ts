@@ -30,6 +30,7 @@ import { trackVerdict } from './verdicts'
 import { trackAudit } from './audit'
 import { BILLING_TOOL_ERRORS, METERED_TOOLS, runBillingTool, withBillingTools } from './billing/mcp'
 import { billingEnabled } from './billing/config'
+import { allowCheck } from './billing/limits'
 import { meteredTool } from './billing/meter'
 
 /** Newest first. An unknown version is answered with the newest, as the spec asks. */
@@ -699,7 +700,9 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
     return toolError(`This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   }
   // Only tools/call counts. initialize, tools/list, ping, and notifications are free.
-  if (!(await allowRequest(env.MCP_LIMIT ?? env.CHECK_LIMIT, request))) return toolError(errors.limited)
+  const limiter = env.MCP_LIMIT ?? env.CHECK_LIMIT
+  const allowed = METERED_TOOLS.has(name as string) ? await allowCheck(limiter, request, env) : await allowRequest(limiter, request)
+  if (!allowed) return toolError(errors.limited)
   try {
     const run = () => runTool(name as string, env, args, request, ctx)
     const value = billingTool

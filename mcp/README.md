@@ -63,12 +63,15 @@ A `provider_failed` reason means that provider did not answer. It does not mean 
 
 `CUSTOS_API_URL` overrides the API base. Leave it unset to use `https://api.custosprotocol.com`. It must be https, or http on `localhost`; with anything else every tool returns an error and sends nothing.
 
-`CUSTOS_API_KEY` is optional: the API key of a Custos account (`custos_...`), for when the API meters checks. It is sent only with `custos_check`, `custos_check_signature`, and the two tools below. It is not a wallet key. A value that is not a Custos API key is never sent, and a check with one fails. With the key set there are two more tools:
+`CUSTOS_API_KEY` is optional: the API key of a Custos account (`custos_...`), for when the API meters checks. It is sent only with `custos_check`, `custos_check_signature`, and the tools below. It is not a wallet key. A value that is not a Custos API key is never sent, and a check with one fails. With the key set there are five more tools:
 
-- `custos_balance` reads the checks left: 25 free ones per UTC month plus prepaid ones, which never expire. Tell the user about a `balanceReminder` once. While `openDeposit` is present, an earlier deposit is still being confirmed, so do not sign a new payment yet.
-- `custos_deposit` returns instructions for a prepaid deposit over x402: USDC on Base, at least $1, $0.005 per check, so $1 buys 200 checks. It does not pay or sign. While an earlier deposit is still being confirmed, it returns an error that says so and gives no instructions. It refuses terms that name any wallet other than `0x46812349266F3D638871080CdF10e8502DC57d03`.
+- `custos_balance` reads the checks left: those of the active plan, 25 free ones per UTC month, and prepaid ones, which never expire. It also shows the plan and when it ends. Tell the user about a `balanceReminder` once. While `openDeposit` is present, an earlier payment is still being confirmed, so do not sign a new payment yet.
+- `custos_deposit` returns instructions for a prepaid deposit over x402: USDC on Base, at least $1, $0.005 per check, so $1 buys 200 checks. It does not pay or sign, and it needs the primary API key. While an earlier deposit is still being confirmed, it returns an error that says so and gives no instructions. It refuses terms that name any wallet other than `0x46812349266F3D638871080CdF10e8502DC57d03`.
+- `custos_plans` lists the 30-day plans: `starter` ($29, 6,000 checks, 1 API key), `team` ($109, 23,000 checks, up to 10 keys) and `company` ($229, 47,000 checks, up to 50 keys), with the rules for renewing and changing. It refuses a list with another wallet, or with a plan or price that this package does not know.
+- `custos_subscribe` returns instructions to pay for a plan over x402. It does not pay or sign, it needs the primary API key, and it refuses terms with another wallet or another price.
+- `custos_keys` lists the API keys of the account without showing them. It needs the primary API key. Add and revoke keys with the API, not through a model.
 
-A metered check has a `billing` field with what is left. It never changes the verdict. When no checks are left, the tool returns an error and the request is unchecked: do not sign it. While the API does not meter, checks are free and need no key, and these two tools say so.
+A metered check has a `billing` field with what is left. It never changes the verdict. When no checks are left, the tool returns an error and the request is unchecked: do not sign it. While the API does not meter, checks are free and need no key, and these tools say so.
 
 This package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp). Clients start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can add the hosted connector at `https://api.custosprotocol.com/mcp` instead of running this process. To work from this repository instead:
 
