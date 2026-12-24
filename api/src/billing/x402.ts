@@ -1,20 +1,22 @@
 import { withTimeout } from '../time'
 import type { AppEnv } from '../types'
-import { checksFor, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, NETWORK_V1, NETWORK_V2, PAY_TO, usd, USDC_BASE, USDC_DOMAIN } from './config'
+import { MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, NETWORK_V1, NETWORK_V2, PAY_TO, USDC_BASE, USDC_DOMAIN } from './config'
 
 /**
- * The x402 "exact" scheme for USDC on Base, for POST /v1/deposit only. Version 1 is the X-PAYMENT header and a JSON
+ * The x402 "exact" scheme for USDC on Base, for POST /v1/deposit and POST /v1/subscribe only. Version 1 is the X-PAYMENT header and a JSON
  * body. Version 2 is the PAYMENT-SIGNATURE and PAYMENT-REQUIRED headers. Both carry the same EIP-3009 authorization.
  * Everything that can be read from the payment is compared here first. The facilitator then checks the signature and
  * the payer's balance (/verify) and sends the transfer (/settle).
  */
-const DESCRIPTION = 'Prepaid Custos pre-sign checks'
 const TIMEOUT_SECONDS = 120
 const VERIFY_MS = 10_000
 const SETTLE_MS = 45_000
 const MAX_HEADER = 16_384
 
 export type Version = 1 | 2
+
+/** What is paid for: the endpoint that takes the payment, and one line about it. */
+export interface Resource { url: string; description: string }
 
 /** The EIP-3009 fields that are signed, as text. */
 interface Authorization { from: string; to: string; value: string; validAfter: string; validBefore: string; nonce: string }
@@ -33,26 +35,24 @@ export interface Payment {
 
 /** The payment is not one Custos accepts. The message is safe to show. */
 export class PaymentRejected extends Error {}
+/** Its amount is outside what any payment may be. */
+export class AmountRejected extends PaymentRejected {}
 
-export function requirements(version: Version, amount: number, resource: string): Record<string, unknown> {
+export function requirements(version: Version, amount: number, resource: Resource): Record<string, unknown> {
   const common = { scheme: 'exact', asset: USDC_BASE, payTo: PAY_TO, maxTimeoutSeconds: TIMEOUT_SECONDS, extra: { ...USDC_DOMAIN } }
   return version === 1
-    ? { ...common, network: NETWORK_V1, maxAmountRequired: String(amount), resource, description: describe(amount), mimeType: 'application/json' }
+    ? { ...common, network: NETWORK_V1, maxAmountRequired: String(amount), resource: resource.url, description: resource.description, mimeType: 'application/json' }
     : { ...common, network: NETWORK_V2, amount: String(amount) }
 }
 
-function describe(amount: number): string {
-  return `${DESCRIPTION}: ${checksFor(amount)} checks for $${usd(amount)}`
-}
+const resourceInfo = ({ url, description }: Resource) => ({ url, description, mimeType: 'application/json' })
 
-const resourceInfo = (amount: number, url: string) => ({ url, description: describe(amount), mimeType: 'application/json' })
-
-/** The 402 answer to a deposit request. The body is version 1 and the header is version 2, so either client works. */
-export function paymentRequired(amount: number, resource: string, error: string): Response {
+/** The 402 answer to a deposit or plan request. The body is version 1 and the header is version 2, so either client works. */
+export function paymentRequired(amount: number, resource: Resource, error: string): Response {
   const v2 = {
     x402Version: 2,
     error,
-    resource: resourceInfo(amount, resource),
+    resource: resourceInfo(resource),
     accepts: [requirements(2, amount, resource)],
   }
   return new Response(JSON.stringify({ x402Version: 1, error, accepts: [requirements(1, amount, resource)] }), {
@@ -73,7 +73,10 @@ export function carriesPayment(request: Request): boolean {
   return request.headers.has('PAYMENT-SIGNATURE') || request.headers.has('X-PAYMENT')
 }
 
-/** Null when the request carries no payment. Throws PaymentRejected for anything but USDC on Base, to PAY_TO, for at least $1. */
+/**
+ * Null when the request carries no payment. Throws PaymentRejected for anything but USDC on Base, to PAY_TO, for at least $1.
+ * The exact price of a plan is compared later, because a payment that was sent must stay readable when a price changes.
+ */
 export function readPayment(request: Request): Payment | null {
   const v2 = request.headers.get('PAYMENT-SIGNATURE')
   const header = v2 ?? request.headers.get('X-PAYMENT')
@@ -105,8 +108,8 @@ export function readPayment(request: Request): Payment | null {
     throw new PaymentRejected('The payment is not a signed USDC transfer authorization (EIP-3009).')
   }
   if (!same(to, PAY_TO)) throw new PaymentRejected('The payment is to the wrong recipient.')
-  if (BigInt(value) < BigInt(MIN_DEPOSIT_MICROS)) throw new PaymentRejected('The payment is below the $1 minimum.')
-  if (BigInt(value) > BigInt(MAX_DEPOSIT_MICROS)) throw new PaymentRejected('The payment is above the largest deposit Custos accepts.')
+  if (BigInt(value) < BigInt(MIN_DEPOSIT_MICROS)) throw new AmountRejected('The payment is below the $1 minimum.')
+  if (BigInt(value) > BigInt(MAX_DEPOSIT_MICROS)) throw new AmountRejected('The payment is above the largest deposit Custos accepts.')
   // Version 1 does not name the asset. There, /verify checks the signature against the asset in `requirements`.
   if (version === 2) {
     if (!same(terms.asset, USDC_BASE)) throw new PaymentRejected('The payment must be in USDC on Base.')
@@ -150,14 +153,14 @@ export function facilitatorUrl(env: AppEnv): string | null {
  * The payment as the facilitator gets it: the signed fields that readPayment checked, and Custos' own terms for the rest.
  * Whatever else the header had, such as a second authorization, is left out, so nothing unchecked can be settled.
  */
-function forwarded({ version, signature, authorization, amount }: Payment, resource: string): Record<string, unknown> {
+function forwarded({ version, signature, authorization, amount }: Payment, resource: Resource): Record<string, unknown> {
   const payload = { signature, authorization }
   return version === 1
     ? { x402Version: 1, scheme: 'exact', network: NETWORK_V1, payload }
-    : { x402Version: 2, resource: resourceInfo(amount, resource), accepted: requirements(2, amount, resource), payload }
+    : { x402Version: 2, resource: resourceInfo(resource), accepted: requirements(2, amount, resource), payload }
 }
 
-async function call(env: AppEnv, path: 'verify' | 'settle', payment: Payment, resource: string, ms: number): Promise<{ status: number; body: Record<string, unknown> }> {
+async function call(env: AppEnv, path: 'verify' | 'settle', payment: Payment, resource: Resource, ms: number): Promise<{ status: number; body: Record<string, unknown> }> {
   const base = facilitatorUrl(env)
   if (!base) throw new Error('no facilitator')
   return withTimeout(async (signal) => {
@@ -187,7 +190,7 @@ function reason(value: unknown): string {
 }
 
 /** Returns when the facilitator says the payment is valid. PaymentRejected means it said no. Any other error means it did not answer. */
-export async function verifyPayment(env: AppEnv, payment: Payment, resource: string): Promise<void> {
+export async function verifyPayment(env: AppEnv, payment: Payment, resource: Resource): Promise<void> {
   const { status, body } = await call(env, 'verify', payment, resource, VERIFY_MS)
   if (body.isValid === false) throw new PaymentRejected(`The payment did not verify${reason(body.invalidReason)}.`)
   if (status !== 200 || body.isValid !== true) throw new Error('unexpected verify answer')
@@ -226,7 +229,7 @@ const REFUSED: ReadonlySet<string> = new Set([
 ])
 
 /** Never throws. Anything but a clear yes or a clear no is `unresolved`: the transfer may or may not have been sent. */
-export async function settlePayment(env: AppEnv, payment: Payment, resource: string): Promise<Settlement> {
+export async function settlePayment(env: AppEnv, payment: Payment, resource: Resource): Promise<Settlement> {
   try {
     const { status, body } = await call(env, 'settle', payment, resource, SETTLE_MS)
     const { transaction, network, payer } = body

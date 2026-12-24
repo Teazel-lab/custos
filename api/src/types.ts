@@ -112,10 +112,14 @@ export interface AppEnv {
   BILLING_ENABLED?: string
   /** With billing on, `true` or `1` still answers checks without an API key, unmetered. Unset: they get a 401. */
   BILLING_ALLOW_KEYLESS?: string
-  /** D1 database for accounts, balances and deposits. Needs migrations/0001_billing.sql. */
+  /** D1 database for accounts, balances, plans, payments and API keys. Needs every file in migrations/. */
   BILLING_DB?: BillingDb
-  /** POST /v1/accounts and POST /v1/deposit limit. Missing falls back to CHECK_LIMIT. */
+  /** POST /v1/accounts, /v1/deposit, /v1/subscribe and /v1/account/keys limit. Missing falls back to CHECK_LIMIT. */
   ACCOUNT_LIMIT?: RateLimiter
+  /** Checks per account on an active team plan, on top of the standard limit (billing/limits.ts). Missing leaves the standard limit. */
+  TEAM_LIMIT?: RateLimiter
+  /** The same for the company plan. Also bounds, per IP address, how often a plan is looked up. */
+  COMPANY_LIMIT?: RateLimiter
   /** x402 facilitator base URL, https. Empty keeps deposits closed (503). */
   X402_FACILITATOR_URL?: string
   /** Optional static bearer token for that facilitator. */

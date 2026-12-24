@@ -769,17 +769,22 @@ The cron and the client list fit the Free limit at about 570 writes a day when n
 
 `wrangler deploy` attaches the cron from `wrangler.jsonc`. Uploading the script through the Cloudflare API does not read that file, so set the schedule separately with `PUT /accounts/{account_id}/workers/scripts/custos-check/schedules` and the body `[{"cron":"*/5 * * * *"}]`. To run it locally, start `npx wrangler dev --test-scheduled` and request `http://localhost:8787/__scheduled?cron=*/5+*+*+*+*`.
 
-### Prepaid checks
+### Prepaid checks and plans
 
 **Off by default.** While `BILLING_ENABLED` is unset, the API is free, keyless and unmetered, an `Authorization` header is ignored, and the routes and tools in this section do not exist. This holds for callers with a key too: nobody is metered while the flag is off.
 
-With the flag on, each account gets 25 free checks per UTC calendar month. After those, a check costs $0.005 from a prepaid balance. There are no subscriptions. Free checks that are not used do not carry over. Prepaid checks never expire. An account is identified by its API key only, never by IP address.
+With the flag on, each account gets 25 free checks per UTC calendar month. After those, a check costs $0.005 from a prepaid balance. An account can also pay for a plan: a 30-day pass with its own checks. Free checks that are not used do not carry over. Prepaid checks never expire. An account is identified by its API key only, never by IP address.
 
 | Route | API key | Purpose |
 | --- | --- | --- |
 | `POST /v1/accounts` | No | Creates an account. Returns `accountId` and `apiKey`. The key is shown once; Custos stores only its SHA-256 hash. |
-| `GET /v1/account` (also `GET /v1/balance`) | Yes | `freeMonthlyRemaining`, `freeMonthlyLimit`, `freeResetsAt`, `prepaidChecks`, `prepaidUsd`, `totalChecksRemaining`, `lastCheckAt`, `lastReminderAt`, `openDeposit` while a deposit is still being confirmed, and `balanceReminder` when it is due. |
+| `GET /v1/account` (also `GET /v1/balance`) | Yes | `plan` (`id`, `checksRemaining`, `expiresAt`, or `null`), `planChecksRemaining`, `maxActiveKeys`, `freeMonthlyRemaining`, `freeMonthlyLimit`, `freeResetsAt`, `prepaidChecks`, `prepaidUsd`, `totalChecksRemaining`, `lastCheckAt`, `lastReminderAt`, `openDeposit` while a payment is still being confirmed, and `balanceReminder` when it is due. The primary key also gets `apiKeys`. |
 | `POST /v1/deposit` | Yes | Adds prepaid checks with an [x402](https://www.x402.org) payment. |
+| `GET /v1/plans` | No | The plans with price, checks, key cap and rate limit, the wallet, and the rules. |
+| `POST /v1/subscribe` | Primary | Pays for a plan with an x402 payment. Body: `{"plan":"starter"}`, `"team"` or `"company"`. |
+| `GET /v1/account/keys` | Primary | The API keys of the account: `id`, `name`, `primary`, `status` (`active` or `paused`), `createdAt`. Never a key. |
+| `POST /v1/account/keys` | Primary | Adds an API key. Optional body: `{"name":"agent 1"}`. The key is shown once. |
+| `DELETE /v1/account/keys/:id` | Primary | Revokes an extra key for good. |
 
 Send the key as `Authorization: Bearer custos_...`. It is not a wallet key. Custos never asks for a private key or seed phrase.
 
@@ -788,11 +793,16 @@ curl -s -X POST http://localhost:8787/v1/accounts
 curl -s http://localhost:8787/v1/account -H "authorization: Bearer $CUSTOS_API_KEY"
 curl -s -X POST http://localhost:8787/v1/deposit -H "authorization: Bearer $CUSTOS_API_KEY" \
   -H 'content-type: application/json' -d '{"amountUsd":"5"}'
+curl -s http://localhost:8787/v1/plans
+curl -s -X POST http://localhost:8787/v1/subscribe -H "authorization: Bearer $CUSTOS_API_KEY" \
+  -H 'content-type: application/json' -d '{"plan":"team"}'
+curl -s -X POST http://localhost:8787/v1/account/keys -H "authorization: Bearer $CUSTOS_API_KEY" \
+  -H 'content-type: application/json' -d '{"name":"agent 1"}'
 ```
 
-**What counts as a check.** `POST /check` and `POST /check-signature`, and the hosted tools `custos_check` and `custos_check_signature`. Each costs one check on every supported chain, from the same balance: free checks first, then prepaid ones. Every other route and tool is free. Those that existed before billing need no key, and neither do `POST /v1/accounts` and the hosted tool `custos_deposit`. The balance routes, `POST /v1/deposit` and the hosted tool `custos_balance` need the key of the account but do not cost a check. A request that returns no verdict (a bad body, an error, a rate limit) is not charged. An answer from the cache is charged like any other.
+**What counts as a check.** `POST /check` and `POST /check-signature`, and the hosted tools `custos_check` and `custos_check_signature`. Each costs one check on every supported chain, from the same balance: plan checks first, then free checks, then prepaid ones. Every other route and tool is free. Those that existed before billing need no key, and neither do `POST /v1/accounts`, `GET /v1/plans` and the hosted tools `custos_deposit`, `custos_plans` and `custos_subscribe`. The other billing routes and tools need a key of the account but do not cost a check. A request that returns no verdict (a bad body, an error, a rate limit) is not charged. An answer from the cache is charged like any other.
 
-**What a check adds.** A metered answer has one more field, `billing`: `source` (`free`, `prepaid`, or `unmetered`), `freeMonthlyRemaining`, `prepaidChecks`, `totalChecksRemaining`, and `balanceReminder` when it is due. The verdict, reasons and every other field are the same with billing on or off.
+**What a check adds.** A metered answer has one more field, `billing`: `source` (`plan`, `free`, `prepaid`, or `unmetered`), `planChecksRemaining` while a plan is active, `freeMonthlyRemaining`, `prepaidChecks`, `totalChecksRemaining`, and `balanceReminder` when it is due. The verdict, reasons and every other field are the same with billing on or off.
 
 **Refusals.** All of them mean the request is unchecked: do not sign it.
 
@@ -800,35 +810,69 @@ curl -s -X POST http://localhost:8787/v1/deposit -H "authorization: Bearer $CUST
 | --- | --- | --- |
 | 401 | `api_key_required` | No API key. With `BILLING_ALLOW_KEYLESS` on, the check runs for free instead. |
 | 401 | `invalid_api_key` | The `Authorization` header is not a valid Custos API key. |
-| 402 | `checks_exhausted` | No free and no prepaid checks left. The body has `freeResetsAt` and where to deposit. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. While the account has an open deposit, the body has `openDeposit` instead, and does not say to deposit. |
+| 403 | `api_key_paused` | An extra API key that no active plan covers. The primary key still works. |
+| 402 | `checks_exhausted` | No plan, free or prepaid checks left. The body has `freeResetsAt` and where to deposit. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. While the account has an open deposit, the body has `openDeposit` instead, and does not say to deposit. |
 
 If the billing database fails, or does not answer within 2 seconds, a request with a well-formed key is still checked, is not charged, and has `billing.source` `unmetered`. A billing outage must not take the safety check down.
 
-**Depositing.** The minimum is $1, which buys 200 checks. `POST /v1/deposit` without a payment answers `402` with the x402 terms: version 1 in the body (paid with `X-PAYMENT`) and version 2 in the `PAYMENT-REQUIRED` header (paid with `PAYMENT-SIGNATURE`). The scheme is `exact`, in USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) on Base mainnet. Payments go to this wallet only:
+**Depositing.** The minimum is $1, which buys 200 checks. `POST /v1/deposit` without a payment answers `402` with the x402 terms: version 1 in the body (paid with `X-PAYMENT`) and version 2 in the `PAYMENT-REQUIRED` header (paid with `PAYMENT-SIGNATURE`). The scheme is `exact`, in USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) on Base mainnet. Deposits and plan payments go to this wallet only:
 
 ```
 0x46812349266F3D638871080CdF10e8502DC57d03
 ```
 
-The address is a constant in the code, so no setting can redirect a payment. A plain transfer to it is not credited: a deposit must go through the endpoint, which is how Custos knows the account.
+The address is a constant in the code, so no setting can redirect a payment. A plain transfer to it is not credited: a payment must go through its endpoint, which is how Custos knows the account.
 
 - Recipient, network, asset, amount and dates are compared first. Then the facilitator verifies the signature, the payment is reserved in D1, the facilitator settles it, and the account is credited. Any error, timeout or mismatch means no credit.
 - One payment (payer and EIP-3009 nonce) is credited at most once, to one account, also when it is sent many times at once. Sending a credited payment again returns `already_credited`.
 - `502` `settlement_unresolved` means the facilitator gave no clear answer, so the USDC may have moved. Send the same request with the same payment header again. Do not sign a new payment. Only a short list of known refusals (`REFUSED` in `api/src/billing/x402.ts`) counts as a clear no, so compare it with the error codes of the facilitator you choose.
-- While an account has a deposit that was sent and is not credited yet (`settling` or `unresolved`), Custos hands out no new payment terms. `POST /v1/deposit` without a payment answers `409` `deposit_unconfirmed` with `openDeposit` (the oldest one) instead of a `402`, because x402 clients answer a `402` by signing. The balance routes and `custos_balance` show the same `openDeposit`, and `custos_deposit` returns its text as an error (the hosted tool when the request has the API key). A payment that is already signed is still processed.
+- While an account has a payment that was sent and is not credited yet (`settling` or `unresolved`), Custos hands out no new payment terms, whether that payment is a deposit or for a plan. `POST /v1/deposit` and `POST /v1/subscribe` without a payment answer `409` `deposit_unconfirmed` with `openDeposit` (the oldest one) instead of a `402`, because x402 clients answer a `402` by signing. The balance routes and `custos_balance` show the same `openDeposit`, and `custos_deposit` and `custos_subscribe` return its text as an error (the hosted tools when the request has the API key). A deposit that is already signed is still processed. A plan payment that is already signed is not sent to be settled while another payment is open.
 - `503` `billing_unavailable` or `deposits_unavailable` on a request that carries a payment means the state of that payment is unknown. Do not sign a new payment. Send the same request again later.
 - The facilitator gets the signed fields that Custos checked and Custos' own terms for the rest. Anything else in the payment header is left out.
 - Balances are integer micro-USD. A part below $0.005 stays on the balance and counts with the next deposit.
 
+**Plans.** A plan is paid once, for 30 days. It does not renew by itself, and there is no unlimited plan.
+
+| Plan | Price | Checks | API keys that work at once | Rate limit for checks |
+| --- | --- | --- | --- | --- |
+| `starter` | $29 | 10,000 | 1 | The standard one: 60 a minute per IP address |
+| `team` | $109 | 40,000 | 10 | 300 a minute per account, on top of the standard one |
+| `company` | $229 | 100,000 | 50 | 1,000 a minute per account, on top of the standard one |
+
+`POST /v1/subscribe` works like `POST /v1/deposit`: the same x402 terms, wallet, asset, network and checks of the payment, the same replay protection, and the same answers when something is unclear. The differences:
+
+- The payment must be exactly the price: `29000000`, `109000000` or `229000000` USDC atomic units. Less or more is refused before anything is sent to the facilitator, with the right terms.
+- Success is `activated`, or `already_activated` when the payment is sent again. `openDeposit` and `depositId` name plan payments too, and `openDeposit.plan` says which plan.
+- A payment is used once, for a deposit or for a plan. Both are rows in the same table with the same primary key, so sending a used deposit payment to `/v1/subscribe`, or the reverse, is a `409` `payment_already_used`.
+
+The rules:
+
+- **Order.** While a plan is active, a check takes a plan check. When those are used up it takes a free one, then a prepaid one, without a pause. A plan never touches the prepaid balance.
+- **End.** A plan ends 30 days after its payment was credited. Plan checks that are left are gone then. Free and prepaid checks go on as without a plan.
+- **Renewal.** Paying for the same plan while it is active adds 30 days to its end, and the plan's checks to the ones that are left. So a payment never costs checks or days that were already paid for. Paying after the end starts a new 30 days with a full set of checks and nothing from before.
+- **A larger plan** starts at once, for 30 days from the payment. The checks that are left are kept and the new ones are added. This is possible while the current plan has at most 30 days left, because the 30 new days would otherwise end sooner than the days already paid for. Else the answer is `409` `plan_change_not_allowed` with `availableFrom`, and no payment terms.
+- **A smaller plan** can start when the current one has ended. Until then the answer is the same `409`.
+- **Two payments at once.** A plan payment is reserved only while the account has no other open payment and its plan allows the change, in one D1 statement. The other payment is not settled.
+
+**API keys.** The key from `POST /v1/accounts` is the primary key. It always works, it cannot be revoked, and only it can pay for plans and list, add or revoke keys. With an extra key those routes answer `403` `primary_key_required`, so a leaked extra key cannot make or revoke keys. Extra keys can run checks, read the balance and deposit. All keys share the plan, the free checks and the prepaid balance of the account. Custos stores only the SHA-256 hash of a key.
+
+- The cap counts the primary key and every extra key that is not revoked. At the cap, `POST /v1/account/keys` answers `409` `key_limit_reached`. Without a plan, and on `starter`, the cap is 1.
+- When a plan ends, or a smaller one follows, the oldest extra keys keep working up to the cap and the rest are paused: `403` `api_key_paused`. Nothing is deleted. A paused key works again when a plan covers it, or when older keys are revoked.
+- A revoked key gets the same `401` `invalid_api_key` as an unknown one, for good.
+
+**Rate limits for checks.** The standard limit per IP address (`CHECK_LIMIT`, 60 a minute, or `MCP_LIMIT`, 600 a minute, for the hosted tools) is asked first. When it says no, a request with a key of an account on `team` or `company` still passes while `TEAM_LIMIT` or `COMPANY_LIMIT` has room for that account. All keys of the account share that room. `COMPANY_LIMIT` also limits, per IP address, how often a plan is looked up this way. If D1 does not answer, the standard limit stands.
+
 **Balance reminder.** An account that has prepaid checks and has made no check for more than 30 days gets a `balanceReminder` in its next balance or check answer, at most once per 30 days. Custos stores no contact details and sends no email. The Cron Trigger logs the number of due accounts once a day and changes nothing. `runReminders` in `api/src/billing/reminders.ts` takes a hook for a delivery channel, and none is built in.
 
-**Storage.** Accounts, balances and deposits are in D1 (`BILLING_DB`). KV is eventually consistent, so two checks could spend the same credit. In D1 each charge is one conditional `UPDATE`, and a payment is a primary key.
+It is about prepaid checks only. A check that a plan paid for counts as a check.
+
+**Storage.** Accounts, balances, plans, payments and API key hashes are in D1 (`BILLING_DB`). KV is eventually consistent, so two checks could spend the same credit. In D1 each charge is one conditional `UPDATE`, and a payment is a primary key.
 
 **Turning it on.** `api/wrangler.jsonc` deploys as it is, without a D1 database, and billing stays off. The D1 binding is commented out because wrangler does not deploy a binding whose database does not exist.
 
 1. `cd api && npx wrangler d1 create custos-billing`. Answer no if it offers to edit the config.
 2. In `api/wrangler.jsonc`, uncomment `d1_databases` and put the printed id in `database_id`.
-3. `npx wrangler d1 migrations apply custos-billing --remote`
+3. `npx wrangler d1 migrations apply custos-billing --remote`. This runs every file in `api/migrations` that the database does not have yet. `0002_subscriptions.sql` only adds columns and a table, so it also fits a database with accounts in it. Always apply it before deploying a Worker that needs it.
 4. `npx wrangler deploy`. Billing is still off.
 5. Read the procedure for unresolved deposits below. Then add `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and, last, `BILLING_ENABLED` to `vars` in `api/wrangler.jsonc`, and deploy again. A variable set only in the dashboard is lost on the next deploy.
 
@@ -836,12 +880,12 @@ Steps 2 and 5 make one api test fail on purpose: "leaves wrangler.jsonc deployab
 
 Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
 
-**Unresolved deposits (operator procedure).** A deposit is `unresolved` when the facilitator gave no clear answer, or when the USDC moved and the credit could not be written. Its owner gets no new payment terms until it is credited or closed, so look for them every day and when a user sends a `depositId`. First ask the owner to send the same payment again, because that can settle it without you. Do the rest by hand, one deposit at a time. Run the SQL in `api/` with `npx wrangler d1 execute custos-billing --remote --command "<SQL>"`. Do not use `--file`, which makes the database unavailable while it runs.
+**Unresolved deposits (operator procedure).** This is for plan payments too: they are rows of the same table, with `plan` set. Only the credit is different, in step 8. A payment is `unresolved` when the facilitator gave no clear answer, or when the USDC moved and the credit could not be written. Its owner gets no new payment terms until it is credited or closed, so look for them every day and when a user sends a `depositId`. First ask the owner to send the same payment again, because that can settle it without you. Do the rest by hand, one deposit at a time. Run the SQL in `api/` with `npx wrangler d1 execute custos-billing --remote --command "<SQL>"`. Do not use `--file`, which makes the database unavailable while it runs.
 
 1. Find them. This query uses the index `deposits_open`, which only works while the condition `status <> 'credited'` is written out. A `failed` deposit is closed and is not listed. Times are UTC.
 
    ```sql
-   SELECT payment_id, account_id, amount_micros, status, datetime(created_at / 1000, 'unixepoch') AS created, datetime(updated_at / 1000, 'unixepoch') AS updated
+   SELECT payment_id, account_id, amount_micros, plan, status, datetime(created_at / 1000, 'unixepoch') AS created, datetime(updated_at / 1000, 'unixepoch') AS updated
    FROM deposits
    WHERE status <> 'credited' AND status IN ('settling', 'unresolved')
    ORDER BY updated_at LIMIT 100;
@@ -904,18 +948,18 @@ Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plug
 
    A USDC transfer of the right amount without the matching nonce is not proof. It can belong to another deposit, or be a plain transfer, which is not credited.
 
-4. Credit it. Run both statements together, in one command. The first one marks the deposit as credited, only while it is still `unresolved`. The second one brings the balance up to date: `credited_micros` is the total that was ever added to this account, and only what it lacks compared with the credited deposits is added, to both columns at once. Once the two are equal it adds nothing, so the command credits once, however often it is run. `tx_hash` is unique, so one transaction cannot pay for two deposits.
+4. Credit it. When step 1 shows a `plan`, go to step 8 instead: the statements here change nothing for a plan payment. Run both statements together, in one command. The first one marks the deposit as credited, only while it is still `unresolved`. The second one brings the balance up to date: `credited_micros` is the total that was ever added to this account, and only what it lacks compared with the credited deposits is added, to both columns at once. Once the two are equal it adds nothing, so the command credits once, however often it is run. `tx_hash` is unique, so one transaction cannot pay for two deposits.
 
    ```sql
    UPDATE deposits SET status = 'credited', tx_hash = lower('<tx>'), updated_at = unixepoch() * 1000
-   WHERE payment_id = '<payment_id>' AND status = 'unresolved'
+   WHERE payment_id = '<payment_id>' AND status = 'unresolved' AND plan IS NULL
    RETURNING account_id, amount_micros;
    UPDATE accounts SET
-     prepaid_micros = prepaid_micros - credited_micros + (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited'),
-     credited_micros = (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited'),
+     prepaid_micros = prepaid_micros - credited_micros + (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited' AND plan IS NULL),
+     credited_micros = (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited' AND plan IS NULL),
      remind_after = CASE WHEN last_check_at IS NULL THEN unixepoch() * 1000 + 2592000000 ELSE remind_after END
-   WHERE id = (SELECT account_id FROM deposits WHERE payment_id = '<payment_id>' AND status = 'credited' AND tx_hash = lower('<tx>'))
-     AND credited_micros < (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited')
+   WHERE id = (SELECT account_id FROM deposits WHERE payment_id = '<payment_id>' AND status = 'credited' AND plan IS NULL AND tx_hash = lower('<tx>'))
+     AND credited_micros < (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited' AND plan IS NULL)
    RETURNING id, prepaid_micros, credited_micros;
    ```
 
@@ -929,10 +973,11 @@ Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plug
    ```sql
    UPDATE deposits SET status = 'failed', updated_at = unixepoch() * 1000
    WHERE payment_id = '<payment_id>' AND status = 'unresolved'
+     AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = deposits.account_id AND plan_payment_id = deposits.payment_id)
    RETURNING payment_id, status;
    ```
 
-   The owner can deposit again after that. If a transfer for a closed deposit shows up later, make it `unresolved` again and go through steps 2 to 4:
+   The last condition keeps a plan payment open that was applied to the account but not marked yet: finish it with step 8. The owner can pay again after a payment is closed. If a transfer for a closed deposit shows up later, make it `unresolved` again and go through steps 2 to 4, or 8 for a plan:
 
    ```sql
    UPDATE deposits SET status = 'unresolved', updated_at = unixepoch() * 1000
@@ -944,7 +989,7 @@ Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plug
 
    ```sql
    SELECT d.payment_id, d.status, d.tx_hash, d.amount_micros, a.id, a.prepaid_micros, a.credited_micros,
-     (SELECT COALESCE(SUM(amount_micros), 0) FROM deposits WHERE account_id = a.id AND status = 'credited') AS credited_deposits
+     (SELECT COALESCE(SUM(amount_micros), 0) FROM deposits WHERE account_id = a.id AND status = 'credited' AND plan IS NULL) AS credited_deposits
    FROM deposits d JOIN accounts a ON a.id = d.account_id
    WHERE d.payment_id = '<payment_id>';
    ```
@@ -953,20 +998,59 @@ Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plug
 
    ```sql
    SELECT a.id, a.prepaid_micros, a.credited_micros, COALESCE(SUM(d.amount_micros), 0) AS credited_deposits
-   FROM accounts a LEFT JOIN deposits d ON d.account_id = a.id AND d.status = 'credited'
+   FROM accounts a LEFT JOIN deposits d ON d.account_id = a.id AND d.status = 'credited' AND d.plan IS NULL
    GROUP BY a.id HAVING a.credited_micros <> COALESCE(SUM(d.amount_micros), 0) LIMIT 100;
    ```
 
    Then list the deposits of that account:
 
    ```sql
-   SELECT payment_id, status, amount_micros, tx_hash FROM deposits WHERE account_id = '<account_id>' ORDER BY created_at;
+   SELECT payment_id, status, amount_micros, tx_hash FROM deposits WHERE account_id = '<account_id>' AND plan IS NULL ORDER BY created_at;
    ```
 
    - `credited_micros` is lower: a deposit is marked `credited`, but the balance did not get the money. Run the command of step 4 again, with the `payment_id` and `tx_hash` of that `credited` row. The first statement changes nothing, and the second one adds exactly what is missing. Checks that the account made in the meantime do not matter, because they do not change `credited_micros`.
    - `credited_micros` is higher: the balance got the money, but the deposit is not marked. The command of step 4 cannot leave this behind, but a statement written by hand can. Do not ask the owner to send the payment again, because the Worker would then add the money a second time. Find the deposit that is still open. If it is `settling`, make it `unresolved` with the statement in step 1. Prove the payment with steps 2 and 3, then run the command of step 4. The first statement marks the deposit, and the second one adds nothing, because the money is already there. If steps 2 and 3 show that no money moved, close the deposit with step 5 and leave the balance as it is. The next manual credit for that account is then smaller by the difference.
 
    Run step 6 afterwards. The two totals must be equal, unless you closed the deposit.
+
+8. Credit a plan payment. Prove it with steps 2 and 3 first, exactly like a deposit: the same wallet, and a `Transfer` of exactly `amount_micros`. Then run both statements together, in one command. The first one applies the plan with the rules above and writes the payment to `plan_payment_id`. The second one marks the payment as credited, only when the first one has been applied. The 30 days start when you run it. A payment for a smaller plan than the active one is not lost: the larger plan stays, gets the checks, and lasts at least 30 more days.
+
+   ```sql
+   UPDATE accounts SET
+     plan = CASE WHEN accounts.plan_expires_at > unixepoch() * 1000
+         AND CASE accounts.plan WHEN 'company' THEN 3 WHEN 'team' THEN 2 ELSE 1 END > CASE d.plan WHEN 'company' THEN 3 WHEN 'team' THEN 2 ELSE 1 END
+       THEN accounts.plan ELSE d.plan END,
+     plan_checks = CASE WHEN accounts.plan_expires_at > unixepoch() * 1000 THEN accounts.plan_checks ELSE 0 END + d.plan_quota,
+     plan_expires_at = CASE WHEN accounts.plan_expires_at > unixepoch() * 1000 AND accounts.plan = d.plan THEN accounts.plan_expires_at + 2592000000
+       ELSE MAX(accounts.plan_expires_at, unixepoch() * 1000 + 2592000000) END,
+     plan_payment_id = d.payment_id
+   FROM deposits AS d
+   WHERE d.payment_id = '<payment_id>' AND d.status = 'unresolved' AND d.plan IS NOT NULL AND accounts.id = d.account_id
+     AND NOT EXISTS (SELECT 1 FROM deposits AS o WHERE o.payment_id = accounts.plan_payment_id AND o.status <> 'credited')
+     AND NOT EXISTS (SELECT 1 FROM deposits AS t WHERE t.tx_hash = lower('<tx>'))
+   RETURNING id, plan, plan_checks, plan_expires_at, plan_payment_id;
+   UPDATE deposits SET status = 'credited', tx_hash = lower('<tx>'), updated_at = unixepoch() * 1000
+   WHERE payment_id = '<payment_id>' AND status = 'unresolved' AND plan IS NOT NULL
+     AND EXISTS (SELECT 1 FROM accounts WHERE id = deposits.account_id AND plan_payment_id = deposits.payment_id)
+   RETURNING payment_id, status, plan, plan_quota;
+   ```
+
+   Each statement returns one row when it changed something. If the command ends in an error, or you do not know whether it ran, run exactly the same command again: it never applies a payment twice. If neither returns a row, the payment is not `unresolved`, the transaction already paid for another payment, or an earlier plan payment of this account is half finished. Look at the result:
+
+   ```sql
+   SELECT d.payment_id, d.status, d.tx_hash, d.plan, d.plan_quota, a.id, a.plan AS account_plan, a.plan_checks,
+     datetime(a.plan_expires_at / 1000, 'unixepoch') AS plan_expires, a.plan_payment_id
+   FROM deposits d JOIN accounts a ON a.id = d.account_id
+   WHERE d.payment_id = '<payment_id>';
+   ```
+
+   This lists the plan payments that are applied but not marked. Run the command above again for each of them, with its own `payment_id` and transaction. The owner sending the payment again is safe too, because the Worker uses the same conditions.
+
+   ```sql
+   SELECT a.id, d.payment_id, d.status, d.plan FROM accounts a JOIN deposits d ON d.payment_id = a.plan_payment_id WHERE d.status <> 'credited' LIMIT 100;
+   ```
+
+   Never change `plan`, `plan_checks` or `plan_expires_at` with a statement of your own. Close and reopen a plan payment with step 5.
 
 For local work, uncomment the same block, run `npx wrangler d1 migrations apply custos-billing --local`, and put the variables in `api/.dev.vars`.
 
@@ -1019,9 +1103,9 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `LLM_BASE_URL`, `LLM_MODEL` | No | Non-secret Worker vars. Defaults are `https://api.openai.com/v1` and `gpt-4o-mini`. |
 | `GOPLUS_APP_KEY` | No | GoPlus app key. Used only when `GOPLUS_APP_SECRET` is set as well. |
 | `GOPLUS_APP_SECRET` | No | GoPlus app secret. Used only when `GOPLUS_APP_KEY` is set as well. Never logged. |
-| `BILLING_ENABLED` | No | Worker var. `true` or `1` turns on accounts, deposits and metering (see Prepaid checks). If empty, the API is free, keyless and unmetered. |
+| `BILLING_ENABLED` | No | Worker var. `true` or `1` turns on accounts, payments, plans and metering (see Prepaid checks and plans). If empty, the API is free, keyless and unmetered. |
 | `BILLING_ALLOW_KEYLESS` | No | Worker var, used only with billing on. `true` or `1` still answers checks without an API key, unmetered. If empty, they get a `401`. |
-| `X402_FACILITATOR_URL` | For deposits | Worker var. The https base URL of an x402 facilitator that settles USDC on Base mainnet. There is no default. If empty, `POST /v1/deposit` answers `503` and asks for no payment. |
+| `X402_FACILITATOR_URL` | For payments | Worker var. The https base URL of an x402 facilitator that settles USDC on Base mainnet. There is no default. If empty, `POST /v1/deposit` and `POST /v1/subscribe` answer `503` and ask for no payment. |
 | `X402_FACILITATOR_TOKEN` | No | Secret. A static bearer token for that facilitator. Never logged. |
 
 The `CACHE` binding in `api/wrangler.jsonc` already points at the existing production KV namespace `CUSTOS_CACHE` (id `e571571f8c054693888c30ba0ec9a26c`). Only create a new one for a fresh account, then replace that id:
@@ -1030,7 +1114,7 @@ The `CACHE` binding in `api/wrangler.jsonc` already points at the existing produ
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts` and `POST /v1/deposit` (10 requests per 60 seconds, `1007`, optional). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts`, `/v1/deposit`, `/v1/subscribe` and `/v1/account/keys` (10 requests per 60 seconds, `1007`, optional), and `TEAM_LIMIT` and `COMPANY_LIMIT` for the checks of accounts on those plans (300 and 1000 per account per 60 seconds, `1008` and `1009`, used only with billing on). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test
@@ -1161,7 +1245,7 @@ Tests: `cd hooks && npm test`.
 
 `custos_check_signature` calls `POST /check-signature` (see Signature requests) before a message or typed data is signed. It is both in the package and hosted.
 
-`custos_balance` and `custos_deposit` read the check balance and return deposit instructions (see Prepaid checks). They never pay or sign. The hosted server lists them only while billing is on, and reads the API key from the `Authorization` header. The package lists them only when `CUSTOS_API_KEY` is set, and sends that key with checks and balance reads.
+`custos_balance` and `custos_deposit` read the check balance and return deposit instructions (see Prepaid checks and plans). `custos_plans` lists the plans, `custos_subscribe` returns the instructions to pay for one, and `custos_keys` lists the API keys of the account without showing them. None of them pays or signs. There is no tool that adds or revokes a key: a new key would pass through the model, so the owner does that with the routes above. The hosted server lists these tools only while billing is on, and reads the API key from the `Authorization` header. The package lists them only when `CUSTOS_API_KEY` is set, and sends that key with checks and these tools.
 
 `custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 

@@ -1,10 +1,10 @@
 import { HttpError } from '../http'
 import type { AppEnv } from '../types'
 import {
-  ACCOUNTS_URL, checksFor, DEPOSIT_URL, FREE_MONTHLY_CHECKS, MIN_DEPOSIT_USD, PRICE_USD, TERMS_URL, usd,
+  ACCOUNTS_URL, checksFor, DEPOSIT_URL, findPlan, FREE_MAX_KEYS, FREE_MONTHLY_CHECKS, MIN_DEPOSIT_USD, PLANS_URL, PRICE_USD, TERMS_URL, usd, type Plan, type PlanId,
 } from './config'
 import {
-  claimReminder, findAccount, findAccountAndOpenDeposit, findOpenDeposit, insertAccount, monthOf, reminderDue, type Account, type BillingDb, type Deposit,
+  claimReminder, findAccount, findExtraKey, findOpenDeposit, insertAccount, monthOf, reminderDue, type Account, type BillingDb, type Deposit,
 } from './store'
 import { carriesPayment } from './x402'
 
@@ -21,7 +21,7 @@ export class BillingError extends HttpError {
   }
 }
 
-/** The public part names the account. The rest is 256 random bits. */
+/** The public part names the account, or the key itself for an extra key. The rest is 256 random bits. */
 const API_KEY = /^custos_([0-9a-f]{24})_[0-9a-f]{64}$/
 
 export function randomHex(bytes: number): string {
@@ -44,9 +44,14 @@ export function sameHash(a: string, b: string): boolean {
   return diff === 0
 }
 
-export async function createAccount(db: BillingDb, now: number): Promise<{ accountId: string; apiKey: string }> {
+/** A new API key and its public part. Extra keys have the same form, so every client that accepts one accepts both. */
+export function newKey(): { id: string; apiKey: string } {
   const id = randomHex(12)
-  const apiKey = `custos_${id}_${randomHex(32)}`
+  return { id, apiKey: `custos_${id}_${randomHex(32)}` }
+}
+
+export async function createAccount(db: BillingDb, now: number): Promise<{ accountId: string; apiKey: string }> {
+  const { id, apiKey } = newKey()
   await insertAccount(db, `acct_${id}`, await hashKey(apiKey), now)
   return { accountId: `acct_${id}`, apiKey }
 }
@@ -60,22 +65,45 @@ export function apiKeyOf(request: Request): string | null {
   return key
 }
 
-/** The account of a well-formed key. Unknown accounts and wrong keys get the same answer. */
-export async function accountFor(db: BillingDb, key: string): Promise<Account> {
-  return checkKey(key, await findAccount(db, accountIdOf(key)))
+/** The caller of a request. `primary` is false for an extra key, which cannot manage keys or plans. */
+export interface Caller {
+  account: Account
+  primary: boolean
 }
 
-/** The same, with the open deposit as it was at the same moment. */
-export async function accountAndOpenDepositFor(db: BillingDb, key: string): Promise<{ account: Account; open: OpenDeposit | null }> {
-  const found = await findAccountAndOpenDeposit(db, accountIdOf(key))
-  return { account: await checkKey(key, found.account), open: openDepositView(found.open) }
+/**
+ * The account of a well-formed key. Unknown, wrong and revoked keys get the same answer. An extra key works only while
+ * the active plan allows that many keys: the oldest ones do, and the rest are paused, not deleted.
+ */
+export async function callerOf(db: BillingDb, key: string, now: number): Promise<Caller> {
+  const id = API_KEY.exec(key)?.[1] ?? ''
+  const own = await findAccount(db, `acct_${id}`)
+  const extra = own ? null : await findExtraKey(db, `key_${id}`)
+  if (!sameHash(await hashKey(key), own?.key_hash ?? extra?.key.key_hash ?? '0'.repeat(64))) throw invalidKey()
+  if (own) return { account: own, primary: true }
+  if (!extra || extra.key.revoked_at !== null) throw invalidKey()
+  if (!extraKeyWorks(extra.older, extra.account, now)) throw keyPaused()
+  return { account: extra.account, primary: false }
 }
 
-const accountIdOf = (key: string): string => `acct_${API_KEY.exec(key)?.[1] ?? ''}`
+/** `older` is the number of extra keys before this one. The primary key always takes one place. */
+export function extraKeyWorks(older: number, account: Account, now: number): boolean {
+  return 1 + older < maxKeysOf(account, now)
+}
 
-async function checkKey(key: string, account: Account | null): Promise<Account> {
-  if (!sameHash(await hashKey(key), account?.key_hash ?? '0'.repeat(64)) || !account) throw invalidKey()
-  return account
+function keyPaused(): BillingError {
+  return new BillingError(
+    403,
+    'api_key_paused',
+    'This API key is paused, because the account has no active plan that covers it. It works again when the account has one. ' +
+      `The primary API key of the account still works. Plans: ${PLANS_URL}`,
+  )
+}
+
+/** For what only the owner of the account may do. A leaked extra key must not be able to make or revoke keys. */
+export function requirePrimary(caller: Caller): Account {
+  if (caller.primary) return caller.account
+  throw new BillingError(403, 'primary_key_required', 'Only the primary API key of the account can do this. It is the key that was shown when the account was created.')
 }
 
 /** The same refusal on a check. An agent must not read "invalid key" as leave to sign without one. */
@@ -117,10 +145,12 @@ export function unavailable(request: Request, extra: Record<string, unknown> = {
   )
 }
 
-/** A deposit that was sent to be settled and is not credited yet, for the balance and for a refused new deposit. */
+/** A payment that was sent to be settled and is not credited yet, for the balance and for a refused new payment. */
 export interface OpenDeposit {
   depositId: string
   amountUsd: string
+  /** Only for a plan payment. */
+  plan?: PlanId
   status: 'settling' | 'unresolved'
   createdAt: string
   message: string
@@ -134,27 +164,41 @@ export async function openDepositOf(db: BillingDb, accountId: string): Promise<O
 export function openDepositView(row: Deposit | null): OpenDeposit | null {
   if (!row) return null
   const amountUsd = usd(row.amount_micros)
+  const [name, what] = row.plan ? ['payment', ` for the ${row.plan} plan`] : ['deposit', '']
   return {
     depositId: row.payment_id,
     amountUsd,
+    ...(row.plan ? { plan: row.plan } : {}),
     status: row.status === 'settling' ? 'settling' : 'unresolved',
     createdAt: new Date(row.created_at).toISOString(),
     // The id is in the text too, because an MCP tool error shows only the text.
-    message: `An earlier deposit of $${amountUsd} is still being confirmed. Do not sign a new payment yet. Read the balance in a minute. ` +
-      'If this deposit is still open then, send its request again with the same payment header. ' +
+    message: `An earlier ${name} of $${amountUsd}${what} is still being confirmed. Do not sign a new payment yet. Read the balance in a minute. ` +
+      `If this ${name} is still open then, send its request again with the same payment header. ` +
       `If that does not credit it, contact Custos with this depositId: ${row.payment_id}`,
   }
 }
 
 /**
- * Instead of payment terms while a deposit is open. Not a 402: an x402 client answers a 402 by signing, whatever its text
+ * Instead of payment terms while a deposit or a plan payment is open. Not a 402: an x402 client answers a 402 by signing, whatever its text
  * says. `refusal` is what was wrong with the payment on this request, when it had one.
  */
 export function depositUnconfirmed(open: OpenDeposit, refusal?: string): BillingError {
   return new BillingError(409, 'deposit_unconfirmed', refusal ? `${refusal} ${open.message}` : open.message, { openDeposit: open })
 }
 
+/** The plan that is active at `now`, or null. */
+export function activePlan(account: Account, now: number): Plan | null {
+  return account.plan_expires_at > now ? findPlan(account.plan) : null
+}
+
+/** How many API keys work at `now`, with the primary key counted. */
+export function maxKeysOf(account: Account, now: number): number {
+  return activePlan(account, now)?.maxKeys ?? FREE_MAX_KEYS
+}
+
 export interface Remaining {
+  /** Only while a plan is active. */
+  planChecksRemaining?: number
   freeMonthlyRemaining: number
   prepaidChecks: number
   totalChecksRemaining: number
@@ -163,7 +207,13 @@ export interface Remaining {
 export function remaining(account: Account, now: number): Remaining {
   const free = account.free_month < monthOf(now) ? FREE_MONTHLY_CHECKS : Math.max(0, FREE_MONTHLY_CHECKS - account.free_used)
   const prepaid = checksFor(account.prepaid_micros)
-  return { freeMonthlyRemaining: free, prepaidChecks: prepaid, totalChecksRemaining: free + prepaid }
+  const planned = activePlan(account, now) ? account.plan_checks : null
+  return {
+    ...(planned === null ? {} : { planChecksRemaining: planned }),
+    freeMonthlyRemaining: free,
+    prepaidChecks: prepaid,
+    totalChecksRemaining: (planned ?? 0) + free + prepaid,
+  }
 }
 
 /** When the free checks come back: the first moment of the next UTC month. */
@@ -200,8 +250,12 @@ export async function takeReminder(db: BillingDb, account: Account, now: number)
 
 export function balanceView(account: Account, now: number): Record<string, unknown> {
   const left = remaining(account, now)
+  const plan = activePlan(account, now)
   return {
     accountId: account.id,
+    plan: plan && { id: plan.id, checksRemaining: account.plan_checks, expiresAt: iso(account.plan_expires_at) },
+    planChecksRemaining: left.planChecksRemaining ?? 0,
+    maxActiveKeys: plan?.maxKeys ?? FREE_MAX_KEYS,
     freeMonthlyRemaining: left.freeMonthlyRemaining,
     freeMonthlyLimit: FREE_MONTHLY_CHECKS,
     freeResetsAt: freeResetsAt(now),
@@ -221,7 +275,8 @@ export function newAccountView(created: { accountId: string; apiKey: string }): 
     pricePerCheckUsd: PRICE_USD,
     minimumDepositUsd: MIN_DEPOSIT_USD,
     depositUrl: DEPOSIT_URL,
+    plansUrl: PLANS_URL,
     terms: TERMS_URL,
-    note: 'Save the API key now. It is shown once, and Custos stores only a hash of it. Send it as "Authorization: Bearer <key>". It is not a wallet key: never send Custos a private key or seed phrase.',
+    note: 'Save the API key now. It is shown once, and Custos stores only a hash of it. Send it as "Authorization: Bearer <key>". It is the primary key of the account. It is not a wallet key: never send Custos a private key or seed phrase.',
   }
 }

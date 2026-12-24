@@ -1,245 +1,17 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { getPlatformProxy } from 'wrangler'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { sameHash } from '../src/billing/accounts'
-import { billingEnabled, checksFor, FREE_MONTHLY_CHECKS, parseUsd, PAY_TO, USDC_BASE, usd } from '../src/billing/config'
+import { billingEnabled, checksFor, parseUsd, PAY_TO, USDC_BASE, usd } from '../src/billing/config'
 import { METER_MS } from '../src/billing/meter'
 import { REMINDER_BATCH, remindersScheduled, runReminders, type ReminderHook } from '../src/billing/reminders'
-import { claimDeposit, closeDeposit, findDeposit, STALE_SETTLING_MS, type Account, type BillingDb, type BillingStatement, type Deposit } from '../src/billing/store'
+import { claimDeposit, closeDeposit, findDeposit, STALE_SETTLING_MS, type BillingDb } from '../src/billing/store'
 import { encode } from '../src/billing/x402'
-import worker, { handle } from '../src/index'
-import type { AppEnv } from '../src/types'
-
-/** Written out here on purpose, so a change to the constant fails a test. */
-const WALLET = '0x46812349266F3D638871080CdF10e8502DC57d03'
-const PAYER = '0x1111111111111111111111111111111111111111'
-const OTHER = '0x2222222222222222222222222222222222222222'
-const FACILITATOR = 'https://facilitator.test/x402'
-const TX_HASH = '0x' + 'ab'.repeat(32)
-const DAY = 86_400_000
-const START = Date.UTC(2027, 0, 10, 12)
-
-type Json = Record<string, any>
-interface Call { path: string; body: Json; headers: Headers; redirect?: string }
-
-let proxy: Awaited<ReturnType<typeof getPlatformProxy<{ BILLING_DB: D1Database }>>>
-let db: BillingDb
-let facilitator: { calls: Call[]; verify: () => Response | Promise<Response>; settle: () => Response | Promise<Response> }
-let strayUrls: string[]
-let nonces = 0
-const originalFetch = globalThis.fetch
-
-/** A real D1 (workerd, in memory), because the balance rules live in its SQL. The migration file is what production runs. */
-beforeAll(async () => {
-  proxy = await getPlatformProxy<{ BILLING_DB: D1Database }>({ configPath: 'test/fixtures/wrangler.billing.jsonc', persist: false })
-  db = proxy.env.BILLING_DB
-  const sql = readFileSync('migrations/0001_billing.sql', 'utf8').replace(/--.*$/gm, '')
-  for (const statement of sql.split(';')) if (statement.trim()) await db.prepare(statement).run()
-}, 60_000)
-
-afterAll(async () => {
-  await proxy.dispose()
-})
-
-beforeEach(async () => {
-  await db.batch([db.prepare('DELETE FROM deposits'), db.prepare('DELETE FROM accounts')])
-  vi.useFakeTimers({ toFake: ['Date'], now: START })
-  vi.spyOn(console, 'log').mockImplementation(() => {})
-  vi.spyOn(console, 'error').mockImplementation(() => {})
-  strayUrls = []
-  let settled = 0
-  facilitator = {
-    calls: [],
-    verify: () => Response.json({ isValid: true, payer: PAYER }),
-    // Every transfer has its own hash, as on a chain.
-    settle: () => Response.json({ success: true, transaction: '0x' + (++settled).toString(16).padStart(64, '0'), network: 'base', payer: PAYER }),
-  }
-  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    if (url.startsWith(`${FACILITATOR}/`)) {
-      const path = url.slice(FACILITATOR.length + 1)
-      facilitator.calls.push({ path, body: JSON.parse(String(init?.body)), headers: new Headers(init?.headers), redirect: init?.redirect })
-      return path === 'verify' ? facilitator.verify() : facilitator.settle()
-    }
-    if (url === 'https://rpc56.test/' || url === 'https://rpc1.test/') return rpc(url, init)
-    if (url.startsWith('https://raw.githubusercontent.com/scamsniffer/')) return Response.json([])
-    if (url.startsWith('https://api.gopluslabs.io/')) return Response.json({ code: 1, result: {} })
-    if (url.startsWith('https://api.honeypot.is/')) return Response.json({ honeypotResult: { isHoneypot: false }, simulationResult: { sellTax: 0, buyTax: 0 } })
-    strayUrls.push(url)
-    throw new Error(`unexpected url ${url}`)
-  }
-})
-
-afterEach(() => {
-  globalThis.fetch = originalFetch
-  vi.useRealTimers()
-  vi.restoreAllMocks()
-  // No test may reach a live service.
-  expect(strayUrls).toEqual([])
-})
-
-function rpc(url: string, init?: RequestInit): Response {
-  const { method, id } = JSON.parse(String(init?.body)) as { method: string; id: number }
-  const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result })
-  if (method === 'eth_chainId') return ok(url.includes('rpc56') ? '0x38' : '0x1')
-  if (method === 'eth_getCode') return ok('0x')
-  if (method === 'eth_estimateGas') return ok('0x5208')
-  if (method === 'eth_simulateV1') return ok([{ calls: [{ status: '0x1', returnData: '0x', logs: [] }] }])
-  if (method === 'eth_call') return ok('0x' + '0'.repeat(64 * 5))
-  return Response.json({ jsonrpc: '2.0', id, error: { code: -32000, message: 'not mocked' } })
-}
-
-class Kv {
-  store = new Map<string, string>()
-  async get(key: string) { return this.store.get(key) ?? null }
-  async put(key: string, value: string) { this.store.set(key, value) }
-  async delete(key: string) { this.store.delete(key) }
-}
-
-function env(extra: Partial<AppEnv> = {}): AppEnv {
-  return {
-    CACHE: new Kv(),
-    CHECK_LIMIT: { limit: async () => ({ success: true }) },
-    LLM_BASE_URL: 'https://llm.test',
-    LLM_MODEL: 'x',
-    RPC_URL_56: 'https://rpc56.test/',
-    RPC_URL_1: 'https://rpc1.test/',
-    BILLING_ENABLED: 'true',
-    BILLING_DB: db,
-    X402_FACILITATOR_URL: FACILITATOR,
-    ...extra,
-  }
-}
-
-const off = (extra: Partial<AppEnv> = {}) => env({ BILLING_ENABLED: undefined, ...extra })
-
-interface Sent { status: number; body: Json; headers: Headers }
-
-async function send(method: string, path: string, options: { key?: string; auth?: string; body?: unknown; headers?: Record<string, string>; env?: AppEnv; pending?: Promise<unknown>[] } = {}): Promise<Sent> {
-  // A caller that passes its own list waits for the background work itself.
-  const pending = options.pending ?? []
-  const authorization = options.auth ?? (options.key ? `Bearer ${options.key}` : undefined)
-  const response = await handle(
-    new Request(`https://custos.test${path}`, {
-      method,
-      headers: { 'content-type': 'application/json', ...(authorization ? { authorization } : {}), ...options.headers },
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    }),
-    options.env ?? env(),
-    { waitUntil: (work) => void pending.push(work) },
-  )
-  if (!options.pending) await Promise.all(pending)
-  return { status: response.status, body: await response.json() as Json, headers: response.headers }
-}
-
-const TX = { chainId: 56, from: PAYER, to: OTHER, data: '0x', value: '1' }
-const SIGNATURE = { chainId: 1, from: PAYER, method: 'personal_sign', message: 'Hello from a test' }
-type Options = Parameters<typeof send>[2]
-const check = (key?: string, options: Options = {}) => send('POST', '/check', { key, body: TX, ...options })
-const checkSignature = (key?: string, options: Options = {}) => send('POST', '/check-signature', { key, body: SIGNATURE, ...options })
-const balance = async (key: string) => (await send('GET', '/v1/account', { key })).body
-
-/** Both REST routes and both hosted tools that cost a check, behind one shape. `billing` is what the caller sees. */
-const METERED: [string, (key?: string, options?: Options) => Promise<{ ok: boolean; message: string; billing?: Json; result: Json }>][] = [
-  ['POST /check', async (key, options) => rest(await check(key, options))],
-  ['POST /check-signature', async (key, options) => rest(await checkSignature(key, options))],
-  ['hosted custos_check', (key, options) => tool('custos_check', TX, key, options)],
-  ['hosted custos_check_signature', (key, options) => tool('custos_check_signature', SIGNATURE, key, options)],
-]
-const rest = ({ status, body }: Sent) => ({ ok: status === 200, message: body.error ?? '', billing: body.billing, result: body })
-
-async function rpcCall(method: string, params: Json, key?: string, options: Options = {}): Promise<Json> {
-  return (await send('POST', '/mcp', { key, ...options, body: { jsonrpc: '2.0', id: 1, method, params }, headers: { accept: 'application/json' } })).body
-}
-
-async function tool(name: string, args: Json, key?: string, options: Options = {}) {
-  const { result, error } = await rpcCall('tools/call', { name, arguments: args }, key, options)
-  if (error) return { ok: false, message: error.message as string, result: {} as Json }
-  const ok = result.isError !== true
-  return { ok, message: ok ? '' : result.content[0].text as string, billing: result.structuredContent?.billing as Json | undefined, result: (result.structuredContent ?? {}) as Json }
-}
-
-async function newAccount(): Promise<{ id: string; key: string }> {
-  const { status, body } = await send('POST', '/v1/accounts')
-  expect(status).toBe(201)
-  return { id: body.accountId, key: body.apiKey }
-}
-
-const row = async (id: string) => (await db.prepare('SELECT * FROM accounts WHERE id = ?1').bind(id).run<Account>()).results[0]!
-const deposits = async () => (await db.prepare('SELECT * FROM deposits').run<Deposit>()).results
-const set = (id: string, sql: string) => db.prepare(`UPDATE accounts SET ${sql} WHERE id = ?1`).bind(id).run()
-const useFree = (id: string) => set(id, `free_month = '${new Date().toISOString().slice(0, 7)}', free_used = ${FREE_MONTHLY_CHECKS}`)
-
-interface Pay { from?: string; to?: string; value?: string; nonce?: string; validAfter?: string; validBefore?: string }
-function authorization(pay: Pay) {
-  return {
-    signature: '0x' + '11'.repeat(65),
-    authorization: {
-      from: PAYER,
-      to: WALLET,
-      value: '1000000',
-      validAfter: '0',
-      validBefore: String(Math.floor(Date.now() / 1000) + 120),
-      nonce: '0x' + (++nonces).toString(16).padStart(64, '0'),
-      ...pay,
-    },
-  }
-}
-const v1 = (pay: Pay = {}, top: Json = {}) => ({ 'X-PAYMENT': encode({ x402Version: 1, scheme: 'exact', network: 'base', payload: authorization(pay), ...top }) })
-function v2(pay: Pay = {}, accepted: Json = {}) {
-  const payload = authorization(pay)
-  return { 'PAYMENT-SIGNATURE': encode({ x402Version: 2, payload, accepted: { scheme: 'exact', network: 'eip155:8453', asset: USDC_BASE, payTo: WALLET, amount: payload.authorization.value, ...accepted } }) }
-}
-const pay = (key: string, headers: Record<string, string>, options: Options = {}) => send('POST', '/v1/deposit', { key, headers, ...options })
-const paths = () => facilitator.calls.map((call) => call.path)
-
-/** A D1 that throws for the statements `broken` picks. */
-function flaky(broken: (sql: string) => boolean): BillingDb {
-  return {
-    prepare(sql) {
-      if (broken(sql)) throw new Error('D1_ERROR: internal detail')
-      return db.prepare(sql)
-    },
-    batch: (statements) => db.batch(statements),
-  }
-}
-const down = () => flaky(() => true)
-
-/** A D1 whose statements that `held` picks answer only after `gate`. Nothing is lost: they run late, as a slow D1 would. */
-function slow(held: (sql: string) => boolean, gate: Promise<unknown>): BillingDb {
-  const wrap = (statement: BillingStatement): BillingStatement => ({
-    bind: (...values) => wrap(statement.bind(...values)),
-    run: async <T>() => { await gate; return statement.run<T>() },
-  })
-  return { prepare: (sql) => (held(sql) ? wrap(db.prepare(sql)) : db.prepare(sql)), batch: (statements) => db.batch(statements) }
-}
-
-/** The real D1, with `meanwhile` run to its end just before call number `at`. `count` says how many calls there were. */
-function interrupted(at: number, meanwhile: () => Promise<void>): { store: BillingDb; count: () => number } {
-  const real = new WeakMap<BillingStatement, BillingStatement>()
-  let calls = 0
-  const next = async () => { if (++calls === at) await meanwhile() }
-  const wrap = (statement: BillingStatement): BillingStatement => {
-    const wrapped: BillingStatement = {
-      bind: (...values) => wrap(statement.bind(...values)),
-      run: async <T>() => { await next(); return statement.run<T>() },
-    }
-    real.set(wrapped, statement)
-    return wrapped
-  }
-  return {
-    store: { prepare: (sql) => wrap(db.prepare(sql)), batch: async <T>(statements: BillingStatement[]) => { await next(); return db.batch<T>(statements.map((item) => real.get(item)!)) } },
-    count: () => calls,
-  }
-}
-
-/** A promise that is settled from outside, for tests that need one request to wait for another. */
-function gate<T = void>() {
-  let open!: (value: T) => void
-  const promise = new Promise<T>((resolve) => { open = resolve })
-  return { promise, open }
-}
+import worker from '../src/index'
+import {
+  balance, check, checkSignature, DAY, db, deposits, down, env, facilitator, flaky, gate, interrupted, METERED, newAccount, off, OTHER, paths, pay, PAYER,
+  row, rpcCall, send, set, SIGNATURE, slow, START, tool, TX, TX_HASH, useFree, v1, v2, WALLET, type Json, type Options, type Sent,
+} from './billing-harness'
 
 describe('billing constants and config', () => {
   it('pays only the confirmed wallet, everywhere it is written', () => {
@@ -250,6 +22,26 @@ describe('billing constants and config', () => {
       ...['src', 'test', 'migrations', '../mcp/src', '../mcp/test', '../skill', '../web/src', '../web/public', '../docs'].flatMap(walk)]
     const found = files.flatMap((file) => [...readFileSync(file, 'utf8').matchAll(/0x(?:4681[0-9a-z]+|[0-9a-z]+57d03)\b/gi)].map(([address]) => ({ file, address })))
     for (const { file, address } of found) expect(address, file).toBe(WALLET)
+    // A typo near the start or the end escapes that, so an address that shares many places with the wallet counts too.
+    const near = (address: string) => {
+      const [a, b] = [address.toLowerCase(), WALLET.toLowerCase()]
+      const matches = (x: string, y: string) => [...x].filter((char, i) => char === y[i]).length
+      return Math.max(matches(a, b), matches([...a].reverse().join(''), [...b].reverse().join(''))) >= 14
+    }
+    expect([`0x5${WALLET.slice(3)}`, `${WALLET.slice(0, -2)}13`, WALLET.slice(0, 20) + WALLET.slice(21), WALLET.toLowerCase()].every(near)).toBe(true)
+    expect(near(USDC_BASE)).toBe(false)
+    let checked = 0
+    for (const file of files) {
+      for (const [address] of readFileSync(file, 'utf8').matchAll(/0x[0-9a-z]{36,44}\b/gi)) {
+        checked += 1
+        if (near(address)) expect(address, file).toBe(WALLET)
+      }
+    }
+    expect(checked).toBeGreaterThan(100)
+    // The scan covers the plan code, its migration and its tests.
+    for (const file of ['src/billing/plans.ts', 'src/billing/keys.ts', 'src/billing/limits.ts', 'migrations/0002_subscriptions.sql', 'test/subscriptions.test.ts', 'test/billing-harness.ts']) {
+      expect(files).toContain(file)
+    }
     for (const file of ['src/billing/config.ts', '../mcp/src/billing.ts', '../README.md', '../mcp/README.md', '../skill/custos/SKILL.md']) {
       expect(found.map((item) => item.file)).toContain(file)
     }
@@ -307,8 +99,9 @@ describe('billing off', () => {
   })
 
   it('has no account, balance or deposit route', async () => {
-    for (const [method, path] of [['POST', '/v1/accounts'], ['GET', '/v1/account'], ['GET', '/v1/balance'], ['POST', '/v1/deposit']] as const) {
-      const { status, body } = await send(method, path, { env: off() })
+    for (const [method, path] of [['POST', '/v1/accounts'], ['GET', '/v1/account'], ['GET', '/v1/balance'], ['POST', '/v1/deposit'], ['GET', '/v1/plans'], ['POST', '/v1/subscribe'],
+      ['GET', '/v1/account/keys'], ['POST', '/v1/account/keys'], ['DELETE', '/v1/account/keys/primary']] as const) {
+      const { status, body } = await send(method, path, { env: off({ BILLING_DB: down() }) })
       expect({ status, body }).toEqual({ status: 404, body: { error: 'Not found.' } })
     }
     expect(facilitator.calls).toEqual([])
@@ -391,8 +184,9 @@ describe('accounts', () => {
   it('shows a new balance on both paths', async () => {
     const { id, key } = await newAccount()
     const expected = {
-      accountId: id, freeMonthlyRemaining: 25, freeMonthlyLimit: 25, freeResetsAt: '2027-02-01T00:00:00.000Z', prepaidChecks: 0, prepaidUsd: '0.00',
+      accountId: id, plan: null, planChecksRemaining: 0, maxActiveKeys: 1, freeMonthlyRemaining: 25, freeMonthlyLimit: 25, freeResetsAt: '2027-02-01T00:00:00.000Z', prepaidChecks: 0, prepaidUsd: '0.00',
       totalChecksRemaining: 25, pricePerCheckUsd: '0.005', lastCheckAt: null, lastReminderAt: null,
+      apiKeys: [{ id: 'primary', name: 'Primary key', primary: true, status: 'active', createdAt: '2027-01-10T12:00:00.000Z' }],
     }
     expect((await send('GET', '/v1/account', { key })).body).toEqual(expected)
     expect((await send('GET', '/v1/balance', { key })).body).toEqual(expected)
@@ -610,7 +404,7 @@ describe('hosted billing tools', () => {
   it('lists them with billing on, and describes the billing field on both checks only', async () => {
     const { result } = await rpcCall('tools/list', {})
     const names = result.tools.map((item: Json) => item.name)
-    expect(names.slice(-2)).toEqual(['custos_balance', 'custos_deposit'])
+    expect(names.slice(-5)).toEqual(['custos_balance', 'custos_deposit', 'custos_plans', 'custos_subscribe', 'custos_keys'])
     const withBilling = result.tools.filter((item: Json) => item.outputSchema?.properties?.billing).map((item: Json) => item.name)
     expect(withBilling).toEqual(['custos_check', 'custos_check_signature'])
   })
@@ -1305,7 +1099,7 @@ describe('the operator procedure for unresolved deposits', () => {
 
   it('credits nothing when the transaction already paid for another deposit', async () => {
     const { id } = await stuck()
-    await db.prepare("INSERT INTO deposits VALUES ('other', ?1, 1000000, 'credited', ?2, 1, 1)").bind(id, TX_HASH).run()
+    await db.prepare("INSERT INTO deposits (payment_id, account_id, amount_micros, status, tx_hash, created_at, updated_at) VALUES ('other', ?1, 1000000, 'credited', ?2, 1, 1)").bind(id, TX_HASH).run()
     await expect(run(credit!)).rejects.toThrow(/UNIQUE/)
     for (const statement of split(credit!)) await statement.run().catch(() => {})
     expect((await row(id)).prepaid_micros).toBe(0)
@@ -1700,7 +1494,7 @@ describe('balance reminder', () => {
 describe('copy', () => {
   it('keeps the house rules in everything a caller can read', async () => {
     const { id, key } = await newAccount()
-    const texts: unknown[] = [(await rpcCall('tools/list', {})).result.tools.slice(-2), (await tool('custos_deposit', {})).result, (await send('POST', '/v1/accounts')).body]
+    const texts: unknown[] = [(await rpcCall('tools/list', {})).result.tools.slice(-5), (await tool('custos_deposit', {})).result, (await send('POST', '/v1/accounts')).body]
     texts.push((await send('POST', '/v1/deposit', { key })).body, (await pay(key, v1({ to: OTHER }))).body, (await send('GET', '/v1/account')).body)
     facilitator.settle = () => Promise.reject(new Error('down'))
     texts.push((await pay(key, v1())).body)

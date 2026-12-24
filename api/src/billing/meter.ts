@@ -2,10 +2,10 @@ import type { Background } from '../telemetry'
 import { withTimeout } from '../time'
 import type { AppEnv } from '../types'
 import {
-  accountFor, apiKeyOf, BillingError, freeResetsAt, missingKey, openDepositView, remaining, takeReminder, uncheckedBecause,
+  apiKeyOf, BillingError, callerOf, freeResetsAt, missingKey, openDepositView, remaining, takeReminder, uncheckedBecause,
   type BalanceReminder, type OpenDeposit, type Remaining,
 } from './accounts'
-import { billingEnabled, DEPOSIT_URL, FREE_MONTHLY_CHECKS, keylessAllowed, MIN_DEPOSIT_USD, PRICE_USD } from './config'
+import { billingEnabled, DEPOSIT_URL, FREE_MONTHLY_CHECKS, keylessAllowed, MIN_DEPOSIT_USD, PLANS_URL, PRICE_USD } from './config'
 import { consumeCheck, findAccountAndOpenDeposit, refundCheck, type BillingDb, type Source } from './store'
 
 /** How long a check waits for the billing database, for all of its reads and writes together. */
@@ -34,7 +34,7 @@ async function charge(request: Request, env: AppEnv, ctx?: Background): Promise<
   try {
     return await chargeKey(request, env, ctx)
   } catch (err) {
-    throw err instanceof BillingError && err.status === 401 ? uncheckedBecause(err) : err
+    throw err instanceof BillingError && (err.status === 401 || err.status === 403) ? uncheckedBecause(err) : err
   }
 }
 
@@ -60,15 +60,15 @@ async function chargeKey(request: Request, env: AppEnv, ctx?: Background): Promi
 
 async function takeCheck(db: BillingDb, key: string, signal: AbortSignal, ctx?: Background): Promise<Ticket> {
   const now = Date.now()
-  const before = await accountFor(db, key)
+  const { account: before } = await callerOf(db, key, now)
   // Too late already: nothing has changed yet, so there is nothing to give back.
   if (signal.aborted) throw new Error('meter timed out')
   const { reminder } = await takeReminder(db, before, now)
-  let taken = await consumeCheck(db, before.id, now)
+  let taken = await consumeCheck(db, before, now)
   if (!taken) {
     const { account, open } = await findAccountAndOpenDeposit(db, before.id)
-    // A deposit that was credited just after the charge was refused pays for this check.
-    if (account && remaining(account, now).totalChecksRemaining > 0) taken = await consumeCheck(db, before.id, now)
+    // A payment that was credited just after the charge was refused pays for this check.
+    if (account && remaining(account, now).totalChecksRemaining > 0) taken = await consumeCheck(db, account, now)
     if (!taken) throw exhausted(now, openDepositView(open))
   }
   return {
@@ -100,7 +100,7 @@ function exhausted(now: number, open: OpenDeposit | null): BillingError {
       prepaidChecks: 0,
       totalChecksRemaining: 0,
       freeResetsAt: resets,
-      ...(open ? { openDeposit: open } : { deposit: { method: 'POST', url: DEPOSIT_URL, minimumUsd: MIN_DEPOSIT_USD, pricePerCheckUsd: PRICE_USD } }),
+      ...(open ? { openDeposit: open } : { deposit: { method: 'POST', url: DEPOSIT_URL, minimumUsd: MIN_DEPOSIT_USD, pricePerCheckUsd: PRICE_USD }, plansUrl: PLANS_URL }),
     },
   )
 }
