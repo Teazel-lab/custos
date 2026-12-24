@@ -206,7 +206,7 @@ describe("custos_balance and custos_deposit", () => {
 
 describe("plans", () => {
   const PLAN = {
-    id: "team", name: "Team", description: "For a company.", priceUsd: "109.00", amountAtomic: "109000000", periodDays: 30, checks: 40_000, maxActiveKeys: 10,
+    id: "team", name: "Team", description: "For a company.", priceUsd: "109.00", amountAtomic: "109000000", periodDays: 30, checks: 23_000, maxActiveKeys: 10,
     rateLimit: { checksPerMinute: 300, per: "account" },
   };
   const LIST = { plans: [PLAN], payTo: WALLET, asset: USDC_BASE, network: "base", subscribeUrl: "https://api.custosprotocol.com/v1/subscribe", rules: ["A rule."] };
@@ -275,8 +275,8 @@ describe("plans", () => {
   });
 
   it("show in the balance and in the billing field, and an answer without them stays valid", async () => {
-    const plan = { id: "team", checksRemaining: 39_999, expiresAt: "2027-02-09T12:00:00.000Z" };
-    const full = { ...BALANCE, plan, planChecksRemaining: 39_999, maxActiveKeys: 10, apiKeys: [PRIMARY, EXTRA], openDeposit: { ...OPEN, plan: "team" } };
+    const plan = { id: "team", checksRemaining: 22_999, expiresAt: "2027-02-09T12:00:00.000Z" };
+    const full = { ...BALANCE, plan, planChecksRemaining: 22_999, maxActiveKeys: 10, apiKeys: [PRIMARY, EXTRA], openDeposit: { ...OPEN, plan: "team" } };
     for (const body of [full, { ...BALANCE, plan: null, planChecksRemaining: 0, maxActiveKeys: 1 }, BALANCE]) {
       const result = await (await connect(api(body).fetch, ENV)).callTool({ name: "custos_balance", arguments: {} });
       expect(result.structuredContent).toEqual(body);
@@ -284,7 +284,7 @@ describe("plans", () => {
     for (const bad of [{ plan: "team" }, { plan: { id: "team" } }, { planChecksRemaining: -1 }]) {
       await expect(readBalance({ fetch: api({ ...full, ...bad }).fetch, env: ENV })).rejects.toThrow("expected shape");
     }
-    const billing = { source: "plan", planChecksRemaining: 39_999, freeMonthlyRemaining: 25, prepaidChecks: 0, totalChecksRemaining: 40_024 };
+    const billing = { source: "plan", planChecksRemaining: 22_999, freeMonthlyRemaining: 25, prepaidChecks: 0, totalChecksRemaining: 23_024 };
     const checked = await (await connect(api({ ...CHECK, billing }).fetch, ENV)).callTool({ name: "custos_check", arguments: TX });
     expect(checked.structuredContent).toMatchObject({ verdict: "warn", billing });
   });

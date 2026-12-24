@@ -12,9 +12,9 @@ import {
 
 /** Written out here on purpose, so a change to a price, quota or cap fails a test. */
 const SPEC = [
-  ['starter', 29_000_000, '29.00', 10_000, 1],
-  ['team', 109_000_000, '109.00', 40_000, 10],
-  ['company', 229_000_000, '229.00', 100_000, 50],
+  ['starter', 29_000_000, '29.00', 6_000, 1],
+  ['team', 109_000_000, '109.00', 23_000, 10],
+  ['company', 229_000_000, '229.00', 47_000, 50],
 ] as const
 const PRICE = Object.fromEntries(SPEC.map(([id, micros]) => [id, String(micros)])) as Record<PlanId, string>
 const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
@@ -93,7 +93,7 @@ describe('migration 0002', () => {
     const insert = (plan: string | null, quota: number | null) =>
       db.prepare("INSERT INTO deposits (payment_id, account_id, amount_micros, status, created_at, updated_at, plan, plan_quota) VALUES ('p', ?1, 29000000, 'failed', 1, 1, ?2, ?3)").bind(id, plan, quota).run()
     for (const [plan, quota] of [['starter', null], [null, 5], ['starter', 0], ['gold', 5]] as const) await expect(insert(plan, quota)).rejects.toThrow()
-    await insert('starter', 10_000)
+    await insert('starter', 6_000)
   })
 })
 
@@ -254,7 +254,7 @@ describe('plan payments fail closed', () => {
     // The 30 days start when the plan does.
     expect(body.balance.plan.expiresAt).toBe(new Date(START + 31 * DAY).toISOString())
     expect((await subscribe(key, 'team', header)).body.status).toBe('already_activated')
-    expect(await row(id)).toMatchObject({ plan_checks: 40_000 })
+    expect(await row(id)).toMatchObject({ plan_checks: 23_000 })
   })
 
   it('neither loses nor doubles a paid plan when D1 fails at the credit', async () => {
@@ -265,7 +265,7 @@ describe('plan payments fail closed', () => {
     expect((await row(id)).plan).toBeNull()
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).toContain('credit_failed')
     await buy(key, 'company', header)
-    expect(await row(id)).toMatchObject({ plan: 'company', plan_checks: 100_000 })
+    expect(await row(id)).toMatchObject({ plan: 'company', plan_checks: 47_000 })
   })
 
   it('does not settle when D1 cannot reserve the payment, and gives no terms when it cannot say what is open', async () => {
@@ -296,9 +296,9 @@ describe('one payment, one use', () => {
     const nonce = '0x' + 'aB'.repeat(32)
     const first = await buy(key, 'starter', v1({ ...price('starter'), nonce }))
     for (const header of [v1({ ...price('starter'), nonce }), v1({ ...price('starter'), nonce: nonce.toLowerCase() }), v2({ ...price('starter'), nonce })]) {
-      expect((await subscribe(key, 'starter', header)).body).toMatchObject({ status: 'already_activated', checks: 10_000, transaction: first.transaction, depositId: first.depositId })
+      expect((await subscribe(key, 'starter', header)).body).toMatchObject({ status: 'already_activated', checks: 6_000, transaction: first.transaction, depositId: first.depositId })
     }
-    expect(await row(id)).toMatchObject({ plan_checks: 10_000, plan_expires_at: START + 30 * DAY })
+    expect(await row(id)).toMatchObject({ plan_checks: 6_000, plan_expires_at: START + 30 * DAY })
     expect(paths()).toEqual(['verify', 'settle'])
   })
 
@@ -314,7 +314,7 @@ describe('one payment, one use', () => {
       expect(result.status === 200 || result.body.code === 'deposit_in_progress').toBe(true)
     }
     expect(paths().filter((path) => path === 'settle')).toHaveLength(1)
-    expect(await row(id)).toMatchObject({ plan_checks: 40_000, plan_expires_at: START + 30 * DAY })
+    expect(await row(id)).toMatchObject({ plan_checks: 23_000, plan_expires_at: START + 30 * DAY })
   })
 
   it('is not a plan after it was a deposit, nor the reverse, nor another plan or account', async () => {
@@ -331,7 +331,7 @@ describe('one payment, one use', () => {
       expect({ status: result.status, code: result.body.code }).toEqual({ status: 409, code: 'payment_already_used' })
     }
     expect([await row(a.id), await row(b.id)]).toEqual(before)
-    expect(before[0]).toMatchObject({ prepaid_micros: 29_000_000, credited_micros: 29_000_000, plan_checks: 10_000 })
+    expect(before[0]).toMatchObject({ prepaid_micros: 29_000_000, credited_micros: 29_000_000, plan_checks: 6_000 })
     expect(facilitator.calls).toHaveLength(calls)
   })
 
@@ -342,7 +342,7 @@ describe('one payment, one use', () => {
       facilitator.calls.length = 0
       await Promise.all(Array.from({ length: 8 }, (_, n) => (n % 2 ? pay(key, header) : subscribe(key, 'starter', header))))
       const { prepaid_micros, plan_checks } = await row(id)
-      expect([[29_000_000, 0], [0, 10_000]]).toContainEqual([prepaid_micros, plan_checks])
+      expect([[29_000_000, 0], [0, 6_000]]).toContainEqual([prepaid_micros, plan_checks])
       expect(paths().filter((path) => path === 'settle')).toHaveLength(1)
     }
   })
@@ -381,14 +381,14 @@ describe('one payment, one use', () => {
     // A plan payment that is applied but not marked keeps every other one waiting, and is then only marked.
     await mark('plan', 'settling')
     expect(await claimDeposit(db, 'second', id, 29_000_000, 3, true, starter)).toBe(true)
-    await set(id, `plan = 'starter', plan_checks = 10000, plan_expires_at = ${START + 30 * DAY}, plan_payment_id = 'plan'`)
+    await set(id, `plan = 'starter', plan_checks = 6000, plan_expires_at = ${START + 30 * DAY}, plan_payment_id = 'plan'`)
     const applied = await row(id)
     expect(await creditPlan(db, 'second', TX_HASH, START)).toBeNull()
     expect((await findDeposit(db, 'second'))!.status).toBe('settling')
     expect(await creditPlan(db, 'plan', TX_HASH, START)).toBeNull()
     expect((await findDeposit(db, 'plan'))!.status).toBe('credited')
     expect(await row(id)).toEqual(applied)
-    expect(await creditPlan(db, 'second', '0x' + 'cd'.repeat(32), START)).toMatchObject({ plan_checks: 20_000 })
+    expect(await creditPlan(db, 'second', '0x' + 'cd'.repeat(32), START)).toMatchObject({ plan_checks: 12_000 })
   })
 
   it('refuses one transaction hash for a deposit and a plan', async () => {
@@ -466,7 +466,7 @@ describe('no new terms while a payment is open', () => {
     results.forEach(noTerms)
     expect(paths().filter((path) => path === 'settle')).toHaveLength(1)
     expect(await deposits()).toHaveLength(1)
-    expect([10_000, 100_000]).toContain((await row(id)).plan_checks)
+    expect([6_000, 47_000]).toContain((await row(id)).plan_checks)
   })
 
   it.each<[string, (key: string, options: Options) => Promise<Json>]>([
@@ -483,7 +483,7 @@ describe('no new terms while a payment is open', () => {
       const credit = async () => void await buy(key, 'starter', header)
       const { store, count } = interrupted(at, credit)
       const body = await read(key, { env: env({ BILLING_DB: store }) })
-      expect({ at, shown: body.planChecksRemaining === 10_000 || body.openDeposit !== undefined }).toEqual({ at, shown: true })
+      expect({ at, shown: body.planChecksRemaining === 6_000 || body.openDeposit !== undefined }).toEqual({ at, shown: true })
       if (count() < at) break
     }
   })
@@ -503,7 +503,7 @@ describe.each(METERED)('plan checks on %s', (_name, run) => {
     expect(refused.message).toContain('No checks left, so this request is unchecked. Do not sign it.')
     // A payment for the plan makes it work again at once.
     await buy(key, 'starter')
-    expect((await run(key)).billing).toMatchObject({ source: 'plan', planChecksRemaining: 9_999 })
+    expect((await run(key)).billing).toMatchObject({ source: 'plan', planChecksRemaining: 5_999 })
   })
 
   it('are never spent twice when requests race across the end of the quota', async () => {
@@ -530,14 +530,14 @@ describe('plan metering rules', () => {
     const { id, key } = await subscriber('team')
     await set(id, 'prepaid_micros = 1000000')
     vi.setSystemTime(START + 30 * DAY - 1)
-    expect((await check(key)).body.billing).toMatchObject({ source: 'plan', planChecksRemaining: 39_999, prepaidChecks: 200 })
+    expect((await check(key)).body.billing).toMatchObject({ source: 'plan', planChecksRemaining: 22_999, prepaidChecks: 200 })
     vi.setSystemTime(START + 30 * DAY)
     expect(await balance(key)).toMatchObject({ plan: null, planChecksRemaining: 0, maxActiveKeys: 1, freeMonthlyRemaining: 25, prepaidChecks: 200, totalChecksRemaining: 225 })
     expect((await check(key)).body.billing).toEqual({ source: 'free', freeMonthlyRemaining: 24, prepaidChecks: 200, totalChecksRemaining: 224 })
     await useFree(id)
     expect((await check(key)).body.billing).toMatchObject({ source: 'prepaid', prepaidChecks: 199 })
     // Nothing from the old plan comes back with a new one.
-    expect((await buy(key, 'team')).balance).toMatchObject({ planChecksRemaining: 40_000, prepaidChecks: 199, plan: { expiresAt: new Date(START + 60 * DAY).toISOString() } })
+    expect((await buy(key, 'team')).balance).toMatchObject({ planChecksRemaining: 23_000, prepaidChecks: 199, plan: { expiresAt: new Date(START + 60 * DAY).toISOString() } })
     vi.setSystemTime(START + 3_650 * DAY)
     expect(await balance(key)).toMatchObject({ plan: null, prepaidChecks: 199, prepaidUsd: '0.995' })
   })
@@ -576,10 +576,10 @@ describe('renewing and changing a plan', () => {
     await set(id, 'plan_checks = 1234, prepaid_micros = 1000000')
     vi.setSystemTime(START + 10 * DAY)
     await buy(key, 'starter')
-    expect(await row(id)).toMatchObject({ plan: 'starter', plan_checks: 11_234, plan_expires_at: START + 60 * DAY, prepaid_micros: 1_000_000 })
+    expect(await row(id)).toMatchObject({ plan: 'starter', plan_checks: 7_234, plan_expires_at: START + 60 * DAY, prepaid_micros: 1_000_000 })
     // Also when it is already paid far ahead.
     await buy(key, 'starter')
-    expect(await row(id)).toMatchObject({ plan_checks: 21_234, plan_expires_at: START + 90 * DAY })
+    expect(await row(id)).toMatchObject({ plan_checks: 13_234, plan_expires_at: START + 90 * DAY })
   })
 
   it('starts a larger plan at once, for 30 days, and keeps the checks that are left', async () => {
@@ -587,9 +587,9 @@ describe('renewing and changing a plan', () => {
     await set(id, 'plan_checks = 400, prepaid_micros = 1000000')
     vi.setSystemTime(START + 10 * DAY)
     await buy(key, 'team')
-    expect(await row(id)).toMatchObject({ plan: 'team', plan_checks: 40_400, plan_expires_at: START + 40 * DAY, prepaid_micros: 1_000_000 })
+    expect(await row(id)).toMatchObject({ plan: 'team', plan_checks: 23_400, plan_expires_at: START + 40 * DAY, prepaid_micros: 1_000_000 })
     await buy(key, 'company')
-    expect(await row(id)).toMatchObject({ plan: 'company', plan_checks: 140_400, plan_expires_at: START + 40 * DAY })
+    expect(await row(id)).toMatchObject({ plan: 'company', plan_checks: 70_400, plan_expires_at: START + 40 * DAY })
   })
 
   it('gives no terms for a larger plan that would end sooner than the days already paid for', async () => {
@@ -623,7 +623,7 @@ describe('renewing and changing a plan', () => {
     expect(paths()).toEqual(['verify', 'settle'])
     vi.setSystemTime(START + 30 * DAY)
     await buy(key, 'starter')
-    expect(await row(id)).toMatchObject({ plan: 'starter', plan_checks: 10_000, plan_expires_at: START + 60 * DAY })
+    expect(await row(id)).toMatchObject({ plan: 'starter', plan_checks: 6_000, plan_expires_at: START + 60 * DAY })
   })
 
   it('decides the same in code and in the statement that reserves a payment', async () => {
@@ -644,8 +644,8 @@ describe('renewing and changing a plan', () => {
   /** Only reachable when an operator reopens a payment, but the money has moved by then, so nothing may be lost. */
   it('never takes anything away when a payment is credited late, whatever the plan is by then', async () => {
     for (const [current, paid, expected] of [
-      ['company', 'starter', { plan: 'company', plan_checks: 10_007, plan_expires_at: START + 30 * DAY }],
-      ['starter', 'team', { plan: 'team', plan_checks: 40_007, plan_expires_at: START + 30 * DAY }],
+      ['company', 'starter', { plan: 'company', plan_checks: 6_007, plan_expires_at: START + 30 * DAY }],
+      ['starter', 'team', { plan: 'team', plan_checks: 23_007, plan_expires_at: START + 30 * DAY }],
     ] as const) {
       const { id } = await newAccount()
       const payment = `late:${current}`
@@ -855,7 +855,7 @@ describe('rate limits per plan', () => {
       expect(result.ok).toBe(false)
       expect(result.message).toContain('Rate limit exceeded.')
     }
-    expect((await row(starter.id)).plan_checks).toBe(10_000)
+    expect((await row(starter.id)).plan_checks).toBe(6_000)
     const second = (await addKey(team.key)).body.apiKey
     // Both keys of the account share its room.
     const passed: boolean[] = []
@@ -864,7 +864,7 @@ describe('rate limits per plan', () => {
     expect(bound.TEAM_LIMIT.used).toEqual(new Map([[team.id, 4]]))
     expect((await run(company.key, limited)).ok).toBe(true)
     expect(bound.COMPANY_LIMIT.used.get(company.id)).toBe(1)
-    expect((await row(team.id)).plan_checks).toBe(39_997)
+    expect((await row(team.id)).plan_checks).toBe(22_997)
   })
 
   it('asks the standard limit first, and only that while there is room', async () => {
@@ -993,8 +993,8 @@ describe('the operator procedure for unresolved plan payments', () => {
   it('starts the plan once, however often it is run, and the payment is known afterwards', async () => {
     const { id, key } = await stuck()
     const [applied, marked] = await run(credit!, PAYMENT, TX_HASH.toUpperCase().replace('0X', '0x'))
-    expect(applied).toMatchObject([{ id, plan: 'team', plan_checks: 40_000, plan_payment_id: PAYMENT }])
-    expect(marked).toEqual([{ payment_id: PAYMENT, status: 'credited', plan: 'team', plan_quota: 40_000 }])
+    expect(applied).toMatchObject([{ id, plan: 'team', plan_checks: 23_000, plan_payment_id: PAYMENT }])
+    expect(marked).toEqual([{ payment_id: PAYMENT, status: 'credited', plan: 'team', plan_quota: 23_000 }])
     const after = await row(id)
     near(after.plan_expires_at, 30)
     expect(await run(credit!)).toEqual([[], []])
@@ -1040,7 +1040,7 @@ describe('the operator procedure for unresolved plan payments', () => {
     const { id, key } = await stuck()
     await split(credit!)[0]!.run()
     const applied = await row(id)
-    expect(applied).toMatchObject({ plan: 'team', plan_checks: 40_000 })
+    expect(applied).toMatchObject({ plan: 'team', plan_checks: 23_000 })
     expect(await run(half!)).toEqual([[{ id, payment_id: PAYMENT, status: 'unresolved', plan: 'team' }]])
     expect(await run(close!)).toEqual([[]])
     // Another plan payment of the account waits, so the first one cannot be forgotten and applied twice.
@@ -1051,14 +1051,14 @@ describe('the operator procedure for unresolved plan payments', () => {
     expect(await state()).toBe('credited')
     expect(await run(half!)).toEqual([[]])
     expect((await run(credit!, 'base:p:2', '0x' + 'cd'.repeat(32))).map((item) => item.length)).toEqual([1, 1])
-    expect(await row(id)).toMatchObject({ plan: 'team', plan_checks: 50_000 })
+    expect(await row(id)).toMatchObject({ plan: 'team', plan_checks: 29_000 })
   })
 
   it('applies once when the command is run many times at once, whole or in parts', async () => {
     const { id } = await stuck('starter')
     await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? run(credit!) : Promise.all(split(credit!).map((item) => item.run())))))
     await run(credit!)
-    expect(await row(id)).toMatchObject({ plan_checks: 10_000 })
+    expect(await row(id)).toMatchObject({ plan_checks: 6_000 })
     expect(await state()).toBe('credited')
   })
 

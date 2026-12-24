@@ -9,9 +9,9 @@ const PRICE_MICROS = 5_000;
 const MIN_MICROS = 1_000_000;
 /** The plans and their exact prices. Terms with another price are refused, so a changed API answer cannot raise what a user signs. */
 export const PLANS = [
-  { id: "starter", priceMicros: 29_000_000, checks: 10_000, maxActiveKeys: 1 },
-  { id: "team", priceMicros: 109_000_000, checks: 40_000, maxActiveKeys: 10 },
-  { id: "company", priceMicros: 229_000_000, checks: 100_000, maxActiveKeys: 50 },
+  { id: "starter", priceMicros: 29_000_000, checks: 6_000, maxActiveKeys: 1 },
+  { id: "team", priceMicros: 109_000_000, checks: 23_000, maxActiveKeys: 10 },
+  { id: "company", priceMicros: 229_000_000, checks: 47_000, maxActiveKeys: 50 },
 ] as const;
 export type PlanId = (typeof PLANS)[number]["id"];
 const PLAN_DAYS = 30;

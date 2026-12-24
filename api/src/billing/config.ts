@@ -39,9 +39,9 @@ export interface Plan {
 
 /** Smallest first. The order is what makes a plan smaller or larger than another. */
 export const PLANS: readonly Plan[] = [
-  { id: 'starter', name: 'Starter', description: 'Checks for one agent or developer, with one API key.', priceMicros: 29_000_000, checks: 10_000, maxKeys: 1, checksPerMinute: 60, limiter: null },
-  { id: 'team', name: 'Team', description: 'For a company with several agents: up to 10 API keys that share one balance.', priceMicros: 109_000_000, checks: 40_000, maxKeys: 10, checksPerMinute: 300, limiter: 'TEAM_LIMIT' },
-  { id: 'company', name: 'Company', description: 'For a larger company: up to 50 API keys that share one balance, and the highest rate limit.', priceMicros: 229_000_000, checks: 100_000, maxKeys: 50, checksPerMinute: 1_000, limiter: 'COMPANY_LIMIT' },
+  { id: 'starter', name: 'Starter', description: 'Checks for one agent or developer, with one API key.', priceMicros: 29_000_000, checks: 6_000, maxKeys: 1, checksPerMinute: 60, limiter: null },
+  { id: 'team', name: 'Team', description: 'For a company with several agents: up to 10 API keys that share one balance.', priceMicros: 109_000_000, checks: 23_000, maxKeys: 10, checksPerMinute: 300, limiter: 'TEAM_LIMIT' },
+  { id: 'company', name: 'Company', description: 'For a larger company: up to 50 API keys that share one balance, and the highest rate limit.', priceMicros: 229_000_000, checks: 47_000, maxKeys: 50, checksPerMinute: 1_000, limiter: 'COMPANY_LIMIT' },
 ]
 export const PLAN_DAYS = 30
 export const PLAN_MS = PLAN_DAYS * 86_400_000

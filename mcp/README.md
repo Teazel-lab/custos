@@ -67,7 +67,7 @@ A `provider_failed` reason means that provider did not answer. It does not mean 
 
 - `custos_balance` reads the checks left: those of the active plan, 25 free ones per UTC month, and prepaid ones, which never expire. It also shows the plan and when it ends. Tell the user about a `balanceReminder` once. While `openDeposit` is present, an earlier payment is still being confirmed, so do not sign a new payment yet.
 - `custos_deposit` returns instructions for a prepaid deposit over x402: USDC on Base, at least $1, $0.005 per check, so $1 buys 200 checks. It does not pay or sign. While an earlier deposit is still being confirmed, it returns an error that says so and gives no instructions. It refuses terms that name any wallet other than `0x46812349266F3D638871080CdF10e8502DC57d03`.
-- `custos_plans` lists the 30-day plans: `starter` ($29, 10,000 checks, 1 API key), `team` ($109, 40,000 checks, up to 10 keys) and `company` ($229, 100,000 checks, up to 50 keys), with the rules for renewing and changing.
+- `custos_plans` lists the 30-day plans: `starter` ($29, 6,000 checks, 1 API key), `team` ($109, 23,000 checks, up to 10 keys) and `company` ($229, 47,000 checks, up to 50 keys), with the rules for renewing and changing.
 - `custos_subscribe` returns instructions to pay for a plan over x402. It does not pay or sign, it needs the primary API key, and it refuses terms with another wallet or another price.
 - `custos_keys` lists the API keys of the account without showing them. It needs the primary API key. Add and revoke keys with the API, not through a model.
 

@@ -835,9 +835,9 @@ The address is a constant in the code, so no setting can redirect a payment. A p
 
 | Plan | Price | Checks | API keys that work at once | Rate limit for checks |
 | --- | --- | --- | --- | --- |
-| `starter` | $29 | 10,000 | 1 | The standard one: 60 a minute per IP address |
-| `team` | $109 | 40,000 | 10 | 300 a minute per account, on top of the standard one |
-| `company` | $229 | 100,000 | 50 | 1,000 a minute per account, on top of the standard one |
+| `starter` | $29 | 6,000 | 1 | The standard one: 60 a minute per IP address |
+| `team` | $109 | 23,000 | 10 | 300 a minute per account, on top of the standard one |
+| `company` | $229 | 47,000 | 50 | 1,000 a minute per account, on top of the standard one |
 
 `POST /v1/subscribe` works like `POST /v1/deposit`: the same x402 terms, wallet, asset, network and checks of the payment, the same replay protection, and the same answers when something is unclear. The differences:
 
