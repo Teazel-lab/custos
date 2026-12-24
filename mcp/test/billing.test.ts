@@ -31,6 +31,10 @@ const BALANCE = {
   accountId: `acct_${"a".repeat(24)}`, freeMonthlyRemaining: 25, freeMonthlyLimit: 25, freeResetsAt: "2027-02-01T00:00:00.000Z", prepaidChecks: 200, prepaidUsd: "1.00",
   totalChecksRemaining: 225, pricePerCheckUsd: "0.005", lastCheckAt: null, lastReminderAt: null, balanceReminder: REMINDER,
 };
+const OPEN = {
+  depositId: `base:${FROM}:0x${"c".repeat(64)}`, amountUsd: "1.00", status: "unresolved", createdAt: "2027-01-10T12:00:00.000Z",
+  message: "An earlier deposit of $1.00 is still being confirmed. Do not sign a new payment yet.",
+};
 const terms = (extra: Record<string, unknown> = {}) => ({
   x402Version: 1, error: "Payment required to deposit.",
   accepts: [{ scheme: "exact", network: "base", asset: USDC_BASE, payTo: WALLET, maxAmountRequired: "1000000", ...extra }],
@@ -133,6 +137,24 @@ describe("custos_balance and custos_deposit", () => {
     expect(headers().get("authorization")).toBe(`Bearer ${KEY}`);
     await expect(readBalance({ fetch: api({ ...BALANCE, prepaidChecks: "many" }).fetch, env: ENV })).rejects.toThrow("expected shape");
     await expect(readBalance({ fetch: api(BALANCE).fetch, env: {} })).rejects.toThrow("Set CUSTOS_API_KEY");
+  });
+
+  it("passes on a deposit that is still open, and never drops a malformed one in silence", async () => {
+    const result = await (await connect(api({ ...BALANCE, openDeposit: OPEN }).fetch, ENV)).callTool({ name: "custos_balance", arguments: {} });
+    expect(result.structuredContent).toEqual({ ...BALANCE, openDeposit: OPEN });
+    for (const openDeposit of [null, "x", {}, { ...OPEN, message: 5 }]) {
+      await expect(readBalance({ fetch: api({ ...BALANCE, openDeposit }).fetch, env: ENV })).rejects.toThrow("Do not sign a deposit.");
+    }
+  });
+
+  it("gives no instructions while an earlier deposit is still being confirmed", async () => {
+    const { fetch } = api({ error: OPEN.message, code: "deposit_unconfirmed", openDeposit: OPEN }, 409);
+    const result = await (await connect(fetch, ENV)).callTool({ name: "custos_deposit", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain(OPEN.message);
+    expect(result.structuredContent).toBeUndefined();
+    const normal = await depositInstructions("1", { fetch: api(terms(), 402).fetch, env: ENV });
+    expect(normal.safety).toContain("If the balance shows openDeposit, an earlier deposit is still being confirmed: do not sign a new payment yet.");
   });
 
   it("says so when the API does not meter", async () => {

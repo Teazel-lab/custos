@@ -177,6 +177,8 @@ const checkOutput = z.object({
   billing: checkBilling,
 }).strict();
 
+const openDeposit = z.object({ depositId: z.string(), amountUsd: z.string(), status: z.string(), createdAt: z.string(), message: z.string() });
+
 const balanceOutput = z.object({
   accountId: z.string(),
   freeMonthlyRemaining: z.number(),
@@ -188,6 +190,7 @@ const balanceOutput = z.object({
   pricePerCheckUsd: z.string(),
   lastCheckAt: z.string().nullable(),
   lastReminderAt: z.string().nullable(),
+  openDeposit: openDeposit.optional(),
   balanceReminder: balanceReminder.optional(),
 }).strict();
 
@@ -592,7 +595,9 @@ function registerBilling(server: McpServer, options: RequestOptions): void {
       title: "Read the check balance",
       description:
         "Read how many Custos checks the account of CUSTOS_API_KEY has left: free checks this month plus prepaid checks. " +
-        "Prepaid checks never expire. When balanceReminder is present, tell the user once. This does not check a transaction.",
+        "Prepaid checks never expire. " +
+        "When openDeposit is present, an earlier deposit is still being confirmed: tell the user, and do not sign a new payment yet. " +
+        "When balanceReminder is present, tell the user once. This does not check a transaction.",
       inputSchema: z.object({}).strict(),
       outputSchema: balanceOutput,
       annotations: READ_ONLY,
@@ -613,6 +618,7 @@ function registerBilling(server: McpServer, options: RequestOptions): void {
       description:
         "Get the instructions for a prepaid Custos deposit over x402: USDC on Base, at least $1, $0.005 per check. " +
         "It returns instructions only. It does not pay, sign, or send anything. " +
+        "While an earlier deposit of the account is still being confirmed, it returns an error that says so: do not sign a new payment then. " +
         "Never sign a deposit without the explicit yes of the user to the amount and the recipient.",
       inputSchema: depositInput,
       outputSchema: depositOutput,

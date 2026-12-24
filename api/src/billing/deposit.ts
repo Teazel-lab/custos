@@ -1,39 +1,53 @@
 import { HttpError, json } from '../http'
 import type { Background } from '../telemetry'
 import type { AppEnv } from '../types'
-import { balanceView, BillingError } from './accounts'
+import { balanceView, BillingError, depositUnconfirmed, openDepositOf, SEND_AGAIN, unavailable } from './accounts'
 import { checksFor, DEPOSIT_URL, MIN_DEPOSIT_MICROS, usd } from './config'
 import { claimDeposit, closeDeposit, creditDeposit, findAccount, findDeposit, STALE_SETTLING_MS, type Account, type BillingDb, type Deposit } from './store'
-import { checkTimes, facilitatorUrl, paymentRequired, PaymentRejected, readPayment, receiptHeader, settlePayment, verifyPayment, type Payment } from './x402'
+import { carriesPayment, checkTimes, facilitatorUrl, paymentRequired, PaymentRejected, readPayment, receiptHeader, settlePayment, verifyPayment, type Payment } from './x402'
 
 const CREDIT_TRIES = 3
-const SEND_AGAIN = 'Do not sign a new payment yet. Send this same request with the same payment header again.'
 
 /**
- * POST /v1/deposit for a known account. Without a payment it answers 402 with the terms. With one: check it here, ask
- * the facilitator to verify it, reserve it in D1, settle it, then credit it. Any doubt on the way means no credit.
+ * POST /v1/deposit for a known account. Without a payment it answers 402 with the terms, or 409 while an earlier deposit
+ * is open. With one: check it here, ask the facilitator to verify it, reserve it in D1, settle it, then credit it. Any
+ * doubt on the way means no credit.
  * `requested` is the amount in the body, or null when there was none.
  */
 export async function deposit(request: Request, env: AppEnv, db: BillingDb, account: Account, requested: number | null, ctx?: Background): Promise<Response> {
+  if (!carriesPayment(request)) {
+    const open = await openDepositOf(db, account.id)
+    if (open) throw depositUnconfirmed(open)
+  }
   // Nobody should be asked to sign a payment that cannot be settled.
-  if (!facilitatorUrl(env)) throw new BillingError(503, 'deposits_unavailable', 'Deposits are not open yet. Do not send any payment.')
-  const refuse = (message: string, amount: number) => paymentRequired(amount, DEPOSIT_URL, message)
+  if (!facilitatorUrl(env)) {
+    throw new BillingError(503, 'deposits_unavailable', carriesPayment(request)
+      ? `Deposits are not open right now. If this payment was sent before, it may have gone through, so its state is unknown. ${SEND_AGAIN}`
+      : 'Deposits are not open yet. Do not send any payment.')
+  }
   let payment: Payment | null
   try {
     payment = readPayment(request)
   } catch (err) {
-    if (err instanceof PaymentRejected) return refuse(err.message, requested ?? MIN_DEPOSIT_MICROS)
+    if (err instanceof PaymentRejected) return refuse(db, account, requested ?? MIN_DEPOSIT_MICROS, err.message)
     throw err
   }
-  if (!payment) return refuse('Payment required to deposit.', requested ?? MIN_DEPOSIT_MICROS)
+  if (!payment) return paymentRequired(requested ?? MIN_DEPOSIT_MICROS, DEPOSIT_URL, 'Payment required to deposit.')
   try {
     return await take(env, db, account, payment, requested, ctx)
   } catch (err) {
     if (err instanceof HttpError) throw err
-    // D1 did not answer. This payment may have been sent before, so do not say that nothing was charged.
+    // D1 did not answer.
     console.error(JSON.stringify({ billing: 'store_unavailable' }))
-    throw new BillingError(503, 'billing_unavailable', `Billing is not available right now, so the state of this payment is unknown. ${SEND_AGAIN}`, { depositId: payment.id })
+    throw unavailable(request, { depositId: payment.id })
   }
+}
+
+/** Refuses the payment on this request, with terms for a new one unless an earlier deposit is still open. */
+async function refuse(db: BillingDb, account: Account, amount: number, reason: string): Promise<Response> {
+  const open = await openDepositOf(db, account.id)
+  if (open) throw depositUnconfirmed(open, reason)
+  return paymentRequired(amount, DEPOSIT_URL, reason)
 }
 
 async function take(env: AppEnv, db: BillingDb, account: Account, payment: Payment, requested: number | null, ctx?: Background): Promise<Response> {
@@ -59,7 +73,7 @@ async function take(env: AppEnv, db: BillingDb, account: Account, payment: Payme
       const row = await findDeposit(db, payment.id)
       const answer = row && await answerFor(db, row, account, payment)
       if (answer) return answer
-      if (err instanceof PaymentRejected) return paymentRequired(requested ?? payment.amount, resource, err.message)
+      if (err instanceof PaymentRejected) return refuse(db, account, requested ?? payment.amount, err.message)
       throw new BillingError(502, 'facilitator_unavailable', 'The payment could not be verified. Nothing was charged or credited. Try again soon.')
     }
   }
@@ -94,7 +108,7 @@ async function finish(env: AppEnv, db: BillingDb, account: Account, payment: Pay
   // On a retry, "no" can mean that the nonce was used by the first attempt, so it does not prove that nothing moved.
   // The same holds when this claim went stale and a retry took it over: then the row is not closed as failed.
   if (settlement.state === 'failed' && !retry && await closeDeposit(db, payment.id, 'failed', claimedAt, Date.now())) {
-    return paymentRequired(payment.amount, resource, `The payment was not settled${settlement.reason}. Nothing was credited.`)
+    return refuse(db, account, payment.amount, `The payment was not settled${settlement.reason}. Nothing was credited.`)
   }
   if (settlement.state === 'settled') {
     if (await credit(db, payment, settlement.txHash)) return credited(db, account.id, payment, settlement.txHash, 'credited')

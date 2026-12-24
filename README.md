@@ -778,7 +778,7 @@ With the flag on, each account gets 25 free checks per UTC calendar month. After
 | Route | API key | Purpose |
 | --- | --- | --- |
 | `POST /v1/accounts` | No | Creates an account. Returns `accountId` and `apiKey`. The key is shown once; Custos stores only its SHA-256 hash. |
-| `GET /v1/account` (also `GET /v1/balance`) | Yes | `freeMonthlyRemaining`, `freeMonthlyLimit`, `freeResetsAt`, `prepaidChecks`, `prepaidUsd`, `totalChecksRemaining`, `lastCheckAt`, `lastReminderAt`, and `balanceReminder` when it is due. |
+| `GET /v1/account` (also `GET /v1/balance`) | Yes | `freeMonthlyRemaining`, `freeMonthlyLimit`, `freeResetsAt`, `prepaidChecks`, `prepaidUsd`, `totalChecksRemaining`, `lastCheckAt`, `lastReminderAt`, `openDeposit` while a deposit is still being confirmed, and `balanceReminder` when it is due. |
 | `POST /v1/deposit` | Yes | Adds prepaid checks with an [x402](https://www.x402.org) payment. |
 
 Send the key as `Authorization: Bearer custos_...`. It is not a wallet key. Custos never asks for a private key or seed phrase.
@@ -815,6 +815,9 @@ The address is a constant in the code, so no setting can redirect a payment. A p
 - Recipient, network, asset, amount and dates are compared first. Then the facilitator verifies the signature, the payment is reserved in D1, the facilitator settles it, and the account is credited. Any error, timeout or mismatch means no credit.
 - One payment (payer and EIP-3009 nonce) is credited at most once, to one account, also when it is sent many times at once. Sending a credited payment again returns `already_credited`.
 - `502` `settlement_unresolved` means the facilitator gave no clear answer, so the USDC may have moved. Send the same request with the same payment header again. Do not sign a new payment. Only a short list of known refusals (`REFUSED` in `api/src/billing/x402.ts`) counts as a clear no, so compare it with the error codes of the facilitator you choose.
+- While an account has a deposit that was sent and is not credited yet (`settling` or `unresolved`), Custos hands out no new payment terms. `POST /v1/deposit` without a payment answers `409` `deposit_unconfirmed` with `openDeposit` (the oldest one) instead of a `402`, because x402 clients answer a `402` by signing. The balance routes and `custos_balance` show the same `openDeposit`, and `custos_deposit` returns its text as an error (the hosted tool when the request has the API key). A payment that is already signed is still processed.
+- `503` `billing_unavailable` or `deposits_unavailable` on a request that carries a payment means the state of that payment is unknown. Do not sign a new payment. Send the same request again later.
+- The facilitator gets the signed fields that Custos checked and Custos' own terms for the rest. Anything else in the payment header is left out.
 - Balances are integer micro-USD. A part below $0.005 stays on the balance and counts with the next deposit.
 
 **Balance reminder.** An account that has prepaid checks and has made no check for more than 30 days gets a `balanceReminder` in its next balance or check answer, at most once per 30 days. Custos stores no contact details and sends no email. The Cron Trigger logs the number of due accounts once a day and changes nothing. `runReminders` in `api/src/billing/reminders.ts` takes a hook for a delivery channel, and none is built in.
@@ -827,11 +830,99 @@ The address is a constant in the code, so no setting can redirect a payment. A p
 2. In `api/wrangler.jsonc`, uncomment `d1_databases` and put the printed id in `database_id`.
 3. `npx wrangler d1 migrations apply custos-billing --remote`
 4. `npx wrangler deploy`. Billing is still off.
-5. Add `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and, last, `BILLING_ENABLED` to `vars` in `api/wrangler.jsonc`, and deploy again. A variable set only in the dashboard is lost on the next deploy.
+5. Read the procedure for unresolved deposits below. Then add `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and, last, `BILLING_ENABLED` to `vars` in `api/wrangler.jsonc`, and deploy again. A variable set only in the dashboard is lost on the next deploy.
 
 Steps 2 and 5 make one api test fail on purpose: "leaves wrangler.jsonc deployable" in `api/test/billing.test.ts`. It keeps anyone from committing an active D1 binding or billing variable by accident. Update that test in the same change.
 
 Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
+
+**Unresolved deposits (operator procedure).** A deposit is `unresolved` when the facilitator gave no clear answer, or when the USDC moved and the credit could not be written. Its owner gets no new payment terms until it is credited or closed, so look for them every day and when a user sends a `depositId`. First ask the owner to send the same payment again, because that can settle it without you. Do the rest by hand, one deposit at a time. Run the SQL in `api/` with `npx wrangler d1 execute custos-billing --remote --command "<SQL>"`. Do not use `--file`, which makes the database unavailable while it runs.
+
+1. Find them. This query uses the index `deposits_open`, which only works while the condition `status <> 'credited'` is written out. A `failed` deposit is closed and is not listed. Times are UTC.
+
+   ```sql
+   SELECT payment_id, account_id, amount_micros, status, datetime(created_at / 1000, 'unixepoch') AS created, datetime(updated_at / 1000, 'unixepoch') AS updated
+   FROM deposits
+   WHERE status <> 'credited' AND status IN ('settling', 'unresolved')
+   ORDER BY updated_at LIMIT 100;
+   ```
+
+   A row that has been `settling` for more than 10 minutes was left behind by a request that died. Make it `unresolved` first. No row in the answer means that it has changed in the meantime: start again.
+
+   ```sql
+   UPDATE deposits SET status = 'unresolved', updated_at = unixepoch() * 1000
+   WHERE payment_id = '<payment_id>' AND status = 'settling' AND updated_at < (unixepoch() - 600) * 1000
+   RETURNING payment_id, status;
+   ```
+
+2. Ask Base whether the payment was used. `payment_id` is `base:<payer>:<nonce>`. USDC records each nonce, so this answers for this one payment and not for another one of the same size. `cast` is part of [Foundry](https://getfoundry.sh).
+
+   ```bash
+   RPC=https://mainnet.base.org
+   USDC=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
+   cast call $USDC 'authorizationState(address,bytes32)(bool)' <payer> <nonce> --block finalized --rpc-url $RPC
+   ```
+
+3. When it says `true`, find the transaction. The Worker log line `credit_failed` has it as `tx`, and the facilitator may list it. Otherwise search from the time the deposit was created (`created_at / 1000`). A later retry may have sent it, so go on in steps of 5000 up to `updated_at` when nothing is found. Use `--to-block latest` when the range would pass the newest block.
+
+   ```bash
+   FROM=$(cast find-block <created_at in seconds> --rpc-url $RPC)
+   cast logs --from-block $FROM --to-block $((FROM + 5000)) --address $USDC --rpc-url $RPC \
+     'AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)' <payer> <nonce>
+   cast receipt <tx> --rpc-url $RPC
+   ```
+
+   Credit the deposit only when all of this is true in that one receipt:
+
+   - `status` is 1, and the transaction is in a finalized block.
+   - The USDC contract above emitted `AuthorizationUsed` with exactly this payer and this nonce.
+   - The next log is a `Transfer` from the same USDC contract, from the payer, to `0x46812349266F3D638871080CdF10e8502DC57d03`. Compare every character.
+   - The value of that `Transfer` is exactly `amount_micros` (one USDC atomic unit is one micro-USD). The receipt shows it in hex: `cast to-dec <data>`.
+
+   A USDC transfer of the right amount without the matching nonce is not proof. It can belong to another deposit, or be a plain transfer, which is not credited.
+
+4. Credit it. Run both statements together, in one command. The first one marks the deposit as credited, only while it is still `unresolved`. The second one adds the money only when the first one has just changed that row, so running the command twice credits once. `tx_hash` is unique, so one transaction cannot pay for two deposits.
+
+   ```sql
+   UPDATE deposits SET status = 'credited', tx_hash = lower('<tx>'), updated_at = unixepoch() * 1000
+   WHERE payment_id = '<payment_id>' AND status = 'unresolved'
+   RETURNING account_id, amount_micros;
+   UPDATE accounts SET
+     prepaid_micros = prepaid_micros + (SELECT amount_micros FROM deposits WHERE payment_id = '<payment_id>'),
+     remind_after = CASE WHEN last_check_at IS NULL THEN unixepoch() * 1000 + 2592000000 ELSE remind_after END
+   WHERE changes() = 1
+     AND id = (SELECT account_id FROM deposits WHERE payment_id = '<payment_id>' AND status = 'credited' AND tx_hash = lower('<tx>'))
+   RETURNING id, prepaid_micros;
+   ```
+
+   Each statement must return one row. If neither does, nothing was credited: the deposit has changed, so go back to step 1. If only the first one does, or the command ends in an error, stop and read the deposit and the account before anything else. Never add to `prepaid_micros` with a statement of your own that does not depend on the deposit. An error about `tx_hash` means that the transaction already paid for another deposit: credit nothing, and check step 3 again.
+
+5. Or close it, when no money moved and none can move any more. That is so in one of these two cases:
+
+   - Step 2 says `false`, and `validBefore` of the payment passed more than an hour ago, so that no transfer can still be waiting to become final. Custos does not store `validBefore`, so ask the owner for the payment header, or for that value. Most x402 clients set it to a few minutes. Without it, wait at least a day, ask the facilitator that nothing is pending, and run step 2 again.
+   - Step 2 says `true`, but the nonce was cancelled (`AuthorizationCanceled` instead of `AuthorizationUsed`), or was used for a transfer that is not to the wallet above.
+
+   ```sql
+   UPDATE deposits SET status = 'failed', updated_at = unixepoch() * 1000
+   WHERE payment_id = '<payment_id>' AND status = 'unresolved'
+   RETURNING payment_id, status;
+   ```
+
+   The owner can deposit again after that. If a transfer for a closed deposit shows up later, make it `unresolved` again and go through steps 2 to 4:
+
+   ```sql
+   UPDATE deposits SET status = 'unresolved', updated_at = unixepoch() * 1000
+   WHERE payment_id = '<payment_id>' AND status = 'failed'
+   RETURNING payment_id, status;
+   ```
+
+6. Read the result, tell the owner, and note the `payment_id`, the transaction and the reason in your own records. Never delete a row from `deposits`: the row is what stops a second credit for the same payment.
+
+   ```sql
+   SELECT d.payment_id, d.status, d.tx_hash, d.amount_micros, a.id, a.prepaid_micros
+   FROM deposits d JOIN accounts a ON a.id = d.account_id
+   WHERE d.payment_id = '<payment_id>';
+   ```
 
 For local work, uncomment the same block, run `npx wrangler d1 migrations apply custos-billing --local`, and put the variables in `api/.dev.vars`.
 

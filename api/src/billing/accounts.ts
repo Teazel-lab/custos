@@ -3,7 +3,10 @@ import type { AppEnv } from '../types'
 import {
   ACCOUNTS_URL, checksFor, DEPOSIT_URL, FREE_MONTHLY_CHECKS, MIN_DEPOSIT_USD, PRICE_USD, TERMS_URL, usd,
 } from './config'
-import { claimReminder, findAccount, insertAccount, monthOf, reminderDue, type Account, type BillingDb } from './store'
+import { claimReminder, findAccount, findOpenDeposit, insertAccount, monthOf, reminderDue, type Account, type BillingDb } from './store'
+import { carriesPayment } from './x402'
+
+export const SEND_AGAIN = 'Do not sign a new payment yet. Send this same request with the same payment header again.'
 
 /** A refusal with a body for programs. Hosted MCP shows `message` only. */
 export class BillingError extends HttpError {
@@ -80,14 +83,56 @@ export function missingKey(): BillingError {
 }
 
 /** The binding, or a 503. Never says why: a missing binding is the operator's problem and is in the log. */
-export function requireDb(env: AppEnv): BillingDb {
+export function requireDb(env: AppEnv, request: Request): BillingDb {
   if (env.BILLING_DB) return env.BILLING_DB
   console.error(JSON.stringify({ billing: 'no_binding' }))
-  throw unavailable()
+  throw unavailable(request)
 }
 
-export function unavailable(): BillingError {
-  return new BillingError(503, 'billing_unavailable', 'Billing is not available right now. Nothing was charged or credited. Try again soon.')
+/** A request that carries a payment may have been sent before, so its answer never says that nothing was charged. */
+export function unavailable(request: Request, extra: Record<string, unknown> = {}): BillingError {
+  return new BillingError(
+    503,
+    'billing_unavailable',
+    carriesPayment(request)
+      ? `Billing is not available right now, so the state of this payment is unknown. ${SEND_AGAIN}`
+      : 'Billing is not available right now. Nothing was charged or credited. Try again soon.',
+    extra,
+  )
+}
+
+/** A deposit that was sent to be settled and is not credited yet, for the balance and for a refused new deposit. */
+export interface OpenDeposit {
+  depositId: string
+  amountUsd: string
+  status: 'settling' | 'unresolved'
+  createdAt: string
+  message: string
+}
+
+/** The oldest one when there are several. Null when there is none. */
+export async function openDepositOf(db: BillingDb, accountId: string): Promise<OpenDeposit | null> {
+  const row = await findOpenDeposit(db, accountId)
+  if (!row) return null
+  const amountUsd = usd(row.amount_micros)
+  return {
+    depositId: row.payment_id,
+    amountUsd,
+    status: row.status === 'settling' ? 'settling' : 'unresolved',
+    createdAt: new Date(row.created_at).toISOString(),
+    // The id is in the text too, because an MCP tool error shows only the text.
+    message: `An earlier deposit of $${amountUsd} is still being confirmed. Do not sign a new payment yet. Read the balance in a minute. ` +
+      'If this deposit is still open then, send its request again with the same payment header. ' +
+      `If that does not credit it, contact Custos with this depositId: ${row.payment_id}`,
+  }
+}
+
+/**
+ * Instead of payment terms while a deposit is open. Not a 402: an x402 client answers a 402 by signing, whatever its text
+ * says. `refusal` is what was wrong with the payment on this request, when it had one.
+ */
+export function depositUnconfirmed(open: OpenDeposit, refusal?: string): BillingError {
+  return new BillingError(409, 'deposit_unconfirmed', refusal ? `${refusal} ${open.message}` : open.message, { openDeposit: open })
 }
 
 export interface Remaining {

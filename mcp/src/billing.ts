@@ -15,6 +15,15 @@ export interface BalanceReminder {
   lastCheckAt: string | null;
 }
 
+/** A deposit that was sent and is not credited yet. While there is one, nobody should sign a new payment. */
+export interface OpenDeposit {
+  depositId: string;
+  amountUsd: string;
+  status: string;
+  createdAt: string;
+  message: string;
+}
+
 /** The `billing` field of a metered check. Absent while the API does not meter. */
 export interface CheckBilling {
   source: "free" | "prepaid" | "unmetered";
@@ -35,6 +44,7 @@ export interface BalanceResult {
   pricePerCheckUsd: string;
   lastCheckAt: string | null;
   lastReminderAt: string | null;
+  openDeposit?: OpenDeposit;
   balanceReminder?: BalanceReminder;
 }
 
@@ -89,7 +99,8 @@ export async function readBalance(options: RequestOptions = {}): Promise<Balance
 
 /**
  * Asks POST /v1/deposit for its payment terms, checks them against the constants above, and returns instructions.
- * It never sends a payment header, so it cannot pay.
+ * It never sends a payment header, so it cannot pay. While an earlier deposit is open the API answers 409 without terms,
+ * and its text becomes the error.
  */
 export async function depositInstructions(amountUsd: string | undefined, options: RequestOptions = {}): Promise<DepositResult> {
   const amount = parseUsd(amountUsd ?? "1");
@@ -129,6 +140,7 @@ export async function depositInstructions(amountUsd: string | undefined, options
       `4. Read the new balance with custos_balance.`,
     safety:
       `Pay only ${PAY_TO}, in USDC on Base, through ${url}. A plain transfer to that address is not credited. ` +
+      "If the balance shows openDeposit, an earlier deposit is still being confirmed: do not sign a new payment yet. " +
       "Custos never asks for a private key or seed phrase. Prepaid checks never expire.",
   };
 }
@@ -157,11 +169,23 @@ function parseBalance(value: unknown): BalanceResult {
   ) {
     throw new Error("The balance response was not in the expected shape.");
   }
+  const open = parseOpenDeposit(body.openDeposit);
   const reminder = parseReminder(body.balanceReminder);
   return {
     accountId, freeMonthlyRemaining, freeMonthlyLimit, freeResetsAt, prepaidChecks, prepaidUsd, totalChecksRemaining, pricePerCheckUsd, lastCheckAt, lastReminderAt,
+    ...(open ? { openDeposit: open } : {}),
     ...(reminder ? { balanceReminder: reminder } : {}),
   };
+}
+
+/** Unlike a bad reminder, a bad open deposit is an error: dropping it could cost the user a second payment. */
+function parseOpenDeposit(value: unknown): OpenDeposit | undefined {
+  if (value === undefined) return undefined;
+  const { depositId, amountUsd, status, createdAt, message } = record(value);
+  if (typeof depositId !== "string" || typeof amountUsd !== "string" || typeof status !== "string" || typeof createdAt !== "string" || typeof message !== "string") {
+    throw new Error("The balance response was not in the expected shape. Do not sign a deposit.");
+  }
+  return { depositId, amountUsd, status, createdAt, message };
 }
 
 function parseReminder(value: unknown): BalanceReminder | undefined {

@@ -16,9 +16,13 @@ const MAX_HEADER = 16_384
 
 export type Version = 1 | 2
 
+/** The EIP-3009 fields that are signed, as text. */
+interface Authorization { from: string; to: string; value: string; validAfter: string; validBefore: string; nonce: string }
+
 export interface Payment {
   version: Version
-  payload: Record<string, unknown>
+  signature: string
+  authorization: Authorization
   payer: string
   amount: number
   /** Names the payment itself, however the header is encoded. */
@@ -41,12 +45,14 @@ function describe(amount: number): string {
   return `${DESCRIPTION}: ${checksFor(amount)} checks for $${usd(amount)}`
 }
 
+const resourceInfo = (amount: number, url: string) => ({ url, description: describe(amount), mimeType: 'application/json' })
+
 /** The 402 answer to a deposit request. The body is version 1 and the header is version 2, so either client works. */
 export function paymentRequired(amount: number, resource: string, error: string): Response {
   const v2 = {
     x402Version: 2,
     error,
-    resource: { url: resource, description: describe(amount), mimeType: 'application/json' },
+    resource: resourceInfo(amount, resource),
     accepts: [requirements(2, amount, resource)],
   }
   return new Response(JSON.stringify({ x402Version: 1, error, accepts: [requirements(1, amount, resource)] }), {
@@ -62,6 +68,10 @@ export function encode(value: unknown): string {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 const same = (value: unknown, expected: string): boolean => typeof value === 'string' && value.toLowerCase() === expected.toLowerCase()
+
+export function carriesPayment(request: Request): boolean {
+  return request.headers.has('PAYMENT-SIGNATURE') || request.headers.has('X-PAYMENT')
+}
 
 /** Null when the request carries no payment. Throws PaymentRejected for anything but USDC on Base, to PAY_TO, for at least $1. */
 export function readPayment(request: Request): Payment | null {
@@ -84,8 +94,9 @@ export function readPayment(request: Request): Payment | null {
   const inner = record(payload.payload)
   const auth = record(inner.authorization)
   const { from, to, value, validAfter, validBefore, nonce } = auth
+  const { signature } = inner
   if (
-    typeof inner.signature !== 'string' || !/^0x(?:[0-9a-fA-F]{2}){65,}$/.test(inner.signature) ||
+    typeof signature !== 'string' || !/^0x(?:[0-9a-fA-F]{2}){65,}$/.test(signature) ||
     typeof from !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(from) ||
     typeof nonce !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(nonce) ||
     typeof value !== 'string' || !/^\d{1,30}$/.test(value) ||
@@ -104,7 +115,8 @@ export function readPayment(request: Request): Payment | null {
   }
   return {
     version,
-    payload,
+    signature,
+    authorization: { from, to: PAY_TO, value, validAfter, validBefore, nonce },
     payer: from.toLowerCase(),
     amount: Number(value),
     id: `${NETWORK_V1}:${from.toLowerCase()}:${nonce.toLowerCase()}`,
@@ -134,6 +146,17 @@ export function facilitatorUrl(env: AppEnv): string | null {
   }
 }
 
+/**
+ * The payment as the facilitator gets it: the signed fields that readPayment checked, and Custos' own terms for the rest.
+ * Whatever else the header had, such as a second authorization, is left out, so nothing unchecked can be settled.
+ */
+function forwarded({ version, signature, authorization, amount }: Payment, resource: string): Record<string, unknown> {
+  const payload = { signature, authorization }
+  return version === 1
+    ? { x402Version: 1, scheme: 'exact', network: NETWORK_V1, payload }
+    : { x402Version: 2, resource: resourceInfo(amount, resource), accepted: requirements(2, amount, resource), payload }
+}
+
 async function call(env: AppEnv, path: 'verify' | 'settle', payment: Payment, resource: string, ms: number): Promise<{ status: number; body: Record<string, unknown> }> {
   const base = facilitatorUrl(env)
   if (!base) throw new Error('no facilitator')
@@ -147,7 +170,7 @@ async function call(env: AppEnv, path: 'verify' | 'settle', payment: Payment, re
       },
       body: JSON.stringify({
         x402Version: payment.version,
-        paymentPayload: payment.payload,
+        paymentPayload: forwarded(payment, resource),
         paymentRequirements: requirements(payment.version, payment.amount, resource),
       }),
       // A redirect would send the payment, and the token, to another host.

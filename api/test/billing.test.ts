@@ -645,6 +645,183 @@ describe('deposit terms', () => {
     }
     expect(facilitator.calls).toEqual([])
   })
+
+  it('does not say that nothing was charged when a payment arrives while deposits are closed', async () => {
+    const { key } = await newAccount()
+    const closed = env({ X402_FACILITATOR_URL: undefined })
+    const header = v1()
+    facilitator.settle = () => Promise.reject(new Error('down'))
+    expect((await pay(key, header)).body.code).toBe('settlement_unresolved')
+    for (const headers of [header, v2(), { 'X-PAYMENT': '%%%' }]) {
+      const { status, body } = await pay(key, headers, { env: closed })
+      expect({ status, code: body.code }).toEqual({ status: 503, code: 'deposits_unavailable' })
+      expect(body.error).toContain('its state is unknown. Do not sign a new payment yet.')
+      expect(body.error).not.toMatch(/not open yet|Nothing was/)
+      expect(body).not.toHaveProperty('accepts')
+    }
+    const other = await newAccount()
+    expect((await send('POST', '/v1/deposit', { key: other.key, env: closed })).body.error).toBe('Deposits are not open yet. Do not send any payment.')
+  })
+})
+
+describe('an earlier deposit that is still open', () => {
+  /** An account with one unresolved deposit of $1, and the header that paid it. */
+  async function open() {
+    const account = await newAccount()
+    const header = v1()
+    const settle = facilitator.settle
+    facilitator.settle = () => Promise.reject(new Error('down'))
+    const { body } = await pay(account.key, header)
+    expect(body.code).toBe('settlement_unresolved')
+    facilitator.settle = settle
+    return { ...account, header, depositId: body.depositId as string }
+  }
+  const ask = (key: string, options: Options = {}) => send('POST', '/v1/deposit', { key, ...options })
+  function refused({ status, body, headers }: Sent, depositId: string) {
+    expect({ status, code: body.code }).toEqual({ status: 409, code: 'deposit_unconfirmed' })
+    expect(body.error).toContain('An earlier deposit of $1.00 is still being confirmed. Do not sign a new payment yet.')
+    expect(body.error).toContain(depositId)
+    expect(body.openDeposit.depositId).toBe(depositId)
+    // Nothing an x402 client could sign.
+    expect(body).not.toHaveProperty('accepts')
+    expect(headers.get('PAYMENT-REQUIRED')).toBeNull()
+  }
+
+  it('gives no new terms to a request without a payment, until the same payment is credited', async () => {
+    const { id, key, header, depositId } = await open()
+    refused(await ask(key), depositId)
+    refused(await ask(key, { body: { amountUsd: '5' } }), depositId)
+    refused(await ask(key, { env: env({ X402_FACILITATOR_URL: undefined }) }), depositId)
+    expect((await pay(key, header)).body.status).toBe('credited')
+    const next = await ask(key)
+    expect(next.status).toBe(402)
+    expect(next.body.accepts[0].payTo).toBe(WALLET)
+    expect((await row(id)).prepaid_micros).toBe(1_000_000)
+  })
+
+  it('does the same while a deposit is settling, also when that claim is stale', async () => {
+    const { id, key } = await newAccount()
+    expect(await claimDeposit(db, 'base:p:n', id, 1_000_000, Date.now(), false)).toBe(true)
+    refused(await ask(key), 'base:p:n')
+    expect((await balance(key)).openDeposit.status).toBe('settling')
+    vi.setSystemTime(START + STALE_SETTLING_MS + 1)
+    refused(await ask(key), 'base:p:n')
+  })
+
+  it('gives no terms with a refused payment either', async () => {
+    const { key, depositId } = await open()
+    const wrong = await pay(key, v1({ to: OTHER }))
+    refused(wrong, depositId)
+    expect(wrong.body.error).toContain('wrong recipient')
+    facilitator.verify = () => Response.json({ isValid: false, invalidReason: 'insufficient_funds' })
+    refused(await pay(key, v1()), depositId)
+    facilitator.verify = () => Response.json({ isValid: true })
+    facilitator.settle = () => Response.json({ success: false, errorReason: 'insufficient_funds' })
+    const unsettled = await pay(key, v1())
+    refused(unsettled, depositId)
+    expect(unsettled.body.error).toContain('The payment was not settled (insufficient_funds).')
+    expect((await deposits()).map((item) => item.status).sort()).toEqual(['failed', 'unresolved'])
+  })
+
+  it('still credits another payment that is already signed', async () => {
+    const { id, key, depositId } = await open()
+    expect((await pay(key, v1({ value: '2000000' }))).body.status).toBe('credited')
+    expect((await row(id)).prepaid_micros).toBe(2_000_000)
+    refused(await ask(key), depositId)
+  })
+
+  it('shows on both balance routes and in custos_balance, and leaves when it is credited', async () => {
+    const { key, header, depositId } = await open()
+    const expected = { depositId, amountUsd: '1.00', status: 'unresolved', createdAt: '2027-01-10T12:00:00.000Z', message: expect.stringContaining('Do not sign a new payment yet.') }
+    expect((await send('GET', '/v1/account', { key })).body.openDeposit).toEqual(expected)
+    expect((await send('GET', '/v1/balance', { key })).body.openDeposit).toEqual(expected)
+    expect((await tool('custos_balance', {}, key)).result.openDeposit).toEqual(expected)
+    await pay(key, header)
+    expect(await balance(key)).not.toHaveProperty('openDeposit')
+  })
+
+  it('shows the oldest one when there are several', async () => {
+    const { id, key } = await newAccount()
+    await claimDeposit(db, 'base:p:2', id, 3_000_000, START + 1, false)
+    await claimDeposit(db, 'base:p:3', id, 1_000_000, START, false)
+    expect((await balance(key)).openDeposit).toMatchObject({ depositId: 'base:p:3' })
+  })
+
+  it('makes custos_deposit an error for that key, and leaves it open to a caller without one', async () => {
+    const { key, depositId } = await open()
+    const { ok, message } = await tool('custos_deposit', { amountUsd: '5' }, key)
+    expect(ok).toBe(false)
+    expect(message).toContain('An earlier deposit of $1.00 is still being confirmed. Do not sign a new payment yet.')
+    expect(message).toContain(depositId)
+    expect((await tool('custos_deposit', {})).result.safety).toContain('If the balance shows openDeposit, an earlier deposit is still being confirmed: do not sign a new payment yet.')
+    const other = await newAccount()
+    expect((await tool('custos_deposit', {}, other.key)).result.payTo).toBe(WALLET)
+    expect((await tool('custos_deposit', {}, key, { env: env({ BILLING_DB: down() }) })).message).toContain('Billing is not available right now.')
+  })
+
+  it('concerns only the account that made it, and not a deposit that failed', async () => {
+    await open()
+    const { key } = await newAccount()
+    expect((await ask(key)).status).toBe(402)
+    facilitator.settle = () => Response.json({ success: false, errorReason: 'insufficient_funds' })
+    expect((await pay(key, v1())).status).toBe(402)
+    expect((await ask(key)).status).toBe(402)
+    expect(await balance(key)).not.toHaveProperty('openDeposit')
+  })
+
+  it('gives no terms when D1 cannot say whether there is one', async () => {
+    const { key } = await open()
+    const { status, body } = await ask(key, { env: env({ BILLING_DB: flaky((sql) => sql.includes('FROM deposits')) }) })
+    expect({ status, code: body.code }).toEqual({ status: 503, code: 'billing_unavailable' })
+    expect(body).not.toHaveProperty('accepts')
+  })
+})
+
+describe('what the facilitator gets', () => {
+  const junk = { permit2Authorization: { permitted: { token: OTHER, amount: '9' } }, authorizations: [{ to: OTHER }] }
+  /** The header with unknown members added at every level. */
+  function stuffed(header: Record<string, string>): Record<string, string> {
+    const [[name, value]] = Object.entries(header) as [[string, string]]
+    const body = JSON.parse(atob(value)) as Json
+    const payload = { ...body.payload, ...junk, authorization: { ...body.payload.authorization, ...junk } }
+    const accepted = body.accepted && { ...body.accepted, ...junk, maxTimeoutSeconds: 9, extra: { name: 'Other', assetTransferMethod: 'permit2' } }
+    return { [name]: encode({ ...body, ...junk, payload, ...(accepted ? { accepted } : {}), resource: { url: 'https://evil.test' }, extensions: junk }) }
+  }
+
+  it.each([['version 1', v1], ['version 2', v2]] as const)('is only what was checked here (%s)', async (name, make) => {
+    const { key } = await newAccount()
+    const header = make({ value: '2500000' })
+    const sent = JSON.parse(atob(Object.values(header)[0]!)) as Json
+    expect((await pay(key, stuffed(header))).body.status).toBe('credited')
+    expect(paths()).toEqual(['verify', 'settle'])
+    for (const { body } of facilitator.calls) {
+      expect(Object.keys(body).sort()).toEqual(['paymentPayload', 'paymentRequirements', 'x402Version'])
+      const payload = { signature: sent.payload.signature, authorization: sent.payload.authorization }
+      expect(Object.keys(payload.authorization).sort()).toEqual(['from', 'nonce', 'to', 'validAfter', 'validBefore', 'value'])
+      expect(body.paymentPayload).toEqual(name === 'version 1'
+        ? { x402Version: 1, scheme: 'exact', network: 'base', payload }
+        : {
+            x402Version: 2,
+            resource: { url: 'https://api.custosprotocol.com/v1/deposit', description: 'Prepaid Custos pre-sign checks: 500 checks for $2.50', mimeType: 'application/json' },
+            accepted: { scheme: 'exact', network: 'eip155:8453', asset: USDC_BASE, payTo: WALLET, amount: '2500000', maxTimeoutSeconds: 120, extra: { name: 'USD Coin', version: '2' } },
+            payload,
+          })
+      if (name === 'version 2') expect(body.paymentPayload.accepted).toEqual(body.paymentRequirements)
+      expect(JSON.stringify(body)).not.toMatch(/permit2|authorizations|evil/)
+    }
+  })
+
+  it('keeps the signed values as they were sent, also a long smart wallet signature', async () => {
+    const { key } = await newAccount()
+    const from = '0xAbCdEf0123456789aBcDeF0123456789abcdef01'
+    facilitator.verify = () => Response.json({ isValid: true })
+    facilitator.settle = () => Response.json({ success: true, transaction: TX_HASH, network: 'base' })
+    const header = v1({ from, nonce: '0x' + 'aB'.repeat(32) })
+    const body = JSON.parse(atob(header['X-PAYMENT'])) as Json
+    body.payload.signature = '0x' + 'Cd'.repeat(500)
+    expect((await pay(key, { 'X-PAYMENT': encode(body) })).body.status).toBe('credited')
+    for (const call of facilitator.calls) expect(call.body.paymentPayload).toEqual(body)
+  })
 })
 
 describe('deposit credit', () => {
@@ -869,6 +1046,110 @@ describe('deposit fails closed', () => {
     expect(body.error).toContain('Do not sign a new payment yet.')
     expect(body.error).not.toContain('Nothing was charged')
     expect(body).not.toHaveProperty('accepts')
+  })
+
+  it.each<[string, () => BillingDb | undefined]>([['down', down], ['not bound', () => undefined]])(
+    'does not say it either when D1 is %s at sign-in', async (_name, broken) => {
+      const { key } = await newAccount()
+      const without = env({ BILLING_DB: broken() })
+      for (const headers of [v1(), v2(), { 'X-PAYMENT': '%%%' }]) {
+        const { status, body } = await pay(key, headers, { env: without })
+        expect({ status, code: body.code }).toEqual({ status: 503, code: 'billing_unavailable' })
+        expect(body.error).toBe('Billing is not available right now, so the state of this payment is unknown. Do not sign a new payment yet. Send this same request with the same payment header again.')
+        expect(body).not.toHaveProperty('accepts')
+      }
+      // Without a payment there is nothing that could have been charged.
+      expect((await send('POST', '/v1/deposit', { key, env: without })).body.error).toBe('Billing is not available right now. Nothing was charged or credited. Try again soon.')
+      expect(facilitator.calls).toEqual([])
+    })
+})
+
+/** Runs the SQL of the README itself, so the written procedure cannot drift from the schema. */
+describe('the operator procedure for unresolved deposits', () => {
+  const PAYMENT = `base:${PAYER}:0x${'ab'.repeat(32)}`
+  const section = readFileSync('../README.md', 'utf8').split('**Unresolved deposits (operator procedure).**')[1]!.split('For local work, uncomment')[0]!
+  const [list, unstick, credit, close, reopen, result] = [...section.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) => match[1]!)
+  const split = (sql: string, tx = TX_HASH) =>
+    sql.replaceAll('<payment_id>', PAYMENT).replaceAll('<tx>', tx).split(';').filter((part) => part.trim()).map((part) => db.prepare(part))
+  const run = async (sql: string, tx?: string) => (await db.batch<Json>(split(sql, tx))).map((item) => item.results)
+  /** unixepoch() in D1 is the real clock, not the faked one. */
+  const now = () => performance.timeOrigin + performance.now()
+
+  async function stuck(status = 'unresolved', updated = now()) {
+    const account = await newAccount()
+    await db.prepare("INSERT INTO deposits (payment_id, account_id, amount_micros, status, created_at, updated_at) VALUES (?1, ?2, 2500000, ?3, ?4, ?4)").bind(PAYMENT, account.id, status, Math.floor(updated)).run()
+    return account
+  }
+  const state = async () => (await findDeposit(db, PAYMENT))!.status
+
+  it('has all six statements', () => {
+    expect([list, unstick, credit, close, reopen, result].every(Boolean)).toBe(true)
+    expect(section).toContain(WALLET)
+    expect(section).toContain(USDC_BASE)
+  })
+
+  it('lists open deposits through the index deposits_open', async () => {
+    const { id } = await stuck()
+    await claimDeposit(db, 'other', id, 1_000_000, 1, false)
+    await closeDeposit(db, 'other', 'failed', 1, 2)
+    expect(await run(list!)).toMatchObject([[{ payment_id: PAYMENT, account_id: id, status: 'unresolved' }]])
+    const plan = await db.prepare(`EXPLAIN QUERY PLAN ${list!.replace(';', '')}`).run()
+    expect(JSON.stringify(plan.results)).toContain('USING INDEX deposits_open')
+  })
+
+  it('credits once, however often it is run, and a later copy of the payment adds nothing', async () => {
+    const { id, key } = await stuck()
+    const tx = TX_HASH.toUpperCase().replace('0X', '0x')
+    expect(await run(credit!, tx)).toEqual([[{ account_id: id, amount_micros: 2_500_000 }], [{ id, prepaid_micros: 2_500_000 }]])
+    const after = await row(id)
+    expect(after.remind_after).toBeGreaterThan(now() + 29 * DAY)
+    // Again as one command, and again statement by statement.
+    expect(await run(credit!, tx)).toEqual([[], []])
+    for (const statement of split(credit!, tx)) await statement.run()
+    expect(await row(id)).toEqual(after)
+    const nonce = PAYMENT.split(':')[2]!
+    expect((await pay(key, v1({ nonce, value: '2500000' }))).body).toMatchObject({ status: 'already_credited', transaction: TX_HASH })
+    expect(facilitator.calls).toEqual([])
+    expect((await row(id)).prepaid_micros).toBe(2_500_000)
+    expect((await run(result!))[0]).toMatchObject([{ status: 'credited', prepaid_micros: 2_500_000 }])
+  })
+
+  it.each(['settling', 'failed', 'credited'])('does not credit a deposit that is %s', async (status) => {
+    const { id } = await stuck(status)
+    expect(await run(credit!)).toEqual([[], []])
+    expect((await row(id)).prepaid_micros).toBe(0)
+    expect(await state()).toBe(status)
+  })
+
+  it('credits nothing when the transaction already paid for another deposit', async () => {
+    const { id } = await stuck()
+    await db.prepare("INSERT INTO deposits VALUES ('other', ?1, 1000000, 'credited', ?2, 1, 1)").bind(id, TX_HASH).run()
+    await expect(run(credit!)).rejects.toThrow(/UNIQUE/)
+    for (const statement of split(credit!)) await statement.run().catch(() => {})
+    expect((await row(id)).prepaid_micros).toBe(0)
+    expect(await state()).toBe('unresolved')
+  })
+
+  it('closes and reopens a deposit, and the owner gets terms again only when it is closed', async () => {
+    const { id, key } = await stuck()
+    const ask = async () => (await send('POST', '/v1/deposit', { key })).status
+    expect(await ask()).toBe(409)
+    expect(await run(close!)).toEqual([[{ payment_id: PAYMENT, status: 'failed' }]])
+    expect(await ask()).toBe(402)
+    expect(await run(close!)).toEqual([[]])
+    expect(await run(reopen!)).toEqual([[{ payment_id: PAYMENT, status: 'unresolved' }]])
+    expect(await ask()).toBe(409)
+    await run(credit!)
+    // A credited deposit can be neither closed nor reopened.
+    expect([await run(close!), await run(reopen!), await state()]).toEqual([[[]], [[]], 'credited'])
+    expect((await row(id)).prepaid_micros).toBe(2_500_000)
+  })
+
+  it('takes over a settling row only when it is old', async () => {
+    await stuck('settling', now() - 60_000)
+    expect(await run(unstick!)).toEqual([[]])
+    await db.prepare('UPDATE deposits SET updated_at = ?1').bind(Math.floor(now() - 11 * 60_000)).run()
+    expect(await run(unstick!)).toEqual([[{ payment_id: PAYMENT, status: 'unresolved' }]])
   })
 })
 
@@ -1241,6 +1522,8 @@ describe('copy', () => {
     texts.push((await send('POST', '/v1/deposit', { key })).body, (await pay(key, v1({ to: OTHER }))).body, (await send('GET', '/v1/account')).body)
     facilitator.settle = () => Promise.reject(new Error('down'))
     texts.push((await pay(key, v1())).body)
+    texts.push((await send('POST', '/v1/deposit', { key })).body, await balance(key), (await tool('custos_deposit', {}, key)).message)
+    for (const broken of [env({ BILLING_DB: down() }), env({ X402_FACILITATOR_URL: undefined })]) texts.push((await pay(key, v1(), { env: broken })).body)
     await useFree(id)
     texts.push((await check(key)).body, (await check()).body)
     const copy = JSON.stringify(texts)

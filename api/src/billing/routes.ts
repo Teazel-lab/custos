@@ -3,7 +3,7 @@ import { HttpError, json, readLimitedBody } from '../http'
 import { allowRequest } from '../ratelimit'
 import type { Background } from '../telemetry'
 import type { AppEnv } from '../types'
-import { accountFor, apiKeyOf, balanceView, BillingError, createAccount, missingKey, newAccountView, requireDb, takeReminder, unavailable } from './accounts'
+import { accountFor, apiKeyOf, balanceView, BillingError, createAccount, missingKey, newAccountView, openDepositOf, requireDb, takeReminder, unavailable } from './accounts'
 import { billingEnabled, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, WALLET_KEY_REFUSED } from './config'
 import { deposit } from './deposit'
 import type { Account, BillingDb } from './store'
@@ -14,7 +14,7 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
   const route = `${request.method} ${url.pathname}`
   if (route === 'POST /v1/accounts') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
     await readFields(request, [])
-    return noStore(json(newAccountView(await createAccount(requireDb(env), Date.now())), 201))
+    return noStore(json(newAccountView(await createAccount(requireDb(env, request), Date.now())), 201))
   })
   if (route === 'GET /v1/account' || route === 'GET /v1/balance') return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => {
     const { db, account } = await signIn(request, env)
@@ -46,22 +46,24 @@ function guarded(request: Request, limiter: AppEnv['CHECK_LIMIT'], run: () => Pr
       if (err instanceof HttpError) throw err
       // The billing database did not answer. Its message stays in the Worker.
       console.error(JSON.stringify({ billing: 'store_unavailable' }))
-      throw unavailable()
+      throw unavailable(request)
     }
   })
 }
 
-/** The balance, with the reminder when it is due. */
+/** The balance, with the open deposit when there is one and the reminder when it is due. */
 export async function readBalance(db: BillingDb, found: Account): Promise<Record<string, unknown>> {
   const now = Date.now()
+  // Before the reminder, which counts as shown once it is read.
+  const open = await openDepositOf(db, found.id)
   const { account, reminder } = await takeReminder(db, found, now)
-  return { ...balanceView(account, now), ...(reminder ? { balanceReminder: reminder } : {}) }
+  return { ...balanceView(account, now), ...(open ? { openDeposit: open } : {}), ...(reminder ? { balanceReminder: reminder } : {}) }
 }
 
 export async function signIn(request: Request, env: AppEnv): Promise<{ db: BillingDb; account: Account }> {
   const key = apiKeyOf(request)
   if (key === null) throw missingKey()
-  const db = requireDb(env)
+  const db = requireDb(env, request)
   return { db, account: await accountFor(db, key) }
 }
 

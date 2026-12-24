@@ -123,6 +123,11 @@ export function findDeposit(db: BillingDb, paymentId: string): Promise<Deposit |
   return one<Deposit>(db.prepare('SELECT * FROM deposits WHERE payment_id = ?1').bind(paymentId))
 }
 
+/** The oldest deposit of an account whose money may have moved without a credit yet, or null. */
+export function findOpenDeposit(db: BillingDb, accountId: string): Promise<Deposit | null> {
+  return one<Deposit>(db.prepare("SELECT * FROM deposits WHERE account_id = ?1 AND status IN ('settling', 'unresolved') ORDER BY created_at, payment_id LIMIT 1").bind(accountId))
+}
+
 /**
  * Reserves a payment before it is settled. One statement on the primary key, so only one of any number of concurrent
  * requests gets true. A payment stays with the first account and amount it was reserved for. `retry` says what the

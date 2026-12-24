@@ -1,6 +1,6 @@
 import { HttpError } from '../http'
 import type { AppEnv } from '../types'
-import { unavailable } from './accounts'
+import { apiKeyOf, depositUnconfirmed, openDepositOf, unavailable } from './accounts'
 import {
   ACCOUNT_URL, ACCOUNTS_URL, billingEnabled, checksFor, DEPOSIT_URL, MIN_DEPOSIT_MICROS, MIN_DEPOSIT_USD, NETWORK_V1, PAY_TO, PRICE_USD, usd, USDC_BASE,
 } from './config'
@@ -14,6 +14,12 @@ const REMINDER = {
   type: 'object',
   properties: { message: STRING, prepaidChecks: NUMBER, lastCheckAt: NULLABLE },
   required: ['message', 'prepaidChecks', 'lastCheckAt'],
+}
+
+const OPEN_DEPOSIT = {
+  type: 'object',
+  properties: { depositId: STRING, amountUsd: STRING, status: { type: 'string', enum: ['settling', 'unresolved'] }, createdAt: STRING, message: STRING },
+  required: ['depositId', 'amountUsd', 'status', 'createdAt', 'message'],
 }
 
 /** The hosted tools that cost one check, like POST /check and POST /check-signature. The others are free. */
@@ -40,6 +46,7 @@ const BALANCE_TOOL = {
   description:
     'Read how many Custos checks the account of this connection has left: free checks this month plus prepaid checks. ' +
     'The account is the API key in the Authorization header. Prepaid checks never expire. ' +
+    'When openDeposit is present, an earlier deposit is still being confirmed: tell the user, and do not sign a new payment yet. ' +
     'When balanceReminder is present, tell the user once. This does not check a transaction.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   outputSchema: {
@@ -55,6 +62,7 @@ const BALANCE_TOOL = {
       pricePerCheckUsd: STRING,
       lastCheckAt: NULLABLE,
       lastReminderAt: NULLABLE,
+      openDeposit: OPEN_DEPOSIT,
       balanceReminder: REMINDER,
     },
     required: ['accountId', 'freeMonthlyRemaining', 'freeMonthlyLimit', 'freeResetsAt', 'prepaidChecks', 'prepaidUsd', 'totalChecksRemaining', 'pricePerCheckUsd', 'lastCheckAt', 'lastReminderAt'],
@@ -69,6 +77,7 @@ const DEPOSIT_TOOL = {
   description:
     'Get the instructions for a prepaid Custos deposit over x402: USDC on Base, at least $1, $0.005 per check. ' +
     'It returns instructions only. It does not pay, sign, or send anything. ' +
+    'While an earlier deposit of the account is still being confirmed, it returns an error that says so: do not sign a new payment then. ' +
     'Never sign a deposit without the explicit yes of the user to the amount and the recipient.',
   inputSchema: {
     type: 'object',
@@ -109,13 +118,21 @@ export async function runBillingTool(name: string, env: AppEnv, args: object, re
   for (const key of Object.keys(args)) {
     if (!allowed.includes(key)) throw new HttpError(400, `Unknown field ${key}.`)
   }
-  if (name === 'custos_deposit') return depositInstructions(depositAmount(args as Record<string, unknown>) ?? MIN_DEPOSIT_MICROS)
   try {
+    if (name === 'custos_deposit') {
+      const instructions = depositInstructions(depositAmount(args as Record<string, unknown>) ?? MIN_DEPOSIT_MICROS)
+      // Needs no key. With one, the account may have a deposit that is still open.
+      if (apiKeyOf(request) === null) return instructions
+      const { db, account } = await signIn(request, env)
+      const open = await openDepositOf(db, account.id)
+      if (open) throw depositUnconfirmed(open)
+      return instructions
+    }
     const { db, account } = await signIn(request, env)
     return await readBalance(db, account)
   } catch (err) {
     if (err instanceof HttpError) throw err
-    throw unavailable()
+    throw unavailable(request)
   }
 }
 
@@ -140,6 +157,7 @@ function depositInstructions(amount: number): object {
       `5. Read the new balance with custos_balance.`,
     safety:
       `Pay only ${PAY_TO}, in USDC on Base, through ${DEPOSIT_URL}. A plain transfer to that address is not credited. ` +
+      'If the balance shows openDeposit, an earlier deposit is still being confirmed: do not sign a new payment yet. ' +
       'Custos never asks for a private key or seed phrase. Prepaid checks never expire.',
   }
 }
