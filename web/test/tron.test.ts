@@ -19,6 +19,19 @@ describe('Tron on the site', () => {
     expect(read('src', 'pages.ts')).toContain('      tronName(),')
   })
 
+  it('lists Tron in the home strip with the official symbol, unaltered', () => {
+    const pages = read('src', 'pages.ts')
+    expect(pages).toContain("import tronMark from './assets/tron.svg'")
+    expect(pages).toContain('      tronName(),')
+    const tronName = /function tronName\(\): HTMLElement \{\n[\s\S]*?\n\}/.exec(pages)?.[0] ?? ''
+    expect(tronName).toContain("el('img', { class: 'chain-logo', attrs: { src: tronMark, alt: '', width: '2094', height: '2094', 'aria-hidden': 'true' } })")
+    expect(tronName).toContain("el('span', { text: 'Tron' })")
+    expect(pages).not.toContain('Name only')
+    const logo = read('src', 'assets', 'tron.svg')
+    expect(logo).toContain('viewBox="290 485 2094 2094"')
+    expect(logo.match(/fill="#[0-9A-F]+"/g)).toEqual(['fill="#EA0029"'])
+  })
+
   it('names Tron on the stats page, with and without the key in /stats', () => {
     expect(CHAIN_NAMES.tron).toBe('Tron')
     const body = (chains: Record<string, number>) => ({

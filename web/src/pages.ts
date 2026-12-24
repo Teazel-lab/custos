@@ -54,6 +54,7 @@ import robinhoodMark from './assets/robinhood.jpg'
 import solanaMark from './assets/solana-logomark.svg'
 import starknetMark from './assets/starknet-symbol.svg'
 import suiMark from './assets/sui-droplet.svg'
+import tronMark from './assets/tron.svg'
 import avalancheMark from './assets/avalanche.svg'
 import hyperevmMark from './assets/hyperevm.svg'
 import optimismMark from './assets/optimism.svg'
@@ -1075,9 +1076,15 @@ function suiName(): HTMLElement {
   })
 }
 
-/** Tron is API and MCP only, so it is not a ChainId. Name only, until the official mark is added to assets. */
+/** Tron is API and MCP only, so it is not a ChainId. Official red TRON symbol from tron.network, unaltered. */
 function tronName(): HTMLElement {
-  return el('span', { class: 'chain-label', children: [el('span', { text: 'Tron' })] })
+  return el('span', {
+    class: 'chain-label',
+    children: [
+      el('img', { class: 'chain-logo', attrs: { src: tronMark, alt: '', width: '2094', height: '2094', 'aria-hidden': 'true' } }),
+      el('span', { text: 'Tron' }),
+    ],
+  })
 }
 
 function chainName(chainId: ChainId, label = CHAINS[chainId].name): HTMLElement {
