@@ -215,6 +215,25 @@ function slow(held: (sql: string) => boolean, gate: Promise<unknown>): BillingDb
   return { prepare: (sql) => (held(sql) ? wrap(db.prepare(sql)) : db.prepare(sql)), batch: (statements) => db.batch(statements) }
 }
 
+/** The real D1, with `meanwhile` run to its end just before call number `at`. `count` says how many calls there were. */
+function interrupted(at: number, meanwhile: () => Promise<void>): { store: BillingDb; count: () => number } {
+  const real = new WeakMap<BillingStatement, BillingStatement>()
+  let calls = 0
+  const next = async () => { if (++calls === at) await meanwhile() }
+  const wrap = (statement: BillingStatement): BillingStatement => {
+    const wrapped: BillingStatement = {
+      bind: (...values) => wrap(statement.bind(...values)),
+      run: async <T>() => { await next(); return statement.run<T>() },
+    }
+    real.set(wrapped, statement)
+    return wrapped
+  }
+  return {
+    store: { prepare: (sql) => wrap(db.prepare(sql)), batch: async <T>(statements: BillingStatement[]) => { await next(); return db.batch<T>(statements.map((item) => real.get(item)!)) } },
+    count: () => calls,
+  }
+}
+
 /** A promise that is settled from outside, for tests that need one request to wait for another. */
 function gate<T = void>() {
   let open!: (value: T) => void
@@ -759,6 +778,67 @@ describe('an earlier deposit that is still open', () => {
     expect((await tool('custos_deposit', {}, key, { env: env({ BILLING_DB: down() }) })).message).toContain('Billing is not available right now.')
   })
 
+  it.each<[string, (key: string, options: Options) => Promise<Json>]>([
+    ['GET /v1/account', async (key, options) => (await send('GET', '/v1/account', { key, ...options })).body],
+    ['GET /v1/balance', async (key, options) => (await send('GET', '/v1/balance', { key, ...options })).body],
+    ['custos_balance', async (key, options) => (await tool('custos_balance', {}, key, options)).result],
+  ])('never leaves a deposit out of %s while it is being credited', async (_name, read) => {
+    // The credit lands before the first, second, ... read of D1, until there are no more reads to land before.
+    for (let at = 1; ; at += 1) {
+      const { key, header } = await open()
+      const credit = async () => void expect((await pay(key, header)).body.status).toBe('credited')
+      const { store, count } = interrupted(at, credit)
+      const body = await read(key, { env: env({ BILLING_DB: store }) })
+      if (count() < at) await credit()
+      expect({ at, shown: body.prepaidChecks === 200 || body.openDeposit !== undefined }).toEqual({ at, shown: true })
+      const after = await balance(key)
+      expect(after.prepaidChecks).toBe(200)
+      expect(after).not.toHaveProperty('openDeposit')
+      if (count() < at) break
+    }
+  })
+
+  it.each(METERED)('is named by %s when no checks are left, instead of the way to deposit', async (_name, run) => {
+    const { id, key, header, depositId } = await open()
+    await useFree(id)
+    const refused = await run(key)
+    expect(refused.ok).toBe(false)
+    expect(refused.message).toMatch(/^No checks left, so this request is unchecked\. Do not sign it\. The next 25 free checks come on 2027-02-01\. An earlier deposit of \$1\.00 is still being confirmed\. Do not sign a new payment yet\./)
+    expect(refused.message).toContain(depositId)
+    expect(refused.message).not.toMatch(/Deposit at least|\/v1\/deposit/)
+    expect((await pay(key, header)).body.status).toBe('credited')
+    expect((await run(key)).billing).toMatchObject({ source: 'prepaid', prepaidChecks: 199 })
+  })
+
+  it('has its own field in the checks_exhausted body, which then has no deposit field', async () => {
+    const { id, key, depositId } = await open()
+    await useFree(id)
+    const { status, body } = await check(key)
+    expect({ status, code: body.code }).toEqual({ status: 402, code: 'checks_exhausted' })
+    expect(body.openDeposit).toMatchObject({ depositId, status: 'unresolved' })
+    expect(body).not.toHaveProperty('deposit')
+    // Another account without checks is still told how to deposit.
+    const other = await newAccount()
+    await useFree(other.id)
+    const plain = (await check(other.key)).body
+    expect(plain.deposit.url).toBe('https://api.custosprotocol.com/v1/deposit')
+    expect(plain).not.toHaveProperty('openDeposit')
+  })
+
+  it('pays for a check when it is credited while that check is being refused', async () => {
+    const { id, key, header } = await open()
+    await useFree(id)
+    // The read that follows the refused charge is the only batch of a check.
+    const store: BillingDb = {
+      prepare: (sql) => db.prepare(sql),
+      batch: async (statements) => { await pay(key, header); return db.batch(statements) },
+    }
+    const { status, body } = await check(key, { env: env({ BILLING_DB: store }) })
+    expect(status).toBe(200)
+    expect(body.billing).toMatchObject({ source: 'prepaid', prepaidChecks: 199 })
+    expect((await row(id)).prepaid_micros).toBe(995_000)
+  })
+
   it('concerns only the account that made it, and not a deposit that failed', async () => {
     await open()
     const { key } = await newAccount()
@@ -1058,8 +1138,14 @@ describe('deposit fails closed', () => {
         expect(body.error).toBe('Billing is not available right now, so the state of this payment is unknown. Do not sign a new payment yet. Send this same request with the same payment header again.')
         expect(body).not.toHaveProperty('accepts')
       }
-      // Without a payment there is nothing that could have been charged.
-      expect((await send('POST', '/v1/deposit', { key, env: without })).body.error).toBe('Billing is not available right now. Nothing was charged or credited. Try again soon.')
+      // Nor to a caller without a payment here, who may be asking because an earlier one is unclear.
+      for (const [method, path] of [['POST', '/v1/deposit'], ['GET', '/v1/account'], ['GET', '/v1/balance']] as const) {
+        const { status, body } = await send(method, path, { key, env: without })
+        expect({ status, body }).toEqual({ status: 503, body: { error: 'Billing is not available right now. Try again soon.', code: 'billing_unavailable' } })
+      }
+      for (const name of ['custos_balance', 'custos_deposit']) {
+        expect((await tool(name, {}, key, { env: without })).message).toBe('Billing is not available right now. Try again soon.')
+      }
       expect(facilitator.calls).toEqual([])
     })
 })
@@ -1068,10 +1154,10 @@ describe('deposit fails closed', () => {
 describe('the operator procedure for unresolved deposits', () => {
   const PAYMENT = `base:${PAYER}:0x${'ab'.repeat(32)}`
   const section = readFileSync('../README.md', 'utf8').split('**Unresolved deposits (operator procedure).**')[1]!.split('For local work, uncomment')[0]!
-  const [list, unstick, credit, close, reopen, result] = [...section.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) => match[1]!)
-  const split = (sql: string, tx = TX_HASH) =>
-    sql.replaceAll('<payment_id>', PAYMENT).replaceAll('<tx>', tx).split(';').filter((part) => part.trim()).map((part) => db.prepare(part))
-  const run = async (sql: string, tx?: string) => (await db.batch<Json>(split(sql, tx))).map((item) => item.results)
+  const [list, unstick, credit, close, reopen, result, uneven, history] = [...section.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) => match[1]!)
+  const split = (sql: string, tx = TX_HASH, payment = PAYMENT) =>
+    sql.replaceAll('<payment_id>', payment).replaceAll('<tx>', tx).split(';').filter((part) => part.trim()).map((part) => db.prepare(part))
+  const run = async (sql: string, tx?: string, payment?: string) => (await db.batch<Json>(split(sql, tx, payment))).map((item) => item.results)
   /** unixepoch() in D1 is the real clock, not the faked one. */
   const now = () => performance.timeOrigin + performance.now()
 
@@ -1082,10 +1168,21 @@ describe('the operator procedure for unresolved deposits', () => {
   }
   const state = async () => (await findDeposit(db, PAYMENT))!.status
 
-  it('has all six statements', () => {
-    expect([list, unstick, credit, close, reopen, result].every(Boolean)).toBe(true)
+  it('has all eight statements', () => {
+    expect([list, unstick, credit, close, reopen, result, uneven, history].every(Boolean)).toBe(true)
     expect(section).toContain(WALLET)
     expect(section).toContain(USDC_BASE)
+    expect(section).not.toMatch(/[\u2013\u2014]/)
+  })
+
+  it('reads the nonce at the finalized block whose timestamp it compares with validBefore', () => {
+    const [ask] = [...section.matchAll(/```bash\n([\s\S]*?)```/g)].map((match) => match[1]!)
+    expect(ask).toContain('BLOCK=$(cast block finalized --field number --rpc-url "$RPC")')
+    expect(ask).toContain('cast block "$BLOCK" --field timestamp --rpc-url "$RPC"')
+    expect(ask).toMatch(/cast call \$USDC 'authorizationState\(address,bytes32\)\(bool\)' <payer> <nonce> --block "\$BLOCK" --rpc-url "\$RPC"/)
+    expect(section).not.toContain('--block finalized')
+    // The RPC that refused log queries is not the one to use.
+    expect(section).not.toContain('RPC=https://mainnet.base.org')
   })
 
   it('lists open deposits through the index deposits_open', async () => {
@@ -1100,7 +1197,7 @@ describe('the operator procedure for unresolved deposits', () => {
   it('credits once, however often it is run, and a later copy of the payment adds nothing', async () => {
     const { id, key } = await stuck()
     const tx = TX_HASH.toUpperCase().replace('0X', '0x')
-    expect(await run(credit!, tx)).toEqual([[{ account_id: id, amount_micros: 2_500_000 }], [{ id, prepaid_micros: 2_500_000 }]])
+    expect(await run(credit!, tx)).toEqual([[{ account_id: id, amount_micros: 2_500_000 }], [{ id, prepaid_micros: 2_500_000, credited_micros: 2_500_000 }]])
     const after = await row(id)
     expect(after.remind_after).toBeGreaterThan(now() + 29 * DAY)
     // Again as one command, and again statement by statement.
@@ -1111,7 +1208,92 @@ describe('the operator procedure for unresolved deposits', () => {
     expect((await pay(key, v1({ nonce, value: '2500000' }))).body).toMatchObject({ status: 'already_credited', transaction: TX_HASH })
     expect(facilitator.calls).toEqual([])
     expect((await row(id)).prepaid_micros).toBe(2_500_000)
-    expect((await run(result!))[0]).toMatchObject([{ status: 'credited', prepaid_micros: 2_500_000 }])
+    expect((await run(result!))[0]).toMatchObject([{ status: 'credited', prepaid_micros: 2_500_000, credited_micros: 2_500_000, credited_deposits: 2_500_000 }])
+    expect(await run(uneven!)).toEqual([[]])
+  })
+
+  describe('a half finished credit', () => {
+    /** An account with 1 USDC credited by the Worker and 100 of its 200 checks used, next to the stuck deposit. */
+    async function used() {
+      const account = await stuck()
+      expect((await pay(account.key, v1())).body.status).toBe('credited')
+      await useFree(account.id)
+      await set(account.id, 'prepaid_micros = prepaid_micros - 500000')
+      expect((await check(account.key)).body.billing.prepaidChecks).toBe(99)
+      return account
+    }
+    const books = async () => (await run(uneven!))[0]
+    const money = async (id: string) => { const { prepaid_micros, credited_micros } = await row(id); return [prepaid_micros, credited_micros] }
+
+    it('is completed by the same command when only the deposit was marked, once, whatever was spent since', async () => {
+      const { id, key } = await used()
+      await split(credit!)[0]!.run()
+      expect(await state()).toBe('credited')
+      expect(await money(id)).toEqual([495_000, 1_000_000])
+      expect(await books()).toEqual([{ id, prepaid_micros: 495_000, credited_micros: 1_000_000, credited_deposits: 3_500_000 }])
+      expect((await run(result!))[0]).toMatchObject([{ status: 'credited', credited_micros: 1_000_000, credited_deposits: 3_500_000 }])
+      const list = (await run(history!.replace('<account_id>', id)))[0]!
+      expect(list.find((item) => item.payment_id === PAYMENT)).toEqual({ payment_id: PAYMENT, status: 'credited', amount_micros: 2_500_000, tx_hash: TX_HASH })
+      await check(key)
+      expect(await run(credit!)).toEqual([[], [{ id, prepaid_micros: 2_990_000, credited_micros: 3_500_000 }]])
+      // Spending every check afterwards must not make the balance look short again.
+      await set(id, 'prepaid_micros = 0')
+      for (let i = 0; i < 3; i += 1) expect(await run(credit!)).toEqual([[], []])
+      for (const statement of split(credit!)) await statement.run()
+      expect(await money(id)).toEqual([0, 3_500_000])
+      expect(await books()).toEqual([])
+    })
+
+    it('adds nothing when the balance already has the money and the deposit was not marked', async () => {
+      const { id, key } = await used()
+      await set(id, 'prepaid_micros = prepaid_micros + 2500000, credited_micros = credited_micros + 2500000')
+      expect(await books()).toEqual([{ id, prepaid_micros: 2_995_000, credited_micros: 3_500_000, credited_deposits: 1_000_000 }])
+      await check(key)
+      expect(await run(credit!)).toEqual([[{ account_id: id, amount_micros: 2_500_000 }], []])
+      for (let i = 0; i < 3; i += 1) expect(await run(credit!)).toEqual([[], []])
+      expect(await money(id)).toEqual([2_990_000, 3_500_000])
+      expect(await state()).toBe('credited')
+      expect(await books()).toEqual([])
+      // Sent again by the owner, it is known.
+      expect((await pay(key, v1({ nonce: PAYMENT.split(':')[2]!, value: '2500000' }))).body.status).toBe('already_credited')
+      expect(await money(id)).toEqual([2_990_000, 3_500_000])
+    })
+
+    it('credits once when the command is run many times at once, whole or in parts', async () => {
+      const { id } = await used()
+      await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? run(credit!) : Promise.all(split(credit!).map((item) => item.run())))))
+      await run(credit!)
+      expect(await money(id)).toEqual([2_995_000, 3_500_000])
+    })
+
+    it('never adds more than the credited deposits when two credits of one account were cut off', async () => {
+      const { id } = await used()
+      const second = `base:${PAYER}:0x${'cd'.repeat(32)}`
+      const tx = '0x' + 'ef'.repeat(32)
+      await db.prepare("INSERT INTO deposits (payment_id, account_id, amount_micros, status, created_at, updated_at) VALUES (?1, ?2, 1000000, 'unresolved', 1, 1)").bind(second, id).run()
+      await split(credit!)[0]!.run()
+      await split(credit!, tx, second)[0]!.run()
+      for (let i = 0; i < 3; i += 1) for (const [hash, payment] of [[tx, second], [TX_HASH, PAYMENT]]) await run(credit!, hash, payment)
+      expect(await money(id)).toEqual([3_995_000, 4_500_000])
+      expect(await books()).toEqual([])
+    })
+
+    it('is not touched with the transaction of another deposit', async () => {
+      const { id } = await used()
+      await split(credit!)[0]!.run()
+      expect(await run(credit!, '0x' + '12'.repeat(32))).toEqual([[], []])
+      expect(await money(id)).toEqual([495_000, 1_000_000])
+    })
+
+    it('does not show for credits by the Worker, spent, refunded or not', async () => {
+      const { id, key } = await newAccount()
+      for (const value of ['1000000', '2345678']) await pay(key, v1({ value }))
+      await useFree(id)
+      await check(key)
+      expect((await check(key, { body: {} })).status).toBe(400)
+      expect(await money(id)).toEqual([3_340_678, 3_345_678])
+      expect(await books()).toEqual([])
+    })
   })
 
   it.each(['settling', 'failed', 'credited'])('does not credit a deposit that is %s', async (status) => {
@@ -1525,7 +1707,10 @@ describe('copy', () => {
     texts.push((await send('POST', '/v1/deposit', { key })).body, await balance(key), (await tool('custos_deposit', {}, key)).message)
     for (const broken of [env({ BILLING_DB: down() }), env({ X402_FACILITATOR_URL: undefined })]) texts.push((await pay(key, v1(), { env: broken })).body)
     await useFree(id)
-    texts.push((await check(key)).body, (await check()).body)
+    texts.push((await check(key)).body, (await check()).body, (await send('GET', '/v1/account', { key, env: env({ BILLING_DB: down() }) })).body)
+    const empty = await newAccount()
+    await useFree(empty.id)
+    texts.push((await check(empty.key)).body)
     const copy = JSON.stringify(texts)
     expect(copy).not.toMatch(/[–—]| - /)
     expect(copy).not.toMatch(/\bblock(?:s|ed)\b/i)

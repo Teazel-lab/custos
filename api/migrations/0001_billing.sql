@@ -12,6 +12,9 @@ CREATE TABLE accounts (
   free_used INTEGER NOT NULL DEFAULT 0 CHECK (free_used >= 0),
   -- Never expires. The CHECK makes an overdraft impossible, whatever the code does.
   prepaid_micros INTEGER NOT NULL DEFAULT 0 CHECK (prepaid_micros >= 0),
+  -- Every deposit ever added to prepaid_micros, changed only in the same statement. Checks do not lower it, so it equals
+  -- the sum of the credited deposits, and a difference shows a half finished credit.
+  credited_micros INTEGER NOT NULL DEFAULT 0 CHECK (credited_micros >= 0),
   last_check_at INTEGER,
   last_reminder_at INTEGER,
   -- The balance reminder is due once this has passed. A check and a reminder each move it 30 days on.

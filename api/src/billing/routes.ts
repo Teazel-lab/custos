@@ -3,7 +3,9 @@ import { HttpError, json, readLimitedBody } from '../http'
 import { allowRequest } from '../ratelimit'
 import type { Background } from '../telemetry'
 import type { AppEnv } from '../types'
-import { accountFor, apiKeyOf, balanceView, BillingError, createAccount, missingKey, newAccountView, openDepositOf, requireDb, takeReminder, unavailable } from './accounts'
+import {
+  accountAndOpenDepositFor, accountFor, apiKeyOf, balanceView, BillingError, createAccount, missingKey, newAccountView, requireDb, takeReminder, unavailable,
+} from './accounts'
 import { billingEnabled, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, WALLET_KEY_REFUSED } from './config'
 import { deposit } from './deposit'
 import type { Account, BillingDb } from './store'
@@ -17,8 +19,7 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
     return noStore(json(newAccountView(await createAccount(requireDb(env, request), Date.now())), 201))
   })
   if (route === 'GET /v1/account' || route === 'GET /v1/balance') return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => {
-    const { db, account } = await signIn(request, env)
-    return noStore(json(await readBalance(db, account)))
+    return noStore(json(await readBalance(request, env)))
   })
   if (route === 'POST /v1/deposit') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
     const { db, account } = await signIn(request, env)
@@ -51,20 +52,26 @@ function guarded(request: Request, limiter: AppEnv['CHECK_LIMIT'], run: () => Pr
   })
 }
 
-/** The balance, with the open deposit when there is one and the reminder when it is due. */
-export async function readBalance(db: BillingDb, found: Account): Promise<Record<string, unknown>> {
+/** The balance of the key, with the open deposit when there is one and the reminder when it is due. */
+export async function readBalance(request: Request, env: AppEnv): Promise<Record<string, unknown>> {
   const now = Date.now()
-  // Before the reminder, which counts as shown once it is read.
-  const open = await openDepositOf(db, found.id)
+  const { db, key } = credentials(request, env)
+  const { account: found, open } = await accountAndOpenDepositFor(db, key)
+  // Last, because a reminder counts as shown once it is read. It may return a newer balance than the one above. A
+  // deposit credited in between then shows in both places, never in neither.
   const { account, reminder } = await takeReminder(db, found, now)
   return { ...balanceView(account, now), ...(open ? { openDeposit: open } : {}), ...(reminder ? { balanceReminder: reminder } : {}) }
 }
 
 export async function signIn(request: Request, env: AppEnv): Promise<{ db: BillingDb; account: Account }> {
+  const { db, key } = credentials(request, env)
+  return { db, account: await accountFor(db, key) }
+}
+
+function credentials(request: Request, env: AppEnv): { db: BillingDb; key: string } {
   const key = apiKeyOf(request)
   if (key === null) throw missingKey()
-  const db = requireDb(env, request)
-  return { db, account: await accountFor(db, key) }
+  return { db: requireDb(env, request), key }
 }
 
 async function readFields(request: Request, allowed: string[]): Promise<Record<string, unknown>> {

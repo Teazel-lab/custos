@@ -128,8 +128,7 @@ export async function runBillingTool(name: string, env: AppEnv, args: object, re
       if (open) throw depositUnconfirmed(open)
       return instructions
     }
-    const { db, account } = await signIn(request, env)
-    return await readBalance(db, account)
+    return await readBalance(request, env)
   } catch (err) {
     if (err instanceof HttpError) throw err
     throw unavailable(request)

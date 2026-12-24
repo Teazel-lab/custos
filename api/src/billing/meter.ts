@@ -1,9 +1,12 @@
 import type { Background } from '../telemetry'
 import { withTimeout } from '../time'
 import type { AppEnv } from '../types'
-import { accountFor, apiKeyOf, BillingError, freeResetsAt, missingKey, remaining, takeReminder, uncheckedBecause, type BalanceReminder, type Remaining } from './accounts'
+import {
+  accountFor, apiKeyOf, BillingError, freeResetsAt, missingKey, openDepositView, remaining, takeReminder, uncheckedBecause,
+  type BalanceReminder, type OpenDeposit, type Remaining,
+} from './accounts'
 import { billingEnabled, DEPOSIT_URL, FREE_MONTHLY_CHECKS, keylessAllowed, MIN_DEPOSIT_USD, PRICE_USD } from './config'
-import { consumeCheck, refundCheck, type BillingDb, type Source } from './store'
+import { consumeCheck, findAccountAndOpenDeposit, refundCheck, type BillingDb, type Source } from './store'
 
 /** How long a check waits for the billing database, for all of its reads and writes together. */
 export const METER_MS = 2_000
@@ -61,8 +64,13 @@ async function takeCheck(db: BillingDb, key: string, signal: AbortSignal, ctx?: 
   // Too late already: nothing has changed yet, so there is nothing to give back.
   if (signal.aborted) throw new Error('meter timed out')
   const { reminder } = await takeReminder(db, before, now)
-  const taken = await consumeCheck(db, before.id, now)
-  if (!taken) throw exhausted(now)
+  let taken = await consumeCheck(db, before.id, now)
+  if (!taken) {
+    const { account, open } = await findAccountAndOpenDeposit(db, before.id)
+    // A deposit that was credited just after the charge was refused pays for this check.
+    if (account && remaining(account, now).totalChecksRemaining > 0) taken = await consumeCheck(db, before.id, now)
+    if (!taken) throw exhausted(now, openDepositView(open))
+  }
   return {
     billing: { source: taken.source, ...remaining(taken.account, now), ...(reminder ? { balanceReminder: reminder } : {}) },
     async refund() {
@@ -74,19 +82,25 @@ async function takeCheck(db: BillingDb, key: string, signal: AbortSignal, ctx?: 
   }
 }
 
-/** Not an x402 answer: it has no payment terms, because a check is never paid for by itself. */
-function exhausted(now: number): BillingError {
+/**
+ * Not an x402 answer: it has no payment terms, because a check is never paid for by itself. While an earlier deposit is
+ * open it does not say to deposit either, because that would be a second payment.
+ */
+function exhausted(now: number, open: OpenDeposit | null): BillingError {
   const resets = freeResetsAt(now)
+  const none = 'No checks left, so this request is unchecked. Do not sign it.'
   return new BillingError(
     402,
     'checks_exhausted',
-    `No checks left, so this request is unchecked. Do not sign it. Deposit at least $1 (200 checks) with POST ${DEPOSIT_URL}, or wait for ${FREE_MONTHLY_CHECKS} free checks on ${resets.slice(0, 10)}.`,
+    open
+      ? `${none} The next ${FREE_MONTHLY_CHECKS} free checks come on ${resets.slice(0, 10)}. ${open.message}`
+      : `${none} Deposit at least $1 (200 checks) with POST ${DEPOSIT_URL}, or wait for ${FREE_MONTHLY_CHECKS} free checks on ${resets.slice(0, 10)}.`,
     {
       freeMonthlyRemaining: 0,
       prepaidChecks: 0,
       totalChecksRemaining: 0,
       freeResetsAt: resets,
-      deposit: { method: 'POST', url: DEPOSIT_URL, minimumUsd: MIN_DEPOSIT_USD, pricePerCheckUsd: PRICE_USD },
+      ...(open ? { openDeposit: open } : { deposit: { method: 'POST', url: DEPOSIT_URL, minimumUsd: MIN_DEPOSIT_USD, pricePerCheckUsd: PRICE_USD } }),
     },
   )
 }

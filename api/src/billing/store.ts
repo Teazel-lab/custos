@@ -23,6 +23,8 @@ export interface Account {
   free_month: string
   free_used: number
   prepaid_micros: number
+  /** All deposits ever added to `prepaid_micros`. Only for finding and repairing a half finished credit. */
+  credited_micros: number
   last_check_at: number | null
   last_reminder_at: number | null
   remind_after: number
@@ -57,8 +59,19 @@ export async function insertAccount(db: BillingDb, id: string, keyHash: string, 
   await db.prepare('INSERT INTO accounts (id, key_hash, created_at, remind_after) VALUES (?1, ?2, ?3, ?4)').bind(id, keyHash, now, now + REMINDER_MS).run()
 }
 
+const selectAccount = (db: BillingDb, id: string) => db.prepare('SELECT * FROM accounts WHERE id = ?1').bind(id)
+
 export function findAccount(db: BillingDb, id: string): Promise<Account | null> {
-  return one<Account>(db.prepare('SELECT * FROM accounts WHERE id = ?1').bind(id))
+  return one<Account>(selectAccount(db, id))
+}
+
+/**
+ * An account and its open deposit, read in one transaction. Read one after the other, a credit that lands in between
+ * would show in neither: not yet in the balance, and no longer as an open deposit.
+ */
+export async function findAccountAndOpenDeposit(db: BillingDb, id: string): Promise<{ account: Account | null; open: Deposit | null }> {
+  const [account, open] = await db.batch<unknown>([selectAccount(db, id), selectOpenDeposit(db, id)])
+  return { account: (account?.results[0] ?? null) as Account | null, open: (open?.results[0] ?? null) as Deposit | null }
 }
 
 /** Takes one check: a free one while the month has any left, then a prepaid one. Null when there is neither. */
@@ -123,9 +136,12 @@ export function findDeposit(db: BillingDb, paymentId: string): Promise<Deposit |
   return one<Deposit>(db.prepare('SELECT * FROM deposits WHERE payment_id = ?1').bind(paymentId))
 }
 
+const selectOpenDeposit = (db: BillingDb, accountId: string) =>
+  db.prepare("SELECT * FROM deposits WHERE account_id = ?1 AND status IN ('settling', 'unresolved') ORDER BY created_at, payment_id LIMIT 1").bind(accountId)
+
 /** The oldest deposit of an account whose money may have moved without a credit yet, or null. */
 export function findOpenDeposit(db: BillingDb, accountId: string): Promise<Deposit | null> {
-  return one<Deposit>(db.prepare("SELECT * FROM deposits WHERE account_id = ?1 AND status IN ('settling', 'unresolved') ORDER BY created_at, payment_id LIMIT 1").bind(accountId))
+  return one<Deposit>(selectOpenDeposit(db, accountId))
 }
 
 /**
@@ -164,6 +180,7 @@ export async function creditDeposit(db: BillingDb, paymentId: string, txHash: st
     // A first deposit starts the 30 days. An account that has made a check keeps counting from that check.
     db.prepare(
       `UPDATE accounts SET prepaid_micros = prepaid_micros + (SELECT amount_micros FROM deposits WHERE payment_id = ?1),
+         credited_micros = credited_micros + (SELECT amount_micros FROM deposits WHERE payment_id = ?1),
          remind_after = CASE WHEN last_check_at IS NULL THEN ?2 ELSE remind_after END
        WHERE id = (SELECT account_id FROM deposits WHERE payment_id = ?1 AND status = 'settling') RETURNING *`,
     ).bind(paymentId, now + REMINDER_MS),

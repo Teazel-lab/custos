@@ -3,7 +3,9 @@ import type { AppEnv } from '../types'
 import {
   ACCOUNTS_URL, checksFor, DEPOSIT_URL, FREE_MONTHLY_CHECKS, MIN_DEPOSIT_USD, PRICE_USD, TERMS_URL, usd,
 } from './config'
-import { claimReminder, findAccount, findOpenDeposit, insertAccount, monthOf, reminderDue, type Account, type BillingDb } from './store'
+import {
+  claimReminder, findAccount, findAccountAndOpenDeposit, findOpenDeposit, insertAccount, monthOf, reminderDue, type Account, type BillingDb, type Deposit,
+} from './store'
 import { carriesPayment } from './x402'
 
 export const SEND_AGAIN = 'Do not sign a new payment yet. Send this same request with the same payment header again.'
@@ -60,8 +62,19 @@ export function apiKeyOf(request: Request): string | null {
 
 /** The account of a well-formed key. Unknown accounts and wrong keys get the same answer. */
 export async function accountFor(db: BillingDb, key: string): Promise<Account> {
-  const [account, hash] = await Promise.all([findAccount(db, `acct_${API_KEY.exec(key)?.[1] ?? ''}`), hashKey(key)])
-  if (!sameHash(hash, account?.key_hash ?? '0'.repeat(64)) || !account) throw invalidKey()
+  return checkKey(key, await findAccount(db, accountIdOf(key)))
+}
+
+/** The same, with the open deposit as it was at the same moment. */
+export async function accountAndOpenDepositFor(db: BillingDb, key: string): Promise<{ account: Account; open: OpenDeposit | null }> {
+  const found = await findAccountAndOpenDeposit(db, accountIdOf(key))
+  return { account: await checkKey(key, found.account), open: openDepositView(found.open) }
+}
+
+const accountIdOf = (key: string): string => `acct_${API_KEY.exec(key)?.[1] ?? ''}`
+
+async function checkKey(key: string, account: Account | null): Promise<Account> {
+  if (!sameHash(await hashKey(key), account?.key_hash ?? '0'.repeat(64)) || !account) throw invalidKey()
   return account
 }
 
@@ -89,14 +102,17 @@ export function requireDb(env: AppEnv, request: Request): BillingDb {
   throw unavailable(request)
 }
 
-/** A request that carries a payment may have been sent before, so its answer never says that nothing was charged. */
+/**
+ * Never says that nothing was charged or credited: a payment on this request may have been sent before, and a caller
+ * without one may be asking because an earlier payment is unclear.
+ */
 export function unavailable(request: Request, extra: Record<string, unknown> = {}): BillingError {
   return new BillingError(
     503,
     'billing_unavailable',
     carriesPayment(request)
       ? `Billing is not available right now, so the state of this payment is unknown. ${SEND_AGAIN}`
-      : 'Billing is not available right now. Nothing was charged or credited. Try again soon.',
+      : 'Billing is not available right now. Try again soon.',
     extra,
   )
 }
@@ -112,7 +128,10 @@ export interface OpenDeposit {
 
 /** The oldest one when there are several. Null when there is none. */
 export async function openDepositOf(db: BillingDb, accountId: string): Promise<OpenDeposit | null> {
-  const row = await findOpenDeposit(db, accountId)
+  return openDepositView(await findOpenDeposit(db, accountId))
+}
+
+export function openDepositView(row: Deposit | null): OpenDeposit | null {
   if (!row) return null
   const amountUsd = usd(row.amount_micros)
   return {

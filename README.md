@@ -800,7 +800,7 @@ curl -s -X POST http://localhost:8787/v1/deposit -H "authorization: Bearer $CUST
 | --- | --- | --- |
 | 401 | `api_key_required` | No API key. With `BILLING_ALLOW_KEYLESS` on, the check runs for free instead. |
 | 401 | `invalid_api_key` | The `Authorization` header is not a valid Custos API key. |
-| 402 | `checks_exhausted` | No free and no prepaid checks left. The body has `freeResetsAt` and where to deposit. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. |
+| 402 | `checks_exhausted` | No free and no prepaid checks left. The body has `freeResetsAt` and where to deposit. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. While the account has an open deposit, the body has `openDeposit` instead, and does not say to deposit. |
 
 If the billing database fails, or does not answer within 2 seconds, a request with a well-formed key is still checked, is not charged, and has `billing.source` `unmetered`. A billing outage must not take the safety check down.
 
@@ -855,51 +855,75 @@ Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plug
    RETURNING payment_id, status;
    ```
 
-2. Ask Base whether the payment was used. `payment_id` is `base:<payer>:<nonce>`. USDC records each nonce, so this answers for this one payment and not for another one of the same size. `cast` is part of [Foundry](https://getfoundry.sh).
+2. Ask Base whether the payment was used. `payment_id` is `base:<payer>:<nonce>`. USDC records each nonce, so this answers for this one payment and not for another one of the same size. `cast` is part of [Foundry](https://getfoundry.sh). Use a Base RPC that also serves log queries, because step 3 needs them.
 
    ```bash
-   RPC=https://mainnet.base.org
+   RPC=<Base RPC URL>
    USDC=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
-   cast call $USDC 'authorizationState(address,bytes32)(bool)' <payer> <nonce> --block finalized --rpc-url $RPC
+   cast chain-id --rpc-url "$RPC"
+   BLOCK=$(cast block finalized --field number --rpc-url "$RPC")
+   echo "$BLOCK"
+   cast block "$BLOCK" --field timestamp --rpc-url "$RPC"
+   cast call $USDC 'authorizationState(address,bytes32)(bool)' <payer> <nonce> --block "$BLOCK" --rpc-url "$RPC"
    ```
+
+   The first command must print `8453`, and `$BLOCK` must be a number. Compare the timestamp that the next one prints with `validBefore` of the payment. Both are in seconds. Custos does not store `validBefore`, so ask the owner for the payment header: it is base64 JSON, and the value is `payload.authorization.validBefore`.
+
+   | `authorizationState` | Timestamp of `$BLOCK` | Meaning |
+   | --- | --- | --- |
+   | `true` | Any | The nonce is used, and that is final. Go to step 3. |
+   | `false` | Later than `validBefore` | No money moved with this payment, and none can move any more. Go to step 5. |
+   | `false` | Not later than `validBefore` | Nothing is decided. Wait, then run all of step 2 again. |
+   | An error | Any | Nothing is decided. Run all of step 2 again, with another RPC if it stays. |
+
+   Do not use your own clock for this. An RPC node can be behind: on Base mainnet, one had a finalized block that was an hour old, and answered `false` for a nonce that was already used. Its `false` only means "not used up to that block". USDC accepts a payment only in a block whose timestamp is before `validBefore`, so a `false` is the last word only when the block it was read at is later than that. Read the number once and use it for both commands: the finalized block moves on, and one RPC URL can have several nodes behind it, each at another height. A node that does not have that block gives an error, not an old answer.
 
 3. When it says `true`, find the transaction. The Worker log line `credit_failed` has it as `tx`, and the facilitator may list it. Otherwise search from the time the deposit was created (`created_at / 1000`). A later retry may have sent it, so go on in steps of 5000 up to `updated_at` when nothing is found. Use `--to-block latest` when the range would pass the newest block.
 
    ```bash
-   FROM=$(cast find-block <created_at in seconds> --rpc-url $RPC)
-   cast logs --from-block $FROM --to-block $((FROM + 5000)) --address $USDC --rpc-url $RPC \
+   FROM=$(cast find-block <created_at in seconds> --rpc-url "$RPC")
+   cast logs --from-block $FROM --to-block $((FROM + 5000)) --address $USDC --rpc-url "$RPC" \
      'AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)' <payer> <nonce>
-   cast receipt <tx> --rpc-url $RPC
+   cast receipt <tx> --rpc-url "$RPC"
    ```
+
+   The search needs an RPC that serves `eth_getLogs` for Base, for example one from your own account at an RPC provider. The public `https://mainnet.base.org` refused it with `429` even for a range of two, while its other calls worked. When the search is refused:
+
+   - Nothing is decided by that. Step 2 said that the nonce is used, so do not close the deposit because the search failed.
+   - After a `429`, wait a minute. When the range is too large, use steps of 500 or less. If it is still refused, set `RPC` to another provider and go on here. `$BLOCK` from step 2 stays valid, because it is final.
+   - Without any log search, open the payer on a Base explorer such as [BaseScan](https://basescan.org) and look for USDC transfers to the wallet below since the deposit was created. Take only the transaction hash from there, and prove it with `cast receipt` as below.
+
+   An empty answer is not proof either, because some nodes keep only recent logs: ask another RPC. Until the transaction is found, leave the deposit `unresolved`.
 
    Credit the deposit only when all of this is true in that one receipt:
 
-   - `status` is 1, and the transaction is in a finalized block.
+   - `status` is 1, and `blockNumber` is not above `$BLOCK` from step 2, so the transaction is final.
    - The USDC contract above emitted `AuthorizationUsed` with exactly this payer and this nonce.
    - The next log is a `Transfer` from the same USDC contract, from the payer, to `0x46812349266F3D638871080CdF10e8502DC57d03`. Compare every character.
    - The value of that `Transfer` is exactly `amount_micros` (one USDC atomic unit is one micro-USD). The receipt shows it in hex: `cast to-dec <data>`.
 
    A USDC transfer of the right amount without the matching nonce is not proof. It can belong to another deposit, or be a plain transfer, which is not credited.
 
-4. Credit it. Run both statements together, in one command. The first one marks the deposit as credited, only while it is still `unresolved`. The second one adds the money only when the first one has just changed that row, so running the command twice credits once. `tx_hash` is unique, so one transaction cannot pay for two deposits.
+4. Credit it. Run both statements together, in one command. The first one marks the deposit as credited, only while it is still `unresolved`. The second one brings the balance up to date: `credited_micros` is the total that was ever added to this account, and only what it lacks compared with the credited deposits is added, to both columns at once. Once the two are equal it adds nothing, so the command credits once, however often it is run. `tx_hash` is unique, so one transaction cannot pay for two deposits.
 
    ```sql
    UPDATE deposits SET status = 'credited', tx_hash = lower('<tx>'), updated_at = unixepoch() * 1000
    WHERE payment_id = '<payment_id>' AND status = 'unresolved'
    RETURNING account_id, amount_micros;
    UPDATE accounts SET
-     prepaid_micros = prepaid_micros + (SELECT amount_micros FROM deposits WHERE payment_id = '<payment_id>'),
+     prepaid_micros = prepaid_micros - credited_micros + (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited'),
+     credited_micros = (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited'),
      remind_after = CASE WHEN last_check_at IS NULL THEN unixepoch() * 1000 + 2592000000 ELSE remind_after END
-   WHERE changes() = 1
-     AND id = (SELECT account_id FROM deposits WHERE payment_id = '<payment_id>' AND status = 'credited' AND tx_hash = lower('<tx>'))
-   RETURNING id, prepaid_micros;
+   WHERE id = (SELECT account_id FROM deposits WHERE payment_id = '<payment_id>' AND status = 'credited' AND tx_hash = lower('<tx>'))
+     AND credited_micros < (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited')
+   RETURNING id, prepaid_micros, credited_micros;
    ```
 
-   Each statement must return one row. If neither does, nothing was credited: the deposit has changed, so go back to step 1. If only the first one does, or the command ends in an error, stop and read the deposit and the account before anything else. Never add to `prepaid_micros` with a statement of your own that does not depend on the deposit. An error about `tx_hash` means that the transaction already paid for another deposit: credit nothing, and check step 3 again.
+   Each statement returns one row when it changed something. Normally both do. If the command ends in an error, or you do not know whether it ran, run exactly the same command again. After anything other than two rows, go to step 6, which shows whether the credit is complete. An error about `tx_hash` means that the transaction already paid for another deposit: credit nothing, and check step 3 again. Never add to `prepaid_micros` with a statement of your own.
 
 5. Or close it, when no money moved and none can move any more. That is so in one of these two cases:
 
-   - Step 2 says `false`, and `validBefore` of the payment passed more than an hour ago, so that no transfer can still be waiting to become final. Custos does not store `validBefore`, so ask the owner for the payment header, or for that value. Most x402 clients set it to a few minutes. Without it, wait at least a day, ask the facilitator that nothing is pending, and run step 2 again.
+   - Step 2 says `false` at a finalized block whose timestamp is later than `validBefore`. If the owner cannot give you `validBefore`, there is no proof: wait until the timestamp of `$BLOCK` in step 2 is at least a day after `updated_at`, and ask the facilitator that nothing is pending. Most x402 clients set `validBefore` to a few minutes.
    - Step 2 says `true`, but the nonce was cancelled (`AuthorizationCanceled` instead of `AuthorizationUsed`), or was used for a transfer that is not to the wallet above.
 
    ```sql
@@ -916,13 +940,33 @@ Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plug
    RETURNING payment_id, status;
    ```
 
-6. Read the result, tell the owner, and note the `payment_id`, the transaction and the reason in your own records. Never delete a row from `deposits`: the row is what stops a second credit for the same payment.
+6. Read the result, tell the owner, and note the `payment_id`, the transaction and the reason in your own records. Never delete a row from `deposits`: the row is what stops a second credit for the same payment. `credited_micros` and `credited_deposits` must be equal. If they are not, a credit is half finished: go to step 7.
 
    ```sql
-   SELECT d.payment_id, d.status, d.tx_hash, d.amount_micros, a.id, a.prepaid_micros
+   SELECT d.payment_id, d.status, d.tx_hash, d.amount_micros, a.id, a.prepaid_micros, a.credited_micros,
+     (SELECT COALESCE(SUM(amount_micros), 0) FROM deposits WHERE account_id = a.id AND status = 'credited') AS credited_deposits
    FROM deposits d JOIN accounts a ON a.id = d.account_id
    WHERE d.payment_id = '<payment_id>';
    ```
+
+7. Repair a half finished credit. The Worker credits in one transaction, so this should only come from a manual credit that was cut off. This query lists every account where the balance and the deposits disagree. It reads both tables completely, so run it when you suspect something, not all the time.
+
+   ```sql
+   SELECT a.id, a.prepaid_micros, a.credited_micros, COALESCE(SUM(d.amount_micros), 0) AS credited_deposits
+   FROM accounts a LEFT JOIN deposits d ON d.account_id = a.id AND d.status = 'credited'
+   GROUP BY a.id HAVING a.credited_micros <> COALESCE(SUM(d.amount_micros), 0) LIMIT 100;
+   ```
+
+   Then list the deposits of that account:
+
+   ```sql
+   SELECT payment_id, status, amount_micros, tx_hash FROM deposits WHERE account_id = '<account_id>' ORDER BY created_at;
+   ```
+
+   - `credited_micros` is lower: a deposit is marked `credited`, but the balance did not get the money. Run the command of step 4 again, with the `payment_id` and `tx_hash` of that `credited` row. The first statement changes nothing, and the second one adds exactly what is missing. Checks that the account made in the meantime do not matter, because they do not change `credited_micros`.
+   - `credited_micros` is higher: the balance got the money, but the deposit is not marked. The command of step 4 cannot leave this behind, but a statement written by hand can. Do not ask the owner to send the payment again, because the Worker would then add the money a second time. Find the deposit that is still open. If it is `settling`, make it `unresolved` with the statement in step 1. Prove the payment with steps 2 and 3, then run the command of step 4. The first statement marks the deposit, and the second one adds nothing, because the money is already there. If steps 2 and 3 show that no money moved, close the deposit with step 5 and leave the balance as it is. The next manual credit for that account is then smaller by the difference.
+
+   Run step 6 afterwards. The two totals must be equal, unless you closed the deposit.
 
 For local work, uncomment the same block, run `npx wrangler d1 migrations apply custos-billing --local`, and put the variables in `api/.dev.vars`.
 
