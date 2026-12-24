@@ -68,7 +68,7 @@ describe("stdio tools", () => {
         expect(check?.description).toContain("authorizationList when the transaction has one");
         // The hosted tool says the same about the new fields.
         const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
-        const poisoning = /For an EVM or Solana check you may add recentAddresses[^"']*/.exec(check?.description ?? "")?.[0].split(". Custos then")[0] ?? "missing";
+        const poisoning = /For an EVM, Solana or Tron check you may add recentAddresses[^"']*/.exec(check?.description ?? "")?.[0].split(". Custos then")[0] ?? "missing";
         expect(hosted).toContain(poisoning);
       } finally {
         await session.close();
@@ -137,7 +137,7 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const instructions = session.client.getInstructions() ?? "";
-      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check", "get explicit user consent", "custos_check_signature", "chain solana: transaction, signer", "starknet: account, calls", "sui: transaction, sender", "do not sign or submit", "times out"]) {
+      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check", "get explicit user consent", "custos_check_signature", "chain solana: transaction, signer", "starknet: account, calls", "sui: transaction, sender", "Tron", "tron: transaction", "do not sign or submit", "times out"]) {
         expect(instructions).toContain(phrase);
       }
       expect(instructions.length).toBeLessThanOrEqual(1200);
@@ -313,7 +313,7 @@ describe("stdio tools", () => {
         const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
         const properties = (check?.inputSchema.properties ?? {}) as Record<string, { enum?: string[]; items?: { required?: string[] } }>;
         expect(Object.keys(properties)).toEqual(expect.arrayContaining(["chainId", "chain", "transaction", "signer", "account", "calls"]));
-        expect(properties.chain?.enum).toEqual(["solana", "starknet", "sui"]);
+        expect(properties.chain?.enum).toEqual(["solana", "starknet", "sui", "tron"]);
         expect(properties.calls?.items?.required).toEqual(["contract_address", "entrypoint", "calldata"]);
         expect(check?.description).toContain("Starknet");
       } finally {
@@ -430,6 +430,69 @@ describe("stdio tools", () => {
       for (const answer of [Response.json({ error: "Not found." }, { status: 404 }), Response.json({ ...rest, verdict: "safe" })]) {
         const result = await call(vi.fn(async () => answer) as typeof fetch, { chainId: 1, method: "personal_sign", message: "Hello" });
         expect(result.isError).toBe(true);
+      }
+    });
+  });
+
+  describe("Tron", () => {
+    const OWNER = "TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR";
+    const tx = JSON.stringify({ visible: true, txID: "00", raw_data: { contract: [] }, raw_data_hex: "0a02" });
+    const answer = {
+      chain: "tron", owner: OWNER, contractType: "TransferContract", verdict: "safe", score: 100, complete: true,
+      providers: { goplus: "answered", honeypot: "skipped", scamSniffer: "skipped", registry: "skipped" },
+      reasons: [{ code: "tron_transfer", severity: "info", message: "Transfer.", explanation: "This sends 1 TRX." }],
+      simulation: { mode: "call", success: true, revertReason: null, assetChanges: [], approvals: [] },
+      coverage: { simulation: "not_needed", accountState: "ok", unchecked: [], notes: [] },
+      explanation: "Verdict: safe.", summary: "Fine.", checkedAt: "2026-12-24T00:00:00.000Z",
+    };
+
+    it("accepts a JSON string or raw_data_hex, and posts only the declared fields", async () => {
+      const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json(answer));
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      try {
+        for (const args of [{ chain: "tron", transaction: tx, owner: OWNER, recentAddresses: [OWNER] }, { chain: "tron", transaction: "0a02ff" }]) {
+          const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
+          expect(result.isError).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ verdict: "safe", complete: true });
+          expect(result.structuredContent).not.toHaveProperty("coverage");
+          expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toEqual(args);
+        }
+        const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
+        expect(Object.keys(check?.inputSchema.properties ?? {})).toContain("owner");
+        expect(check?.description).toContain("Tron mainnet has a fifth shape");
+        // The hosted tool says the same, apart from the quotes around the chain name.
+        const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
+        const shape = /, transaction \(the unsigned TronWeb[\s\S]*?hand over the wallet\./.exec(check?.description ?? "")?.[0] ?? "missing";
+        expect(hosted).toContain(shape);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("refuses a bad or mixed call, and a key next to the transaction, before any request", async () => {
+      const fetchMock = vi.fn();
+      const session = await connect(fetchMock);
+      try {
+        for (const args of [
+          { chain: "tron" }, { chain: "tron", transaction: "" }, { chain: "tron", transaction: "xyz" }, { chain: "tron", transaction: "{oops" }, { chain: "tron", transaction: "0a0" },
+          { chain: "tron", transaction: "00".repeat(32_001) }, { chain: "tron", transaction: tx, sender: FROM }, { chain: "tron", transaction: tx, chainId: 1 }, { chain: "tron", transaction: tx, owner: FROM },
+          { chain: "tron", transaction: JSON.stringify({ raw_data_hex: "0a02", privateKey: "x" }) }, { chain: "tron", transaction: JSON.stringify({ transaction: { raw_data_hex: "0a02", mnemonic: "x" } }) },
+          { chain: "sui", transaction: "AAAACACB", sender: FROM, owner: OWNER },
+        ]) {
+          const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
+          expect(result.isError, JSON.stringify(args).slice(0, 100)).toBe(true);
+        }
+        for (const [name, args] of [
+          ["custos_scan_token", { address: FROM, chainId: "tron" }], ["custos_list_approvals", { owner: FROM, chainId: "tron" }], ["custos_get_policy", { address: FROM, chainId: "tron" }],
+          ["custos_get_reputation", { address: FROM, chainId: "tron" }], ["custos_report", { address: FROM, chainId: "tron" }],
+        ] as const) {
+          const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
+          expect(result.isError, name).toBe(true);
+          expect(result.content[0]?.text, name).toContain("not supported on Tron yet");
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
       }
     });
   });

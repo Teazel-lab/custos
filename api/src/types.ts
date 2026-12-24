@@ -98,6 +98,10 @@ export interface AppEnv {
   RPC_URL_STARKNET?: string
   /** Sui mainnet GraphQL RPC (simulateTransaction). Must report the mainnet chainIdentifier. Empty uses https://graphql.mainnet.sui.io/graphql. */
   SUI_GRAPHQL_URL?: string
+  /** Tron mainnet full node HTTP API (/wallet/...). Its genesis block must be the mainnet one. Empty uses https://api.trongrid.io, then https://tron-rpc.publicnode.com. */
+  TRON_RPC_URL?: string
+  /** Optional TronGrid key. Sent to trongrid.io only, as the TRON-PRO-API-KEY header. */
+  TRONGRID_API_KEY?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -129,8 +133,8 @@ export interface AppEnv {
 
 export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 3338 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901
 
-/** Counter and stats key: an EVM chain id, `solana`, `starknet` or `sui`. Those three are not EVM and never enter ChainId. */
-export type ChainKey = ChainId | 'solana' | 'starknet' | 'sui'
+/** Counter and stats key: an EVM chain id, `solana`, `starknet`, `sui` or `tron`. Those four are not EVM and never enter ChainId. */
+export type ChainKey = ChainId | 'solana' | 'starknet' | 'sui' | 'tron'
 
 /** Whether a reputation source returned a body we could use. */
 export type ProviderState = 'answered' | 'failed' | 'skipped'

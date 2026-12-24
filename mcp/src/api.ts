@@ -11,7 +11,7 @@ export const API_HEADERS = {
   ...CLIENT_HEADERS,
 };
 
-/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM and Solana only. */
+/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM, Solana and Tron only. */
 const KNOWN_FIELDS = ["recentAddresses", "knownAddresses"] as const;
 const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value", "authorizationList", ...KNOWN_FIELDS]);
 const SOLANA_FIELDS = new Set(["chain", "transaction", "signer", ...KNOWN_FIELDS]);
@@ -23,6 +23,7 @@ const MAX_AUTHORIZATIONS = 16;
 const MAX_KNOWN = 200;
 const STARKNET_FIELDS = new Set(["chain", "account", "calls"]);
 const SUI_FIELDS = new Set(["chain", "transaction", "sender"]);
+const TRON_FIELDS = new Set(["chain", "transaction", "owner", ...KNOWN_FIELDS]);
 const STARKNET_CALL_FIELDS = new Set(["contract_address", "entrypoint", "calldata"]);
 const SIGNATURE_FIELDS = new Set(["chainId", "from", "method", "typedData", "message", "authorization", ...KNOWN_FIELDS]);
 const SECRET_FIELDS = new Set([
@@ -84,6 +85,13 @@ export interface SuiCheckInput {
   chain: "sui";
   transaction: string;
   sender: string;
+}
+
+/** The Tron request: the TronWeb transaction as a JSON string, or its raw_data_hex, and the wallet that owns it. */
+export interface TronCheckInput extends KnownAddresses {
+  chain: "tron";
+  transaction: string;
+  owner?: string;
 }
 
 export interface CheckInput extends KnownAddresses {
@@ -656,11 +664,43 @@ function parseSuiInput(record: Record<string, unknown>): SuiCheckInput {
   return { chain: "sui", transaction, sender: `0x${sender.slice(2).toLowerCase().padStart(64, "0")}` };
 }
 
-export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput {
+/** Shape only. The API decodes the transaction, and checks the address and that it is the owner inside. */
+function parseTronInput(record: Record<string, unknown>): TronCheckInput {
+  rejectUnknown(record, TRON_FIELDS);
+  const { owner } = record;
+  if (owner !== undefined && (typeof owner !== "string" || !/^(?:T[1-9A-HJ-NP-Za-km-z]{33}|(?:0x)?41[0-9a-fA-F]{40})$/.test(owner))) {
+    throw new Error("owner must be a Tron address (T..., or hex starting with 41).");
+  }
+  const transaction = typeof record.transaction === "string" ? record.transaction.trim() : "";
+  if (transaction.length === 0 || transaction.length > 64_000) throw new Error("transaction must be a string of at most 64000 characters.");
+  if (transaction.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(transaction);
+    } catch {
+      throw new Error("transaction must be the TronWeb transaction as JSON, or the hex of raw_data_hex.");
+    }
+    // A key next to the transaction must not leave this machine.
+    if (hasSecret(parsed)) throw new Error("Custos does not accept a key or a seed, and it never signs.");
+  } else if (!/^(?:0x)?(?:[0-9a-fA-F]{2})+$/.test(transaction)) {
+    throw new Error("transaction must be the TronWeb transaction as JSON, or the hex of raw_data_hex.");
+  }
+  return { chain: "tron", transaction, ...(owner === undefined ? {} : { owner: owner as string }), ...knownAddresses(record) };
+}
+
+/** A key or seed field in the object or in the transaction inside it. */
+function hasSecret(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return Object.keys(record).some((key) => SECRET_FIELDS.has(key.toLowerCase().replaceAll("-", "_"))) || hasSecret(record.transaction);
+}
+
+export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput | TronCheckInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Body must be a JSON object.");
   const record = input as Record<string, unknown>;
   if (record.chain === "starknet") return parseStarknetInput(record);
   if (record.chain === "sui") return parseSuiInput(record);
+  if (record.chain === "tron") return parseTronInput(record);
   if (Object.prototype.hasOwnProperty.call(record, "chain")) return parseSolanaInput(record);
   for (const key of Object.keys(record)) {
     const normalized = key.toLowerCase().replaceAll("-", "_");

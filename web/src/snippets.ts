@@ -17,6 +17,11 @@ export const CHECK_SUI = `curl -s -X POST ${API_BASE}/check \\
   -H 'Content-Type: application/json' \\
   -d '{"chain":"sui","transaction":"BASE64_TRANSACTION_DATA","sender":"0xYOUR_ADDRESS"}'`
 
+/** raw_data_hex of the unsigned transaction from TronWeb. The whole transaction object works too. */
+export const CHECK_TRON = `curl -s -X POST ${API_BASE}/check \\
+  -H 'Content-Type: application/json' \\
+  -d '{"chain":"tron","transaction":"RAW_DATA_HEX","owner":"TYOUR_ADDRESS"}'`
+
 export const CHECK_FETCH = `const response = await fetch("${API_BASE}/check", {
   method: "POST",
   headers: { "content-type": "application/json" },

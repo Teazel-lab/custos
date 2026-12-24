@@ -128,11 +128,20 @@ export function trackSuiCheck(ctx: Background | undefined, kv: KvStore | undefin
   }
 }
 
+/** Counts a Tron check. Keyed by a hash of `tron:<owner>`, like Solana. `owner` is the base58 address, whose case matters. */
+export function trackTronCheck(ctx: Background | undefined, kv: KvStore | undefined, owner: string, verdict: Verdict): void {
+  try {
+    ctx?.waitUntil(recordCheck(kv, { chainId: 'tron', from: `tron:${owner}` }, verdict))
+  } catch {
+    // The check already has its answer.
+  }
+}
+
 /** Never rejects. A failed read skips the write, so an outage cannot reset a counter. */
 export async function recordCheck(kv: KvStore | undefined, tx: { chainId: ChainKey; from: string }, verdict: Verdict): Promise<void> {
   if (!kv) return
   // Base58 keys are case-sensitive; only EVM addresses are lowercased.
-  const address = tx.chainId === 'solana' ? tx.from : tx.from.toLowerCase()
+  const address = tx.chainId === 'solana' || tx.chainId === 'tron' ? tx.from : tx.from.toLowerCase()
   // A hash that cannot be made loses the wallet, not the check.
   const hash = address === EXAMPLE_SENDER ? null : await walletHash(address).catch(() => null)
   await Promise.allSettled([countCheck(kv, tx.chainId, verdict, hash), hash === null ? null : rememberAgent(kv, hash)])
@@ -226,11 +235,11 @@ export function zeroChains(): Record<ChainKey, number> {
   return Object.fromEntries(CHAIN_KEYS.map((id) => [id, 0])) as Record<ChainKey, number>
 }
 
-/** Every counter key: the EVM chain ids, `solana`, `starknet` and `sui`. */
-export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana', 'starknet', 'sui']
+/** Every counter key: the EVM chain ids, `solana`, `starknet`, `sui` and `tron`. */
+export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana', 'starknet', 'sui', 'tron']
 
 /**
- * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338, starknet, sui) is missing from a
+ * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338, starknet, sui, tron) is missing from a
  * value written before it was supported, and counts as zero. Throws on anything else.
  */
 export function normalizeChains(raw: unknown): Record<ChainKey, number> {

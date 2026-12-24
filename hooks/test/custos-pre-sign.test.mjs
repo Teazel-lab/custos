@@ -248,6 +248,13 @@ test("Sui is another network, never a covered EVM chain", () => {
   assert.equal(detectChain({ rpcUrl: "https://eth-suite.example.com" }), 1);
 });
 
+test("Tron is another network, never a covered EVM chain", () => {
+  for (const rpcUrl of ["https://api.trongrid.io/jsonrpc", "https://tron-rpc.publicnode.com", "https://tron-mainnet.g.alchemy.com/v2/abc"]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
+  for (const rpcUrl of ["https://eth-tron.example.com", "https://tron.example.com", "https://trongrid.io.example.com", "https://eth-mainnet.g.alchemy.com/v2/tron"]) assert.equal(detectChain({ rpcUrl }), UNRESOLVED, rpcUrl);
+  // The name must stand alone: "electron" is not Tron.
+  assert.equal(detectChain({ rpcUrl: "https://eth-electron.example.com" }), 1);
+});
+
 test("chain detection", () => {
   assert.equal(detectChain(), 56);
   for (const chain of ["56", "bsc", "BNB"]) assert.equal(detectChain({ chain }), 56, chain);

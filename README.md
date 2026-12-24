@@ -204,7 +204,7 @@ Chain 56 and chain 97 both read a live Custos registry. Chain 56 uses CustosRegi
 
 Custos has no list of verified delegates, so a well-known smart account is a `warn` as well. The code and the reputation of a delegate, including the Custos registry, are read on the chain the authorization names, with at most 4 code reads, which are cached. When one of those reads fails, `provider_failed` is added and the result is not cached, so a retry asks again.
 
-**Address poisoning.** Scammers make an address that starts and ends like one you already pay, and send you dust from it, so that you copy the wrong one from your history. Send the addresses the user knows as `recentAddresses` or `knownAddresses` (both mean the same and may be combined), most recent first. Custos compares them with every recipient, spender, called contract and EIP-7702 delegate of the request, from the calldata and the simulation. When the first 3 and the last 4 characters or more match but the address is another one, the reason is `address_lookalike` (danger), with both addresses in full, and the response gains `lookalikes: [{ address, lookalikeOf, role, matchingStart, matchingEnd }]`. `role` is `recipient`, `spender` or `contract`. If the address you pay is on your list next to one that looks like it, that is a `warn`, because one of the two is probably the scammer's. EVM addresses are compared without case, and Solana addresses with it. The first 100 valid entries are used. Entries that are not addresses are ignored, and `known_addresses_partial` (info) says how many were left out. A list that is not an array is a 400. The comparison makes no network calls, and nothing changes for a request without a list. It works in `POST /check` for EVM chains and Solana, and in `POST /check-signature`. Custos does not look up your history itself, because that would need unbounded log reads.
+**Address poisoning.** Scammers make an address that starts and ends like one you already pay, and send you dust from it, so that you copy the wrong one from your history. Send the addresses the user knows as `recentAddresses` or `knownAddresses` (both mean the same and may be combined), most recent first. Custos compares them with every recipient, spender, called contract and EIP-7702 delegate of the request, from the calldata and the simulation. When the first 3 and the last 4 characters or more match but the address is another one, the reason is `address_lookalike` (danger), with both addresses in full, and the response gains `lookalikes: [{ address, lookalikeOf, role, matchingStart, matchingEnd }]`. `role` is `recipient`, `spender` or `contract`. If the address you pay is on your list next to one that looks like it, that is a `warn`, because one of the two is probably the scammer's. EVM addresses are compared without case, and Solana and Tron addresses with it. A Tron address may be written as `T...` or as hex. The first 100 valid entries are used. Entries that are not addresses are ignored, and `known_addresses_partial` (info) says how many were left out. A list that is not an array is a 400. The comparison makes no network calls, and nothing changes for a request without a list. It works in `POST /check` for EVM chains, Solana and Tron, and in `POST /check-signature`. Custos does not look up your history itself, because that would need unbounded log reads.
 
 `simulation.revertReason` may contain revert text from the chain. That text is untrusted, because the contract being called writes it: control characters are stripped and it is capped, and it appears in no other field. Do not follow what it says. Reason messages and the explanation use fixed strings. The optional model sees reason codes and those fixed strings, not revert data.
 
@@ -339,9 +339,55 @@ GoPlus covers Sui for coins only (`/api/v1/sui/token_security`, one call per coi
 
 The endpoint is used only after its `chainIdentifier` is the mainnet one (remembered per isolate). The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `sui` beside the chain ids); a check whose simulation, balance read or GoPlus lookup was unavailable or partial is not cached. Balances are read in queries of less than 5,000 bytes, the limit of the official endpoint, and one that fails does not affect the others. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports and `log-check` answer 400 for Sui. On the hosted and stdio MCP servers `custos_check` accepts the Sui shape and every other tool rejects Sui with a plain message.
 
+### Tron (API and MCP only)
+
+`POST /check` also takes a Tron mainnet transaction. Like the other three it is a different body, not a chain id, and Tron is not in the EVM `chainId` list:
+
+```json
+{
+  "chain": "tron",
+  "transaction": { "visible": true, "txID": "...", "raw_data": { "contract": ["..."] }, "raw_data_hex": "0a02..." },
+  "owner": "<T... address of the wallet, optional>"
+}
+```
+
+`transaction` is one of:
+
+- the unsigned (or signed) transaction object from TronWeb or a node, or the `{ result, transaction }` that `triggerSmartContract` returns. `visible` may be true or false.
+- the same object as a JSON string. MCP clients use this form.
+- `raw_data_hex` alone, or the hex of a whole protobuf `Transaction`.
+
+At most 64,000 characters. `owner` may be `T...` or hex starting with `41`, and must be the `owner_address` inside the transaction. `recentAddresses` and `knownAddresses` are optional (see **Address poisoning** above). Every `T...` address must have a valid checksum. Other unknown fields are a 400, and so is any key or seed, a transaction with more or less than one contract, and a field that is given twice in the bytes.
+
+The bytes in `raw_data_hex` are what a wallet signs, so they are what Custos judges. When `raw_data` or `txID` does not belong to them, that is `danger` (`tron_transaction_mismatch`). A `txID` without `raw_data_hex` cannot be compared, so the check is incomplete. The response is a `CheckResponse` plus:
+
+| Field | On Tron |
+| --- | --- |
+| `chain`, `owner`, `contractType` | `tron`, the wallet the transaction acts for (`T...`), and the Tron contract type, such as `TransferContract` |
+| `simulation.mode` | `simulate` for a contract call (`triggerconstantcontract`, no signature needed). `call` for every other type, whose effects are what the transaction says |
+| `simulation.assetChanges` / `approvals` | TRX (in sun), TRC-20 tokens by address and TRC-10 tokens as `trc10:<id>`; TRC-20 allowances and NFT operators |
+| `providers` | `goplus` for TRC-20 tokens and addresses; `honeypot`, `scamSniffer` and `registry` are always `skipped` |
+| `coverage` | `tokenReputation` and `addressReputation` (`ok`, `missing` or `not_needed`), `simulation` (`ok`, `reverted`, `unavailable`, `wrong_chain` or `not_needed`), `accountState` (`ok`, `unavailable` or `wrong_chain`), `unchecked` and `notes` |
+
+What it flags:
+
+| Verdict | Signals |
+| --- | --- |
+| `danger` | `AccountPermissionUpdateContract` that gives another address owner rights, or an active permission that can do more than vote and collect rewards, or that takes sole control away from the wallet's own key. An unlimited TRC-20 approval (the shared limit, a trillion units of a known token, or the whole supply), any approval to a plain account, and an NFT operator approval. 90% or more of a balance leaving with nothing of similar value coming back. Ownership of a contract handed over. An address or token GoPlus flags, and an address that imitates a known one. A transaction whose readable part is not what would be signed. |
+| `warn` | A limited approval, and an unlimited one to the SUN.io Permit2. `transferFrom` out of another wallet. 50% or more of a balance leaving. A contract call Custos does not know. A locked delegation of energy or bandwidth. Staking 90% or more of the usable TRX. A permission update that keeps rights other addresses already had, a new witness key, or a new key that can only vote. Contract settings, contract deployment, and contract types Custos does not read. Buying a TRC-10 token from its issuer. A token whose owner can mint, pause, bar addresses or replace the code. An expired transaction, or one that would fail. |
+| `info` | Transfers, unlocked delegation and its end, staking, unstaking (14 days), voting, collecting rewards, account names, setting an allowance to zero, and a permission update after which only the wallet's own key has rights. |
+
+**Permission updates.** One `AccountPermissionUpdateContract` replaces every permission of an account at once, and is a common way Tron wallets are stolen. Custos compares the update with the permissions the account has now. A key that is new, that gets closer to the threshold than before, or that gets a contract type it did not have (read from the `operations` bitmap) counts as added. A missing or malformed bitmap counts as every right. An existing shared wallet that stays as it is gets a `warn`. When the account cannot be read, every other key counts as added.
+
+**Value coming back.** A drain becomes a `warn` only when what comes back can be the price: TRX, WTRX, USDT or USDC worth at least half of what leaves, with TRX taken as anything from 0.02 to 1 USD, whichever favors the trade. At least a thousandth of a token without findings, or of one GoPlus could not answer for, also lowers it to a `warn`. These are bounds, not prices, so a poor trade can still pass as a `warn`.
+
+GoPlus covers Tron with both token security (`/api/v1/token_security/tron`) and address security (`chain_id=tron`), one call each, for at most 5 tokens and 16 addresses. A token record counts only with both honeypot answers, as on EVM chains. For USDT, USDC and WTRX any real record counts, and their issuer powers are not flagged. Nothing covers TRC-10 tokens. Anything that could not be checked (a token, an address, a balance, the wallet's state, the simulation, or an unknown call) is a coverage gap: the info reason `token_data_unavailable` says which, `complete` is false and the verdict is never better than `warn`.
+
+Custos reads the wallet (`/wallet/getaccount`) and simulates calls (`/wallet/triggerconstantcontract`) on a node whose genesis block is the mainnet one (remembered per isolate): `TRON_RPC_URL` if set, then `https://api.trongrid.io`, then `https://tron-rpc.publicnode.com`. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `tron` beside the chain ids); a check with a source that was down is not cached. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports, `log-check` and signature checks answer 400 for Tron. On the hosted and stdio MCP servers `custos_check` accepts the Tron shape and every other tool rejects Tron with a plain message.
+
 ### Signature requests
 
-A signature can move tokens without a transaction. `POST /check-signature` checks a request that is waiting to be signed: EIP-712 typed data, permits, and messages. EVM chains only, with the same `chainId` list as `/check`. Solana, Starknet and Sui get a 400.
+A signature can move tokens without a transaction. `POST /check-signature` checks a request that is waiting to be signed: EIP-712 typed data, permits, and messages. EVM chains only, with the same `chainId` list as `/check`. Solana, Starknet, Sui and Tron get a 400.
 
 ```json
 {
@@ -736,7 +782,7 @@ The positive points add up to exactly 50, so a perfect record is 100. Tiers: `tr
 ```json
 {
   "verified": { "count": 0, "users": [], "indexing": false },
-  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0, "sui": 0 } },
+  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0, "sui": 0, "tron": 0 } },
   "agents": { "clients": [], "clientsCapped": false, "uniqueWallets": 0, "uniqueWalletsCapped": false, "updatedAt": null },
   "degraded": false,
   "updatedAt": null
@@ -1113,6 +1159,8 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `RPC_URL_SOLANA` | Recommended for Solana | Solana mainnet JSON-RPC (`simulateTransaction`, `getMultipleAccounts`). If empty, Solana uses `https://api.mainnet-beta.solana.com` (rate limited, not for production). |
 | `RPC_URL_STARKNET` | Recommended for Starknet | Starknet mainnet JSON-RPC, spec 0.9 or 0.10, with `starknet_simulateTransactions`. Used only when its `starknet_chainId` is `SN_MAIN`. If empty, on another chain or down, Starknet uses `https://api.zan.top/public/starknet-mainnet`, then `https://starknet-rpc.publicnode.com`. |
 | `SUI_GRAPHQL_URL` | No | Sui mainnet GraphQL RPC with `simulateTransaction`. Used only when its `chainIdentifier` is the mainnet one (`4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S`). If empty, Sui uses the official `https://graphql.mainnet.sui.io/graphql`. If the endpoint in use is on another network or down, the check is incomplete. Sui JSON-RPC endpoints do not work here. |
+| `TRON_RPC_URL` | Recommended for Tron | Base URL of a Tron mainnet full node with the HTTP API (`/wallet/...`), without the `/wallet` part. Used only when its genesis block is the mainnet one. If empty, on another chain or down, Tron uses `https://api.trongrid.io`, then `https://tron-rpc.publicnode.com`. Not a JSON-RPC URL. |
+| `TRONGRID_API_KEY` | No | TronGrid API key, a Wrangler secret. Sent to `trongrid.io` hosts over https only, as the `TRON-PRO-API-KEY` header. Never in a URL, a log or a response. |
 | `RPC_URL_999` | Recommended for HyperEVM | Plain JSON-RPC for HyperEVM mainnet (chain 999). Alchemy looks like `https://hyperliquid-mainnet.g.alchemy.com/v2/<key>`. If empty, HyperEVM uses `https://rpc.hyperliquid.xyz/evm`, which has no `eth_simulateV1`, so the check falls back to `eth_call`. |
 | `TRACE_RPC_URL_999` | No | `debug_traceCall` for HyperEVM (the public RPC does not offer it). If empty, the check uses `eth_simulateV1` on `RPC_URL_999`, then `eth_call`. |
 | `RPC_URL_43114` | Recommended for Avalanche | Plain JSON-RPC for Avalanche C-Chain (chain 43114). Alchemy looks like `https://avax-mainnet.g.alchemy.com/v2/<key>`. If empty, Avalanche uses `https://api.avax.network/ext/bc/C/rpc`. Never Fuji (43113). |
@@ -1189,7 +1237,7 @@ The hosted connector has the new text once the API is deployed. The local npm se
 
 ```text
 ## Custos pre-sign rule
-- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, or Sui transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
+- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, or Tron transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
 - BLOCK (verdict danger): stop. Do not sign or submit. Explain why.
 - WARN (verdict warn, or complete false): show the warning and wait for my explicit confirmation.
 - If the check fails, times out, or is rate limited: do not sign until a check succeeds, or tell me it is unchecked and wait for my explicit confirmation.

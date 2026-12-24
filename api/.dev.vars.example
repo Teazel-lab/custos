@@ -129,6 +129,12 @@ RPC_URL_STARKNET=
 # official https://graphql.mainnet.sui.io/graphql. Sui JSON-RPC endpoints do not work here.
 SUI_GRAPHQL_URL=
 
+# Tron mainnet full node HTTP API, without /wallet. Its genesis block must be the mainnet one or it is not used. Empty,
+# wrong-chain or failing falls back to https://api.trongrid.io, then https://tron-rpc.publicnode.com. Not a JSON-RPC URL.
+TRON_RPC_URL=
+# Optional TronGrid key. Sent to trongrid.io only, as the TRON-PRO-API-KEY header.
+TRONGRID_API_KEY=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 
