@@ -1,4 +1,4 @@
-import { isAddress, selectorOf, strip0x, wordAt } from './abi'
+import { addressAt, isAddress, selectorOf, strip0x, wordAt } from './abi'
 import { cacheGet, cachePut } from './cache'
 import { chainProfile, knownToken, tokenDataMissing } from './chains'
 import { goplusCoolingDown, isCode, ProviderError } from './goplus'
@@ -457,6 +457,12 @@ export function scanTargets(tx: Tx): string[] {
     if (token && !out.includes(token) && token !== ZERO) out.push(token)
   }
   return out.slice(0, 2)
+}
+
+/** Who a Uniswap V2 style swap pays: the word after the path. Null for any other call. */
+export function swapRecipient(tx: Tx): string | null {
+  const pathIndex = V2_SWAPS[selectorOf(tx.data)]
+  return pathIndex === undefined ? null : addressAt(tx.data, pathIndex + 1)
 }
 
 function readPath(data: string, index: number): string[] {

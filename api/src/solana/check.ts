@@ -4,7 +4,9 @@ import { explain, stateCompleteness } from '../explain'
 import { HttpError } from '../http'
 import { findLookalikes, knownKey, KNOWN_FIELDS, parseKnownAddresses, type KnownAddresses } from '../lookalike'
 import { providerReason } from '../messages'
+import { lookupPrices, type Prices } from '../prices'
 import type { AppEnv, CheckResponse, ProviderState, Providers, Reason, SolanaTx } from '../types'
+import { compareValue, isComparable } from '../value'
 import { analyze } from './analyze'
 import { base64Decode, isPubkey } from './bytes'
 import { withSolanaPlainEnglish } from './plain'
@@ -99,6 +101,14 @@ const GAP_TEXT: Record<string, string> = {
   address_cap: 'More addresses are involved than Custos checks at once.',
 }
 
+/** Gaps after which token balances rebuilt from account states may miss a token account of the signer. */
+const UNSEEN_BALANCES = ['state_truncated', 'state_unavailable', 'post_state_unavailable', 'lookup_state_unread', 'lookups_unresolved']
+
+/** The node listed every token balance, or every account that may hold one was read before and after. */
+function balancesSeen(sim: SimulationValue | null, gaps: ReadonlySet<string>): boolean {
+  return (Array.isArray(sim?.preTokenBalances) && Array.isArray(sim.postTokenBalances)) || !UNSEEN_BALANCES.some((gap) => gaps.has(gap))
+}
+
 export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: AbortSignal): Promise<CheckResponse> {
   const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
   const { request, parsed } = input
@@ -167,12 +177,15 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
   if (first.sensitive.length > addresses.length) gaps.add('address_cap')
   // Accounts behind a lookup table are only known once the simulation has run. Reading who owns them runs beside the lookups,
   // so that a slow RPC never costs an answer about somebody already known.
+  // Before the lookups below add gaps of their own. Without a whole view of the balances, what comes back may be missing.
+  const flows = balancesSeen(sim, gaps) && isComparable(first.flows) ? first.flows : null
   const unread = first.unread.slice(0, MAX_STATE_ACCOUNTS)
   if (first.unread.length > unread.length) gaps.add('state_truncated')
-  const [tokenRead, addressRead, lateRead] = await Promise.all([
+  const [tokenRead, addressRead, lateRead, prices] = await Promise.all([
     loadSolanaTokens(env, tokens, deadline),
     checkSolanaAddresses(env, addresses, deadline),
     readAccounts(env, unread, deadline).catch(() => null),
+    flows ? lookupPrices(env, 'solana', [...flows.out, ...flows.in].map((flow) => flow.asset), deadline) : (new Map() as Prices),
   ])
   if (lateRead === null) gaps.add('lookup_state_unread')
   const late = new Map(lateRead?.map((account, i) => [unread[i] as string, account]))
@@ -184,7 +197,8 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     }),
   )
   const failedMints = tokenRead.failed
-  const analysis = analyze({ ...base, trustedMints, cleanMints, failedMints, late })
+  const value = flows ? compareValue(prices, { out: flows.out, in: flows.in.map((flow) => ({ ...flow, vouched: trustedMints.has(flow.asset) })) }) : null
+  const analysis = analyze({ ...base, trustedMints, cleanMints, failedMints, late, value })
   analysis.gaps.forEach((gap) => gaps.add(gap))
   const lookalike = findLookalikes(input.known, analysis.counterparties)
   reasons.push(...lookalike.reasons, ...analysis.reasons)
@@ -232,6 +246,7 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     explanation: stateCompleteness(judged.complete, await explain(env, judged.verdict, all, deadline)),
     checkedAt: new Date().toISOString(),
     ...(lookalike.lookalikes.length > 0 ? { lookalikes: lookalike.lookalikes } : {}),
+    ...(value ? { valueUsd: value } : {}),
   }
   return withSolanaPlainEnglish(signer, result)
 }

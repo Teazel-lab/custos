@@ -64,6 +64,7 @@ interface TraceLog {
 }
 
 interface TraceFrame {
+  type?: string
   from?: string
   to?: string
   value?: string
@@ -80,6 +81,8 @@ export interface SimulationResult {
   spenders: string[]
   /** The call was not recognised and the simulation did not explain it. A coverage gap. */
   undecoded?: boolean
+  /** `assetChanges` lists movements that did not happen that way, so they must not be added up. */
+  inexact?: boolean
 }
 
 export function callModeReasons(tx: Tx): Reason[] {
@@ -302,6 +305,7 @@ async function resultFromAcc(
     tokens: [...new Set([...acc.tokens, ...acc.received])],
     spenders: [...acc.spenders],
     undecoded: undecoded || unrun,
+    ...(acc.inexact ? { inexact: true } : {}),
   }
 }
 
@@ -360,6 +364,8 @@ interface Acc {
   spenders: Set<string>
   /** Rights over a contract or account that the sender gives away, from events. */
   controls: Reason[]
+  /** A part of the trace was rolled back, or repeats the value of the call around it (a delegatecall). */
+  inexact: boolean
 }
 
 function emptyAcc(): Acc {
@@ -373,6 +379,7 @@ function emptyAcc(): Acc {
     received: new Set(),
     spenders: new Set(),
     controls: [],
+    inexact: false,
   }
 }
 
@@ -389,12 +396,14 @@ function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: 
       if (!acc.revertReason) acc.revertReason = frame.revertReason || frame.error || 'execution reverted'
     } else {
       acc.nested = true
+      acc.inexact = true
     }
   }
   if (frame.from && frame.to && frame.value) {
     try {
       const amount = BigInt(frame.value)
       if (amount > 0n) {
+        if (frame.type === 'DELEGATECALL' || frame.type === 'CALLCODE') acc.inexact ||= frame.from.toLowerCase() === user
         acc.assets.push({
           asset: native,
           from: frame.from.toLowerCase(),

@@ -1,6 +1,7 @@
 import { providerReason } from '../messages'
 import { sanitizeRevert } from '../rpc'
-import type { Approval, AssetChange, Reason, Severity } from '../types'
+import type { Approval, AssetChange, Reason, Severity, ValueUsd } from '../types'
+import { isLopsidedFor, lopsidedText, valueMismatch, type Flows } from '../value'
 import { feltHex, rpcFelt, selectorFromName, u256 } from './felt'
 import { entrypointOf, type StarknetCall, type StarknetTx } from './parse'
 import { ACCOUNT_CONTROL_TEXT, amountLabel, fallbackExplanation, partyLabel, shortFelt, tokenLabel } from './plain'
@@ -98,6 +99,20 @@ export function outflowTokens(tx: StarknetTx, outcome: SimulationOutcome): strin
   return [...netFlows(tx.account, walkTrace(execute).movements)].filter(([, net]) => net < 0n).map(([token]) => token)
 }
 
+/** Net token flows of the account in a simulation that was seen whole, for the USD comparison. Null otherwise. */
+export function valueFlows(tx: StarknetTx, outcome: SimulationOutcome): Flows | null {
+  const execute = executed(outcome)
+  if (!execute || typeof execute.revert_reason === 'string') return null
+  const walk = walkTrace(execute)
+  if (walk.truncated) return null
+  const flows: Flows = { out: [], in: [] }
+  for (const [asset, net] of netFlows(tx.account, walk.movements)) {
+    const known = starknetToken(asset)
+    if (net !== 0n) flows[net > 0n ? 'in' : 'out'].push({ asset, amount: net > 0n ? net : -net, decimals: known?.decimals ?? null, vouched: known !== undefined })
+  }
+  return flows
+}
+
 function netFlows(account: string, movements: Movement[]): Map<string, bigint> {
   const net = new Map<string, bigint>()
   for (const move of movements) {
@@ -110,9 +125,10 @@ function netFlows(account: string, movements: Movement[]): Map<string, bigint> {
 
 /**
  * Every rule over the calls and the simulation trace. Pure: no network. `balances` holds the account's balance before
- * the transaction for the tokens outflowTokens() named; a token missing from it is a gap.
+ * the transaction for the tokens outflowTokens() named; a token missing from it is a gap. `value` is valueFlows() in USD,
+ * or null when a price is missing: then every rule is as if there were none.
  */
-export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: ReadonlyMap<string, bigint> = new Map()): Analysis {
+export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: ReadonlyMap<string, bigint> = new Map(), value: ValueUsd | null = null): Analysis {
   const out: Analysis = { reasons: [], approvals: [], assetChanges: [], gaps: [], actions: [], simulated: false, success: false, revertReason: null }
   const decodedApprovals = new Map<string, bigint>()
   const decodedTransfers = new Map<string, bigint>()
@@ -163,7 +179,7 @@ export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: Re
         if (move.nft) nftTransfer(tx, move.token, move.to, out)
         else transferRules(tx, move.token, move.to, move.amount, out, true)
       }
-      outflowRules(netFlows(tx.account, walk.movements), balances, out)
+      outflowRules(netFlows(tx.account, walk.movements), balances, out, value)
     }
   } else {
     if (outcome.kind === 'rejected') {
@@ -358,9 +374,9 @@ function nftTransfer(tx: StarknetTx, collection: string, recipient: string, out:
 /**
  * Share of a balance that leaves, with the Solana check's thresholds. 90% or more with nothing coming back is danger;
  * a known token above dust coming back cancels that, and an unknown token (which cannot be checked) lowers it to a
- * warning. 50% or more is a warning.
+ * warning. 50% or more is a warning. Neither helps when USD prices show that it is worth far less than what leaves.
  */
-function outflowRules(net: Map<string, bigint>, balances: ReadonlyMap<string, bigint>, out: Analysis): void {
+function outflowRules(net: Map<string, bigint>, balances: ReadonlyMap<string, bigint>, out: Analysis, value: ValueUsd | null): void {
   const incoming = [...net].filter(([, amount]) => amount > 0n)
   const gotKnown = incoming.some(([token, amount]) => amount >= (starknetToken(token)?.dust ?? amount + 1n))
   const gotUnknown = incoming.some(([token]) => !starknetToken(token))
@@ -379,6 +395,8 @@ function outflowRules(net: Map<string, bigint>, balances: ReadonlyMap<string, bi
     if (percent >= DRAIN_PERCENT && !gotKnown && !gotUnknown) {
       out.reasons.push(reason('balance_drain', 'danger', `${fact} and nothing comes back.`,
         `This sends out ${what}, and you get nothing back. That looks like a drain.`))
+    } else if (percent >= DRAIN_PERCENT && isLopsidedFor(value, token)) {
+      out.reasons.push(reason('balance_drain', 'danger', `${fact}. ${lopsidedText(value)}`, `This sends out ${what}. ${lopsidedText(value)}`))
     } else if (percent >= DRAIN_PERCENT && !gotKnown) {
       out.reasons.push(reason('large_outflow', 'warn', `${fact} for a token Custos cannot check on Starknet.`,
         `This sends out ${what}, and what you get back is a token Custos cannot check on Starknet. Make sure that is what you intend.`))
@@ -387,6 +405,7 @@ function outflowRules(net: Map<string, bigint>, balances: ReadonlyMap<string, bi
         `This sends out ${what}${gotKnown ? ' in exchange for something else' : ''}. Make sure that is what you intend.`))
     }
   }
+  if (value?.lopsided && !out.reasons.some((item) => item.code === 'balance_drain')) out.reasons.push(valueMismatch(value, 'warn'))
 }
 
 /**

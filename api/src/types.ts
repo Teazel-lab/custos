@@ -109,6 +109,10 @@ export interface AppEnv {
   GOPLUS_APP_KEY?: string
   /** Optional GoPlus app secret. Ignored unless `GOPLUS_APP_KEY` is set too. */
   GOPLUS_APP_SECRET?: string
+  /** Optional CoinGecko Demo key for USD prices (prices.ts), a secret. Without a key the public API is used. */
+  COINGECKO_API_KEY?: string
+  /** Optional CoinGecko Pro key, a secret. Used instead of the Demo key, on the Pro host. */
+  COINGECKO_PRO_API_KEY?: string
   /** `true` or `1` turns on accounts, deposits and metering (billing/). Unset: the API is free and unmetered. */
   BILLING_ENABLED?: string
   /** With billing on, `true` or `1` still answers checks without an API key, unmetered. Unset: they get a 401. */
@@ -205,6 +209,29 @@ export interface CheckResponse {
   tokenReports?: TokenReportSummary[]
   /** Present only when the caller sent known addresses and a target looks like one of them (lookalike.ts). */
   lookalikes?: Lookalike[]
+  /** What leaves the wallet against what comes back, in USD. Present only when every price it needs is known and fresh (value.ts). */
+  valueUsd?: ValueUsd
+}
+
+/** Estimates from market prices, in USD and rounded to cents. Not a quote. */
+export interface ValueUsd {
+  out: number
+  in: number
+  /** `in` as a percentage of `out`. */
+  returnedPercent: number
+  /** At least 10 USD leaves and less than half of it comes back. */
+  lopsided: boolean
+  assets: {
+    asset: string
+    direction: 'out' | 'in'
+    /** Net, in base units. */
+    amount: string
+    /** Null for something that comes back and that CoinGecko does not list. It counts as 0. */
+    priceUsd: number | null
+    valueUsd: number
+    priceUpdatedAt: string | null
+  }[]
+  source: 'CoinGecko'
 }
 
 /** A target of the request that starts and ends like an address the caller knows, but is another one. */

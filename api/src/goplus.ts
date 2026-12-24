@@ -585,7 +585,7 @@ async function readBody(response: Response): Promise<GoPlusBody | undefined> {
 }
 
 export function logProviderFailure(
-  provider: 'GoPlus' | 'ScamSniffer' | 'Honeypot',
+  provider: 'GoPlus' | 'ScamSniffer' | 'Honeypot' | 'CoinGecko',
   fields: { op?: string; status?: number; code?: string; message?: string; error?: string },
 ): void {
   const entry: Record<string, string | number> = { provider }
