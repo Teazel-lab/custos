@@ -13,10 +13,21 @@ const here = dirname(fileURLToPath(import.meta.url))
 const read = (...parts: string[]) => readFileSync(join(here, '..', ...parts), 'utf8')
 
 describe('TON on the site', () => {
-  it('keeps TON out of the EVM chain table and names it in the home strip', () => {
+  it('keeps TON out of the EVM chain table', () => {
     expect(Object.keys(CHAINS)).not.toContain('ton')
     for (const file of ['config.ts', 'chain.ts', 'revoke.ts', 'agent.ts']) expect(read('src', file), file).not.toMatch(/\bton\b/i)
-    expect(read('src', 'pages.ts')).toContain('      tonName(),')
+  })
+
+  it('lists TON in the home strip with the official symbol, unaltered', () => {
+    const pages = read('src', 'pages.ts')
+    expect(pages).toContain("import tonMark from './assets/ton-symbol.svg'")
+    expect(pages).toContain('      tonName(),')
+    const label = /function tonName\(\): HTMLElement \{[\s\S]*?\n\}/.exec(pages)?.[0]
+    expect(label).toContain("el('img', { class: 'chain-logo', attrs: { src: tonMark, alt: '', width: '86', height: '86', 'aria-hidden': 'true' } })")
+    expect(label).toContain("el('span', { text: 'TON' })")
+    const logo = read('src', 'assets', 'ton-symbol.svg')
+    expect(logo).toContain('viewBox="0 0 86 86"')
+    expect(logo.match(/fill="#[0-9A-Fa-f]+"/g)).toEqual(['fill="#30A1F5"', 'fill="#fff"'])
   })
 
   it('names TON on the stats page, with and without the key in /stats', () => {

@@ -56,6 +56,7 @@ import solanaMark from './assets/solana-logomark.svg'
 import starknetMark from './assets/starknet-symbol.svg'
 import suiMark from './assets/sui-droplet.svg'
 import tronMark from './assets/tron.svg'
+import tonMark from './assets/ton-symbol.svg'
 import avalancheMark from './assets/avalanche.svg'
 import hyperevmMark from './assets/hyperevm.svg'
 import optimismMark from './assets/optimism.svg'
@@ -1091,9 +1092,15 @@ function tronName(): HTMLElement {
   })
 }
 
-/** TON is API and MCP only, so it is not a ChainId. Name only, until the official mark is added to assets. */
+/** TON is API and MCP only, so it is not a ChainId. Official TON symbol from ton.org, unaltered. */
 function tonName(): HTMLElement {
-  return el('span', { class: 'chain-label', children: [el('span', { text: 'TON' })] })
+  return el('span', {
+    class: 'chain-label',
+    children: [
+      el('img', { class: 'chain-logo', attrs: { src: tonMark, alt: '', width: '86', height: '86', 'aria-hidden': 'true' } }),
+      el('span', { text: 'TON' }),
+    ],
+  })
 }
 
 function chainName(chainId: ChainId, label = CHAINS[chainId].name): HTMLElement {
