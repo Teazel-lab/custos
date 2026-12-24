@@ -72,7 +72,7 @@ afterEach(() => {
 })
 
 describe('CoinGecko platforms and native coins', () => {
-  const expected: [ChainKey, string, string][] = [
+  const expected: [Exclude<ChainKey, 'ton'>, string, string][] = [
     [56, 'binance-smart-chain', 'binancecoin'], [8453, 'base', 'ethereum'], [1, 'ethereum', 'ethereum'], [42161, 'arbitrum-one', 'ethereum'],
     [137, 'polygon-pos', 'polygon-ecosystem-token'], [5042, 'arc', 'usd-coin'], [99901, 'elysium-kinetiq', 'hyperliquid'], [4663, 'robinhood', 'ethereum'],
     [999, 'hyperevm', 'hyperliquid'], [43114, 'avalanche', 'avalanche-2'], [10, 'optimistic-ethereum', 'ethereum'], [480, 'world-chain', 'ethereum'],
@@ -103,6 +103,17 @@ describe('CoinGecko platforms and native coins', () => {
   it('never asks about BSC testnet', async () => {
     install(() => { throw new Error('asked') })
     expect((await lookupPrices(env(), 97, ['tBNB', TOKEN])).size).toBe(0)
+    expect(sent).toEqual([])
+  })
+
+  it('has no prices for TON, never asks, and compares nothing', async () => {
+    install(() => { throw new Error('asked') })
+    expect(PLATFORMS).not.toHaveProperty('ton')
+    // The last two would be a native coin and a token on an EVM chain.
+    const assets = ['GRAM', '0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe', 'ETH', TOKEN]
+    const prices = await lookupPrices(env(), 'ton', assets)
+    expect(prices.size).toBe(0)
+    for (const asset of assets) expect(compareValue(prices, { out: [{ asset, amount: 10n ** 12n, decimals: 9 }], in: [{ asset: 'GRAM', amount: 1n, decimals: 9 }] })).toBeNull()
     expect(sent).toEqual([])
   })
 

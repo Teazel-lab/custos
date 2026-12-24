@@ -680,7 +680,7 @@ function lossOf(mine: TraceTransaction[], account: TonAccount | null): bigint {
   return before !== undefined && after !== undefined && after !== null && before > after ? before - after : 0n
 }
 
-/** Share of each balance that leaves. TON has no prices here, so what comes back never makes up for a drain, as on Sui. */
+/** Share of each balance that leaves. TON has no prices here, so what comes back never makes up for a drain. */
 function flowRules(input: AnalyzeInput, account: TonAccount | null, moves: Movement[], lost: bigint, out: Analysis): void {
   const { labels, sends, tx, jettons } = input
   const total = new Map<string, bigint>()

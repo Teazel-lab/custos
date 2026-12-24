@@ -452,7 +452,7 @@ TON has no token allowances. Lasting rights over a wallet are its plugins and ex
 
 **Nested requests.** A message from a wallet to itself can hold another request: a highload v3 batch, or a signed v5 request. Those are opened and judged too, up to three levels deep.
 
-**What comes back.** Custos has no prices on TON, so nothing that comes back lowers a drain. Selling 90% or more of a balance on an exchange is therefore `danger`, as on Sui.
+**What comes back.** Custos uses no prices on TON, so nothing that comes back lowers a drain. Selling 90% or more of a balance on an exchange is therefore `danger`, also when the trade is fair.
 
 GoPlus does not cover TON (its docs list no TON chain for token or address security, read 24 December 2026), and neither do Honeypot.is, ScamSniffer and the Custos registry. So every address that receives funds, rights or a message, and every jetton but USDT, is a coverage gap: the info reason `token_data_unavailable` says which, `complete` is false and the verdict is never better than `warn`. That includes a plain transfer to another address. Custos also asks tonapi for its scam and blacklist marks. A mark is `danger`, and no mark is not a check. An unknown operation, a wallet, balance or message that could not be read, and a request that was not fully simulated are gaps too.
 

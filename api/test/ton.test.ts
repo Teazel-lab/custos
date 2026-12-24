@@ -1142,6 +1142,29 @@ describe('APIs', () => {
   })
 })
 
+describe('USD prices', () => {
+  it('are never asked for, and a drain keeps its verdict without them', async () => {
+    install({ jettons: usdt() })
+    const mocked = globalThis.fetch
+    const asked: string[] = []
+    globalThis.fetch = (target, init) => {
+      asked.push(new URL(String(target)).hostname)
+      return mocked(target, init)
+    }
+    for (const extra of [{}, { COINGECKO_API_KEY: 'demo' }, { COINGECKO_PRO_API_KEY: 'pro' }]) {
+      for (const send of [msg(APP, 95n * ONE), jettonMsg(USDT, APP, 950_000_000n)]) {
+        const result = await check(request(connect([send])), env(new Kv(), extra))
+        expect(result.verdict).toBe('danger')
+        expect(codes(result, 'danger')).toEqual(['balance_drain'])
+        expect(codes(result)).not.toContain('value_mismatch')
+        expect(result).not.toHaveProperty('valueUsd')
+      }
+    }
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.filter((host) => host.includes('coingecko'))).toEqual([])
+  })
+})
+
 describe('EVM-only routes, telemetry and hosted MCP', () => {
   it('refuse TON with a plain 400', async () => {
     const get = (path: string) => new Request(`https://api.test${path}`)
