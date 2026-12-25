@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearGoPlusRateLimitForTests } from '../src/goplus'
 import { handle } from '../src/index'
 import { contractOf, hasValidCode, matchCode } from '../src/stellar/assets'
-import { ACTOR_CAP, BALANCE_CAP, CLAIM_CAP, PARTY_CAP, POOL_CAP, type StellarCheckResponse } from '../src/stellar/check'
+import { ACTOR_CAP, BALANCE_CAP, CLAIM_CAP, OFFER_CAP, PARTY_CAP, POOL_CAP, type StellarCheckResponse } from '../src/stellar/check'
 import { isStellarBody, MAX_STELLAR_TX, parseStellarTx } from '../src/stellar/parse'
 import { CONTROLLED_CAP, HORIZONS, horizons, resetStellarRpcCache, SOROBAN_RPCS, sorobanRpcs } from '../src/stellar/rpc'
 import { hasSeed } from '../src/stellar/secrets'
@@ -1318,6 +1318,207 @@ describe('funds that are turned into something else and sent on', () => {
     expect(await dangers([round(920n, 915n), op.strictSend(WALLET, MOON, 50n * ONE, USDC, 1n)])).toEqual([])
   })
 
+  // Units of an asset, and the pools of these tests by the asset next to XLM.
+  const units = (amount: number) => BigInt(Math.floor(amount * 1e7))
+  const POOLED = { [POOL_ID]: [XLM, USDC] as [string, string] }
+  const USD: Record<string, number> = { [XLM]: 0.12, [USDC]: 1, [EURC]: 1.17 }
+  const noEuro = { stellar: 0.12, [USDC_CONTRACT]: 1 }
+  /**
+   * Deposits and withdrawals in turn. Before each deposit somebody moves the pool to a price that is `skew` times off, against
+   * the side the wallet has more of, and back again after it. `kept` is the part of the value that is left.
+   */
+  const rounds = (count: number, skew: number, [xlm, held]: [number, number], other = USDC, { margin = 0.01, parts = 1, between = [] as Bytes[] } = {}) => {
+    const market = USD[other]! / USD[XLM]!
+    const worth = () => xlm * USD[XLM]! + held * USD[other]!
+    const [ops, start] = [[] as Bytes[], worth()]
+    for (let i = 0; i < count; i++) {
+      const rate = xlm > held * market ? market * skew : market / skew
+      const b = Math.min(held, xlm / rate) * 0.9995
+      const a = b * rate
+      const shares = Math.sqrt(a * b)
+      const [backA, backB] = [shares * Math.sqrt(market), shares / Math.sqrt(market)]
+      ops.push(by(STRANGER, op.strictSend(STRANGER, XLM, 100n * ONE, other, ONE)), op.deposit(POOL, units(a), units(b), price(Math.floor(rate * (1 - margin) * 1e5), 1e5), price(Math.ceil(rate * (1 + margin) * 1e5), 1e5)), by(STRANGER, op.strictSend(STRANGER, other, 10n * ONE, XLM, ONE)))
+      for (let j = 0; j < parts; j++) ops.push(op.withdraw(POOL, units(shares / parts), units((backA * (1 - margin)) / parts), units((backB * (1 - margin)) / parts)))
+      ops.push(...between)
+      xlm += backA - a
+      held += backB - b
+    }
+    return { ops, kept: worth() / start }
+  }
+
+  it('adds up what skewed deposits lose, with withdrawals in between', async () => {
+    const wallet = (held: number, other = USDC) => ({ accounts: { [WALLET]: { xlm: 10_005n * ONE, assets: { [USDC]: 0n, [EURC]: 0n, [other]: units(held) } } }, pools: { [POOL_ID]: [XLM, other] as [string, string] } })
+    // One round costs less than half, and is a warning as before.
+    install({ prices: PRICES, ...wallet(120) })
+    const once = rounds(1, 11, [10_000, 120])
+    expect(once.kept).toBeGreaterThan(0.5)
+    const one = await send(once.ops)
+    expect([one.verdict, codes(one, 'danger'), codes(one, 'warn')]).toEqual(['warn', [], ['stellar_pool_price', 'large_outflow', 'large_outflow']])
+    for (const [name, count, skew, held, other, extra] of [
+      ['6 rounds', 6, 11, 120, USDC, {}], ['10 rounds', 10, 11, 120, USDC, {}], ['10 rounds with EURC', 10, 11, 1_000, EURC, {}], ['24 rounds that are milder', 24, 5, 120, USDC, {}],
+      ['taken out in three parts', 10, 11, 120, USDC, { parts: 3 }], ['with notes and small payments to the wallet', 10, 11, 120, USDC, { between: [op.data('note', [1]), by(FRIEND, op.pay(WALLET, ONE))] }],
+    ] as const) {
+      install({ prices: PRICES, ...wallet(held, other) })
+      const { ops, kept } = rounds(count, skew, [10_000, held], other, extra as object)
+      expect(kept, name).toBeLessThan(0.1)
+      const result = await send(ops)
+      expect([result.verdict, result.complete, codes(result, 'danger')], name).toEqual(['danger', true, ['balance_drain', 'balance_drain']])
+      expect(reasonOf(result, 'balance_drain')?.explanation, name).toContain('The terms of the deposits allow most of it to be lost on the way')
+    }
+    // Wrapped in a fee bump, and without prices.
+    const { ops } = rounds(10, 11, [10_000, 120])
+    install({ prices: PRICES, ...wallet(120) })
+    expect(codes(await check(body(b64(feeBump(SPONSOR, 400n, envelope(tx(ops)))))), 'danger')).toEqual(['balance_drain', 'balance_drain'])
+    // Two prices that are far from each other cannot both be fair, whatever the market is.
+    install({ prices: {}, ...wallet(120) })
+    expect(await dangers(ops)).toEqual(['balance_drain', 'balance_drain'])
+    // What comes out of the last one goes on in a trade that takes the rest.
+    install({ prices: PRICES, ...wallet(120) })
+    const three = rounds(3, 11, [10_000, 120])
+    expect(await dangers(three.ops)).toEqual([])
+    expect(await dangers([...three.ops, pay(1_500n, XLM), pay(200n)])).toEqual(['balance_drain', 'balance_drain'])
+  })
+
+  it('leaves fair deposits and withdrawals alone, however many there are', async () => {
+    for (const prices of [PRICES, {}]) {
+      install({ prices, pools: POOLED, accounts: { [WALLET]: { xlm: 10_005n * ONE, assets: { [USDC]: 1_200n * ONE } } } })
+      for (const count of [1, 2, 8, 24]) {
+        const { ops, kept } = rounds(count, 1, [10_000, 1_200])
+        expect(kept).toBeGreaterThan(0.99)
+        const result = await send(ops)
+        expect([codes(result, 'danger'), codes(result, 'warn')], `${count} rounds`).toEqual([[], ['large_outflow', 'large_outflow']])
+      }
+      // Also with more room for the price, and when it is traded fairly afterwards.
+      const loose = rounds(12, 1, [10_000, 1_200], USDC, { margin: 0.05 }).ops
+      expect(await dangers(loose)).toEqual([])
+      expect(await dangers([...loose, op.strictSend(WALLET, USDC, 1_100n * ONE, XLM, 9_000n * ONE)])).toEqual([])
+      // A little of it is taken out and traded back. The rest is still in the pool.
+      expect(await dangers([rounds(1, 1, [10_000, 1_200]).ops[1]!, op.withdraw(POOL, 34n * ONE, 98n * ONE, 11n * ONE), op.strictSend(WALLET, USDC, 11n * ONE, XLM, 90n * ONE)])).toEqual([])
+    }
+  })
+
+  it('does not count what may be in two places twice', async () => {
+    install({ prices: PRICES, pools: POOLED, accounts: { [WALLET]: { xlm: 2_005n * ONE, assets: { [USDC]: 0n } } } })
+    // More rates than are kept apart, and then a small payment.
+    const steps = Array.from({ length: 20 }, (_, i) => op.strictSend(WALLET, XLM, 98n * ONE, USDC, units(11.7 * 0.98 ** i)))
+    expect(await dangers([...steps, pay(5n)])).toEqual([])
+    expect(await dangers([...steps, pay(190n)])).toEqual(['balance_drain'])
+    // One small withdrawal without a minimum does not hide what the trades around it lose.
+    install({ prices: noEuro, pools: POOLED, accounts: { [WALLET]: { xlm: 10_005n * ONE, assets: { [USDC]: 1_200n * ONE, [EURC]: 0n } } } })
+    const inside = rounds(1, 1, [10_000, 1_200]).ops
+    const trades = [op.strictSend(WALLET, XLM, 9_880n * ONE, EURC, 560n * ONE), op.strictSend(WALLET, EURC, 560n * ONE, USDC, 300n * ONE), op.strictSend(WALLET, USDC, 300n * ONE, EURC, 154n * ONE), op.strictSend(WALLET, EURC, 154n * ONE, USDC, 80n * ONE), op.strictSend(WALLET, USDC, 80n * ONE, EURC, 41n * ONE)]
+    expect(await dangers([...inside, op.withdraw(POOL, 1n, 0n, 0n), ...trades])).toContain('balance_drain')
+  })
+
+  it('knows that a withdrawal can turn one side of a pool into the other', async () => {
+    install({ prices: PRICES, pools: POOLED, accounts: { [WALLET]: { xlm: 10_005n * ONE, assets: { [USDC]: 1_200n * ONE } } } })
+    const inside = rounds(1, 1, [10_000, 1_200]).ops[1]!
+    // Somebody moves the pool before the withdrawal, so nearly all of it comes back as USDC.
+    const out = op.withdraw(POOL, 3_440n * ONE, 98n * ONE, 118_000n * ONE)
+    expect(await dangers([inside, out])).toEqual([])
+    expect(await dangers([inside, out, pay(118_000n)])).toEqual(['balance_drain', 'balance_drain'])
+  })
+
+  it('adds up trades without a price, by what is there at the start and at the end', async () => {
+    const accounts = { [WALLET]: { xlm: 10_000n * ONE, assets: { [USDC]: 0n, [EURC]: 0n } } }
+    // Each trade keeps a bit more than half, by numbers that look alike.
+    const hops = (count: number, between: (asset: string, amount: number) => Bytes[] = () => []) => {
+      const ops = [op.strictSend(WALLET, XLM, 9_990n * ONE, EURC, units(510)), ...between(EURC, 510)]
+      for (let [i, amount, asset] = [0, 510, EURC]; i < count; i++) {
+        const next = asset === EURC ? USDC : EURC
+        ops.push(op.strictSend(WALLET, asset, units(amount), next, units(amount * 0.55)), ...between(next, amount * 0.55))
+        amount *= 0.55
+        asset = next
+      }
+      return ops
+    }
+    for (const prices of [noEuro, {}]) {
+      install({ prices, accounts })
+      const all = await send(hops(9))
+      expect([all.verdict, codes(all, 'danger')]).toEqual(['danger', ['balance_drain']])
+      expect(reasonOf(all, 'balance_drain')?.explanation).toContain('The terms of the trades allow most of it to be lost on the way')
+      // The same trades at a fair price lose nothing that counts.
+      const fair = [op.strictSend(WALLET, XLM, 9_990n * ONE, EURC, 1_010n * ONE)]
+      for (let [i, amount, asset] = [0, 1_010, EURC]; i < 8; i++) {
+        const [next, rate] = asset === EURC ? [USDC, 1.16] : [EURC, 0.845]
+        fair.push(op.strictSend(WALLET, asset, units(amount), next, units(amount * rate)))
+        amount *= rate
+        asset = next
+      }
+      expect(await dangers(fair)).toEqual([])
+      // A pool in between does not hide it.
+      install({ prices, accounts, pools: { [POOL_ID]: [EURC, USDC] } })
+      const pooled = (asset: string, amount: number) => {
+        const [half, other] = [amount / 2, asset === EURC ? USDC : EURC]
+        return [op.strictSend(WALLET, asset, units(half), other, units(half * 0.99)), op.deposit(POOL, units(half * 0.98), units(half * 0.98), price(99, 100), price(101, 100)), op.withdraw(POOL, units(half * 0.98), units(half * 0.97), units(half * 0.97)), op.strictSend(WALLET, other, units(half * 0.97), asset, units(half * 0.96))]
+      }
+      expect(await dangers(hops(9, pooled))).toEqual(['balance_drain'])
+    }
+    // With a price at both ends, the part that is lost counts.
+    install({ prices: noEuro, accounts })
+    const partly = await send(hops(1))
+    expect([codes(partly, 'danger'), codes(partly, 'warn')]).toEqual([[], ['large_outflow']])
+  })
+
+  it('takes a payment of far more than is certain for what a trade brought in', async () => {
+    for (const prices of [PRICES, {}]) {
+      install({ prices, accounts: { [WALLET]: { xlm: 100n * ONE, assets: { [MOON]: 10_000n * ONE, [USDC]: 0n, [EURC]: 0n } } } })
+      const moon = (minimum: number) => op.strictSend(WALLET, MOON, 9_990n * ONE, USDC, units(minimum))
+      const gone = await send([moon(1.1), op.strictSend(WALLET, USDC, units(1.1), XLM, 9n * ONE), pay(4_900n)])
+      expect(codes(gone, 'danger')).toEqual(['balance_drain'])
+      expect(reasonOf(gone, 'balance_drain')?.explanation).toContain('sends what comes back on to')
+      expect(await dangers([moon(50), op.strictSend(WALLET, USDC, 50n * ONE, XLM, 410n * ONE), pay(4_900n)])).toEqual(['balance_drain'])
+      // In two payments, and to somebody else each time.
+      expect(await dangers([moon(50), op.strictSend(WALLET, USDC, 50n * ONE, XLM, 410n * ONE), pay(2_500n), pay(2_400n, USDC, FRIEND)])).toEqual(['balance_drain'])
+      // Nothing beyond what is certain, or only a little that is within the usual room of a trade.
+      expect(await dangers([moon(4_900), op.strictSend(WALLET, USDC, 4_900n * ONE, XLM, 40_000n * ONE)])).toEqual([])
+      expect(await dangers([moon(4_900), op.strictSend(WALLET, USDC, 4_900n * ONE, XLM, 40_000n * ONE), pay(40n)])).toEqual([])
+    }
+  })
+
+  it('reads what a changed offer held', async () => {
+    const cancel = (id = 7n) => op.sell(XLM, USDC, 0n, 1, 1, id)
+    const world = (free: bigint, offers: Record<string, [string, string, bigint]>) => ({ prices: PRICES, offers, accounts: { [WALLET]: { xlm: (free + 9_000n) * ONE, assets: { [USDC]: 0n }, selling: 9_000n * ONE } } })
+    const all: Record<string, [string, string, bigint]> = { 7: [WALLET, XLM, 9_000n * ONE] }
+    for (const free of [3n, 20n, 200n]) {
+      install(world(free, all))
+      const small = await send([cancel(), pay(180n, XLM)])
+      expect([codes(small, 'danger'), codes(small, 'warn')], `${free} on top`).toEqual([[], []])
+      expect(await dangers([cancel(), pay(8_900n, XLM)])).toEqual(['balance_drain'])
+      // Lowered, and what that gives back is not nearly all of it.
+      expect(await dangers([op.sell(XLM, USDC, 100n * ONE, 12, 100, 7n), pay(180n, XLM)])).toEqual([])
+    }
+    // Only what the offer really held counts, and only once.
+    install(world(20n, { 7: [WALLET, XLM, 500n * ONE] }))
+    const most = await send([cancel(), cancel(), pay(510n, XLM)])
+    expect(codes(most, 'danger')).toEqual(['balance_drain'])
+    expect(reasonOf(most, 'balance_drain')?.explanation).toContain('That counts what the changed offers give back.')
+    // A new price gives nothing back, and neither does an offer that is raised again.
+    install(world(20n, all))
+    for (const ops of [[op.sell(XLM, USDC, 9_000n * ONE, 12, 100, 7n)], [cancel(), op.sell(XLM, USDC, 9_000n * ONE, 12, 100, 7n)]]) expect(await dangers([...ops, pay(19n, XLM)])).toEqual(['balance_drain'])
+    // One of somebody else, one that sells something else, and one that is not there.
+    for (const offers of [{ 7: [STRANGER, XLM, 9_000n * ONE] }, { 7: [WALLET, USDC, 9_000n * ONE] }, {}] as Record<string, [string, string, bigint]>[]) {
+      install(world(20n, offers))
+      expect(await dangers([cancel(), pay(180n, XLM)])).toEqual(['balance_drain'])
+    }
+  })
+
+  it('reads a limited number of offers, and none when nothing else happens', async () => {
+    const cancels = Array.from({ length: OFFER_CAP + 2 }, (_, i) => op.sell(XLM, USDC, 0n, 1, 1, BigInt(i + 1)))
+    install({ prices: PRICES, accounts: { [WALLET]: { xlm: 9_020n * ONE, assets: { [USDC]: 0n }, selling: 9_000n * ONE } }, offers: Object.fromEntries(cancels.map((_, i) => [String(i + 1), [WALLET, XLM, 1_500n * ONE] as [string, string, bigint]])) })
+    const mocked = globalThis.fetch
+    const asked: string[] = []
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.includes('/offers/')) asked.push(url)
+      return mocked(input, init)
+    }) as typeof fetch
+    expect(await dangers(cancels)).toEqual([])
+    expect(asked).toEqual([])
+    expect(await dangers([...cancels, pay(180n, XLM)])).toEqual([])
+    expect(asked).toHaveLength(OFFER_CAP)
+  })
+
   it('does not count a return that an authorization lets a contract take again', async () => {
     const [prices, accounts] = [PRICES, { [WALLET]: { xlm: 10_000n * ONE, assets: { [USDC]: 5_000n * ONE } } }]
     const [given, paid] = [moved(XLM_CONTRACT, WALLET, APP, 9_900n * ONE), moved(USDC_CONTRACT, APP, WALLET, 1_150n * ONE, USDC)]
@@ -2058,6 +2259,10 @@ describe('Stellar in the API', () => {
     install({ accounts: { [WALLET]: { shares: POOL_ID }, [SPONSOR]: { signers: [[SPONSOR, 1], [WALLET, 5], [FRIEND, 5]], thresholds: [1, 1, 5] } }, pools: { [POOL_ID]: [XLM, MOON] }, claims: { [toHex(Uint8Array.from(HASH))]: [XLM, 50n * ONE] } })
     results.push(await send([op.claim(HASH), op.pay(STRANGER, 140n * ONE)]), await send([op.deposit(POOL, 97n * ONE, ONE, price(1, 1), price(1, 1))]), await send([op.withdraw(POOL, 5n * ONE, ONE, ONE), op.pay(STRANGER, ONE), op.pay(STRANGER, ONE, MOON)]), await send([by(SPONSOR, op.merge(WALLET)), op.pay(STRANGER, 150n * ONE)]))
     results.push(await check(body(b64(envelope(tx([op.options({ signer: [signerKey.key(WALLET), 1] })], { source: SPONSOR }))))))
+    install({ accounts: { [WALLET]: { xlm: 9_020n * ONE, assets: { [USDC]: 0n }, selling: 9_000n * ONE } }, offers: { 7: [WALLET, XLM, 500n * ONE] }, prices: { stellar: 0.12, [USDC_CONTRACT]: 1 } })
+    results.push(await send([op.sell(XLM, USDC, 0n, 1, 1, 7n), op.pay(STRANGER, 510n * ONE)]))
+    install({ accounts: { [WALLET]: { xlm: 10_005n * ONE, assets: { [USDC]: 1_200n * ONE } } }, pools: { [POOL_ID]: [XLM, USDC] } })
+    results.push(await send([op.deposit(POOL, 9_990n * ONE, 1_190n * ONE, price(0, 1), price(999, 1))]), await send([op.deposit(POOL, 9_990n * ONE, 1_190n * ONE, price(0, 1), price(999, 1)), op.strictSend(WALLET, XLM, 5n * ONE, USDC, ONE / 2n)]))
     for (const { reasons, summary, explanation, coverage } of results) {
       const text = [...reasons.flatMap((reason) => [reason.message, reason.explanation]), summary, explanation, ...coverage.notes].join('\n')
       expect(text).not.toMatch(/[–—]| - |\bblock(?:s|ed)?\b/i)

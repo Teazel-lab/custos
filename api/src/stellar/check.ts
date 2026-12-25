@@ -12,9 +12,9 @@ import { accountsOf, actors, collect, ownerOf, type Facts, type Side, type Trade
 import { stellarLookalikes } from './lookalike'
 import type { ParsedStellar, StellarRequestType } from './parse'
 import { clean, clip, coverageExplanation, coverageMessage, Names, summarize, type GapKind } from './plain'
-import { readAccount, readBalance, readClaim, readControlled, readLabel, readLedger, readPool, session, simulate, type Account, type Answer, type Session, type Simulated } from './rpc'
+import { readAccount, readBalance, readClaim, readControlled, readLabel, readLedger, readOffer, readPool, session, simulate, type Account, type Answer, type Session, type Simulated } from './rpc'
 import { addressOf, isContract, keyBytes } from './strkey'
-import { signedHash, type Memo, type Signature } from './tx'
+import { signedHash, type Memo, type Operation, type Signature } from './tx'
 
 const DEADLINE_MS = 14_000
 const CHECK_TTL = 60
@@ -23,6 +23,8 @@ export const ACTOR_CAP = 5
 export const PARTY_CAP = 8
 export const POOL_CAP = 4
 export const CLAIM_CAP = 4
+/** Open offers that are changed. What one past the cap gives back is not known, which only makes the result stricter. */
+export const OFFER_CAP = 4
 /** Balances of token contracts, and of accounts that are contracts. */
 export const BALANCE_CAP = 6
 /** Names of token contracts, two calls each. */
@@ -96,15 +98,19 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
   const canSimulate = hasCalls && tx.operations.length === 1
   const needsLedger = tx.minLedger > 0n || tx.maxLedger > 0n || tx.minSequenceGap > 0n
   const claimIds = [...new Set(tx.operations.flatMap((op) => (op.type === 'claim_claimable_balance' ? [op.id] : [])))]
+  // What a changed offer gives back only matters next to something that can take it.
+  const isChange = (op: Operation) => (op.type === 'manage_sell_offer' || op.type === 'manage_buy_offer') && op.offerId > 0n
+  const offerIds = tx.operations.every(isChange) ? [] : [...new Set(tx.operations.flatMap((op) => (isChange(op) && 'offerId' in op ? [String(op.offerId)] : [])))]
   const acting = actors(input)
   // With more accounts than Custos reads, one question more tells which of them the signer has a key for.
   const askControl = async (count: number) => (signer !== null && !isContract(signer) && count > ACTOR_CAP ? readControlled(on, signer) : null)
-  const [firstStates, poolStates, sim, ledger, claimStates, firstControl] = await Promise.all([
+  const [firstStates, poolStates, sim, ledger, claimStates, offerStates, firstControl] = await Promise.all([
     readAll(acting.slice(0, ACTOR_CAP), (id) => readAccount(on, id)),
     readAll(poolIds.slice(0, POOL_CAP), (id) => readPool(on, id)),
     canSimulate ? simulate(on, tx) : null,
     needsLedger ? readLedger(on) : null,
     readAll(claimIds.slice(0, CLAIM_CAP), (id) => readClaim(on, id)),
+    readAll(offerIds.slice(0, OFFER_CAP), (id) => readOffer(on, id)),
     askControl(acting.length),
   ])
   // Whoever has to allow the call can only show up in the simulation.
@@ -140,10 +146,10 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
   ])
   for (const [token, label] of values(labels)) names.setLabel(token, label)
   const accounts = new Map([...actorStates, ...partyStates])
-  // Both assets of each pool that gets a deposit of the account.
-  const pooled = tx.operations.flatMap((op) => (op.type === 'liquidity_pool_deposit' && facts.isMine(ownerOf(input, op)) ? [pools.get(op.pool) ?? []] : []))
+  // Both assets of each pool that gets a deposit of the account, or that pays out something that can go on from there.
+  const pooled = tx.operations.flatMap((op) => ((op.type === 'liquidity_pool_deposit' || (op.type === 'liquidity_pool_withdraw' && facts.moves.length > 0)) && facts.isMine(ownerOf(input, op)) ? [pools.get(op.pool) ?? []] : []))
   const { values: trades, parts, covers, total, shown, rates } = await compareTrades(on, facts, names, pooled)
-  const analysis = analyze({ input, facts, names, accounts, pools, claims, sim, balances: values(balances), values: trades, parts, covers, total, rates, skipped, signatures, now, ledger: ledger?.kind === 'ok' ? ledger.value : null })
+  const analysis = analyze({ input, facts, names, accounts, pools, claims, offers: values(offerStates), sim, balances: values(balances), values: trades, parts, covers, total, rates, skipped, signatures, now, ledger: ledger?.kind === 'ok' ? ledger.value : null })
   const valueUsd = shown(analysis.passedOn)
 
   const lookalike = stellarLookalikes(input.known, facts.parties)
@@ -191,7 +197,7 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
       notes: ['GoPlus, Honeypot.is, ScamSniffer and the Custos registry do not cover Stellar, so assets and accounts there cannot be checked.'],
     },
   }
-  const down = control?.kind === 'unavailable' || control?.kind === 'wrong_chain' || [actorStates, partyStates, poolStates, claimStates, balances, labels].some((answers: ReadonlyMap<string, Answer<unknown>>) => [...answers.values()].some((answer) => answer.kind !== 'ok'))
+  const down = control?.kind === 'unavailable' || control?.kind === 'wrong_chain' || [actorStates, partyStates, poolStates, claimStates, offerStates, balances, labels].some((answers: ReadonlyMap<string, Answer<unknown>>) => [...answers.values()].some((answer) => answer.kind !== 'ok'))
   return { result, isFinal: !down && ledger?.kind !== 'unavailable' && ledger?.kind !== 'wrong_chain' && (sim === null || sim.kind === 'ok') && !gaps.has('price') }
 }
 

@@ -1,8 +1,8 @@
 import { isKnownAsset, XLM } from './assets'
 import { balanceKey, dustOf, holdsOf, type Context } from './context'
-import { isKept, ownerOf, type Trade } from './facts'
-import { hasLowMinimum } from './pools'
-import { isCovered, keptBy, WHOLE } from './worth'
+import { isKept, ownerOf, type Side, type Trade } from './facts'
+import { depositCost, FULL, hasLowMinimum, marketOf, withdrawalShift } from './pools'
+import { isCovered, keptBy, leftOf, WHOLE } from './worth'
 
 /**
  * Follows funds through the operations of a transaction, in their order. What a trade, a pool, a claim or a closed account
@@ -48,7 +48,7 @@ export interface Unread {
 
 export interface Trail {
   sources: Source[]
-  /** What the source held before. Undefined when it could not be read. */
+  /** What the source held before, with what changed offers give back for certain. Undefined when it could not be read. */
   balanceOf: (source: Source) => bigint | undefined
   /** What can leave a balance, with what changed offers can give back. */
   freeOf: (source: Source) => bigint | undefined
@@ -57,6 +57,8 @@ export interface Trail {
    * much these give back, so a loss that takes all of this counts like one next to offers that stay as they are.
    */
   looseOf: (source: Source) => bigint | undefined
+  /** What changed offers give back of the asset for certain. `isAll`: every one of them could be read. */
+  givenOf: (source: Source) => { amount: bigint; isAll: boolean }
   /** Whether an account may get more of an asset than is certain. */
   isOpen: (owner: string, asset: string) => boolean
   /** What brings in something Custos could not read, by the account that gets it. */
@@ -70,10 +72,27 @@ interface Part {
   units: bigint
   /** How much of the source that is. */
   amount: bigint
+  /**
+   * The amount is the most it can be, and this is what the units stand for. It is less when the rest can still be in a pool, and
+   * then few units for a lot of the source are no loss. All of the amount when it is not set.
+   */
+  known?: bigint
 }
+const knownOf = ({ amount, known }: Part): bigint => (known === undefined || known > amount ? amount : known)
 type Parts = [source: Source, part: Part][]
-/** More different rates than this, and nobody can tell any more how much of the source a unit is. */
+/** More different rates than this, and the two that are closest become one. */
 const PART_CAP = 16
+
+/** What a source paid for something of which more can arrive than is certain. */
+interface Maker {
+  /** What arrives for certain. */
+  units: bigint
+  /** How much of the source paid for it, and how much of that counts as lost already. */
+  amount: bigint
+  lost: bigint
+  /** How much of it went on in units beyond the certain ones. */
+  paid: bigint
+}
 
 /** What the transaction itself brought to an account, of one asset. */
 interface Pot {
@@ -89,22 +108,34 @@ interface Pot {
    * nobody takes, cannot make what a real trade brings in look like little.
    */
   parts: Map<Source, Part[]>
+  makers: Map<Source, Maker>
+  /** For one side of a pool, by what each source paid for them: the units that went in, and how much of the source they were. */
+  fed: Map<Source, { units: bigint; amount: bigint }>
+  /** Units used up that neither the account had nor the transaction brings in for certain. */
+  over: bigint
+  /** All that ever came in, whatever happened to it. */
+  came: bigint
 }
+const emptyPot = (): Pot => ({ sure: 0n, held: 0n, total: 0n, traded: 0n, parts: new Map(), makers: new Map(), fed: new Map(), over: 0n, came: 0n })
 
 const least = (a: bigint, b: bigint): bigint => (a < b ? a : b)
 const above = (a: bigint, b: bigint): bigint => (a > b ? a - b : 0n)
 const roundUp = (a: bigint, b: bigint): bigint => (a + b - 1n) / b
 const sumOf = (parts: Part[]): bigint => parts.reduce((total, { amount }) => total + amount, 0n)
 
+/** Those first of which a unit is most of the source. */
+const byShare = (parts: Part[]): Part[] => [...parts].sort((a, b) => Number(b.amount * a.units > a.amount * b.units) - Number(a.amount * b.units > b.amount * a.units))
+
 /** Up to a number of units, those first that are most of the source. */
 function firstOf(parts: Part[], units: bigint): Part[] {
   const found: Part[] = []
-  for (const { units: all, amount } of [...parts].sort((a, b) => Number(b.amount * a.units > a.amount * b.units) - Number(a.amount * b.units > b.amount * a.units))) {
+  for (const part of byShare(parts)) {
+    const { units: all, amount } = part
     const some = least(all, units)
     units -= some
     // Any unit can be all of it, so there can always be more.
-    if (all === 0n) found.push({ units: 0n, amount })
-    else if (some > 0n) found.push({ units: some, amount: roundUp(amount * some, all) })
+    if (all === 0n) found.push(part)
+    else if (some > 0n) found.push({ units: some, amount: roundUp(amount * some, all), known: (knownOf(part) * some) / all })
   }
   return found
 }
@@ -118,13 +149,33 @@ const isSame = (a: Part, b: Part): boolean => {
 function addTo(parts: Part[], part: Part): Part[] {
   if (part.amount === 0n) return parts
   const old = parts.find((item) => isSame(item, part))
-  const all = [...parts.filter((item) => item !== old), old ? { units: old.units + part.units, amount: old.amount + part.amount } : part]
-  return all.length > PART_CAP ? [{ units: 0n, amount: sumOf(all) }] : all
+  const all = [...parts.filter((item) => item !== old), old ? { units: old.units + part.units, amount: old.amount + part.amount, known: knownOf(old) + knownOf(part) } : part]
+  return all.length > PART_CAP ? joinClosest(all) : all
+}
+
+/** Counts both like the one of which a unit is more of the source. */
+function joinClosest(parts: Part[]): Part[] {
+  const [open, known] = [parts.filter(({ units }) => units === 0n), byShare(parts.filter(({ units }) => units > 0n))]
+  const gap = (i: number) => Number(known[i]!.amount * known[i + 1]!.units) / Number(known[i + 1]!.amount * known[i]!.units)
+  let at = 0
+  for (let i = 1; i + 1 < known.length; i++) if (gap(i) < gap(at)) at = i
+  const [more, less] = [known[at]!, known[at + 1]!]
+  const amount = more.amount + less.amount
+  return [...open, ...known.slice(0, at), { units: (amount * more.units) / more.amount, amount, known: knownOf(more) + knownOf(less) }, ...known.slice(at + 2)]
+}
+
+/** Any trade brings in a little more than its minimum. Up to this part of what the others bring in, it can be from them. */
+const SLACK = 5n
+
+/** How much of the source left with units beyond the certain ones. What the terms seemed to lose was in them. */
+function paidOver({ units, amount, lost }: Maker, { over, came }: Pot): bigint {
+  const more = above(over, above(came, units) / SLACK)
+  return more === 0n ? 0n : above((amount * more) / (units + more), lost)
 }
 
 /** Null for a contract call. That has to be alone, and its simulation says what comes back. */
 export function followFunds(ctx: Context): Trail | null {
-  const { input, facts, accounts, pools, claims, now } = ctx
+  const { input, facts, accounts, pools, claims, offers, now } = ctx
   const { tx } = input.envelope
   if (tx.operations.some((op) => op.type === 'invoke_host_function')) return null
   const { isMine } = facts
@@ -153,25 +204,45 @@ export function followFunds(ctx: Context): Trail | null {
   }
   const potOf = (owner: string, asset: string): Pot => {
     const id = balanceKey(owner, asset)
-    const found = pots.get(id) ?? { sure: 0n, held: 0n, total: 0n, traded: 0n, parts: new Map<Source, Part[]>() }
+    const found = pots.get(id) ?? emptyPot()
     pots.set(id, found)
     return found
+  }
+  /** What is left of a source after the terms so far. */
+  const remains = ({ turned, lost }: Source): bigint => above(turned, lost)
+  /** Counts what one step loses. The same can be in more than one part, so it is never more than the worst part of what is left. */
+  const lose = (items: [source: Source, amount: bigint, lost: bigint][]) => {
+    for (const source of new Set(items.map(([item]) => item))) {
+      const [own, all] = [items.filter(([item, amount]) => item === source && amount > 0n), remains(source)]
+      const most = own.reduce((worst, [, amount, lost]) => (lost * worst[0] > worst[1] * amount ? [amount, lost] as const : worst), [1n, 0n] as readonly [bigint, bigint])
+      source.lost += least(own.reduce((total, [, , lost]) => total + lost, 0n), roundUp(all * most[1], most[0]))
+    }
   }
   const put = (owner: string, asset: string, units: bigint, parts: Parts = [], { isSure = true, isTraded = false } = {}) => {
     const pot = potOf(owner, asset)
     pot.total += units
+    pot.came += units
     if (isSure) pot.sure += units
     if (isTraded) pot.traded += units
-    for (const [source, { units: some, amount }] of parts) {
+    const losses: Parameters<typeof lose>[0] = []
+    for (const [source, part] of parts) {
+      const { units: some, amount } = part
       if (amount === 0n) continue
       const isHome = source.kind === 'asset' && source.owner === owner && source.asset === asset
       // Back in the same asset, the units alone say what the trades cost, also without a price.
       const left = isHome && isTraded && some > 0n ? least(some, amount) : amount
-      source.lost += amount - left
+      losses.push([source, amount, above(knownOf(part), left)])
       // What may come back to where it was counts as if it had not left.
       if (isHome && !isSure) source.spent -= left
-      else pot.parts.set(source, addTo(pot.parts.get(source) ?? [], { units: isHome ? least(some, left) : some, amount: left }))
+      else pot.parts.set(source, addTo(pot.parts.get(source) ?? [], { units: isHome ? least(some, left) : some, amount: left, known: least(knownOf(part), left) }))
     }
+    lose(losses)
+  }
+  /** Remembers who paid for something that can be more than what is certain. */
+  const made = (owner: string, asset: string, source: Source, units: bigint, amount: bigint, lost = 0n) => {
+    const { makers } = potOf(owner, asset)
+    const old = makers.get(source) ?? { units: 0n, amount: 0n, lost: 0n, paid: 0n }
+    makers.set(source, { ...old, units: old.units + units, amount: old.amount + amount, lost: old.lost + lost })
   }
   /**
    * What a number of units can be made of: `own` was there before, and the rest came in. Each source is taken to be spent
@@ -190,9 +261,22 @@ export function followFunds(ctx: Context): Trail | null {
     if (units === 0n) return taken
     const rest = above(pot.total, units - instead)
     for (const [source, parts] of pot.parts) {
-      // What leaves the balance does not come out of the same balance a second time.
-      for (const part of firstOf(parts, source === home ? units - own : units)) taken.parts.push([source, part])
+      // What leaves the balance does not come out of the same balance a second time. And what may be in two places at once is
+      // still there only once, so nothing is more of a source than what is left of it.
+      for (const part of firstOf(parts, source === home ? units - own : units)) taken.parts.push([source, { ...part, amount: least(part.amount, remains(source)) }])
       if (!stays) pot.parts.set(source, firstOf(parts, rest))
+    }
+    // The account does not have that many, so more came in than is certain, and whatever paid for that is in it.
+    const over = free === undefined ? 0n : above(own, above(free, home?.spent ?? 0n))
+    pot.over += over
+    for (const [source, maker] of over > 0n ? pot.makers : []) {
+      const all = paidOver(maker, pot)
+      if (source === home || all <= maker.paid) continue
+      // The certain units that go with them stand for some of the same.
+      const others = sumOf(taken.parts.flatMap(([item, part]) => (item === source ? [part] : [])))
+      const more = least(above(all - maker.paid, others), above(remains(source), others))
+      maker.paid = all
+      if (more > 0n) taken.parts.push([source, { units: over, amount: more }])
     }
     pot.sure -= covered
     if (stays) pot.held += covered
@@ -217,7 +301,7 @@ export function followFunds(ctx: Context): Trail | null {
       const passed = sumOf(parts.flatMap(([item, part]) => (item === source ? [part] : [])))
       source.passed += passed
       source.isUnpaid ||= isUnpaid
-      if (to !== null && passed * 2n >= all.get(source)!) source.to.add(to)
+      if (to !== null && passed * 2n >= (all.get(source) ?? 0n)) source.to.add(to)
     }
     // What another trade takes is on the other side of that trade already.
     if (traded > 0n && !isUnpaid) passedOn.set(asset, (passedOn.get(asset) ?? 0n) + traded)
@@ -238,6 +322,7 @@ export function followFunds(ctx: Context): Trail | null {
     return part > 0n ? [...parts, [source, { units: part, amount: part }]] : parts
   }
   const areFair = new Map<string, boolean>()
+  const markets = new Map<string, number | null>()
   /** Back into the same asset, the units say what it costs, whatever the asset is. */
   const isBack = (trade: Trade): boolean => trade.out[0]!.asset === trade.back[0]!.asset
   /** One bad trade of an asset spoils the others, as two trades can be one. */
@@ -250,23 +335,36 @@ export function followFunds(ctx: Context): Trail | null {
   const swap = (owner: string, trade: Trade, { isSure = true, isChange = false, isMost = false } = {}) => {
     const [give, get] = [trade.out[0]!, trade.back[0]!]
     open.add(balanceKey(owner, get.asset))
-    const made: Parts = []
+    const parts: Parts = []
     if (isBack(trade) || isFair(owner, give.asset)) {
       const kept = keptBy(ctx, trade)
-      for (const [source, { units, amount }] of turn(owner, give.asset, give.amount, !isSure)) {
-        const left = (amount * kept) / WHOLE
-        source.lost += amount - left
-        made.push([source, { units: (get.amount * units) / give.amount, amount: left }])
+      const isOpen = !isBack(trade) && !ctx.values.has(trade)
+      const losses: Parameters<typeof lose>[0] = []
+      for (const [source, part] of turn(owner, give.asset, give.amount, !isSure)) {
+        const [{ units, amount }, known] = [part, knownOf(part)]
+        const back = (get.amount * units) / give.amount
+        const apart = isOpen && back > 0n && known > 0n ? known - leftOf(ctx, source.kind === 'pool' ? pools.get(source.asset) ?? [] : [source.asset], known, { asset: get.asset, amount: back }) : 0n
+        const left = least(amount - apart, (amount * kept) / WHOLE)
+        losses.push([source, amount, amount - left])
+        parts.push([source, { units: back, amount: left, known: least(known - apart, (known * kept) / WHOLE) }])
+        // A price says how much can arrive, and the terms are judged by that.
+        if (isOpen) made(owner, get.asset, source, back, amount, amount - left)
       }
+      lose(losses)
       // The amount is the most it takes. What the terms seem to lose may still be there, and can be spent again.
       const home = sources.get(sourceId('asset', owner, give.asset))
       if (isMost && home) home.spent -= give.amount - (give.amount * kept) / WHOLE
     } else send(owner, give.asset, null, give.amount, { stays: !isSure, isUnpaid: true, isChange })
-    put(owner, get.asset, get.amount, made, { isSure, isTraded: true })
+    put(owner, get.asset, get.amount, parts, { isSure, isTraded: true })
   }
   const miss = (owner: string, kind: Unread['kind'], id: string) => unread.set(owner, [...(unread.get(owner) ?? []), { kind, id }])
   /** Shares are followed as two halves, because each one gives another asset back. */
   const half = (pool: string, side: number) => `pool:${pool}/${side}`
+  /** How much of a source comes back with some units, by what it put into that side of the pool. */
+  const fedTo = (owner: string, asset: string, source: Source, units: bigint): bigint => {
+    const { units: all, amount } = potOf(owner, asset).fed.get(source) ?? { units: 0n, amount: 0n }
+    return units < all ? (amount * units) / all : amount
+  }
 
   for (const op of tx.operations) {
     const owner = ownerOf(input, op)
@@ -315,30 +413,58 @@ export function followFunds(ctx: Context): Trail | null {
           break
         }
         const source = sourceOf('pool', owner, op.pool)
-        for (const [side, asset] of pool.entries()) {
+        const halves = pool.map((_, side): Parts => {
           const { own, parts } = take(owner, half(op.pool, side), op.amount)
           source.turned += own
-          if (own > 0n) parts.push([source, { units: own, amount: own }])
+          return own > 0n ? [...parts, [source, { units: own, amount: own }]] : parts
+        })
+        for (const [side, asset] of pool.entries()) {
           const minimum = side === 0 ? op.minA : op.minB
           // With a minimum far below what comes, any of it can be all of it.
-          put(owner, asset, minimum, parts.map(([item, { units, amount }]) => [item, { units: hasLowMinimum(op) ? 0n : (minimum * (units === 0n ? op.amount : units)) / op.amount, amount }]))
+          const parts = halves[side]!.map(([item, { units, amount }]): Parts[number] => [item, { units: hasLowMinimum(op) ? 0n : (minimum * (units === 0n ? op.amount : units)) / op.amount, amount, known: units === 0n ? fedTo(owner, half(op.pool, side), item, minimum) : amount }])
+          // Some of the other side can have turned into this one. The other side still counts in full, as nobody can tell.
+          const shift = withdrawalShift(ctx, op, pool, 1 - side)
+          for (const item of new Set(halves[1 - side]!.map(([from]) => from))) {
+            const moved = (sumOf(halves[1 - side]!.flatMap(([from, part]) => (from === item ? [part] : []))) * shift) / FULL
+            const same = parts.find(([from]) => from === item)
+            if (same) same[1] = { ...same[1], amount: same[1].amount + moved }
+            else parts.push([item, { units: hasLowMinimum(op) ? 0n : minimum, amount: moved, known: 0n }])
+          }
+          put(owner, asset, minimum, parts)
+          for (const [item, { units, amount }] of parts) if (units > 0n) made(owner, asset, item, units, amount)
           open.add(balanceKey(owner, asset))
         }
         break
       }
-      case 'liquidity_pool_deposit':
-        if (!mine) break
-        for (const [side, asset] of (pools.get(op.pool) ?? []).entries()) {
+      case 'liquidity_pool_deposit': {
+        const pool = pools.get(op.pool)
+        if (!mine || !pool) break
+        const market = markets.get(op.pool) ?? marketOf(ctx, pool, tx.operations.flatMap((other) => (other.type === op.type && other.pool === op.pool && isMine(ownerOf(input, other)) ? [other] : [])))
+        markets.set(op.pool, market)
+        for (const [side, asset] of pool.entries()) {
           // Whoever issues the other asset can make more of it and take this one out, so this is like a trade for it.
-          if (isKnownAsset(asset) && pools.get(op.pool)!.some((item) => !isKnownAsset(item))) {
+          if (isKnownAsset(asset) && pool.some((item) => !isKnownAsset(item))) {
             send(owner, asset, null, side === 0 ? op.maxA : op.maxB, { stays: true, isUnpaid: true })
             continue
           }
           // The pool can take less than this, and nobody knows how many shares it gives.
           const parts = turn(owner, asset, side === 0 ? op.maxA : op.maxB, true)
-          put(owner, half(op.pool, side), 0n, parts.map(([source, { amount }]) => [source, { units: 0n, amount }]), { isSure: false })
+          const cost = depositCost(op, side, market)
+          const { fed } = potOf(owner, half(op.pool, side))
+          const losses: Parameters<typeof lose>[0] = []
+          for (const [source, part] of parts) {
+            const { units, amount } = part
+            const [lost, moved] = [(amount * cost.lost) / FULL, (amount * cost.moved) / FULL]
+            losses.push([source, amount, lost])
+            const old = fed.get(source) ?? { units: 0n, amount: 0n }
+            fed.set(source, { units: old.units + units, amount: old.amount + (knownOf(part) * (FULL - cost.lost - cost.moved)) / FULL })
+            put(owner, half(op.pool, side), 0n, [[source, { units: 0n, amount: amount - lost - moved }]], { isSure: false })
+            put(owner, half(op.pool, 1 - side), 0n, [[source, { units: 0n, amount: moved }]], { isSure: false })
+          }
+          lose(losses)
         }
         break
+      }
       case 'account_merge': {
         const to = op.to.id
         if (to === owner || !isMine(to)) break
@@ -355,6 +481,7 @@ export function followFunds(ctx: Context): Trail | null {
         source.isMerged = true
         put(to, XLM, rest + pot.total, [...[...pot.parts].flatMap(([item, parts]) => parts.map((part): Parts[number] => [item, part])), [source, { units: rest, amount: rest }]], { isSure: false })
         const got = potOf(to, XLM)
+        for (const [item, { units, amount, lost }] of pot.makers) made(to, XLM, item, units, amount, lost)
         got.sure += pot.sure + rest - offered
         got.held += pot.held + offered
         // Nothing is left, also when the account is made again.
@@ -364,7 +491,19 @@ export function followFunds(ctx: Context): Trail | null {
     }
   }
 
-  const balanceOf = ({ kind, owner, asset, drawn, claimed }: Source): bigint | undefined => {
+  const givenOf = ({ kind, owner, asset }: Source): { amount: bigint; isAll: boolean } => {
+    const last = new Map<bigint, Side | null>()
+    for (const op of tx.operations) if ((op.type === 'manage_sell_offer' || op.type === 'manage_buy_offer') && op.offerId > 0n && ownerOf(input, op) === owner) last.set(op.offerId, facts.tradeOf.get(op)?.out[0] ?? null)
+    let [amount, isAll] = [0n, true]
+    for (const [id, now] of last) {
+      const before = offers.get(String(id))
+      if (before?.seller !== owner) isAll = false
+      else amount += (before.selling === asset ? before.amount : 0n) - (now?.asset === asset ? now.amount : 0n)
+    }
+    return { amount: kind === 'asset' ? least(above(amount, 0n), lockedOf(owner, asset)) : 0n, isAll }
+  }
+  const balanceOf = (source: Source): bigint | undefined => {
+    const { kind, owner, asset, drawn, claimed } = source
     if (kind === 'pool') {
       const shares = holdsOf(ctx, owner, `pool:${asset}`)
       return shares === undefined ? undefined : shares * 2n
@@ -372,7 +511,7 @@ export function followFunds(ctx: Context): Trail | null {
     const free = holdsOf(ctx, owner, asset)
     if (free === undefined) return undefined
     // An offer can hold back nearly all of a balance, and giving it up is one more step.
-    return claimed + (free < dustOf(asset) || (drawn > free && freed.has(owner)) ? free + lockedOf(owner, asset) : free)
+    return claimed + (free < dustOf(asset) || (drawn > free && freed.has(owner)) ? free + lockedOf(owner, asset) : free + givenOf(source).amount)
   }
   const looseOf = ({ kind, owner, asset, claimed }: Source): bigint | undefined => {
     const free = kind === 'asset' && freed.has(owner) ? holdsOf(ctx, owner, asset) : undefined
@@ -380,6 +519,6 @@ export function followFunds(ctx: Context): Trail | null {
   }
   return {
     sources: [...sources.values()],
-    balanceOf, freeOf, looseOf, isOpen: (owner, asset) => open.has(balanceKey(owner, asset)) || unread.has(owner), unread, passedOn,
+    balanceOf, freeOf, looseOf, givenOf, isOpen: (owner, asset) => open.has(balanceKey(owner, asset)) || unread.has(owner), unread, passedOn,
   }
 }

@@ -3,7 +3,7 @@ import { issuerOf, XLM } from './assets'
 import type { Facts, Trade } from './facts'
 import type { ParsedStellar } from './parse'
 import type { GapKind, Names } from './plain'
-import type { Account, Answer, Claim, Simulated } from './rpc'
+import type { Account, Answer, Claim, Offer, Simulated } from './rpc'
 import { isContract } from './strkey'
 
 export type ExplainedReason = Reason & { explanation: string }
@@ -30,6 +30,8 @@ export interface AnalyzeInput {
   pools: ReadonlyMap<string, [string, string]>
   /** What each claimable balance holds that could be read. */
   claims: ReadonlyMap<string, Claim>
+  /** What each open offer that the transaction changes held before, by its id, where it could be read. */
+  offers: ReadonlyMap<string, Offer>
   /** Null when there is nothing to simulate. */
   sim: Answer<Simulated> | null
   /** What an owner holds of a token that is not in its account, as balanceKey(). */

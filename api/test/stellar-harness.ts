@@ -205,6 +205,8 @@ export interface World {
   pools?: Record<string, [string, string] | null>
   /** Claimable balances, by the hash in their id. */
   claims?: Record<string, [asset: string, amount: bigint]>
+  /** Open offers, by their id. */
+  offers?: Record<string, [seller: string, selling: string, amount: bigint]>
   /** Accounts that everybody has a key for, on top of the ones in `accounts`. */
   controlled?: string[]
   simulation?: { events?: string[]; auth?: Bytes[]; error?: string; restore?: boolean; body?: unknown }
@@ -273,6 +275,11 @@ export function install(world: World = {}): void {
       if (kind === 'claimable_balances') {
         const claim = id.startsWith('00000000') ? world.claims?.[id.slice(8)] : undefined
         return claim ? Response.json({ id, asset: claim[0] === XLM ? 'native' : claim[0], amount: decimal(claim[1]) }) : missing()
+      }
+      if (kind === 'offers') {
+        const offer = world.offers?.[id]
+        const named = (name: string) => (name === XLM ? { asset_type: 'native' } : { asset_type: 'credit_alphanum4', asset_code: name.split(':')[0], asset_issuer: name.split(':')[1] })
+        return offer ? Response.json({ id, seller: offer[0], selling: named(offer[1]), buying: named(USDC), amount: decimal(offer[2]), price: '1.0000000' }) : missing()
       }
       if (kind === 'accounts') {
         const account = world.accounts && id in world.accounts ? world.accounts[id] : {}

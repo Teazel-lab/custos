@@ -39,3 +39,29 @@ export function keptBy({ values }: Context, trade: Trade): bigint {
   const value = values.get(trade)
   return value && value.returnedPercent < 100 ? BigInt(Math.floor(value.returnedPercent * 10)) : WHOLE
 }
+
+/**
+ * The lowest and the highest that each asset can be worth, to compare them with each other. Both are the price in USD when every
+ * one has a price. Without that they are the twentieths from above, which only fit together. Null when Custos does not know one.
+ */
+export function rangesOf({ rates }: Pick<Context, 'rates'>, assets: readonly string[]): [low: number, high: number][] | null {
+  if (!assets.every(isKnownAsset)) return null
+  const priced = assets.flatMap((asset) => rates.get(asset) ?? [])
+  return assets.map((asset, i) => (priced.length === assets.length ? [priced[i]!, priced[i]!] : [Number(leaving({ asset, amount: 1n })), Number(coming({ asset, amount: 1n }))]))
+}
+
+/**
+ * How much of an amount that was there at the start can still be in what trades made of it, when the last one has no price.
+ * Each of them alone can look fair then, so this compares the two ends. `from`: an asset, or both assets of a pool. Half of a
+ * share there is worth no less than the root of their prices multiplied. As for one trade, it is all or nothing without prices.
+ */
+export function leftOf(ctx: Pick<Context, 'rates'>, from: readonly string[], amount: bigint, back: Side): bigint {
+  if (from.length === 1 && from[0] === back.asset) return back.amount < amount ? back.amount : amount
+  const ranges = rangesOf(ctx, [...from, back.asset])
+  if (from.length === 0 || ranges === null) return amount
+  const start = ranges.slice(0, -1).reduce((worth, [low]) => worth * low, 1) ** (1 / from.length)
+  const kept = (Number(back.amount) * ranges.at(-1)![1]) / (Number(amount) * start)
+  // Rounding is no loss.
+  if (!(kept < 0.999)) return amount
+  return [...from, back.asset].every((asset) => ctx.rates.has(asset)) ? (amount * BigInt(Math.floor(kept * Number(WHOLE)))) / WHOLE : 0n
+}

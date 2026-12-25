@@ -241,6 +241,25 @@ export const readClaim = (on: Session, id: string): Promise<Answer<Claim | null>
     return { asset: body.asset === 'native' ? XLM : body.asset, amount: units(body.amount) }
   })
 
+/** An open offer. */
+export interface Offer {
+  seller: string
+  selling: string
+  /** What it still sells. */
+  amount: bigint
+}
+
+/** Null when there is no such offer, also when it was taken in full or taken back. */
+export const readOffer = (on: Session, id: string): Promise<Answer<Offer | null>> =>
+  fromHorizon(on, async (url) => {
+    const body = await horizon(on, url, `offers/${id}`)
+    if (!body) return null
+    const selling = object(body.selling)
+    const asset = selling?.asset_type === 'native' ? XLM : typeof selling?.asset_code === 'string' && typeof selling.asset_issuer === 'string' ? `${selling.asset_code}:${selling.asset_issuer}` : null
+    if (asset === null || typeof body.seller !== 'string') throw new Error('stellar offer')
+    return { seller: body.seller, selling: asset, amount: units(body.amount) }
+  })
+
 /** The last ledger that closed. */
 export const readLedger = (on: Session): Promise<Answer<bigint>> =>
   fromHorizon(on, async (url) => BigInt(count((await horizon(on, url, ''))?.history_latest_ledger)))
