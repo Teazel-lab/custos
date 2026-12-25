@@ -131,9 +131,10 @@ export function withdrawalShift(ctx: Context, { amount, minA, minB }: Withdrawal
 }
 
 /**
- * What some of the shares of a withdrawal are certain to stand for on one side, at the market price. A pool never gives more
+ * What some of the shares of a withdrawal stand for on one side while the pool is at the market price. A pool never gives more
  * shares than the root of the two amounts multiplied, so the shares alone tell how much went in. The minimum can be more, when
- * fees have added to the pool.
+ * fees have added to the pool. This is no promise about the units that come out on this side: once somebody moves the pool,
+ * fewer come here and more on the other side, and only the minimum is certain.
  */
 export function certainOf({ amount, minA, minB }: Withdrawal, shares: bigint, side: number, market: number): bigint {
   const [insisted, root] = [((side === 0 ? minA : minB) * shares) / amount, Math.sqrt(market)]

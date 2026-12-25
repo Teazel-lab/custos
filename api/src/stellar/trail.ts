@@ -498,13 +498,14 @@ export function followFunds(ctx: Context): Trail | null {
             else parts.push([item, { units: hasLowMinimum(op) ? 0n : minimum, amount: moved, known: 0n }])
           }
           // Units that are certain to come back on the side they went in on are what they were, whatever the price was.
+          // How many of them come is only certain up to the minimum, as somebody can move the pool in the same transaction.
           for (const entry of parts) {
             const [[item, part], fed] = [entry, stake.fed[side]!.get(entry[0])]
             if (stake.market === null || fed === undefined || fed.units === 0n) continue
             const all = fed.freed + sumOf(halves.flat().flatMap(([from, one]) => (from === item ? [one] : [])))
             const certain = part.units === 0n ? 0n : least((fed.amount * least(minimum, fed.units)) / fed.units, all)
             const amount = most(part.amount + fed.freed, certain)
-            if (amount > part.amount) entry[1] = { units: part.units === 0n ? 0n : most(part.units, certainOf(op, op.amount, side, stake.market)), amount, known: most(knownOf(part), certain) }
+            if (amount > part.amount) entry[1] = { units: part.units, amount, known: most(knownOf(part), certain) }
           }
           put(owner, asset, minimum, parts)
           for (const [item, { units, amount }] of parts) if (units > 0n) made(owner, asset, item, units, amount)

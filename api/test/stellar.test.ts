@@ -1738,10 +1738,84 @@ describe('funds that are turned into something else and sent on', () => {
         }
         // A normal minimum of a few percent less makes no difference.
         for (const far of [1.9, 4]) for (const least of [0.95, 0.99]) expect(await dangers([start, deposit(999, far, far), withdraw(999, least), send2(800)]), `${far}, minimum ${least}`).toEqual([])
-        // With a loose one the number of shares tells that nothing was lost, and in a pool full of fees a close minimum does.
-        expect(await dangers([start, deposit(999, 4, 4), withdraw(999, 0.9), send2(840)])).toEqual([])
+        // With a loose one only the minimum is certain to come back, so 84% of the USDC is more than 90% of what is certain. That
+        // is a false alarm when the pool stays where it is, and nobody can tell that before. A smaller payment raises none.
+        expect(await dangers([start, deposit(999, 4, 4), withdraw(999, 0.9), send2(840)])).toEqual(['balance_drain'])
+        expect(await dangers([start, deposit(999, 4, 4), withdraw(999, 0.9), send2(700)])).toEqual([])
+        // In a pool full of fees a close minimum tells that nothing was lost.
         expect(await dangers([start, deposit(999, 4, 4), op.withdraw(POOL, units((999 * root) / 2), units(999 * market * 0.999), units(998)), send2(880)])).toEqual([])
       }
+    })
+
+    describe('when a stranger moves the pool in between', () => {
+      const FACTORS = [1.5, 2, 3, 4, 6]
+      /**
+       * A pool with 50,000 XLM and 6,000 USDC, worked out exactly with its fee of 0.3%. The stranger trades until the price is
+       * `factor` times what it was, so less of the asset of `side` comes back and more of the other one. `least` is the part of
+       * that the withdrawal insists on, or of the amounts at the market price. Null when the network would refuse it.
+       */
+      const across = (side: (typeof SIDES)[number], far: number, factor: number, least: number, { atMarket = false, isBoth = false } = {}) => {
+        const [own, usdc] = [side.asset === USDC ? 1 : 0, side.asset === USDC ? 999 : 1_007.88]
+        const other = 1 - own
+        const put = [usdc * market, usdc]
+        const pool = [50_000 + put[0]!, 6_000 + put[1]!]
+        const share = put[1]! / pool[1]!
+        const given = pool[other]! * (Math.sqrt(factor) - 1)
+        const taken = pool[own]! - (pool[0]! * pool[1]!) / (pool[other]! + given * 0.997)
+        pool[other]! += given
+        pool[own]! -= taken
+        const back = pool.map((amount) => amount * share * 0.9999)
+        const minimums = (atMarket ? put : back).map((amount) => amount * least)
+        if (minimums.some((amount, i) => amount > back[i]!)) return null
+        const has = side.held.map((amount, i) => amount - put[i]! + back[i]!)
+        // All of the one asset, and of the other one what came on top, or nearly all of it.
+        const paid = [0, 0]
+        paid[own] = has[own]! - 2
+        paid[other] = has[other]! - (isBoth ? side.held[other]! * 0.11 : side.held[other]!)
+        const assets = [XLM, USDC]
+        const steps = [start, deposit(usdc, side.range(far)[0], side.range(far)[1]), by(STRANGER, op.strictSend(STRANGER, assets[other]!, units(given), assets[own]!, units(taken * 0.999))), op.withdraw(POOL, units(usdc * root * 0.9999), units(minimums[0]!), units(minimums[1]!))]
+        return { steps, drain: [...steps, send2(paid[own]!, assets[own]), send2(paid[other]!, assets[other])] }
+      }
+      const world = (side: (typeof SIDES)[number], prices: Record<string, number>) => {
+        const { pools, accounts } = wallet(side.held[0], side.held[1])
+        return { prices, pools, accounts: { ...accounts, [STRANGER]: { xlm: 10_000_000n * ONE, assets: { [USDC]: 1_000_000n * ONE } } } }
+      }
+      /** The same transaction as it is, as a fee bump, and without the name of the signer. */
+      const forms = (ops: Bytes[]) => [
+        ['plain', body(b64(envelope(tx(ops))))], ['fee bump', body(b64(feeBump(SPONSOR, 4_000n, envelope(tx(ops)))))], ['no signer', body(b64(envelope(tx(ops))), { signer: undefined })],
+      ] as const
+
+      it.each(SIDES.map((side) => [side.asset === USDC ? 'USDC' : 'XLM', side] as const))('finds that all %s is sent away, in every form', async (_, side) => {
+        let seen = 0
+        for (const prices of [PRICES, {}]) for (const far of [1.01, 1.05, 1.5]) for (const factor of FACTORS) for (const least of [0.7, 0.8, 0.999]) for (const atMarket of [false, true]) {
+          const found = across(side, far, factor, least, { atMarket })
+          if (!found) continue
+          install(world(side, prices))
+          for (const [form, request] of forms(found.drain)) {
+            const result = await check(request)
+            expect([result.verdict, codes(result, 'danger').includes('balance_drain')], `range ${far}, moved ${factor} times, minimum ${least}${atMarket ? ' of the market' : ''}, ${prices === PRICES ? 'prices' : 'no prices'}, ${form}`).toEqual(['danger', true])
+            seen++
+          }
+        }
+        // Minimums at the market price are only met while the pool has not moved too far: 70% up to 2 times, 80% up to 1.5 times.
+        expect(seen).toBe(2 * 3 * 3 * (5 * 3 + 3))
+      })
+
+      it.each(SIDES.map((side) => [side.asset === USDC ? 'USDC' : 'XLM', side] as const))('finds that nearly all of both is sent away, with less %s coming back', async (_, side) => {
+        for (const prices of [PRICES, {}]) for (const far of [1.01, 1.5]) for (const factor of FACTORS) for (const least of [0.7, 0.8, 0.999]) {
+          install(world(side, prices))
+          for (const [form, request] of forms(across(side, far, factor, least, { isBoth: true })!.drain)) {
+            expect(codes(await check(request), 'danger'), `range ${far}, moved ${factor} times, minimum ${least}, ${form}`).toContain('balance_drain')
+          }
+        }
+      })
+
+      it('raises no alarm when nothing is paid after it', async () => {
+        for (const side of SIDES) for (const prices of [PRICES, {}]) for (const far of [1.01, 1.5]) for (const factor of FACTORS) {
+          install(world(side, prices))
+          expect(await dangers(across(side, far, factor, 0.999)!.steps), `range ${far}, moved ${factor} times`).toEqual([])
+        }
+      })
     })
 
     it('does not let one withdrawal make up for a loss in a deposit after it', async () => {
