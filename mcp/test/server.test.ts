@@ -619,6 +619,55 @@ describe("stdio tools", () => {
       }
     });
 
+    it("shows which account was looked at, and passes on that only the JSON names it", async () => {
+      const claimed = {
+        ...answer, signer: "bob.near", summary: "Check it carefully before signing. This NEAR request sends 9.9 NEAR to bob.near.",
+        reasons: [{ code: "near_signer_claimed", severity: "warn", message: "Only the request itself says that bob.near signs it.", explanation: "If bob.near is not your account, do not sign this." }],
+      };
+      const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => Response.json("signerId" in (JSON.parse(String(init?.body)) as object) ? { ...answer, verdict: "safe", complete: true, signer: "bob.near", reasons: [] } : claimed));
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      const pay = { receiverId: "bob.near", actions: [{ type: "Transfer", params: { deposit: "9900000000000000000000000" } }] };
+      try {
+        for (const form of [
+          { transactions: [{ signerId: "bob.near", ...pay }] }, [{ signerId: "bob.near", ...pay }], { signerId: "bob.near", transactions: [pay] }, { signerId: "bob.near", delegateActions: [pay] }, { signerId: "bob.near", ...pay },
+        ]) {
+          const transaction = JSON.stringify(form);
+          const result = await session.client.callTool({ name: "custos_check", arguments: { chain: "near", transaction } }) as ToolResult;
+          expect(result.isError, transaction).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ verdict: "warn", complete: false, signer: "bob.near", reasons: [{ code: "near_signer_claimed" }] });
+          expect(result.content[0]?.text).toContain('"signer":"bob.near"');
+          // The API can only tell a claim when nothing is added to the call.
+          expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toEqual({ chain: "near", transaction });
+          const named = await session.client.callTool({ name: "custos_check", arguments: { chain: "near", transaction, signerId: "bob.near" } }) as ToolResult;
+          expect(named.structuredContent).toMatchObject({ verdict: "safe", complete: true, signer: "bob.near" });
+          expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toEqual({ chain: "near", transaction, signerId: "bob.near" });
+        }
+        const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
+        const { description } = (check?.inputSchema.properties as Record<string, { description?: string }>).signerId ?? {};
+        expect(description).toContain("Always send it when transaction is JSON");
+        expect(check?.description).toContain("Always send signerId with JSON");
+        // The hosted field says the same.
+        expect(readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8")).toContain(description);
+        for (const file of ["../README.md", "../../README.md", "../../skill/custos/SKILL.md"]) expect(readFileSync(new URL(file, import.meta.url), "utf8"), file).toMatch(/always send `signerId`/i);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("says null when nobody names the account, and leaves the field out for other chains", async () => {
+      const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({ ...answer, signer: null }));
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      try {
+        const nobody = await session.client.callTool({ name: "custos_check", arguments: { chain: "near", transaction: JSON.stringify({ receiverId: WALLET, actions: [{ type: "CreateAccount" }] }) } }) as ToolResult;
+        expect(nobody.structuredContent).toMatchObject({ signer: null });
+        const evm = await session.client.callTool({ name: "custos_check", arguments: { chainId: 56, from: FROM, to: TO, data: "0x", value: "0" } }) as ToolResult;
+        expect(evm.isError, JSON.stringify(evm.content)).toBeUndefined();
+        expect(evm.structuredContent).not.toHaveProperty("signer");
+      } finally {
+        await session.close();
+      }
+    });
+
     it("accepts base64, JSON, a list and a message, and posts only the declared fields", async () => {
       const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json(answer));
       const session = await connect(fetchMock as unknown as typeof fetch);

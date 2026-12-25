@@ -31,6 +31,12 @@ export interface ParsedNear {
   type: NearRequestType
   /** The account to protect. Null when neither the input nor the caller names it. */
   signer: string | null
+  /**
+   * Only the JSON of the request names the signer, and the caller does not. Whoever built the JSON chose that name, and wallets
+   * that ignore it sign with the connected account, so nothing may count as safe or as the user's own because of it. In Borsh
+   * the signer is a part of the bytes that are signed.
+   */
+  isClaimed: boolean
   transactions: NearTransaction[]
   /** Delegate actions that are to be signed themselves, not sent. */
   delegates: { delegate: NearDelegate; signature: NearSignature | null }[]
@@ -42,6 +48,9 @@ export interface ParsedNear {
   known?: KnownAddresses
 }
 
+/** What a reader finds. `isJson` is true when at least one part of it was JSON. */
+type Read = Omit<ParsedNear, 'isClaimed' | 'known'> & { isJson: boolean }
+
 const TOP_FIELDS = new Set(['chain', 'transaction', 'signerId', 'network', 'networkId', ...KNOWN_FIELDS])
 const BATCH_FIELDS = ['signerId', 'transactions', 'network', 'networkId', 'callbackUrl']
 const DELEGATES_FIELDS = ['signerId', 'delegateActions', 'network', 'networkId', 'callbackUrl']
@@ -49,7 +58,7 @@ const MESSAGE_FIELDS = ['message', 'recipient', 'nonce', 'callbackUrl', 'state',
 
 /** The 400 for a body that names NEAR but does not use the NEAR shape. */
 export const NEAR_SHAPE =
-  'A NEAR check takes { "chain": "near", "transaction": <a transaction in base64, { signerId, receiverId, actions }, a list of them, or a signMessage request>, "signerId": "alice.near" (optional) } and no chainId.'
+  'A NEAR check takes { "chain": "near", "transaction": <a transaction in base64, { signerId, receiverId, actions }, a list of them, or a signMessage request>, "signerId": "alice.near" (the connected account, always send it with JSON) } and no chainId.'
 
 const NO_KEYS = `This API does not accept keys or seeds. ${WALLET_SENTENCE}`
 
@@ -92,7 +101,7 @@ export function parseNearTx(body: unknown): ParsedNear {
   }
   mainnetOnly(body)
   const signer = body.signerId === undefined || body.signerId === null ? null : account(body.signerId, 'signerId')
-  let parsed: ParsedNear
+  let parsed: Read
   try {
     parsed = readInput(body.transaction, signer, scan)
   } catch (err) {
@@ -104,7 +113,7 @@ export function parseNearTx(body: unknown): ParsedNear {
 }
 
 /** What has to hold for every form of the input. */
-function finish(parsed: ParsedNear, wanted: string | null, scan: KeyScan): ParsedNear {
+function finish({ isJson, ...parsed }: Read, wanted: string | null, scan: KeyScan): ParsedNear {
   const { transactions, delegates } = parsed
   const all = [...transactions.flatMap((tx) => tx.actions), ...delegates.flatMap(({ delegate }) => delegate.actions)]
   const inner = all.flatMap((action) => (action.type === 'Delegate' ? [action.delegate] : []))
@@ -114,12 +123,14 @@ function finish(parsed: ParsedNear, wanted: string | null, scan: KeyScan): Parse
   const signers = new Set([...transactions.map((tx) => tx.signer), ...delegates.map((item) => item.delegate.sender)])
   if (signers.size > 1) return bad('Every transaction in a batch must have the same signerId.')
   const named = [...signers][0] ?? parsed.signer
-  // Whoever signed a delegate action inside a transaction can be the one to protect, and not the relayer that sends it.
-  if (wanted !== null && named !== null && wanted !== named && !inner.some((delegate) => delegate.sender === wanted)) return bad('signerId must be an account that signs in the transaction.')
+  // Whoever signed a delegate action inside a transaction can be the one to protect, and not the relayer that sends it. In JSON
+  // both names are only claims, and a made up delegate action would turn a drain of the user into a payment of somebody else.
+  const isRelayed = !isJson && inner.some((delegate) => delegate.sender === wanted)
+  if (wanted !== null && named !== null && wanted !== named && !isRelayed) return bad('signerId must be an account that signs in the transaction.')
   const accounts = [...signers, ...transactions.map((tx) => tx.receiver), ...[...delegates.map((item) => item.delegate), ...inner].flatMap((item) => [item.sender, item.receiver])]
   if (accounts.some((id) => id !== null && isTestnetId(id))) return bad('This transaction is for the NEAR testnet. Custos checks mainnet only.')
   if (actions.some((action) => leaksSecret(action, scan))) return bad(`${NO_KEYS} The arguments of a call hold a private key or a seed phrase, and signing it would publish it.`)
-  return { ...parsed, signer: wanted ?? named }
+  return { ...parsed, signer: wanted ?? named, isClaimed: isJson && wanted === null && named !== null }
 }
 
 /** A key or seed phrase in the bytes a contract gets: in JSON, in plain text, or in Borsh. */
@@ -139,9 +150,9 @@ function jsonOr(text: string): unknown {
   }
 }
 
-const EMPTY = { transactions: [], delegates: [], message: null, unknownFields: [] }
+const EMPTY = { isJson: false, transactions: [], delegates: [], message: null, unknownFields: [] }
 
-function readInput(input: unknown, signer: string | null, scan: KeyScan): ParsedNear {
+function readInput(input: unknown, signer: string | null, scan: KeyScan): Read {
   if (typeof input === 'string') {
     const text = input.trim()
     if (text.length === 0) return bad('transaction is required.')
@@ -163,7 +174,7 @@ function readInput(input: unknown, signer: string | null, scan: KeyScan): Parsed
   const source = JSON.stringify(input)
   const outer = input.signerId === undefined || input.signerId === null ? null : account(input.signerId, 'signerId')
   const from = outer ?? signer
-  if (input.message !== undefined) return { ...EMPTY, ...messageRequest(input, unknown), source, unknownFields: [...unknown] }
+  if (input.message !== undefined) return { ...EMPTY, isJson: true, ...messageRequest(input, unknown), source, unknownFields: [...unknown] }
   if (input.transactions !== undefined) {
     noteUnknown(input, BATCH_FIELDS, unknown)
     if (!Array.isArray(input.transactions)) return bad('transactions must be a list.')
@@ -174,13 +185,16 @@ function readInput(input: unknown, signer: string | null, scan: KeyScan): Parsed
   if (input.delegateActions !== undefined) {
     noteUnknown(input, DELEGATES_FIELDS, unknown)
     if (from === null) return bad('A signDelegateActions request needs a signerId.')
-    const list = listed(input.delegateActions, 'delegateActions').map((entry, i) => readJsonTransaction(entry, `delegateActions[${i}].`, from, true, unknown))
+    const list = listed(input.delegateActions, 'delegateActions').map((entry, i) => {
+      if (isRecord(entry)) mainnetOnly(entry)
+      return readJsonTransaction(entry, `delegateActions[${i}].`, from, true, unknown)
+    })
     oneSigner(outer, list.map((tx) => tx.signer), 'delegateActions')
     const delegates = list.map((tx) => ({ delegate: { version: 1 as const, sender: tx.signer!, receiver: tx.receiver, actions: tx.actions, key: tx.key, maxBlockHeight: null }, signature: null }))
-    return { ...EMPTY, type: 'delegate_action', signer: from, delegates, source, unknownFields: [...unknown] }
+    return { ...EMPTY, isJson: true, type: 'delegate_action', signer: from, delegates, source, unknownFields: [...unknown] }
   }
   const tx = readJsonTransaction(input, '', from, false, unknown)
-  return { ...EMPTY, type: 'transaction', signer: tx.signer, transactions: [tx], source, unknownFields: [...unknown] }
+  return { ...EMPTY, isJson: true, type: 'transaction', signer: tx.signer, transactions: [tx], source, unknownFields: [...unknown] }
 }
 
 /**
@@ -198,17 +212,17 @@ function listed(value: unknown, name: string): unknown[] {
 }
 
 /** Several transactions for one signature request. Each one is base64 or an object. */
-function batch(input: unknown[], signer: string | null, unknown: Set<string>, scan: KeyScan): Omit<ParsedNear, 'source'> {
+function batch(input: unknown[], signer: string | null, unknown: Set<string>, scan: KeyScan): Omit<Read, 'source'> {
   const transactions = listed(input, 'transactions').map((entry, i): NearTransaction => {
     if (isRecord(entry)) mainnetOnly(entry)
     if (typeof entry !== 'string') return readJsonTransaction(entry, `transactions[${i}].`, signer, false, unknown)
     const { transactions: found } = fromBytes(entry.trim(), scan)
     return found[0] ?? bad(`transactions[${i}] must be a transaction. Send a message or a delegate action on its own.`)
   })
-  return { ...EMPTY, type: 'transactions', signer: transactions[0]!.signer, transactions, unknownFields: [...unknown] }
+  return { ...EMPTY, isJson: input.some((entry) => typeof entry !== 'string'), type: 'transactions', signer: transactions[0]!.signer, transactions, unknownFields: [...unknown] }
 }
 
-function fromBytes(text: string, scan: KeyScan): Omit<ParsedNear, 'source' | 'unknownFields'> {
+function fromBytes(text: string, scan: KeyScan): Omit<Read, 'source' | 'unknownFields'> {
   const bytes = fromBase64(text)
   if (!bytes || bytes.length === 0) return bad('transaction must be a NEAR transaction in base64, or JSON.')
   const found = decode(bytes)

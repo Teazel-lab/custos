@@ -58,7 +58,7 @@ export interface NearActionView {
 /** The EVM check response, with `chain`, `signer`, `requestType`, `actions` and NEAR coverage added. Reasons always carry an explanation. */
 export interface NearCheckResponse extends Omit<CheckResponse, 'reasons'> {
   chain: 'near'
-  /** The account that would sign. Null when the request and the caller do not name it. */
+  /** The account that would sign, which is the one Custos looked at. Null when the request and the caller do not name it. */
   signer: string | null
   requestType: NearRequestType
   actions: NearActionView[]
@@ -150,13 +150,16 @@ async function judgeNear(env: AppEnv, input: ParsedNear, parent?: AbortSignal): 
   return { result, isFinal: !down }
 }
 
+/** Only an account the caller or the signed bytes name is "your own account" in the text. */
+const namesFor = ({ signer, isClaimed }: ParsedNear): Names => new Names(isClaimed ? null : signer)
+
 async function messageFindings(on: Session, input: ParsedNear): Promise<Findings> {
   const { signer } = input
   const message = input.message!
   // Only an intent that adds a key needs the chain: the key may be the user's own.
   const needsKeys = signer !== null && intentsOf(message.message) !== null && message.message.includes('add_public_key')
   const keys = needsKeys ? await readKeys(on, signer) : null
-  const { analysis, parties, approvals } = analyzeMessage(message, { signer, names: new Names(signer), keys: new Map(keys && signer ? [[signer, keys]] : []) }, input.unknownFields, Date.now())
+  const { analysis, parties, approvals } = analyzeMessage(message, { signer, isClaimed: input.isClaimed, names: namesFor(input), keys: new Map(keys && signer ? [[signer, keys]] : []) }, input.unknownFields, Date.now())
   if (keys && keys.kind !== 'ok') analysis.gaps.push({ kind: 'state', subject: signer! })
   return { analysis, parties, approvals, hasCalls: analysis.gaps.some((gap) => gap.kind === 'simulation'), account: null, value: null, down: keys !== null && keys.kind !== 'ok' }
 }
@@ -176,7 +179,7 @@ async function transactionFindings(on: Session, input: ParsedNear, facts: Facts)
     isComparable(flows) ? lookupPrices(on.env, 'near', [NEAR, WNEAR], on.signal) : null,
   ])
   const analysis = analyze({
-    facts, signer: input.signer, names: new Names(input.signer), accounts, keys, forged: signatures.forged, hasUncheckedSignature: signatures.hasUnchecked, unknownFields: input.unknownFields,
+    facts, signer: input.signer, isClaimed: input.isClaimed, names: namesFor(input), accounts, keys, forged: signatures.forged, hasUncheckedSignature: signatures.hasUnchecked, unknownFields: input.unknownFields,
     balances: values(balances), labels: values(labels),
   })
   const down = [accounts, keys, balances, labels].some((answers: ReadonlyMap<string, Answer<unknown>>) => [...answers.values()].some((answer) => answer.kind !== 'ok'))
@@ -284,9 +287,9 @@ export async function cachedNearCheck(env: AppEnv, input: ParsedNear): Promise<C
   return { result, hit: false }
 }
 
-/** Covers everything the rules read: the whole input, the account to protect and the known addresses. */
-export async function nearRequestHash({ type, source, signer, known }: ParsedNear): Promise<string> {
-  const canonical = JSON.stringify(['near', type, source, signer, knownKey(known)])
+/** Covers everything the rules read: the whole input, the account to protect, who named it, and the known addresses. */
+export async function nearRequestHash({ type, source, signer, isClaimed, known }: ParsedNear): Promise<string> {
+  const canonical = JSON.stringify(['near', type, source, signer, isClaimed, knownKey(known)])
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }

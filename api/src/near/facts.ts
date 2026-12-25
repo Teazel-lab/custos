@@ -73,7 +73,7 @@ function delegateUnit(delegate: NearDelegate, signature: NearSignature | null, r
   return unit(delegate.sender, delegate.receiver, delegate.actions, { key: delegate.key, nonce: null, plainNonce: false, signature, delegate: { of: delegate, relayer } })
 }
 
-export function collect({ transactions, delegates }: ParsedNear): Facts {
+export function collect({ transactions, delegates, isClaimed }: ParsedNear): Facts {
   const units = transactions.flatMap((tx) => [
     unit(tx.signer, tx.receiver, tx.actions, { key: tx.key, nonce: tx.nonce, plainNonce: tx.plainNonce, signature: tx.signature, delegate: null }),
     ...tx.actions.flatMap((action) => (action.type === 'Delegate' ? [delegateUnit(action.delegate, action.signature, tx.signer)] : [])),
@@ -83,11 +83,11 @@ export function collect({ transactions, delegates }: ParsedNear): Facts {
     units, owners: [...new Set(units.flatMap((item) => (item.signer === null ? [] : [item.signer])))],
     moves: [], approvals: [], parties: new Map(), tokens: new Set(), wrapped: new Map(),
   }
-  for (const item of units) for (const step of item.steps) collectStep(item, step, out)
+  for (const item of units) for (const step of item.steps) collectStep(item, step, isClaimed, out)
   return out
 }
 
-function collectStep({ signer, receiver }: Unit, { action, call }: Step, out: Facts): void {
+function collectStep({ signer, receiver }: Unit, { action, call }: Step, isClaimed: boolean, out: Facts): void {
   const isOwn = signer === receiver
   const move = (asset: string, to: string | null, amount: bigint, extra: Pick<Movement, 'isItem' | 'isStake'> = {}) => {
     if (to !== signer || signer === null) out.moves.push({ owner: signer, asset, to, amount, ...extra })
@@ -96,8 +96,9 @@ function collectStep({ signer, receiver }: Unit, { action, call }: Step, out: Fa
     if (!isOwn && amount > 0n) move(NEAR, receiver, amount, extra)
   }
   // Only the signer of this very step is no other party: a relayer that sends a delegate action can also be paid by it.
+  // A signer that only the JSON names is one too, because the user may be somebody else.
   const party = (id: string | null, role: Role) => {
-    if (id !== null && id !== signer && !out.parties.has(id)) out.parties.set(id, role)
+    if (id !== null && (id !== signer || isClaimed) && !out.parties.has(id)) out.parties.set(id, role)
   }
   const allow = (token: string, spender: string, amount: string | null, operator: boolean, unlimited: boolean) =>
     out.approvals.push({ token, owner: signer ?? '', spender, amount, operator, unlimited })

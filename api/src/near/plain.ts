@@ -26,7 +26,7 @@ export const plural = (count: number, one: string, many = `${one}s`): string => 
 /** An NFT or a NEP-245 token has an id inside its contract: "contract:id". A contract alone is a NEP-141 token. */
 export const itemOf = (contract: string, id: string): string => `${contract}:${id}`
 
-/** Names for one check. */
+/** Names for one check. `signer` is the account of the user, or null when nobody but the request itself says which one that is. */
 export class Names {
   readonly #signer: string | null
   readonly #labels = new Map<string, TokenLabel>()
@@ -47,6 +47,17 @@ export class Names {
   /** Whose account a change is about. */
   whose(id: string | null): string {
     return id === null || id === this.#signer ? 'your account' : `the account ${shortId(id)}`
+  }
+
+  /** "you" or the account, for what it signs or can spend. */
+  you(id: string | null): string {
+    return id === null || id === this.#signer ? 'you' : shortId(id)
+  }
+
+  /** "you hold" or "bob.near holds" */
+  holds(id: string | null): string {
+    const who = this.you(id)
+    return who === 'you' ? 'you hold' : `${who} holds`
   }
 
   asset(asset: string): string {
@@ -73,6 +84,7 @@ function split(asset: string): [contract: string, id: string | null] {
 
 const MISSING: readonly [kind: string, message: string, explanation: string][] = [
   ['signer', 'the account that would sign', 'The request does not say which account signs it, so Custos could not look at its balance or keys. Send it as signerId.'],
+  ['claim', 'proof of which account signs', 'Only the JSON of the request says which account signs it, and a wallet can use another one, so the balance and the keys Custos looked at may not be yours. Send the connected account as signerId.'],
   ['request', 'a part of the request that Custos can read', 'Custos could not read every part of this request, so it may do more than is described here.'],
   ['signature', 'proof that a signature in the request belongs to its content', 'This carries a signature Custos could not verify. It verifies only ed25519 signatures, and only in Borsh, so it cannot tell whether this one belongs to the content.'],
   ['state', 'the state of an account on NEAR mainnet', 'The state of your account or of a receiver could not be read, so balances, keys and contracts may be missing.'],

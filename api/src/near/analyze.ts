@@ -1,6 +1,6 @@
 import { providerReason } from '../messages'
 import type { AssetChange, Reason, Severity } from '../types'
-import { accountKind } from './account'
+import { accountKind, shortId } from './account'
 import type { Facts, Movement, Step, Unit } from './facts'
 import { readInstruction, type NearCall } from './methods'
 import { clean, near, plural, shortKey, type Names } from './plain'
@@ -26,7 +26,7 @@ const TEXT_CAP = 20
 /** Blocks in a day at 0.6 seconds each. */
 const DAY_OF_BLOCKS = 144_000n
 
-export type GapKind = 'signer' | 'request' | 'signature' | 'state' | 'simulation' | 'call' | 'token' | 'address' | 'balance'
+export type GapKind = 'signer' | 'claim' | 'request' | 'signature' | 'state' | 'simulation' | 'call' | 'token' | 'address' | 'balance'
 export type ExplainedReason = Reason & { explanation: string }
 
 export interface AnalyzeInput {
@@ -34,6 +34,8 @@ export interface AnalyzeInput {
   names: Names
   /** The account to protect. */
   signer: string | null
+  /** Only the JSON of the request names the signer. The user may sign with another account, so it never makes a finding milder. */
+  isClaimed: boolean
   /** Owners, receivers and spenders. One that was not asked for is missing. */
   accounts: ReadonlyMap<string, Answer<Account>>
   /** Access keys of the owners. */
@@ -93,7 +95,17 @@ function fails(out: Analysis, failure: string, code: string, message: string, ex
   out.reasons.push(reason(code, 'warn', message, explanation))
 }
 
-function requestRules({ facts, signer, unknownFields, forged, hasUncheckedSignature }: AnalyzeInput, out: Analysis): void {
+/** The app that asks for the signature also wrote the signer into its JSON, and a wallet can ignore that. */
+export function claimRules({ signer, isClaimed }: Pick<AnalyzeInput, 'signer' | 'isClaimed'>, out: Pick<Analysis, 'gaps' | 'reasons'>): void {
+  if (!isClaimed || signer === null) return
+  out.gaps.push({ kind: 'claim', subject: signer })
+  out.reasons.push(reason('near_signer_claimed', 'warn', `Only the request itself says that ${signer} signs it. A wallet can ignore that and sign with the account that is connected.`,
+    `The app that made this request says that ${shortId(signer)} signs it, but your wallet may sign with the account you are connected with. If ${shortId(signer)} is not your account, do not sign this. Check it again with your account as signerId.`))
+}
+
+function requestRules(input: AnalyzeInput, out: Analysis): void {
+  const { facts, signer, unknownFields, forged, hasUncheckedSignature } = input
+  claimRules(input, out)
   if (signer === null) out.gaps.push({ kind: 'signer' })
   if (unknownFields.length > 0) {
     out.gaps.push({ kind: 'request' })
@@ -188,7 +200,7 @@ function lockoutRules(facts: Facts, owner: string, list: Map<string, AccessKey>,
 
 /** What concerns a transaction or delegate action as a whole. */
 function unitRules(input: AnalyzeInput, unit: Unit, out: Analysis): void {
-  const { names, keys, accounts, signer } = input
+  const { names, keys, accounts } = input
   const { delegate } = unit
   if (delegate) {
     const { of, relayer } = delegate
@@ -196,7 +208,7 @@ function unitRules(input: AnalyzeInput, unit: Unit, out: Analysis): void {
       out.reasons.push(reason('near_meta_transaction', 'info', `This is a delegate action: ${of.sender} signs it, and somebody else sends it and pays the fees.`,
         'You sign this, and somebody else sends it for you. Whoever gets the signature can send it until it expires, and everything in it then happens.'))
     } else {
-      out.actions.push(`sends ${plural(unit.steps.length, 'action')} that ${of.sender === signer ? 'you' : names.account(of.sender)} signed`)
+      out.actions.push(`sends ${plural(unit.steps.length, 'action')} that ${names.you(of.sender)} signed`)
       out.reasons.push(reason('near_meta_transaction', 'info', `The transaction carries a delegate action of ${of.sender}, which acts for that account.`,
         `The actions of ${names.account(of.sender)} are inside this transaction. The account that sends it pays the fees for them.`))
     }
@@ -239,11 +251,14 @@ function expiryRules(until: bigint, accounts: AnalyzeInput['accounts'], out: Ana
 const OWN_ONLY: ReadonlySet<NearAction['type']> = new Set(['DeployContract', 'Stake', 'AddKey', 'DeleteKey', 'DeleteAccount', 'UseGlobalContract', 'WithdrawFromGasKey', 'DeployGlobalContract'])
 
 function stepRules(input: AnalyzeInput, unit: Unit, { action, call, isNew }: Step, out: Analysis, canList: () => boolean): void {
-  const { names, accounts } = input
+  const { names, accounts, isClaimed } = input
   const { signer, receiver } = unit
   const [whose, who] = [names.whose(receiver), names.account(receiver)]
   const isOwn = signer === receiver
-  if (OWN_ONLY.has(action.type) && !isOwn && !isNew && signer !== null) {
+  if (OWN_ONLY.has(action.type) && !isOwn && !isNew && isClaimed) {
+    out.reasons.push(reason('near_not_allowed', 'warn', `Only ${receiver} itself may do ${action.type} on it, and the request names ${signer} as the signer.`,
+      `Only ${who} itself can make this change. The request names another signer, but if ${who} is your account and your wallet signs with it, the change happens.`))
+  } else if (OWN_ONLY.has(action.type) && !isOwn && !isNew && signer !== null) {
     fails(out, 'only the account itself may do this', 'near_not_allowed', `${signer} has no right to do ${action.type} on ${receiver}.`, `Only ${who} itself can make this change, so it would fail.`)
   }
   switch (action.type) {
@@ -258,12 +273,13 @@ function stepRules(input: AnalyzeInput, unit: Unit, { action, call, isNew }: Ste
         return
       }
       out.actions.push(`creates the account ${who}`)
+      if (nearToken(receiver)) return tokenExists(names, receiver, out)
       out.reasons.push(reason('near_create_account', 'info', `The request creates the account ${receiver}.`, `This makes a new account, ${who}. Whoever has its key controls what you send there.`))
       return
     case 'Transfer':
       transferRules(input, unit, NEAR, receiver, action.deposit, out, canList)
       if (nearToken(receiver)) strandedRules(names, receiver, NEAR, action.deposit, out)
-      else if (!isOwn) contractReceiverRules(names, receiver, accounts.get(receiver), out)
+      else if (!isOwn || isClaimed) contractReceiverRules(names, receiver, accounts.get(receiver), out)
       return
     case 'FunctionCall':
       callRules(input, unit, action, call!, out, canList)
@@ -316,8 +332,8 @@ function stepRules(input: AnalyzeInput, unit: Unit, { action, call, isNew }: Ste
       return
     case 'TransferToGasKey':
       out.actions.push(`puts ${near(action.deposit)} on the gas key ${shortKey(action.key)} of ${who}`)
-      out.reasons.push(reason('near_gas_key', isOwn ? 'info' : 'warn', `${action.deposit} yoctoNEAR go to the gas key ${shortKey(action.key)} of ${receiver}.`,
-        `This puts ${near(action.deposit)} on a key of ${isOwn ? 'your own account' : who}. The key can only spend it on network fees.${isOwn ? '' : ' It is gone for you.'}`))
+      out.reasons.push(reason('near_gas_key', isOwn && !isClaimed ? 'info' : 'warn', `${action.deposit} yoctoNEAR go to the gas key ${shortKey(action.key)} of ${receiver}.`,
+        `This puts ${near(action.deposit)} on a key of ${who}. The key can only spend it on network fees.${!isOwn ? ' It is gone for you.' : isClaimed ? ' If that is not your account, it is gone for you.' : ''}`))
       return
     case 'WithdrawFromGasKey':
       out.actions.push(`takes ${near(action.amount)} back from a gas key`)
@@ -327,6 +343,7 @@ function stepRules(input: AnalyzeInput, unit: Unit, { action, call, isNew }: Ste
     case 'UniversalStateInit': {
       const state = action.type === 'UniversalStateInit' ? action.state : { hasCode: true, keys: 0 }
       out.actions.push(`sets up the account ${who}`)
+      if (nearToken(receiver)) tokenExists(names, receiver, out)
       if (state === null) out.gaps.push({ kind: 'request' })
       // The account ID is a hash of this state, so nobody can add a key to an account that is in use.
       const plain = state !== null && !state.hasCode && state.keys === 1
@@ -338,6 +355,12 @@ function stepRules(input: AnalyzeInput, unit: Unit, { action, call, isNew }: Ste
     case 'Delegate':
       // The actions in it are a unit of their own.
   }
+}
+
+/** Custos does not read the tokens it knows, but they are there. */
+function tokenExists(names: Names, token: string, out: Analysis): void {
+  fails(out, 'the account already exists', 'near_account_exists', `The request creates the account ${token}, which already exists: it is the ${nearToken(token)!.symbol} contract.`,
+    `The account ${names.account(token)} is the ${nearToken(token)!.symbol} contract and already exists, so this would fail.`)
 }
 
 function keyRules(names: Names, receiver: string, { key, permission }: Extract<NearAction, { type: 'AddKey' }>, isNew: boolean, out: Analysis): void {
@@ -358,7 +381,7 @@ function keyRules(names: Names, receiver: string, { key, permission }: Extract<N
   if (call.methods.length === 0) risks.push('It can call every method of that contract, not only the ones an app needs.')
   if (gasKey === null && call.allowance === null) risks.push('It can spend all of your NEAR on network fees, because it has no limit.')
   else if (call.allowance !== null && call.allowance > LARGE_ALLOWANCE) risks.push(`It can spend up to ${near(call.allowance)} on network fees, which is far more than an app needs.`)
-  if (call.receiver === receiver) risks.push('It can call the contract on your own account, which may be able to move your funds.')
+  if (call.receiver === receiver) risks.push(`It can call the contract on ${names.account(receiver)}, which may be able to move your funds.`)
   const limit = gasKey ? 'its own balance for fees' : call.allowance === null ? 'no fee limit' : `up to ${near(call.allowance)} for fees`
   const message = `The request adds an app key ${short} to ${receiver}: ${methods} on ${call.receiver}, ${limit}.`
   out.reasons.push(risks.length > 0
@@ -366,16 +389,20 @@ function keyRules(names: Names, receiver: string, { key, permission }: Extract<N
     : reason('near_function_key', 'info', message, `This lets an app call ${methods} on ${contract} for ${names.whose(receiver)} without asking you, with ${limit}. It cannot attach NEAR. Remove the key when you no longer use the app.`))
 }
 
-function transferRules({ names }: AnalyzeInput, { signer }: Unit, asset: string, to: string, amount: bigint, out: Analysis, canList: () => boolean): void {
+function transferRules({ names, isClaimed }: AnalyzeInput, { signer }: Unit, asset: string, to: string, amount: bigint, out: Analysis, canList: () => boolean): void {
   const text = names.amount(asset, amount)
-  if (to === signer) {
-    out.actions.push(`sends ${text} to your own account`)
+  const isSelf = to === signer
+  if (isSelf && !isClaimed) {
+    // The signer can be a relayer, and not the account to protect.
+    out.actions.push(`sends ${text} to ${names.account(to)}`)
     return
   }
+  // Who sends it is not known, so it is no movement of the account the JSON names.
+  if (isSelf) out.assetChanges.push({ asset: clean(asset, 200), from: '', to, amount: amount.toString() })
   if (!canList()) return
   const who = names.account(to)
   out.actions.push(`sends ${text} to ${who}`)
-  out.reasons.push(reason('near_transfer', 'info', `${units(amount, asset)} leave ${signer ?? 'the account'} toward ${to}.`,
+  out.reasons.push(reason('near_transfer', 'info', isSelf ? `${units(amount, asset)} go to ${to}, which the request names as its signer.` : `${units(amount, asset)} leave ${signer ?? 'the account'} toward ${to}.`,
     `This sends ${text} to ${who}. NEAR transfers cannot be undone, so compare every character of the account ID.`))
 }
 
@@ -395,7 +422,7 @@ function strandedRules(names: Names, contract: string, asset: string, amount: bi
 const NEEDS_YOCTO: ReadonlySet<NearCall['kind']> = new Set(['ft_transfer', 'nft_transfer', 'mt_transfer', 'unwrap'])
 
 function callRules(input: AnalyzeInput, unit: Unit, { method, args, deposit }: Extract<NearAction, { type: 'FunctionCall' }>, call: NearCall, out: Analysis, canList: () => boolean): void {
-  const { names, accounts } = input
+  const { names, accounts, isClaimed } = input
   const { signer, receiver } = unit
   const who = names.account(receiver)
   const name = clean(method, 60)
@@ -416,7 +443,7 @@ function callRules(input: AnalyzeInput, unit: Unit, { method, args, deposit }: E
       if (call.msg !== null) instructionRules(input, unit, call.to, call.msg, out)
       return
     case 'nft_transfer':
-      if (call.to === signer) out.actions.push(`sends an NFT of ${who} to your own account`)
+      if (call.to === signer && !isClaimed) out.actions.push(`sends an NFT of ${who} to ${names.account(call.to)}`)
       else if (canList()) {
         out.actions.push(`sends the NFT ${clean(call.id, 40)} of ${who} to ${names.account(call.to)}`)
         out.reasons.push(reason('near_nft_transfer', 'warn', `The NFT ${clean(call.id, 80)} of ${receiver} leaves toward ${call.to}.`, `This gives the NFT ${clean(call.id, 40)} of ${who} to ${names.account(call.to)}. Make sure that is what you intend.`))
@@ -438,7 +465,7 @@ function callRules(input: AnalyzeInput, unit: Unit, { method, args, deposit }: E
         `This takes away the right to move ${call.id === null ? 'your NFTs' : 'this NFT'}${call.spender === null ? ' from everybody who had it' : ` from ${names.account(call.spender)}`}.`))
       return
     case 'storage_deposit':
-      out.actions.push(`pays ${near(deposit)} for storage on ${who}${call.account !== null && call.account !== signer ? ` for ${names.account(call.account)}` : ''}`)
+      out.actions.push(`pays ${near(deposit)} for storage on ${who}${call.account !== null && (call.account !== signer || isClaimed) ? ` for ${names.account(call.account)}` : ''}`)
       return
     case 'storage_withdraw':
       out.actions.push(`takes unused storage NEAR back from ${who}`)
@@ -459,8 +486,8 @@ function callRules(input: AnalyzeInput, unit: Unit, { method, args, deposit }: E
       return
     case 'ownership':
       out.actions.push(`hands over control of the contract ${who}`)
-      out.reasons.push(call.to !== null && call.to === signer
-        ? reason('near_admin_call', 'warn', `${name} sets ${signer} as the owner of ${receiver}.`, `This makes your own account the owner of the contract ${who}.`)
+      out.reasons.push(call.to !== null && call.to === signer && !isClaimed
+        ? reason('near_admin_call', 'warn', `${name} sets ${signer} as the owner of ${receiver}.`, `This makes ${names.account(call.to)} the owner of the contract ${who}.`)
         : reason('ownership_transfer', 'danger', `${name} gives control of the contract ${receiver} to ${call.to ?? 'an owner Custos cannot read'}.`,
             `This hands the contract ${who} over to ${call.to === null ? 'somebody else' : names.account(call.to)}, who can then use every power you have over it. Do not sign it unless you mean to give it away.`))
       return
@@ -485,7 +512,7 @@ function callRules(input: AnalyzeInput, unit: Unit, { method, args, deposit }: E
       out.reasons.push(call.like
         ? reason('near_unknown_call', 'warn', `${name} on ${receiver} has arguments Custos cannot read.`, `This looks like the standard method ${name}, but its arguments are not written like one, so Custos does not know what it does.`)
         : reason('near_unknown_call', 'warn', `The request calls ${name} on ${receiver}${deposit > 1n ? ` with ${deposit} yoctoNEAR` : ''} and ${args.length} bytes of arguments. Custos does not know this method.`,
-            own ? `This calls ${name} in the contract on your own account, which may be able to move everything in it. Only sign it if you know what it does.`
+            own ? `This calls ${name} in the contract on ${who}, which may be able to move everything in it. Only sign it if you know what it does.`
               : `Custos does not know what ${name} makes the contract ${who} do${deposit > 1n ? `, and it gets ${near(deposit)}` : ''}. That is normal for apps, but only sign it if you trust the app that asked.`))
     }
   }
@@ -502,12 +529,14 @@ function attachedRules(names: Names, receiver: string, name: string, deposit: bi
 const noMinimum = (out: Analysis) => out.reasons.push(reason('near_no_minimum', 'warn', 'The swap accepts any amount back, also nothing: its minimum is 0.',
   'This swap has no minimum, so you could get far less than the tokens are worth, or almost nothing. A normal app sets a minimum close to the shown price.'))
 
-function instructionRules({ names }: AnalyzeInput, { signer }: Unit, to: string, msg: string, out: Analysis): void {
+function instructionRules({ names, isClaimed }: AnalyzeInput, { signer }: Unit, to: string, msg: string, out: Analysis): void {
   const { creditedTo, hasNoMinimum } = readInstruction(to, msg)
   out.gaps.push({ kind: 'call', subject: to })
   out.reasons.push(reason('near_unknown_call', 'warn', `The transfer tells ${to} to do something with what it gets.`,
     `The receiver ${names.account(to)} is a contract that gets an instruction with this transfer. That is normal for swaps and deposits, but Custos does not know what it does, so only sign it if you trust the app that asked.`))
-  if (creditedTo !== null && creditedTo !== signer) {
+  if (creditedTo !== null && creditedTo === signer && isClaimed) {
+    out.reasons.push(reason('near_credited_elsewhere', 'warn', `The deposit to ${to} is credited to ${creditedTo}, which the request names as its signer.`, `What you deposit here goes to the balance of ${names.account(creditedTo)}. If that is not your account, it is gone for you.`))
+  } else if (creditedTo !== null && creditedTo !== signer) {
     out.reasons.push(reason('near_credited_elsewhere', 'warn', `The deposit to ${to} is credited to ${creditedTo}, not to the sender.`, `What you deposit here goes to the balance of ${names.account(creditedTo)} and not to yours.`))
   }
   if (hasNoMinimum) noMinimum(out)
@@ -535,14 +564,15 @@ function approvalRules(names: Names, contract: string, call: Extract<NearCall, {
   }
 }
 
-function unregisterRules({ names, balances }: AnalyzeInput, { signer, receiver }: Unit, force: boolean, out: Analysis): void {
+function unregisterRules({ names, balances, isClaimed }: AnalyzeInput, { signer, receiver }: Unit, force: boolean, out: Analysis): void {
   const who = names.account(receiver)
   out.actions.push(`removes your registration on ${who}`)
   if (!force) {
     out.reasons.push(reason('near_storage_unregister', 'info', `The request ends the registration on ${receiver}. It fails while the account still holds tokens there.`, `This ends your registration on ${who} and gives the storage deposit back. It fails if you still have tokens there.`))
     return
   }
-  const balance = signer === null ? undefined : balances.get(balanceKey(signer, receiver))
+  // That the account the JSON names has no tokens says nothing about the one that signs.
+  const balance = signer === null || isClaimed ? undefined : balances.get(balanceKey(signer, receiver))
   if (balance === undefined) out.gaps.push({ kind: 'balance', subject: receiver })
   out.reasons.push(balance === 0n
     ? reason('near_storage_unregister', 'info', `The request forces the end of the registration on ${receiver}, which holds none of the tokens of the account.`, `This ends your registration on ${who}. You have no tokens there, so nothing is lost.`)
@@ -551,10 +581,15 @@ function unregisterRules({ names, balances }: AnalyzeInput, { signer, receiver }
 }
 
 /** A key on NEAR Intents signs for the balance the account keeps there. */
-export function intentsKeyRules({ names, keys }: Pick<AnalyzeInput, 'names' | 'keys'>, { signer }: Pick<Unit, 'signer'>, key: string, out: Pick<Analysis, 'reasons' | 'actions'>): void {
+export function intentsKeyRules({ names, keys, isClaimed }: Pick<AnalyzeInput, 'names' | 'keys' | 'isClaimed'>, { signer }: Pick<Unit, 'signer'>, key: string, out: Pick<Analysis, 'reasons' | 'actions'>): void {
   const list = signer === null ? undefined : keys.get(signer)
   const isOwn = list?.kind === 'ok' && list.value.get(key)?.isFull === true
   out.actions.push(`lets the key ${shortKey(key)} use the balance of ${names.whose(signer)} on ${INTENTS}`)
+  if (isOwn && isClaimed) {
+    out.reasons.push(reason('near_intents_key', 'warn', `The key ${shortKey(key)}, which controls ${signer}, is registered on ${INTENTS}.`,
+      `This lets the key ${shortKey(key)}, which controls ${names.account(signer!)}, move what the account that signs holds on NEAR Intents. Do not sign it if ${names.account(signer!)} is not your account.`))
+    return
+  }
   out.reasons.push(isOwn
     ? reason('near_intents_key', 'info', `The key ${shortKey(key)}, which already controls the account, is registered on ${INTENTS}.`, `This registers your own key on NEAR Intents, so that you can sign for your balance there.`)
     : reason('near_intents_key', 'danger', `The key ${shortKey(key)} gets control of the balance on ${INTENTS}, and it is not a known full access key of the account.`,
@@ -575,7 +610,7 @@ function partyRules({ facts, accounts, names }: AnalyzeInput, out: Analysis): vo
       if (!nearToken(id)) out.gaps.push({ kind: 'state', subject: id })
       continue
     }
-    if (answer.value.exists && facts.units.some((unit) => unit.receiver === id && unit.steps.some((step) => step.action.type === 'CreateAccount'))) {
+    if (answer.value.exists && facts.units.some((unit) => unit.receiver === id && unit.signer !== id && unit.steps.some((step) => step.action.type === 'CreateAccount'))) {
       fails(out, 'the account already exists', 'near_account_exists', `The request creates the account ${id}, which already exists.`, `The account ${names.account(id)} already exists, so this would fail.`)
     }
     if (answer.value.exists || made.has(id)) continue
@@ -618,16 +653,16 @@ function flowRules(input: AnalyzeInput, owner: string | null, out: Analysis): vo
   const isPool = wrapped !== 0n && assets.has(wrapped > 0n ? WNEAR : NEAR)
   if (wrapped > 0n) {
     const [available, needed] = [holds(NEAR), wrapped + sum(moves.filter((move) => move.asset === NEAR))]
-    if (available !== undefined && needed > available) short(names, NEAR, needed, available, out)
+    if (available !== undefined && needed > available) short(names, owner, NEAR, needed, available, out)
   } else if (wrapped < 0n) {
     const [available, needed] = [holds(WNEAR), sum(moves.filter((move) => move.asset === WNEAR)) - wrapped]
-    if (available !== undefined && needed > available) short(names, WNEAR, needed, available, out)
+    if (available !== undefined && needed > available) short(names, owner, WNEAR, needed, available, out)
   }
   if (isPool) {
     const [a, b] = [holds(NEAR), holds(WNEAR)]
     const both = moves.filter((move) => move.asset === NEAR || move.asset === WNEAR)
     if (a === undefined || b === undefined) out.gaps.push({ kind: 'balance', subject: WNEAR })
-    else shareRules(names, NEAR, both, a + b, out)
+    else shareRules(names, owner, NEAR, both, a + b, out)
     for (const asset of [NEAR, WNEAR]) assets.delete(asset)
   }
   for (const asset of assets) {
@@ -638,17 +673,17 @@ function flowRules(input: AnalyzeInput, owner: string | null, out: Analysis): vo
       if (asset !== NEAR) out.gaps.push({ kind: 'balance', subject: asset })
       continue
     }
-    if (sum(own) > balance && !(asset === NEAR && wrapped > 0n) && !(asset === WNEAR && wrapped < 0n)) short(names, asset, sum(own), balance, out)
-    shareRules(names, asset, own, balance, out)
+    if (sum(own) > balance && !(asset === NEAR && wrapped > 0n) && !(asset === WNEAR && wrapped < 0n)) short(names, owner, asset, sum(own), balance, out)
+    shareRules(names, owner, asset, own, balance, out)
   }
 }
 
-function short(names: Names, asset: string, needed: bigint, balance: bigint, out: Analysis): void {
+function short(names: Names, owner: string | null, asset: string, needed: bigint, balance: bigint, out: Analysis): void {
   fails(out, 'insufficient balance', 'insufficient_balance', `${units(needed, asset)} leave, and the account can spend ${balance}.`,
-    `This needs ${names.amount(asset, needed)}, which is more than you can spend. It would fail now, but a signed request can still go through later if you receive more.`)
+    `This needs ${names.amount(asset, needed)}, which is more than ${names.you(owner)} can spend. It would fail now, but a signed request can still go through later if more comes in.`)
 }
 
-function shareRules(names: Names, asset: string, moves: Movement[], balance: bigint, out: Analysis): void {
+function shareRules(names: Names, owner: string | null, asset: string, moves: Movement[], balance: bigint, out: Analysis): void {
   const sent = sum(moves)
   if (sent === 0n || balance < (asset === NEAR ? NEAR_DUST : 1n)) return
   const share = (amount: bigint) => (amount >= balance ? 100n : (amount * 100n) / balance)
@@ -658,7 +693,7 @@ function shareRules(names: Names, asset: string, moves: Movement[], balance: big
   if (moves.every((move) => move.to === move.owner)) {
     if (percent < LARGE_PERCENT) return
     const message = `${units(sent, asset)} (${percent}% of the balance) go to a gas key of the account.`
-    const explanation = `This puts ${text}, ${percent}% of what you hold, on a gas key. Whoever has that key can use up all of it on network fees.`
+    const explanation = `This puts ${text}, ${percent}% of what ${names.holds(owner)}, on a gas key. Whoever has that key can use up all of it on network fees.`
     out.reasons.push(percent >= DRAIN_PERCENT
       ? reason('balance_drain', 'danger', message, `${explanation} No normal use needs that much. Do not sign it unless the key is yours and you mean to do this.`)
       : reason('large_outflow', 'warn', message, `${explanation} Make sure the key is yours and that you mean to do this.`))
@@ -666,9 +701,9 @@ function shareRules(names: Names, asset: string, moves: Movement[], balance: big
   }
   if (gone >= DRAIN_PERCENT) {
     out.reasons.push(reason('balance_drain', 'danger', `${units(sent, asset)} (${percent}% of the balance) leave the account.`,
-      `This sends out ${text}, ${percent}% of what you hold. That looks like a drain. Custos cannot see what you may get back.`))
+      `This sends out ${text}, ${percent}% of what ${names.holds(owner)}. That looks like a drain. Custos cannot see what you may get back.`))
   } else if (percent >= LARGE_PERCENT) {
-    out.reasons.push(reason('large_outflow', 'warn', `${units(sent, asset)} (${percent}% of the balance) leave the account.`, `This sends out ${text}, ${percent}% of what you hold. Make sure that is what you intend.`))
+    out.reasons.push(reason('large_outflow', 'warn', `${units(sent, asset)} (${percent}% of the balance) leave the account.`, `This sends out ${text}, ${percent}% of what ${names.holds(owner)}. Make sure that is what you intend.`))
   }
 }
 

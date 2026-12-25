@@ -3,7 +3,7 @@ import { formatUnits } from '../plain'
 import { ASSETS, HIDDEN, secretFinding } from '../signature/message'
 import type { Approval } from '../types'
 import { isAccountId } from './account'
-import { intentsKeyRules, reason, type AnalyzeInput, type Analysis } from './analyze'
+import { claimRules, intentsKeyRules, reason, type AnalyzeInput, type Analysis } from './analyze'
 import type { NearMessage } from './parse'
 import { clean } from './plain'
 import { INTENTS, nearToken } from './tokens'
@@ -37,7 +37,9 @@ export function intentsOf(message: string): { intents: unknown[]; body: Json } |
   }
 }
 
-export function analyzeMessage(message: NearMessage, input: Pick<AnalyzeInput, 'names' | 'keys' | 'signer'>, unknownFields: string[], now: number): MessageAnalysis {
+type MessageInput = Pick<AnalyzeInput, 'names' | 'keys' | 'signer' | 'isClaimed'>
+
+export function analyzeMessage(message: NearMessage, input: MessageInput, unknownFields: string[], now: number): MessageAnalysis {
   const out: MessageAnalysis = {
     analysis: { reasons: [], assetChanges: [], gaps: [], actions: [], success: true, failure: null }, parties: new Map(), approvals: [],
   }
@@ -46,6 +48,7 @@ export function analyzeMessage(message: NearMessage, input: Pick<AnalyzeInput, '
     gaps.push({ kind: 'request' })
     reasons.push(reason('near_unknown_field', 'warn', `The request has fields Custos does not know: ${unknownFields.slice(0, 5).join(', ')}.`, 'This request has fields Custos does not know. A wallet could read something in them that is not described here.'))
   }
+  claimRules(input, out.analysis)
   callbackRules(message, out.analysis)
   const found = intentsOf(message.message)
   if (found) {
@@ -120,7 +123,7 @@ function amounts(value: unknown): [string, bigint][] | null {
   return items.length > 0 && items.every((item): item is [string, bigint] => item[1] !== null) ? items : null
 }
 
-function intentRules({ intents, body }: { intents: unknown[]; body: Json }, recipient: string, input: Pick<AnalyzeInput, 'names' | 'keys' | 'signer'>, now: number, out: MessageAnalysis): void {
+function intentRules({ intents, body }: { intents: unknown[]; body: Json }, recipient: string, input: MessageInput, now: number, out: MessageAnalysis): void {
   const { analysis, parties } = out
   const { reasons, gaps, actions } = analysis
   const { names } = input
@@ -145,7 +148,7 @@ function intentRules({ intents, body }: { intents: unknown[]; body: Json }, reci
   for (const raw of intents.slice(0, MAX_INTENTS)) intentRule(isRecord(raw) ? raw : {}, owner, input, out)
 }
 
-function intentRule(intent: Json, owner: string | null, { names, keys, signer }: Pick<AnalyzeInput, 'names' | 'keys' | 'signer'>, out: MessageAnalysis): void {
+function intentRule(intent: Json, owner: string | null, { names, keys, signer, isClaimed }: MessageInput, out: MessageAnalysis): void {
   const { analysis, parties, approvals } = out
   const { reasons, gaps, actions, assetChanges } = analysis
   const kind = typeof intent.intent === 'string' ? intent.intent : ''
@@ -216,7 +219,7 @@ function intentRule(intent: Json, owner: string | null, { names, keys, signer }:
         return
       }
       approvals.push({ token: INTENTS, owner: owner ?? '', spender: key, amount: null, operator: true, unlimited: true })
-      intentsKeyRules({ names, keys }, { signer: owner === signer ? signer : null }, key, analysis)
+      intentsKeyRules({ names, keys, isClaimed }, { signer: owner === signer ? signer : null }, key, analysis)
       return
     }
     case 'set_auth_by_predecessor_id':

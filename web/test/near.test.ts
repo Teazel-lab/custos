@@ -73,8 +73,12 @@ describe('NEAR on the site', () => {
 
   it('shows an example body with the fields the API accepts', () => {
     const body = JSON.parse(/-d '(.*)'$/.exec(CHECK_NEAR)?.[1] ?? '') as Record<string, unknown>
-    expect(Object.keys(body)).toEqual(['chain', 'transaction'])
+    expect(Object.keys(body)).toEqual(['chain', 'transaction', 'signerId'])
     expect(body.chain).toBe('near')
     expect(Object.keys(body.transaction as object)).toEqual(['signerId', 'receiverId', 'actions'])
+    // A signerId inside the JSON is only a claim, so the example sends the connected account next to it.
+    expect(body.signerId).toBe((body.transaction as { signerId: string }).signerId)
+    for (const file of ['pages.ts', 'prerender.ts']) expect(read('src', file), file).toContain('Always send signerId with JSON')
+    expect(read('public', 'llms-full.txt')).toContain('Always send `signerId` with JSON')
   })
 })

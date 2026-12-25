@@ -515,10 +515,12 @@ describe('NEAR input', () => {
 
   it('refuses the testnet in every place it can be named', async () => {
     for (const input of [body(selector, { network: 'testnet' }), body(selector, { networkId: 'testnet' }), body({ ...selector, network: 'testnet' }), body({ ...selector, networkId: 'near:testnet' }), body({ ...selector, network: { networkId: 'testnet', nodeUrl: 'x' } }),
-      body([{ ...selector, network: 'testnet' }]), body({ transactions: [selector], network: 'testnet' }), body({ message: 'a', recipient: 'b', nonce: NEW, network: 'testnet' }), body({ ...selector, signerId: 'alice.testnet' }),
+      body([{ ...selector, network: 'testnet' }]), body({ transactions: [selector], network: 'testnet' }), body({ signerId: WALLET, delegateActions: [selector, { ...selector, network: 'testnet' }] }),
+      body({ signerId: WALLET, delegateActions: [{ ...selector, networkId: 'testnet' }] }), body({ signerId: WALLET, delegateActions: [{ ...selector, network: { networkId: 'testnet' } }] }, { signerId: WALLET }), body({ message: 'a', recipient: 'b', nonce: NEW, network: 'testnet' }), body({ ...selector, signerId: 'alice.testnet' }),
       body({ ...selector, receiverId: 'bob.testnet' }), body(b64(tx('bob.testnet', [act.transfer(1n)]))), body(b64(tx(WALLET, [act.delegate(delegate('bob.testnet', [act.transfer(1n)]))]))), body(selector, { signerId: 'alice.testnet' })]) {
       expect(await refuse(input)).toMatch(/testnet/)
     }
+    expect(parsed({ signerId: WALLET, delegateActions: [{ ...selector, network: 'mainnet' }] })).toMatchObject({ type: 'delegate_action', unknownFields: [] })
   })
 
   it('reports fields it does not know, and stays incomplete', async () => {
@@ -612,7 +614,7 @@ describe('plain NEAR actions', () => {
     const other = await send(WALLET, [act.deleteKey()])
     expect(codes(other, 'danger')).toEqual(['near_own_key_removed'])
     expect(codes(await send(WALLET, [act.deleteKey(NEW)]), 'warn')).toEqual(['near_full_key_removed'])
-    expect(codes(await check(body({ signerId: WALLET, receiverId: WALLET, actions: [{ type: 'DeleteKey', params: { publicKey: OWN_KEY } }] })), 'warn')).toEqual(['near_full_key_removed'])
+    expect(codes(await check(body({ signerId: WALLET, receiverId: WALLET, actions: [{ type: 'DeleteKey', params: { publicKey: OWN_KEY } }] }, { signerId: WALLET })), 'warn')).toEqual(['near_full_key_removed'])
     expect(reasonOf(other, 'near_full_access_keys')?.message).toContain('has 2 full access keys')
     expect(codes(await send(WALLET, [act.deleteKey(), act.deleteKey(NEW)]), 'danger')).toEqual(['near_account_lockout'])
     expect(codes(await check(body([b64(tx(WALLET, [act.deleteKey()])), b64(tx(WALLET, [act.deleteKey(NEW)]))])), 'danger')).toEqual(['near_account_lockout'])
@@ -656,7 +658,7 @@ describe('plain NEAR actions', () => {
   it('that create the own account again would fail', async () => {
     const json = { signerId: WALLET, receiverId: WALLET, actions: [{ type: 'CreateAccount' }] }
     for (const form of [b64(tx(WALLET, [act.createAccount()])), json, b64([...le(TAG_DELEGATE, 4), ...delegate(WALLET, [act.createAccount()])])]) {
-      const result = await check(body(form))
+      const result = await check(body(form, { signerId: WALLET }))
       expect(result).toMatchObject({ verdict: 'warn', simulation: { success: false, revertReason: 'the account already exists' } })
       expect(codes(result, 'warn')).toEqual(['near_account_exists'])
       expect(result.summary).toContain('creates your account again')
@@ -666,6 +668,16 @@ describe('plain NEAR actions', () => {
     neverSafe(await send(WALLET, [act.createAccount()]))
     install({ accounts: { [WALLET]: null } })
     expect(codes(await send(WALLET, [act.createAccount()]), 'warn')).toEqual(['near_signer_missing'])
+  })
+
+  it('that create a token contract Custos knows would fail', async () => {
+    for (const token of [WNEAR, USDT, USDC]) {
+      for (const actions of [[act.createAccount()], [act.createAccount(), act.transfer(1n)], [act.universal([0, ...none, ...vec([]), ...vec([[0, ...OWN]])], 0n)]]) {
+        const result = await send(token, actions)
+        expect(result).toMatchObject({ verdict: 'warn', simulation: { success: false, revertReason: 'the account already exists' } })
+        expect(reasonOf(result, 'near_account_exists')?.severity).toBe('warn')
+      }
+    }
   })
 
   it('that set up an account from a hash are read as far as they can be', async () => {
@@ -1339,6 +1351,131 @@ describe('NEAR prices in a check', () => {
   })
 })
 
+describe('a NEAR signer that only the JSON names', () => {
+  const sent = (99n * ONE / 10n).toString()
+  const actions = [{ type: 'Transfer', params: { deposit: sent } }]
+  const pay = { receiverId: FRIEND, actions }
+  /** The user is Alice. The app says that Bob signs, and Bob gets the money. */
+  const forms: [string, unknown][] = [
+    ['a list in transactions', { transactions: [{ signerId: FRIEND, ...pay }] }],
+    ['a bare list', [{ signerId: FRIEND, ...pay }]],
+    ['a signerId around transactions', { signerId: FRIEND, transactions: [pay] }],
+    ['a signerId around delegateActions', { signerId: FRIEND, delegateActions: [pay] }],
+    ['one transaction', { signerId: FRIEND, ...pay }],
+  ]
+  const words = (result: NearCheckResponse) => [result.summary, result.explanation, ...result.reasons.flatMap((item) => [item.message, item.explanation])].join(' ')
+
+  it.each(forms)('is a claim and never safe: %s', async (_, form) => {
+    for (const input of [form, JSON.stringify(form)]) {
+      const result = await check(body(input))
+      expect(result).toMatchObject({ verdict: 'warn', complete: false, signer: FRIEND })
+      expect(reasonOf(result, 'near_signer_claimed')).toMatchObject({ severity: 'warn', explanation: expect.stringContaining('If bob.near is not your account, do not sign this.') })
+      expect(reasonOf(result, 'token_data_unavailable')?.message).toContain('proof of which account signs')
+      expect(result.coverage.unchecked).toContain(FRIEND)
+      expect(result.simulation.assetChanges).toEqual([{ asset: 'NEAR', from: '', to: FRIEND, amount: sent }])
+      expect(result.summary).toContain('sends 9.9 NEAR to bob.near')
+      expect(words(result)).not.toContain('your own account')
+    }
+    // With the connected account the request is refused, and with the one it names it is as before.
+    expect(await refuse(body(form, { signerId: WALLET }))).toMatch(/signer/)
+    const own = await check(body(form, { signerId: FRIEND }))
+    expect(own).toMatchObject({ verdict: 'safe', score: 100, complete: true, signer: FRIEND })
+    expect(own.summary).toContain('your own account')
+  })
+
+  it.each(forms)('reaches the caller of the hosted MCP: %s', async (_, form) => {
+    const call = async (args: Json) => {
+      const response = await handle(new Request('https://api.test/mcp', {
+        method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: { chain: 'near', transaction: JSON.stringify(form), ...args } } }),
+      }), env())
+      return ((await response.json()) as { result: { isError?: boolean; structuredContent?: Json } }).result
+    }
+    const claimed = await call({})
+    expect(claimed.structuredContent).toMatchObject({ verdict: 'warn', complete: false, signer: FRIEND })
+    expect((claimed.structuredContent?.reasons as { code: string }[])[0]?.code).toBe('near_signer_claimed')
+    expect(claimed.structuredContent?.summary).toContain('bob.near')
+    expect((await call({ signerId: FRIEND })).structuredContent).toMatchObject({ verdict: 'safe', complete: true, signer: FRIEND })
+    expect((await call({ signerId: WALLET })).isError).toBe(true)
+  })
+
+  it('is no claim in Borsh, or when the caller names it too', async () => {
+    const raw = b64(tx(WALLET, [act.transfer(ONE)]))
+    const json = { receiverId: WALLET, actions: [{ type: 'Transfer', params: { deposit: '1' } }] }
+    const delegated = b64([...le(TAG_DELEGATE, 4), ...delegate(WALLET, [act.transfer(1n)])])
+    for (const input of [body(raw), body(raw, { signerId: WALLET }), body([raw, raw]), body({ transactions: [raw] }), body({ signerId: WALLET, transactions: [raw] }), body(delegated),
+      body({ signerId: WALLET, ...json }, { signerId: WALLET }), body(json, { signerId: WALLET }), body([json, raw], { signerId: WALLET }), body({ signerId: WALLET, transactions: [json] }, { signerId: WALLET }), body({ delegateActions: [json] }, { signerId: WALLET })]) {
+      const result = await check(input)
+      expect(result, JSON.stringify(input)).toMatchObject({ verdict: 'safe', complete: true, signer: WALLET })
+      expect(result.summary).toContain('your own account')
+    }
+    // One entry in JSON is enough for a claim.
+    neverSafe(await check(body([{ signerId: WALLET, ...json }, raw])))
+    // Nobody names a signer at all.
+    const nobody = await check(body(json))
+    expect(nobody).toMatchObject({ verdict: 'warn', complete: false, signer: null })
+    expect(codes(nobody)).not.toContain('near_signer_claimed')
+  })
+
+  it('is not mixed up with a confirmed one in the cache', async () => {
+    const on = env()
+    const form = { signerId: WALLET, receiverId: WALLET, actions }
+    expect((await check(body(form, { signerId: WALLET }), on)).verdict).toBe('safe')
+    expect((await check(body(form), on)).verdict).toBe('warn')
+    expect((await check(body(form, { signerId: WALLET }), on)).verdict).toBe('safe')
+  })
+
+  it('makes no finding milder', async () => {
+    const claim = (receiverId: string, list: unknown[], extra: Json = {}) => check(body({ signerId: FRIEND, receiverId, actions: list }, extra))
+    const call = (methodName: string, args: unknown, deposit = '1') => ({ type: 'FunctionCall', params: { methodName, args, gas: '1', deposit } })
+    install({ ...HOLDS, balances: { [USDT]: { [FRIEND]: '0', [WALLET]: '5000000' } }, keys: { [FRIEND]: [[NEW_KEY, 'FullAccess', 1]] } })
+    // Bob has no tokens to lose, but the one that signs may have.
+    expect(codes(await claim(USDT, [call('storage_unregister', { force: true })]), 'danger')).toEqual(['near_storage_burn'])
+    expect(codes(await claim(USDT, [call('storage_unregister', { force: true })], { signerId: FRIEND }), 'danger')).toEqual([])
+    expect(codes(await claim(APP, [call('set_owner', { owner_id: FRIEND })]), 'danger')).toEqual(['ownership_transfer'])
+    expect(reasonOf(await claim('intents.near', [call('add_public_key', { public_key: NEW_KEY })]), 'near_intents_key')?.severity).toBe('warn')
+    expect(reasonOf(await claim(USDT, [call('ft_transfer_call', { receiver_id: 'intents.near', amount: '5', msg: FRIEND })]), 'near_credited_elsewhere')?.explanation).toContain('bob.near')
+    expect(codes(await claim(NFT, [call('nft_transfer', { receiver_id: FRIEND, token_id: '1' })]), 'warn')).toContain('near_nft_transfer')
+    expect(reasonOf(await claim(FRIEND, [{ type: 'TransferToGasKey', params: { publicKey: NEW_KEY, deposit: '1' } }]), 'near_gas_key')?.severity).toBe('warn')
+    // Alice can do this to her own account, so it need not fail.
+    const own = await claim(WALLET, [{ type: 'DeleteKey', params: { publicKey: OWN_KEY } }])
+    expect(reasonOf(own, 'near_not_allowed')?.explanation).toContain('the change happens')
+    expect(own.simulation.success).toBe(true)
+    // An imitation of a known account does not hide behind the claim.
+    expect(codes(await check(body({ signerId: 'caro1.near', receiverId: 'caro1.near', actions }, { knownAddresses: ['carol.near'] })), 'danger')).toEqual(['address_lookalike'])
+  })
+
+  it('is a claim in a message as well', async () => {
+    const intents = JSON.stringify({ signer_id: FRIEND, deadline: new Date(Date.now() + 60_000).toISOString(), intents: [{ intent: 'transfer', receiver_id: FRIEND, tokens: { 'nep141:wrap.near': '5' } }] })
+    const form = { message: intents, recipient: 'intents.near', nonce: NEW, signerId: FRIEND }
+    const result = await check(body(form))
+    expect(codes(result, 'warn')).toContain('near_signer_claimed')
+    expect(words(result)).not.toContain('your own account')
+    neverSafe(result)
+    expect(codes(await check(body(form, { signerId: FRIEND })))).not.toContain('near_signer_claimed')
+  })
+
+  it('cannot be explained away with a made up delegate action', async () => {
+    const dummy = { signedDelegate: { delegateAction: { senderId: WALLET, receiverId: WALLET, actions: [{ transfer: { deposit: '1' } }], nonce: '1', maxBlockHeight: String(NOW_HEIGHT + 100), publicKey: OWN_KEY }, signature: SIGNATURE } }
+    const carrier = { signerId: FRIEND, receiverId: WALLET, actions: [dummy] }
+    const drain = { signerId: FRIEND, ...pay }
+    const raw = b64(tx(WALLET, [act.delegate(delegate(WALLET, [act.transfer(1n)]))], { signer: FRIEND }))
+    for (const form of [[drain, carrier], { transactions: [drain, carrier] }, { signerId: FRIEND, transactions: [drain, carrier] }, [drain, raw], { ...carrier, actions: [actions[0], dummy] }]) {
+      expect(await refuse(body(form, { signerId: WALLET })), JSON.stringify(form)).toMatch(/signerId must be an account that signs/)
+      const result = await check(body(form))
+      neverSafe(result)
+      expect(words(result)).not.toContain('your own account')
+    }
+    // In Borsh a relayer signs its own bytes. What it sends to itself is not the user's.
+    const relayed = await check(body(b64(tx('relayer.near', [act.transfer(ONE), act.delegate(delegate(WALLET, [act.transfer(1n)]))], { signer: 'relayer.near' })), { signerId: WALLET }))
+    expect(relayed.signer).toBe(WALLET)
+    expect(relayed.summary).toContain('sends 1 NEAR to relayer.near')
+    expect(words(relayed)).not.toContain('1 NEAR to your own account')
+    const nft = await check(body([b64(tx(NFT, [act.call('nft_transfer', { receiver_id: FRIEND, token_id: '1' }, 1n)], { signer: FRIEND })), raw], { signerId: WALLET }))
+    expect(nft.summary).toContain('to bob.near')
+  })
+})
+
 describe('EVM-only routes, telemetry and hosted MCP on NEAR', () => {
   it('refuse NEAR with a plain 400', async () => {
     for (const path of ['/token/near/usdt.tether-token.near', '/approvals/near/alice.near', '/reputation/near/alice.near', '/report/alice.near?chainId=near', '/policy/near/alice.near']) {
@@ -1380,7 +1517,7 @@ describe('EVM-only routes, telemetry and hosted MCP on NEAR', () => {
     for (const transaction of [b64(tx(WALLET, [act.addKey(FULL)])), JSON.stringify(selector), JSON.stringify([selector])]) {
       const result = await rpc('custos_check', { chain: 'near', transaction })
       expect(result.isError).not.toBe(true)
-      expect(JSON.parse(result.content[0]!.text)).toMatchObject({ verdict: 'danger', reasons: [{ code: 'near_full_access_key' }] })
+      expect(JSON.parse(result.content[0]!.text)).toMatchObject({ verdict: 'danger', signer: WALLET, reasons: expect.arrayContaining([expect.objectContaining({ code: 'near_full_access_key' })]) })
     }
     const message = await rpc('custos_check', { chain: 'near', transaction: JSON.stringify({ message: 'Hello', recipient: 'a.com', nonce: NEW }), signerId: WALLET })
     expect(JSON.parse(message.content[0]!.text)).toMatchObject({ verdict: 'warn' })
@@ -1413,6 +1550,10 @@ describe('the words of NEAR checks', () => {
     for (const known of [[], [USDC], [fakeUsdc]]) add(await send(fakeUsdc, [act.transfer(1n)], { knownAddresses: known }))
     add(await check(body({ receiverId: WALLET, actions: [{ signedDelegate: { delegateAction: { senderId: WALLET, receiverId: WALLET, actions: [{ transfer: { deposit: '1' } }] }, signature: SIGNATURE } }] })))
     for (const amount of [5n, 9n]) add(await send(WALLET, [act.toGasKey(amount * ONE)]))
+    for (const [receiverId, action] of [
+      [FRIEND, { transfer: { deposit: '1' } }], [WALLET, { deleteKey: { publicKey: OWN_KEY } }], [FRIEND, { transferToGasKey: { publicKey: NEW_KEY, deposit: '1' } }], ['intents.near', { functionCall: { methodName: 'add_public_key', args: { public_key: NEW_KEY } } }],
+      [USDT, { functionCall: { methodName: 'ft_transfer_call', args: { receiver_id: 'intents.near', amount: '5', msg: FRIEND }, deposit: '1' } }], [WNEAR, { createAccount: {} }],
+    ] as const) add(await check(body({ signerId: FRIEND, receiverId, actions: [action] })))
     expect(texts.join('\n')).not.toMatch(/[–—]| - |\bblock(?:s|ed)? (?:it|this|the transaction|a transaction)\b/i)
   })
 })

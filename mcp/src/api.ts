@@ -147,6 +147,8 @@ export interface Providers {
 export interface CheckResult {
   verdict: string;
   complete: boolean;
+  /** NEAR only: the account Custos looked at as the one that signs. Null when nobody named one. */
+  signer?: string | null;
   reasons: Reason[];
   providers: Providers;
   explanation: string;
@@ -329,7 +331,11 @@ export async function checkTransaction(input: unknown, options: RequestOptions =
     signal: AbortSignal.timeout(20_000),
   });
   const payload = await readJson(response, "Check failed.");
-  return parseCheckResult(payload);
+  const result = parseCheckResult(payload);
+  if (!("chain" in tx) || tx.chain !== "near") return result;
+  // "your own account" in the text means this one, so the caller has to see which it is.
+  const { signer } = payload as Record<string, unknown>;
+  return typeof signer === "string" || signer === null ? { ...result, signer } : result;
 }
 
 /** POST /check-signature. The request that is waiting to be signed, never a signature. */
