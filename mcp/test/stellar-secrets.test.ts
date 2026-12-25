@@ -18,6 +18,13 @@ describe("Stellar secrets", () => {
     ]) expect(hasStellarSecret(text), text.slice(0, 60)).toBe(false);
   });
 
+  it("is quick with text that only looks like many seeds", () => {
+    const start = performance.now();
+    for (const text of ["S".repeat(64_000), "SA".repeat(32_000), "SASBSCSDSAA".repeat(5_800)]) expect(hasStellarSecret(text)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(hasStellarSecret(`${"SA".repeat(20_000)}${SEED}${"SD".repeat(9_000)}`)).toBe(true);
+  });
+
   it("never fires on random base64, which signatures and transactions are", () => {
     for (let i = 0; i < 200; i++) expect(hasStellarSecret(Buffer.from(crypto.getRandomValues(new Uint8Array(3_000))).toString("base64"))).toBe(false);
   });

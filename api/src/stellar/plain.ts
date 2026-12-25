@@ -67,7 +67,7 @@ export class Names {
   }
 }
 
-export type GapKind = 'signer' | 'request' | 'signature' | 'state' | 'simulation' | 'call' | 'token' | 'price' | 'address' | 'balance' | 'pool'
+export type GapKind = 'signer' | 'request' | 'signature' | 'state' | 'simulation' | 'call' | 'token' | 'price' | 'address' | 'balance' | 'pool' | 'ledger'
 
 const MISSING: readonly [kind: GapKind, message: string, explanation: string][] = [
   ['signer', 'proof of which account signs', 'It is not clear that your account is the one this request acts for, so what Custos looked at may not be yours. Send the connected account as signer.'],
@@ -77,10 +77,11 @@ const MISSING: readonly [kind: GapKind, message: string, explanation: string][] 
   ['simulation', 'a successful simulation of the contract call', 'The contract call could not be simulated, so Custos describes what it asks for and not what the contract really does.'],
   ['call', 'what a contract does with a call', 'Custos does not know this contract or its code, so it can do more than is described here.'],
   ['token', 'a security record for an asset in this request', 'No source Custos uses covers assets on Stellar, so an asset here is not checked.'],
-  ['price', 'a price to compare the two sides of a trade', 'Custos has no price for this trade, so it cannot tell whether you get a fair amount back.'],
+  ['price', 'a price to compare the two sides of a trade', 'Custos has no price for this trade or deposit, so it cannot tell whether the terms are fair.'],
   ['address', 'address security for an account in this request', 'No source Custos uses covers accounts on Stellar, so whoever receives funds, rights or a call here is not checked.'],
   ['balance', 'a balance before the request', 'A balance could not be read, so Custos could not tell how much of it leaves.'],
   ['pool', 'the assets of a liquidity pool', 'The liquidity pool could not be read, so Custos does not know which assets are in it.'],
+  ['ledger', 'the current ledger of Stellar mainnet', 'This is only valid in certain ledgers, and Custos could not read which one is the current one.'],
 ]
 
 export function coverageMessage(kinds: ReadonlySet<string>): string {

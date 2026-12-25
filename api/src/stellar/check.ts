@@ -4,15 +4,15 @@ import { stateCompleteness, templateExplanation } from '../explain'
 import { knownKey } from '../lookalike'
 import { lookupPrices } from '../prices'
 import type { AppEnv, CheckResponse, Providers, ValueUsd } from '../types'
-import { compareValue, type Flow } from '../value'
+import { compareValue, LOPSIDED_PERCENT, type Flow } from '../value'
 import { analyze } from './analyze'
 import { contractOf, isKnownAsset, issuerOf, XLM } from './assets'
 import { balanceKey, type ExplainedReason } from './context'
-import { actors, collect, type Facts, type Side, type Trade } from './facts'
+import { actors, collect, ownerOf, type Facts, type Side, type Trade } from './facts'
 import { stellarLookalikes } from './lookalike'
 import type { ParsedStellar, StellarRequestType } from './parse'
 import { clean, clip, coverageExplanation, coverageMessage, Names, summarize, type GapKind } from './plain'
-import { readAccount, readBalance, readLabel, readPool, session, simulate, type Account, type Answer, type Session, type Simulated } from './rpc'
+import { readAccount, readBalance, readLabel, readLedger, readPool, session, simulate, type Account, type Answer, type Session, type Simulated } from './rpc'
 import { addressOf, isContract, keyBytes } from './strkey'
 import { signedHash, type Memo, type Signature } from './tx'
 
@@ -90,13 +90,16 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
   const poolIds = [...new Set(tx.operations.flatMap((op) => (op.type === 'liquidity_pool_deposit' || op.type === 'liquidity_pool_withdraw' ? [op.pool] : [])))]
   // Stellar runs a contract call only when it is the only operation, and so does the simulation.
   const canSimulate = hasCalls && tx.operations.length === 1
-  const [actorStates, poolStates, sim] = await Promise.all([
+  const needsLedger = tx.minLedger > 0n || tx.maxLedger > 0n || tx.minSequenceGap > 0n
+  const [actorStates, poolStates, sim, ledger] = await Promise.all([
     readAll(actors(input).slice(0, ACTOR_CAP), (id) => readAccount(on, id)),
     readAll(poolIds.slice(0, POOL_CAP), (id) => readPool(on, id)),
     canSimulate ? simulate(on, tx) : null,
+    needsLedger ? readLedger(on) : null,
   ])
   const pools = values(poolStates)
-  const facts = collect(input, actorStates, pools, sim?.kind === 'ok' ? sim.value : null)
+  const now = BigInt(Math.floor(Date.now() / 1000))
+  const facts = collect(input, actorStates, pools, sim?.kind === 'ok' ? sim.value : null, now)
 
   const parties = [...facts.parties.keys()].filter((id) => id.startsWith('G') && !actorStates.has(id)).slice(0, PARTY_CAP)
   const tokens = tokensToRead(facts)
@@ -109,8 +112,10 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
   ])
   for (const [token, label] of values(labels)) names.setLabel(token, label)
   const accounts = new Map([...actorStates, ...partyStates])
-  const { values: trades, total, shown } = await compareTrades(on, facts, names)
-  const analysis = analyze({ input, facts, names, accounts, pools, sim, balances: values(balances), values: trades, total, signatures, now: BigInt(Math.floor(Date.now() / 1000)) })
+  // Both assets of each pool that gets a deposit of the account.
+  const pooled = tx.operations.flatMap((op) => (op.type === 'liquidity_pool_deposit' && facts.isMine(ownerOf(input, op)) ? [pools.get(op.pool) ?? []] : []))
+  const { values: trades, total, shown, rates } = await compareTrades(on, facts, names, pooled)
+  const analysis = analyze({ input, facts, names, accounts, pools, sim, balances: values(balances), values: trades, total, rates, signatures, now, ledger: ledger?.kind === 'ok' ? ledger.value : null })
 
   const lookalike = stellarLookalikes(input.known, facts.parties)
   const found: ExplainedReason[] = [...lookalike.reasons.map((reason) => ({ ...reason, explanation: reason.explanation ?? reason.message })), ...analysis.reasons]
@@ -141,7 +146,7 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
       success: analysis.success && simulation !== 'unavailable' && simulation !== 'wrong_chain',
       revertReason: analysis.failure ?? (simulation === 'unavailable' || simulation === 'wrong_chain' ? 'simulation unavailable' : null),
       assetChanges: analysis.assetChanges,
-      approvals: facts.approvals.slice(0, OPERATION_CAP).map((item) => ({ ...item, token: clean(item.token, 200) })),
+      approvals: analysis.approvals.slice(0, OPERATION_CAP).map((item) => ({ ...item, token: clean(item.token, 200) })),
     },
     explanation: stateCompleteness(complete, templateExplanation(verdict, reasons)),
     summary: summarize(analysis.actions, verdict, complete, reasons),
@@ -158,7 +163,7 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
     },
   }
   const down = [actorStates, partyStates, poolStates, balances, labels].some((answers: ReadonlyMap<string, Answer<unknown>>) => [...answers.values()].some((answer) => answer.kind !== 'ok'))
-  return { result, isFinal: !down && (sim === null || sim.kind === 'ok') && !gaps.has('price') }
+  return { result, isFinal: !down && ledger?.kind !== 'unavailable' && ledger?.kind !== 'wrong_chain' && (sim === null || sim.kind === 'ok') && !gaps.has('price') }
 }
 
 function simulationState(hasCalls: boolean, sim: Answer<Simulated> | null): StellarCoverage['simulation'] {
@@ -196,20 +201,21 @@ function values<T>(answers: Map<string, Answer<T | null>>): Map<string, T> {
 const tokensToRead = (facts: Facts): string[] => [...new Set([...facts.moves.map((move) => move.asset), ...facts.approvals.map((item) => item.token)])].filter((asset) => asset !== XLM && issuerOf(asset) === null).slice(0, TOKEN_CAP)
 
 /** Balances that Horizon does not know: of token contracts, and of accounts that are contracts themselves. */
-function readBalances(on: Session, { moves }: Facts, source: string): Promise<Map<string, Answer<bigint | null>>> {
-  const pairs = new Map(moves.flatMap(({ owner, asset }): [string, [string, string]][] =>
+function readBalances(on: Session, { moves, approvals }: Facts, source: string): Promise<Map<string, Answer<bigint | null>>> {
+  const pairs = new Map([...moves, ...approvals.filter((item) => item.amount !== null).map((item) => ({ owner: item.owner, asset: item.token }))].flatMap(({ owner, asset }): [string, [string, string]][] =>
     ((asset !== XLM && issuerOf(asset) === null) || isContract(owner) ? [[balanceKey(owner, asset), [contractOf(asset), owner]]] : [])))
   return readAll([...pairs.keys()].slice(0, TOKEN_CAP), (key) => readBalance(on, source, ...pairs.get(key)!))
 }
 
-/** What each trade gives and gets in USD, for the assets Custos knows. CoinGecko lists them by their contract. */
-async function compareTrades(on: Session, facts: Facts, names: Names): Promise<{ values: Map<Trade, ValueUsd>; total: ValueUsd | null; shown: ValueUsd | null }> {
+/** What each trade gives and gets in USD, for the assets Custos knows, and the prices of what goes into pools. CoinGecko lists them by their contract. */
+async function compareTrades(on: Session, facts: Facts, names: Names, pooled: string[][]): Promise<{ values: Map<Trade, ValueUsd>; total: ValueUsd | null; shown: ValueUsd | null; rates: Map<string, number> }> {
   // An asset nobody vouches for has no price Custos would trust, and then the other side cannot be compared either.
   const trades = facts.trades.filter((trade) => [...trade.out, ...trade.back].every((side) => isKnownAsset(side.asset)))
   const found = new Map<Trade, ValueUsd>()
-  if (trades.length === 0) return { values: found, total: null, shown: null }
+  const assets = new Set([...trades.flatMap((trade) => [...trade.out, ...trade.back].map((side) => side.asset)), ...pooled.filter((pair) => pair.every(isKnownAsset)).flat()])
+  if (assets.size === 0) return { values: found, total: null, shown: null, rates: new Map() }
   const priced = (asset: string) => (asset === XLM ? XLM : contractOf(asset))
-  const prices = await lookupPrices(on.env, 'stellar', [...new Set(trades.flatMap((trade) => [...trade.out, ...trade.back].map((side) => priced(side.asset))))], on.signal)
+  const prices = await lookupPrices(on.env, 'stellar', [...assets].map(priced), on.signal)
   const byKey = new Map([...prices].map(([asset, price]) => [facts.assetOf(asset), price]))
   const flow = (sides: Side[]): Flow[] => {
     const sums = new Map<string, bigint>()
@@ -221,10 +227,14 @@ async function compareTrades(on: Session, facts: Facts, names: Names): Promise<{
     const value = compare([trade])
     if (value) found.set(trade, value)
   }
-  const total = compare(trades)
+  const rates = new Map([...byKey].flatMap(([asset, price]): [string, number][] => (price.state === 'priced' ? [[asset, price.usd]] : [])))
+  const all = trades.length > 0 ? compare(trades) : null
+  // Fair trades must not hide the bad ones next to them.
+  const bad = trades.filter((trade) => (found.get(trade)?.returnedPercent ?? 100) < LOPSIDED_PERCENT)
+  const total = [bad.length > 0 ? compare(bad) : null, all].find((value) => value?.lopsided) ?? null
   // The field is about what comes back to the wallet, so it needs every trade, and none that pays somebody else.
   const isWhole = trades.length === facts.trades.length && trades.every((trade) => trade.to === trade.owner)
-  return { values: found, total, shown: isWhole ? total : null }
+  return { values: found, total, shown: isWhole ? all : null, rates }
 }
 
 /**

@@ -42,11 +42,13 @@ type Read = Pick<ParsedStellar, 'envelope' | 'claimed' | 'unknownFields' | 'isTe
 /** All three mean the account to protect. */
 export const SIGNER_FIELDS = ['signer', 'from', 'account'] as const
 const NETWORK_FIELDS = ['network', 'networkPassphrase', 'network_passphrase'] as const
+/** Next to the XDR, wallets and WalletConnect also write the network as stellar:pubnet or stellar:testnet. */
+const CHAIN_FIELDS = ['chainId', 'chain'] as const
 const TOP_FIELDS = new Set<string>(['chain', 'transaction', ...SIGNER_FIELDS, ...NETWORK_FIELDS, ...KNOWN_FIELDS])
 /** What dApps and wallet kits put around the XDR. */
 const XDR_FIELDS = ['xdr', 'transactionXdr', 'envelope_xdr', 'transaction'] as const
 const CLAIM_FIELDS = ['address', 'accountToSign', 'publicKey', 'pubkey', ...SIGNER_FIELDS] as const
-const OBJECT_FIELDS = new Set<string>([...XDR_FIELDS, ...CLAIM_FIELDS, ...NETWORK_FIELDS, 'submit', 'submitUrl', 'description', 'path'])
+const OBJECT_FIELDS = new Set<string>([...XDR_FIELDS, ...CLAIM_FIELDS, ...NETWORK_FIELDS, ...CHAIN_FIELDS, 'submit', 'submitUrl', 'description', 'path'])
 const URI_FIELDS = new Set(['xdr', 'pubkey', 'network_passphrase', 'replace', 'callback', 'chain', 'msg', 'origin_domain', 'signature'])
 
 /** The 400 for a body that names Stellar but does not use the Stellar shape. */
@@ -81,8 +83,8 @@ function hasSecret(value: unknown, depth = 0): boolean {
 const MAINNET_NAMES = new Set(['public', 'mainnet', 'pubnet', 'stellar:pubnet', 'stellar:public', 'stellar', MAINNET_PASSPHRASE.toLowerCase()])
 
 /** The network is not part of a transaction, only of its signature. So a wrong name here is the only hint there is. */
-function mainnetOnly(record: Json): void {
-  for (const field of NETWORK_FIELDS) {
+function mainnetOnly(record: Json, fields: readonly string[] = NETWORK_FIELDS): void {
+  for (const field of fields) {
     const value = record[field]
     if (value === undefined || value === null || (typeof value === 'string' && MAINNET_NAMES.has(value.trim().toLowerCase()))) continue
     bad(`${field} must be the Stellar public network. Custos does not check testnet, futurenet or other networks.`)
@@ -159,7 +161,7 @@ function fromXdr(text: string): Envelope {
 
 /** { xdr, networkPassphrase, address }, as wallet kits and WalletConnect pass it on. */
 function fromObject(input: Json): Read {
-  mainnetOnly(input)
+  mainnetOnly(input, [...NETWORK_FIELDS, ...CHAIN_FIELDS])
   const given = XDR_FIELDS.flatMap((field) => (input[field] === undefined ? [] : [input[field]]))
   const [xdr] = given
   if (given.length !== 1 || typeof xdr !== 'string') return bad('A transaction object needs exactly one xdr field with base64 text.')
@@ -180,7 +182,8 @@ function fromUri(text: string): Read {
     if (isSecretText(value)) return bad(NO_KEYS)
     record[key] = value
   }
-  mainnetOnly(record)
+  // In a link, `chain` is another link and not a network.
+  mainnetOnly(record, [...NETWORK_FIELDS, 'chainId'])
   if (typeof record.xdr !== 'string') return bad('The link has no xdr.')
   return {
     // A plus sign that was not escaped comes out as a space.

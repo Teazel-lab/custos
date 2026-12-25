@@ -1,7 +1,8 @@
 import type { Role } from '../lookalike'
 import type { Approval } from '../types'
 import { contractOf, hasValidCode, isKnownAsset, issuerOf, KNOWN_ASSETS, KNOWN_ISSUERS, XLM } from './assets'
-import { readCalls, type Calls, type FoundCall } from './calls'
+import { needsOf, readCall, readCalls, type Calls, type FoundCall } from './calls'
+import { isOpen } from './claims'
 import type { Account, Answer, Simulated } from './rpc'
 import type { ParsedStellar } from './parse'
 import type { ScVal } from './scval'
@@ -50,6 +51,7 @@ export interface Facts {
   assets: Map<string, boolean>
   calls: FoundCall[]
   creates: Calls['creates']
+  /** `unlimited` only says what the amount alone does. The balance is compared later. */
   approvals: Approval[]
   /** The classic asset behind a token contract, when Custos can tell. */
   assetOf: (contract: string) => string
@@ -59,14 +61,21 @@ export const ownerOf = (input: ParsedStellar, op: Operation): string => (op.sour
 
 /** Accounts to read: whoever acts, the signer, and whoever pays. */
 export function actors({ envelope: { tx, feeBump }, signer }: ParsedStellar): string[] {
-  const all = [tx.source.id, ...tx.operations.flatMap((op) => op.source?.id ?? []), ...(signer !== null && !isContract(signer) ? [signer] : []), ...(feeBump ? [feeBump.source.id] : [])]
-  return [...new Set(all)]
+  const all = [tx.source.id, ...tx.operations.flatMap((op) => op.source?.id ?? []), ...(signer !== null ? [signer] : []), ...(feeBump ? [feeBump.source.id] : []), ...tx.operations.flatMap(callers)]
+  return [...new Set(all)].filter((id) => !isContract(id))
+}
+
+/** Whoever has to allow a contract call, as the call itself shows, also when no authorization is attached yet. */
+function callers(op: Operation): string[] {
+  if (op.type !== 'invoke_host_function' || op.call.type !== 'invoke') return []
+  const id = needsOf(op.call.fn, op.call.args)
+  return id === null ? [] : [id]
 }
 
 /** Assets whose contract is worked out. Each one is a hash. */
 const HOLDING_CAP = 100
-/** A classic asset cannot have more units than this at all. */
-const ASSET_UNLIMITED = 2n ** 63n - 1n
+/** 900 million units of a classic asset, which has 7 decimals. No app needs that, as on Solana and Sui. */
+const ASSET_UNLIMITED = 2n ** 53n
 /** A token contract counts in up to 2^127 units, and one with 18 decimals has large numbers in normal use. */
 const TOKEN_UNLIMITED = 2n ** 110n
 const NAMED_CAP = 30
@@ -94,7 +103,7 @@ const amountIn = (data: ScVal): bigint | null => {
   return value?.type === 'i128' && value.value > 0n ? value.value : null
 }
 
-export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answer<Account>>, pools: ReadonlyMap<string, [string, string]>, sim: Simulated | null): Facts {
+export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answer<Account>>, pools: ReadonlyMap<string, [string, string]>, sim: Simulated | null, now: bigint): Facts {
   const { signer, envelope: { tx, feeBump } } = input
   const assetOf = assetFinder(accounts, sim)
   const calls: Calls = { calls: [], creates: [] }
@@ -102,6 +111,10 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
   const acting = new Set([tx.source.id, ...tx.operations.flatMap((op) => op.source?.id ?? [])])
   for (const op of tx.operations) {
     if (op.type !== 'invoke_host_function') continue
+    for (const id of callers(op)) acting.add(id)
+    // What somebody was allowed to take from the signer concerns the signer, who does not have to sign for it again.
+    const read = op.call.type === 'invoke' ? readCall(op.call.fn, op.call.args) : null
+    if (read && 'from' in read && read.from === signer) acting.add(signer)
     // What the network says is needed counts too: a wallet or an app adds it before the transaction is sent.
     const auth = [...op.auth, ...(sim?.ok ? sim.auth : [])]
     for (const { address, delegates } of auth) {
@@ -176,7 +189,9 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
         const others = op.claimants.filter((item) => item.id !== owner)
         for (const item of others) meet(item.id, 'recipient')
         touch(op.asset, false)
-        if (others.length > 0) send(owner, op.asset, others[0]!.id, op.amount)
+        // It only stays with the owner when nobody else can claim it and nothing keeps the owner from it.
+        const isKept = others.length === 0 && op.claimants.some((item) => isOpen(item.when, now))
+        if (!isKept) send(owner, op.asset, others[0]?.id ?? null, op.amount)
         break
       }
       case 'change_trust':
@@ -206,6 +221,37 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
   }
   for (const issuer of KNOWN_ISSUERS) if (facts.parties.get(issuer) === 'contract') facts.parties.delete(issuer)
   return facts
+}
+
+/** Something the simulation saw coming in. */
+interface Arrival extends Side {
+  owner: string
+  /** Null when it was made for the owner. */
+  from: string | null
+}
+
+/**
+ * Takes what came in off what left, so that both sides are net: an asset that only passes through is no trade. What went to
+ * the one it came from goes first. Gives what is left of the arrivals, by owner.
+ */
+function settle(moves: Movement[], came: Arrival[]): Map<string, Side[]> {
+  const back = new Map<string, Side[]>()
+  for (const { owner, asset, amount, from } of came) {
+    const same = moves.filter((move) => move.owner === owner && move.asset === asset)
+    let left = amount
+    for (const move of [...same.filter((item) => item.to === from), ...same.filter((item) => item.to !== from)]) {
+      const part = move.amount < left ? move.amount : left
+      move.amount -= part
+      left -= part
+    }
+    if (left === 0n) continue
+    const sides = back.get(owner) ?? []
+    const side = sides.find((item) => item.asset === asset)
+    if (side) side.amount += left
+    else sides.push({ asset, amount: left })
+    back.set(owner, sides)
+  }
+  return back
 }
 
 interface Tools {
@@ -238,22 +284,22 @@ function contractFacts(facts: Facts, sim: Simulated | null, { send, touch, meet 
 
   // What the simulation saw. A contract can say in an event that funds moved when they did not, which only makes the result stricter.
   const seen: Movement[] = []
-  const back = new Map<string, Side[]>()
+  const came: Arrival[] = []
   for (const { contract, topics, data } of sim.events) {
     const [name, a, b] = topics
     if (name?.type !== 'symbol' || a?.type !== 'address') continue
     const [asset, amount, first, second] = [assetOf(contract), amountIn(data), a.id, b?.type === 'address' ? b.id : null]
     if (name.text === 'approve' && second !== null && isMine(first)) {
       const limit = data.type === 'vec' ? amountIn(data.items[0] ?? data) : amountIn(data)
-      if (limit !== null && !facts.approvals.some((item) => item.token === asset && item.owner === first && item.spender === second)) allow(contract, first, second, limit)
+      if (limit !== null && !facts.approvals.some((item) => item.token === asset && item.owner === first && item.spender === second && BigInt(item.amount ?? 0) >= limit)) allow(contract, first, second, limit)
     }
     if (amount === null) continue
     if (name.text === 'transfer' && second !== null && first !== second) {
       if (isMine(first)) seen.push({ owner: first, asset, to: second, amount, kind: 'sent' })
       // Only the network can report a payment for the contract of an asset it knows, so nobody can make this up.
-      if (isMine(second) && asset !== contract) back.set(second, [...(back.get(second) ?? []), { asset, amount }])
+      if (isMine(second) && asset !== contract) came.push({ owner: second, asset, amount, from: first })
     } else if ((name.text === 'burn' || name.text === 'clawback') && isMine(first)) seen.push({ owner: first, asset, to: null, amount, kind: 'sent' })
-    else if (name.text === 'mint' && isMine(second ?? first) && asset !== contract) back.set(second ?? first, [...(back.get(second ?? first) ?? []), { asset, amount }])
+    else if (name.text === 'mint' && isMine(second ?? first) && asset !== contract) came.push({ owner: second ?? first, asset, amount, from: null })
   }
   const total = (moves: Movement[], owner: string, asset: string) => moves.reduce((sum, move) => (move.owner === owner && move.asset === asset ? sum + move.amount : sum), 0n)
   for (const pair of new Set(seen.map((move) => `${move.owner}|${move.asset}`))) {
@@ -262,8 +308,10 @@ function contractFacts(facts: Facts, sim: Simulated | null, { send, touch, meet 
     facts.moves = facts.moves.filter((move) => move.owner !== owner || move.asset !== asset)
     for (const move of seen) if (move.owner === owner && move.asset === asset) send(owner, asset, move.to, move.amount)
   }
+  const back = settle(facts.moves, came)
+  facts.moves = facts.moves.filter((move) => move.amount > 0n)
   for (const [owner, sides] of back) {
-    const out = facts.moves.filter((move) => move.owner === owner && !sides.some((side) => side.asset === move.asset))
+    const out = facts.moves.filter((move) => move.owner === owner)
     for (const side of sides) touch(side.asset, true)
     if (out.length === 0) continue
     facts.trades.push({ owner, out: out.map(({ asset, amount }) => ({ asset, amount })), back: sides, to: owner, kind: 'contract' })

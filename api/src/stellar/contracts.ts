@@ -1,5 +1,6 @@
 import { providerReason } from '../messages'
-import { fails, reason, type Context } from './context'
+import { issuerOf } from './assets'
+import { DRAIN_PERCENT, fails, holdsOf, reason, type Context } from './context'
 import type { FoundCall } from './calls'
 import { plural, clean } from './plain'
 import { isContract, shortId } from './strkey'
@@ -150,9 +151,42 @@ function oneCall(ctx: Context, { contract, fn, args, read, by, isInner }: FoundC
   }
 }
 
-function approvalRules({ facts, names, out, sim }: Context): void {
+/** Without a known balance, an allowance for this many whole tokens is taken for all of it. */
+const HUGE_ALLOWANCE = 10n ** 9n
+
+/** How much of a balance the allowances of a request cover: `all` for nearly everything, `unknown` when it could not be read. */
+function coverOf(ctx: Context, owner: string, token: string): 'all' | 'part' | 'unknown' {
+  const { facts, names, out } = ctx
+  // A later allowance for the same spender replaces the one before. Two for half of the balance each are one for all of it.
+  const most = new Map<string, bigint>()
+  for (const item of facts.approvals) {
+    if (item.owner !== owner || item.token !== token || item.amount === null) continue
+    const amount = BigInt(item.amount)
+    if (amount > (most.get(item.spender) ?? 0n)) most.set(item.spender, amount)
+  }
+  const total = [...most.values()].reduce((sum, amount) => sum + amount, 0n)
+  // An issuer can make as much of its own asset as it likes, so there is no balance to compare with.
+  const isIssuer = issuerOf(token) === owner
+  const balance = isIssuer ? undefined : holdsOf(ctx, owner, token)
+  if (balance === undefined) {
+    if (!isIssuer) out.gaps.push({ kind: 'balance', subject: token })
+    const decimals = names.decimals(token)
+    return decimals !== null && total >= HUGE_ALLOWANCE * 10n ** BigInt(decimals) ? 'all' : 'unknown'
+  }
+  // Judged against what is left when the call also sends some of it away, as on Sui.
+  const sent = facts.moves.reduce((sum, move) => (move.owner === owner && move.asset === token ? sum + move.amount : sum), 0n)
+  return total * 100n >= (balance > sent ? balance - sent : 0n) * DRAIN_PERCENT ? 'all' : 'part'
+}
+
+function approvalRules(ctx: Context): void {
+  const { facts, names, out, sim } = ctx
   const now = sim?.kind === 'ok' && sim.value.ok ? BigInt(sim.value.ledger) : null
-  for (const { token, owner, spender, amount, operator, unlimited } of facts.approvals) {
+  out.approvals = []
+  for (const approval of facts.approvals) {
+    const { token, owner, spender, amount, operator } = approval
+    const cover = operator || amount === null ? null : coverOf(ctx, owner, token)
+    const unlimited = approval.unlimited || cover === 'all'
+    out.approvals.push({ ...approval, unlimited })
     const [who, asset] = [names.account(spender), names.asset(token)]
     if (!isContract(spender)) {
       out.reasons.push(reason('approval_to_eoa', 'danger', `${spender} gets the right to move ${token} out of ${owner}, and it is a plain account without a contract.`, `This lets ${who} take ${asset} from you, and that is an ordinary account of a person, not an app. Real apps do not ask for that. Do not sign it.`))
@@ -165,7 +199,7 @@ function approvalRules({ facts, names, out, sim }: Context): void {
       out.reasons.push(reason('stellar_nft_approval', 'warn', `${spender} gets the right to move an item of ${token}.`, `This lets ${who} take one of your items in ${asset}. Marketplaces work this way, and so do thieves. Make sure you know this account.`))
     } else if (unlimited) {
       out.actions.push(`lets ${who} spend all of your ${asset}`)
-      out.reasons.push(reason('unlimited_approval', 'danger', `${spender} gets an unlimited allowance for ${token}.`, `This lets ${who} take all of your ${asset} at any time. Do not sign it.`))
+      out.reasons.push(reason('unlimited_approval', 'danger', approval.unlimited ? `${spender} gets an unlimited allowance for ${token}.` : `${spender} gets an allowance of ${amount} units of ${token}, enough for all or nearly all that ${owner} holds.`, `This lets ${who} take all of your ${asset} at any time. Do not sign it.`))
     } else {
       const until = facts.calls.flatMap(({ read }) => (read.kind === 'approve' && read.spender === spender && read.from === owner ? [read.until] : [])).at(-1)
       const isFar = until !== undefined && now !== null && until - now > FAR

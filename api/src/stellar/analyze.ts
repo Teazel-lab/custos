@@ -1,17 +1,18 @@
 import { providerReason } from '../messages'
 import type { ValueUsd } from '../types'
-import { valueSentence } from '../value'
+import { LOPSIDED_PERCENT, valueSentence } from '../value'
 import { codeOf, hasValidCode, isKnownAsset, issuerOf, KNOWN_ASSETS, matchCode, XLM } from './assets'
+import { claimWindow, isOpen, windowText } from './claims'
 import { callRules } from './contracts'
-import { balanceKey, fails, reason, type Analysis, type AnalyzeInput, type Context } from './context'
-import { ownerOf, type Movement } from './facts'
+import { DRAIN_PERCENT, fails, holdsOf, reason, type Analysis, type AnalyzeInput, type Context } from './context'
+import { ownerOf, type Movement, type Trade } from './facts'
 import { optionRules } from './options'
 import { clean, plural, xlm } from './plain'
+import { depositRules, withdrawalRules } from './pools'
 import { isContract, shortId } from './strkey'
-import type { Operation, Price } from './tx'
+import type { Operation } from './tx'
 
-/** Same thresholds as on the other chains: this share of a balance leaving is a drain, or a large outflow. */
-const DRAIN_PERCENT = 90n
+/** The same share as on the other chains: this much of a balance leaving is a large outflow. */
 const LARGE_PERCENT = 50n
 const ONE = 10n ** 7n
 /** Below this many XLM a balance is too small to be drained. */
@@ -23,8 +24,13 @@ const SWEEP_AT = 4
 const MANY_RECIPIENTS = 5
 /** Payments and calls that get a reason of their own. The amounts of all of them count. */
 export const TEXT_CAP = 20
-/** A minimum of this many units is none. */
+/** A minimum of this many units is none, whatever the asset is. */
 const NO_MINIMUM = 10n
+/** Neither is 0.01 of XLM, USDC or EURC. Another asset can be worth a lot in small parts. */
+const NO_KNOWN_MINIMUM = ONE / 100n
+/** A minute, as for the time a transaction starts to be valid. */
+const SOON_SECONDS = 60n
+const SOON_LEDGERS = 12n
 /** Assets an account holds that names are compared with. */
 const HELD_CAP = 200
 /** Sequence numbers end here. Past it an account can never send anything again. */
@@ -33,7 +39,7 @@ const SEQUENCE_ROOM = 2n ** 40n
 
 /** Every rule over one request. Pure: no network. */
 export function analyze(given: AnalyzeInput): Analysis {
-  const out: Analysis = { reasons: [], assetChanges: [], gaps: [], actions: [], success: true, failure: null }
+  const out: Analysis = { reasons: [], assetChanges: [], approvals: [], gaps: [], actions: [], success: true, failure: null }
   const ctx: Context = { ...given, signer: given.input.signer, out }
   const { facts, input } = given
   const { tx } = input.envelope
@@ -140,7 +146,7 @@ function loginRules({ input, out }: Context): boolean {
 }
 
 /** The fee, the time and the number of the transaction. */
-function sourceRules({ input, accounts, facts, signer, now, out }: Context): void {
+function sourceRules({ input, accounts, facts, signer, now, ledger, out }: Context): void {
   const { tx, feeBump } = input.envelope
   const payer = feeBump?.source.id ?? tx.source.id
   const fee = feeBump?.fee ?? tx.fee
@@ -148,10 +154,18 @@ function sourceRules({ input, accounts, facts, signer, now, out }: Context): voi
     out.reasons.push(reason('stellar_high_fee', 'warn', `The transaction offers a fee of up to ${fee} stroops.`, `This allows a network fee of up to ${xlm(fee)}. A normal transaction costs far less than one XLM.`))
   }
   if (tx.maxTime !== 0n && tx.maxTime < now) fails(out, 'the transaction has expired', 'stellar_expired', 'The time in which the transaction was valid is over.', 'This has expired. Build it again and check the new one.')
-  if (tx.minTime > now + 60n) {
+  if (tx.minTime > now + SOON_SECONDS) {
     out.reasons.push(reason('stellar_not_yet_valid', 'warn', `The transaction is valid from ${tx.minTime - now} seconds from now.`, 'This cannot be sent yet. Once signed, somebody can keep it and send it later, when your balance is different.'))
   }
-  if (tx.maxTime === 0n) out.reasons.push(reason('stellar_no_expiry', 'info', 'The transaction has no end time.', 'Once signed, this stays valid until the account sends something else. Do not sign it for later.'))
+  if (ledger === null && (tx.minLedger > 0n || tx.maxLedger > 0n || tx.minSequenceGap > 0n)) out.gaps.push({ kind: 'ledger' })
+  if (ledger !== null) {
+    // It can go into the next ledger at the earliest, and has to be in one before the last.
+    if (tx.maxLedger !== 0n && tx.maxLedger <= ledger + 1n) fails(out, 'the transaction has expired', 'stellar_expired', `The transaction is only valid before ledger ${tx.maxLedger}, and the last one was ${ledger}.`, 'This has expired. Build it again and check the new one.')
+    if (tx.minLedger > ledger + SOON_LEDGERS) {
+      out.reasons.push(reason('stellar_not_yet_valid', 'warn', `The transaction is valid from ledger ${tx.minLedger}, and the last one was ${ledger}.`, 'This cannot be sent yet. Once signed, somebody can keep it and send it later, when your balance is different.'))
+    }
+  }
+  if (tx.maxTime === 0n && tx.maxLedger === 0n) out.reasons.push(reason('stellar_no_expiry', 'info', 'The transaction has no end time.', 'Once signed, this stays valid until the account sends something else. Do not sign it for later.'))
   const source = accounts.get(tx.source.id)
   if (source?.kind === 'ok' && source.value.exists) {
     const next = source.value.sequence + 1n
@@ -160,6 +174,14 @@ function sourceRules({ input, accounts, facts, signer, now, out }: Context): voi
     } else if (tx.sequence > next && tx.minSequence === null) {
       out.reasons.push(reason('stellar_sequence_later', 'warn', `The transaction has the number ${tx.sequence}, and the next one of the account is ${next}.`, 'This cannot be sent now, only after other transactions of the account. Once signed, somebody can keep it and send it later.'))
     }
+  }
+  // Both count from the last time the number of the account changed. Without that time, the account may have to wait.
+  const last = source?.kind === 'ok' ? source.value : null
+  const isTooYoung = tx.minSequenceAge > SOON_SECONDS && (last === null || last.sequenceTime === null || last.sequenceTime + tx.minSequenceAge > now)
+  const isTooClose = tx.minSequenceGap > SOON_LEDGERS && (ledger === null || last === null || last.sequenceLedger === null || last.sequenceLedger + tx.minSequenceGap > ledger)
+  if (isTooYoung || isTooClose) {
+    const wait = [...(isTooYoung ? [plural(Number(tx.minSequenceAge), 'second')] : []), ...(isTooClose ? [plural(Number(tx.minSequenceGap), 'ledger')] : [])].join(' and ')
+    out.reasons.push(reason('stellar_sequence_wait', 'warn', `The transaction is only valid when ${tx.source.id} has sent nothing for ${wait}.`, `This may only be sent after the account has sent nothing for ${wait}. Once signed, somebody can keep it and send it then, when your balance is different.`))
   }
   const contracts = tx.operations.filter((op) => ['invoke_host_function', 'extend_footprint_ttl', 'restore_footprint'].includes(op.type))
   if (contracts.length > 0 && tx.operations.length > 1) fails(out, 'a contract operation must be alone', 'stellar_not_alone', 'The transaction has a contract operation next to others, which Stellar refuses.', 'Stellar takes a contract call only when it is the only thing in the transaction, so this would fail.')
@@ -187,10 +209,8 @@ function againstRules({ signer, names, out }: Context, owner: string, op: Operat
   if (isFrozen) out.reasons.push(reason('stellar_authorization_removed', 'warn', `${owner} takes away the right of ${signer} to use an asset.`, 'The issuer freezes an asset in your account in this transaction.'))
 }
 
-const isWide = (min: Price, max: Price): boolean => max.n * min.d > 2n * max.d * min.n
-
 function operationRules(ctx: Context, owner: string, op: Operation, canList: () => boolean): void {
-  const { names, accounts, pools, facts, signer, out } = ctx
+  const { names, accounts, facts, signer, out } = ctx
   const whose = names.whose(owner)
   const state = accounts.get(owner)
   const account = state?.kind === 'ok' && state.value.exists ? state.value : null
@@ -268,15 +288,9 @@ function operationRules(ctx: Context, owner: string, op: Operation, canList: () 
         : reason('stellar_bump_sequence', isUseless ? 'info' : 'warn', `The transaction moves the sequence number of ${owner} to ${op.to}.`, `This moves the transaction counter of ${whose}. Transactions that were signed before with a lower number can no longer be sent. Only sign it if you started this yourself.`))
       return
     }
-    case 'create_claimable_balance': {
-      const text = names.amount(op.asset, op.amount)
-      const others = op.claimants.filter((item) => item.id !== owner)
-      out.actions.push(`puts ${text} aside for ${op.claimants.length === 1 ? names.account(op.claimants[0]!.id) : plural(op.claimants.length, 'account')}`)
-      if (others.length === 0) return
-      out.reasons.push(reason('stellar_claimable_balance', 'info', `${op.amount} units of ${op.asset} leave ${owner} into a balance that ${others.slice(0, 3).map((item) => item.id).join(', ')}${others.length > 3 ? ' and others' : ''} can claim.`,
-        `This takes ${text} out of ${whose}. ${others.slice(0, 3).map((item) => names.account(item.id)).join(', ')}${others.length > 3 ? ' and others' : ''} can claim it${others.every((item) => item.isOpen) ? ' at any time' : ' under conditions the transaction sets'}. ${others.length === op.claimants.length ? 'You cannot take it back.' : 'You can only claim it back yourself if nobody else does first.'}`))
+    case 'create_claimable_balance':
+      claimableRules(ctx, owner, op)
       return
-    }
     case 'claim_claimable_balance':
       out.actions.push('claims a balance that was put aside')
       out.gaps.push({ kind: 'token' })
@@ -311,22 +325,12 @@ function operationRules(ctx: Context, owner: string, op: Operation, canList: () 
         : reason('stellar_authorization', 'info', `${owner} changes the right of ${op.holder} to use ${asset}.`, `As the issuer, this changes whether ${names.account(op.holder)} may use ${asset}.`))
       return
     }
-    case 'liquidity_pool_deposit': {
-      const pool = pools.get(op.pool)
-      if (!pool) out.gaps.push({ kind: 'pool', subject: op.pool })
-      const text = pool ? `up to ${names.amount(pool[0], op.maxA)} and ${names.amount(pool[1], op.maxB)}` : 'two assets'
-      out.actions.push(`puts ${text} into a liquidity pool`)
-      out.reasons.push(reason('stellar_pool_deposit', 'info', `The transaction puts ${op.maxA} and ${op.maxB} units into the liquidity pool ${op.pool}.`, `This puts ${text} into a liquidity pool. You get shares and can take your part out again, but the mix changes with the price.`))
-      if (isWide(op.min, op.max)) out.reasons.push(reason('stellar_wide_price', 'warn', 'The deposit accepts any price between two that are more than a factor of two apart.', 'This accepts almost any price in the pool, so somebody can move the price first and you lose part of what you put in. A normal app allows only a small difference.'))
+    case 'liquidity_pool_deposit':
+      depositRules(ctx, op)
       return
-    }
-    case 'liquidity_pool_withdraw': {
-      const pool = pools.get(op.pool)
-      if (!pool) out.gaps.push({ kind: 'pool', subject: op.pool })
-      out.actions.push(`takes ${pool ? `${names.asset(pool[0])} and ${names.asset(pool[1])}` : 'two assets'} out of a liquidity pool`)
-      if (op.minA <= NO_MINIMUM || op.minB <= NO_MINIMUM) out.reasons.push(reason('stellar_no_minimum', 'warn', 'The withdrawal accepts almost nothing of one of the assets.', 'This sets no real minimum for what you get out of the pool, so you could get far less than your part is worth. A normal app sets one close to the shown amount.'))
+    case 'liquidity_pool_withdraw':
+      withdrawalRules(ctx, op)
       return
-    }
     case 'extend_footprint_ttl':
       out.actions.push('pays to keep contract data available for longer')
       return
@@ -339,6 +343,29 @@ function operationRules(ctx: Context, owner: string, op: Operation, canList: () 
     case 'set_options':
       // Every one of an account together, in optionRules().
   }
+}
+
+/** A balance that is put aside leaves the account, also when the only one who can claim it is the owner. */
+function claimableRules(ctx: Context, owner: string, op: Extract<Operation, { type: 'create_claimable_balance' }>): void {
+  const { names, facts, signer, now, out } = ctx
+  const whose = names.whose(owner)
+  const text = names.amount(op.asset, op.amount)
+  const others = op.claimants.filter((item) => item.id !== owner)
+  const list = `${others.slice(0, 3).map((item) => names.account(item.id)).join(', ')}${others.length > 3 ? ' and others' : ''}`
+  out.actions.push(`puts ${text} aside for ${op.claimants.length === 1 ? names.account(op.claimants[0]!.id) : plural(op.claimants.length, 'account')}`)
+  const own = op.claimants.filter(({ id }) => id === owner || id === signer || facts.isMine(id))
+  const windows = own.map((item) => claimWindow(item.when, now)).filter((item) => item !== null)
+  const isLost = op.claimants.every((item) => claimWindow(item.when, now) === null)
+  if (isLost || (own.length > 0 && windows.length === 0)) {
+    out.reasons.push(reason('stellar_claim_never', 'danger', `${op.amount} units of ${op.asset} go into a balance whose condition ${isLost ? 'lets nobody' : `does not let ${own.map((item) => item.id).join(', ')}`} claim it in practice.`,
+      `This takes ${text} out of ${whose} and puts it aside under a condition that never comes true, or only for a moment or after more than 100 years. ${isLost ? 'Nobody can get it back, so it is lost.' : `Only ${list} can claim it, and you never can.`} Do not sign it.`))
+  } else if (own.length > 0 && !own.some((item) => isOpen(item.when, now))) {
+    out.reasons.push(reason('stellar_claim_condition', 'warn', `${op.amount} units of ${op.asset} leave ${owner}, and ${own.map((item) => item.id).join(', ')} can only claim them back under a condition.`,
+      `This takes ${text} out of ${whose}. You can only claim it back ${windows.map((item) => windowText(item, now)).join(', or ')}${windows.some((item) => item.until !== null) ? ', and after that it can be lost' : ''}. Only sign it if you want to lock it up.`))
+  }
+  if (others.length === 0) return
+  out.reasons.push(reason('stellar_claimable_balance', 'info', `${op.amount} units of ${op.asset} leave ${owner} into a balance that ${others.slice(0, 3).map((item) => item.id).join(', ')}${others.length > 3 ? ' and others' : ''} can claim.`,
+    `This takes ${text} out of ${whose}. ${list} can claim it${others.every((item) => isOpen(item.when, now)) ? ' at any time' : ' under conditions the transaction sets'}. ${windows.length === 0 ? 'You cannot take it back.' : 'You can only claim it back yourself if nobody else does first.'}`))
 }
 
 function trustRules({ names, accounts, out }: Context, owner: string, op: Extract<Operation, { type: 'change_trust' }>): void {
@@ -445,6 +472,13 @@ function assetRules({ facts, accounts, names, out }: Context): void {
   }
 }
 
+/** Whether a trade can give back next to nothing. With prices that is less than half, also when it is too small to be a danger. */
+function isForNothing({ values }: Context, trade: Trade): boolean {
+  const value = values.get(trade)
+  if (value) return value.returnedPercent < LOPSIDED_PERCENT
+  return trade.back.every((side) => side.amount <= (isKnownAsset(side.asset) ? NO_KNOWN_MINIMUM : NO_MINIMUM))
+}
+
 /** Below half of the value coming back, or a minimum that is none. */
 function tradeRules(ctx: Context): void {
   const { facts, names, values, out } = ctx
@@ -455,8 +489,8 @@ function tradeRules(ctx: Context): void {
       out.reasons.push(reason('value_mismatch', 'danger', `${give.amount} units of ${give.asset} are sent for ${get.amount} units of the same asset.`, `This gives ${names.amount(give.asset, give.amount)} for only ${names.amount(get.asset, get.amount)}. Do not sign it.`))
       continue
     }
-    if (trade.kind !== 'contract' && give.asset !== get.asset && get.amount <= NO_MINIMUM) {
-      out.reasons.push(reason('stellar_no_minimum', 'warn', `The trade accepts ${get.amount} units of ${get.asset}, which is almost nothing.`, 'This trade has no real minimum, so you could get far less than what you send is worth, or almost nothing. A normal app sets a minimum close to the shown price.'))
+    if (trade.kind !== 'contract' && give.asset !== get.asset && !value?.lopsided && isForNothing(ctx, trade)) {
+      out.reasons.push(reason('stellar_no_minimum', 'warn', `The trade accepts ${get.amount} units of ${get.asset}, which is ${value ? 'less than half of what is sent' : 'almost nothing'}.`, 'This trade has no real minimum, so you could get far less than what you send is worth, or almost nothing. A normal app sets a minimum close to the shown price.'))
     }
     if (!value) {
       if (give.asset !== get.asset || trade.kind === 'contract') out.gaps.push({ kind: 'price' })
@@ -464,7 +498,7 @@ function tradeRules(ctx: Context): void {
     }
     if (value.lopsided) lopsided(ctx, trade.kind !== 'contract', value)
   }
-  // Many small trades are each below what is worth a warning.
+  // Many small trades are each below what is worth a danger.
   const total = ctx.total
   if (total?.lopsided && ![...values.values()].some((value) => value.lopsided)) lopsided(ctx, facts.trades.every((trade) => trade.kind !== 'contract'), total)
 }
@@ -477,17 +511,9 @@ function lopsided({ out }: Context, isFixed: boolean, value: ValueUsd): void {
 
 const sum = (moves: Movement[]): bigint => moves.reduce((total, move) => total + move.amount, 0n)
 
-/** What an owner can spend of an asset. Undefined when it could not be read. */
-function holdsOf({ accounts, balances }: Context, owner: string, asset: string): bigint | undefined {
-  if (isContract(owner) || (asset !== XLM && issuerOf(asset) === null)) return balances.get(balanceKey(owner, asset))
-  const answer = accounts.get(owner)
-  if (answer?.kind !== 'ok') return undefined
-  return asset === XLM ? answer.value.available : answer.value.holdings.get(asset) ?? 0n
-}
-
 /** Share of each balance that leaves. */
 function flowRules(ctx: Context, owner: string): void {
-  const { facts, names, values, out } = ctx
+  const { facts, names, out } = ctx
   const own = facts.moves.filter((move) => move.owner === owner)
   const trades = facts.trades.filter((trade) => trade.owner === owner && trade.to === owner)
   for (const asset of new Set(own.map((move) => move.asset))) {
@@ -508,7 +534,7 @@ function flowRules(ctx: Context, owner: string): void {
     const share = (amount: bigint) => (amount >= balance ? 100n : (amount * 100n) / balance)
     const related = trades.filter((trade) => trade.out.some((side) => side.asset === asset))
     // Something that comes back only counts when Custos knows what it is.
-    const isFair = related.length > 0 && related.every((trade) => trade.back.some((side) => isKnownAsset(side.asset) && side.amount > NO_MINIMUM) && !values.get(trade)?.lopsided)
+    const isFair = related.length > 0 && related.every((trade) => trade.back.some((side) => isKnownAsset(side.asset)) && !isForNothing(ctx, trade))
     const [percent, gone] = [share(sent), share(sum(moves.filter((move) => move.kind === 'sent' || (move.kind === 'trade' && !isFair))))]
     const message = `${sent} units of ${asset} (${percent}% of the balance) leave ${owner}.`
     const what = `${text}, ${percent}% of what ${names.holds(owner)}`

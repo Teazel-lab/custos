@@ -66,6 +66,11 @@ export function readCall(fn: string, args: ScVal[]): ContractCall {
   return { kind: 'unknown', isOdd: STANDARD.has(fn) }
 }
 
+const ASKS_FIRST = new Set<ContractCall['kind']>(['transfer', 'burn', 'approve', 'nft_transfer', 'nft_approve', 'operator'])
+
+/** Whoever a standard call needs a signature of. It is always named first: the owner, or the one an owner allowed to take something. */
+export const needsOf = (fn: string, args: ScVal[]): string | null => (ASKS_FIRST.has(readCall(fn, args).kind) ? address(args[0]) : null)
+
 /** One call in a request. */
 export interface FoundCall {
   contract: string

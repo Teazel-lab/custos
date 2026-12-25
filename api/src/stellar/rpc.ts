@@ -135,6 +135,9 @@ function count(raw: unknown): number {
   return raw
 }
 
+/** A number Horizon leaves out for some accounts. */
+const optional = (raw: unknown): bigint | null => (/^\d{1,19}$/.test(String(raw)) ? BigInt(String(raw)) : null)
+
 export interface Account {
   exists: boolean
   /** XLM that can leave: the rest is the minimum balance and what open offers hold back. */
@@ -143,6 +146,9 @@ export interface Account {
   /** Other assets by key, less what open offers hold back. */
   holdings: Map<string, bigint>
   sequence: bigint
+  /** Unix seconds and the ledger in which that number was last changed. Null when Horizon does not say. */
+  sequenceTime: bigint | null
+  sequenceLedger: bigint | null
   signers: { key: string; weight: number }[]
   low: number
   med: number
@@ -155,7 +161,7 @@ export interface Account {
 }
 
 const MISSING: Account = {
-  exists: false, available: 0n, balance: 0n, holdings: new Map(), sequence: 0n, signers: [], low: 0, med: 0, high: 0, isRevocable: false, isClawback: false, needsMemo: false, homeDomain: null,
+  exists: false, available: 0n, balance: 0n, holdings: new Map(), sequence: 0n, sequenceTime: null, sequenceLedger: null, signers: [], low: 0, med: 0, high: 0, isRevocable: false, isClawback: false, needsMemo: false, homeDomain: null,
 }
 /** Each entry an account keeps holds back half an XLM, and the account itself counts as two. */
 const BASE_RESERVE = 5_000_000n
@@ -177,7 +183,7 @@ function accountFrom(body: Body): Account {
   const entries = 2 + count(body.subentry_count) + count(body.num_sponsoring ?? 0) - count(body.num_sponsored ?? 0)
   const kept = BigInt(Math.max(entries, 0)) * BASE_RESERVE + held
   return {
-    exists: true, balance, available: balance > kept ? balance - kept : 0n, holdings, sequence: BigInt(body.sequence),
+    exists: true, balance, available: balance > kept ? balance - kept : 0n, holdings, sequence: BigInt(body.sequence), sequenceTime: optional(body.sequence_time), sequenceLedger: optional(body.sequence_ledger),
     signers: (body.signers as unknown[]).map((item) => {
       const row = object(item)
       if (typeof row?.key !== 'string') throw new Error('stellar signer')
@@ -195,6 +201,10 @@ export const readAccount = (on: Session, id: string): Promise<Answer<Account>> =
     const body = await horizon(on, url, `accounts/${id}`)
     return body ? accountFrom(body) : MISSING
   })
+
+/** The last ledger that closed. */
+export const readLedger = (on: Session): Promise<Answer<bigint>> =>
+  fromHorizon(on, async (url) => BigInt(count((await horizon(on, url, ''))?.history_latest_ledger)))
 
 /** The two assets of a liquidity pool. Null when there is no such pool. */
 export const readPool = (on: Session, id: string): Promise<Answer<[string, string] | null>> =>

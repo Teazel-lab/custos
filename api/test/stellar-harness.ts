@@ -198,7 +198,7 @@ export function signature(id: string, body: Bytes, type = 2, network = PASSPHRAS
 }
 
 export type Json = Record<string, unknown>
-export interface AccountWorld { xlm?: bigint; assets?: Record<string, bigint>; signers?: [string, number][]; thresholds?: [number, number, number]; flags?: Json; data?: Json; sequence?: bigint; entries?: number; selling?: bigint; shares?: string }
+export interface AccountWorld { xlm?: bigint; assets?: Record<string, bigint>; signers?: [string, number][]; thresholds?: [number, number, number]; flags?: Json; data?: Json; sequence?: bigint; /** When and in which ledger that number was last changed. */ changed?: [time: bigint, ledger: number]; entries?: number; selling?: bigint; shares?: string }
 export interface World {
   /** Null does not exist. An account that is not listed is a plain one with 100 XLM and 1000 USDC. */
   accounts?: Record<string, AccountWorld | null>
@@ -219,11 +219,11 @@ export interface World {
 export const calls: { url: string; body: Json; text: string; init: RequestInit }[] = []
 const decimal = (amount: bigint) => `${amount / ONE}.${(amount % ONE).toString().padStart(7, '0')}`
 
-function accountBody(id: string, { xlm = 100n * ONE, assets = { [USDC]: 1000n * ONE }, signers = [[id, 1]], thresholds = [0, 0, 0], flags = {}, data = {}, sequence = SEQUENCE, entries, selling = 0n, shares }: AccountWorld): Json {
+function accountBody(id: string, { xlm = 100n * ONE, assets = { [USDC]: 1000n * ONE }, signers = [[id, 1]], thresholds = [0, 0, 0], flags = {}, data = {}, sequence = SEQUENCE, changed, entries, selling = 0n, shares }: AccountWorld): Json {
   const rows: Json[] = Object.entries(assets).map(([name, amount]) => ({ balance: decimal(amount), buying_liabilities: '0.0000000', selling_liabilities: '0.0000000', asset_type: 'credit_alphanum4', asset_code: name.split(':')[0], asset_issuer: name.split(':')[1] }))
   if (shares) rows.push({ balance: '5.0000000', liquidity_pool_id: shares, asset_type: 'liquidity_pool_shares' })
   return {
-    id, account_id: id, sequence: String(sequence), subentry_count: entries ?? rows.length, num_sponsoring: 0, num_sponsored: 0,
+    id, account_id: id, sequence: String(sequence), ...(changed ? { sequence_time: String(changed[0]), sequence_ledger: changed[1] } : {}), subentry_count: entries ?? rows.length, num_sponsoring: 0, num_sponsored: 0,
     thresholds: { low_threshold: thresholds[0], med_threshold: thresholds[1], high_threshold: thresholds[2] },
     flags: { auth_required: false, auth_revocable: false, auth_immutable: false, auth_clawback_enabled: false, ...flags },
     balances: [...rows, { balance: decimal(xlm), buying_liabilities: '0.0000000', selling_liabilities: decimal(selling), asset_type: 'native' }],

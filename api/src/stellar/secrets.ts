@@ -7,9 +7,20 @@ import { decodeKey } from './strkey'
  * not searched: they can be anything, and nobody writes a seed there as text.
  */
 
-/** The lookahead finds one at every place, also right after or before other letters. */
-const SEED = /(?=(S[A-Z2-7]{55}))/g
+/**
+ * The lookahead finds one at every place, also right after or before other letters. The version byte fixes the first letter
+ * and three bits of the second one, so that is always A to D.
+ */
+const SEED = /S(?=([A-D][A-Z2-7]{54}))/g
 
-export const hasSeed = (text: string): boolean => [...text.matchAll(SEED)].some((match) => decodeKey(match[1]!) !== null)
+export function hasSeed(text: string): boolean {
+  let last = ''
+  for (const match of text.matchAll(SEED)) {
+    const rest = match[1]!
+    if (rest !== last && decodeKey(`S${rest}`) !== null) return true
+    last = rest
+  }
+  return false
+}
 
 export const isSecretText = (text: string): boolean => hasSeed(text) || isSeedPhrase(text.trim().split(/\s+/, 25))

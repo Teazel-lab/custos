@@ -1,5 +1,6 @@
 import { sha256 } from '../ton/sha256'
 import { assetType, codeOfType, NETWORK_ID, XLM } from './assets'
+import type { Condition } from './claims'
 import { accountId, authEntry, balanceId, createArgs, invokeArgs, muxed, scAddress, scVal, type AuthEntry, type HostCall } from './scval'
 import { addressOf, encodeKey, keyBytes } from './strkey'
 import { concat, fail, looseText, Reader, StellarParseError, toHex, utf8, write } from './xdr'
@@ -29,8 +30,8 @@ export interface SignerKey {
 
 export interface Claimant {
   id: string
-  /** Can claim right away and without an end. */
-  isOpen: boolean
+  /** What has to hold for this account to claim it. */
+  when: Condition
 }
 
 interface Trade {
@@ -97,10 +98,16 @@ export interface StellarTx {
   /** Unix seconds. 0 is no limit. */
   minTime: bigint
   maxTime: bigint
-  /** The transaction asks for more than a time: a ledger, an age or another signer. */
+  /** Valid from this ledger, and before the other one. 0 is no limit. */
+  minLedger: bigint
+  maxLedger: bigint
+  /** Keys that have to sign as well. */
   extraSigners: SignerKey[]
   /** Accepts other sequence numbers than the next one. */
   minSequence: bigint | null
+  /** Seconds and ledgers that the sequence number of the source must have stayed the same. 0 is no wait. */
+  minSequenceAge: bigint
+  minSequenceGap: bigint
   memo: Memo
   operations: Operation[]
   /** Stroops for the resources of a contract call. Null without them. */
@@ -164,32 +171,26 @@ function signerKey(from: Reader): SignerKey {
   return { type, id: encodeKey('P', concat(key, write.opaque(payload))) }
 }
 
-/** True for a condition that always holds. */
-function predicate(from: Reader): boolean {
-  return from.nested(() => {
+function predicate(from: Reader): Condition {
+  return from.nested((): Condition => {
     const type = from.tag(['always', 'and', 'or', 'not', 'before', 'within'], 'claim condition')
     switch (type) {
-      case 'always': return true
+      case 'always': return { type }
       case 'and':
       case 'or': {
-        const all = from.list(2, () => predicate(from))
-        if (all.length !== 2) fail('A claim condition is incomplete.')
-        return type === 'and' ? all.every(Boolean) : all.some(Boolean)
+        const items = from.list(2, () => predicate(from))
+        return items.length === 2 ? { type, items } : fail('A claim condition is incomplete.')
       }
-      case 'not':
-        if (from.optional(() => predicate(from)) === null) fail('A claim condition is incomplete.')
-        return false
-      case 'before':
-      case 'within':
-        from.i64()
-        return false
+      case 'not': return { type, item: from.optional(() => predicate(from)) ?? fail('A claim condition is incomplete.') }
+      case 'before': return { type, time: from.i64() }
+      case 'within': return { type, seconds: from.i64() }
     }
   }, 5)
 }
 
 function claimant(from: Reader): Claimant {
   if (from.u32() !== 0) fail('Unknown kind of claimant.')
-  return { id: accountId(from), isOpen: predicate(from) }
+  return { id: accountId(from), when: predicate(from) }
 }
 
 /** An entry of the ledger, as a sponsorship or a footprint names it. */
@@ -331,22 +332,26 @@ function memo(from: Reader): Memo {
   return { type, value: utf8(bytes) ?? `0x${toHex(bytes)}` }
 }
 
-type Conditions = Pick<StellarTx, 'minTime' | 'maxTime' | 'extraSigners' | 'minSequence'>
+type Conditions = Pick<StellarTx, 'minTime' | 'maxTime' | 'minLedger' | 'maxLedger' | 'extraSigners' | 'minSequence' | 'minSequenceAge' | 'minSequenceGap'>
 
 const time = (from: Reader) => ({ minTime: from.u64(), maxTime: from.u64() })
-const ALWAYS: Conditions = { minTime: 0n, maxTime: 0n, extraSigners: [], minSequence: null }
+const ALWAYS: Conditions = { minTime: 0n, maxTime: 0n, minLedger: 0n, maxLedger: 0n, extraSigners: [], minSequence: null, minSequenceAge: 0n, minSequenceGap: 0n }
 
 /** V0 has an optional time here, which is written like the first two forms of the later conditions. */
 function conditions(from: Reader): Conditions {
   const type = from.tag(['none', 'time', 'more'], 'condition')
   if (type === 'none') return ALWAYS
   if (type === 'time') return { ...ALWAYS, ...time(from) }
-  const bounds = from.optional(() => time(from)) ?? { minTime: 0n, maxTime: 0n }
-  from.optional(() => [from.u32(), from.u32()])
-  const minSequence = from.optional(() => from.i64())
-  from.u64()
-  from.u32()
-  return { ...bounds, minSequence, extraSigners: from.list(2, () => signerKey(from)) }
+  // Read in the order of the bytes.
+  return {
+    ...ALWAYS,
+    ...from.optional(() => time(from)),
+    ...from.optional(() => ({ minLedger: BigInt(from.u32()), maxLedger: BigInt(from.u32()) })),
+    minSequence: from.optional(() => from.i64()),
+    minSequenceAge: from.u64(),
+    minSequenceGap: BigInt(from.u32()),
+    extraSigners: from.list(2, () => signerKey(from)),
+  }
 }
 
 /** Reads what the network needs to run a contract call, and keeps its price. */

@@ -52,6 +52,7 @@ export function optionRules(ctx: Context, owner: string, ops: SetOptions[]): voi
   let control: Control = before ?? { signers: new Map([[owner, 1]]), low: 0, med: 0, high: 0 }
   const start = control
   for (const op of ops) control = apply(control, owner, op)
+  const gained = gainedBy(ctx, owner, ops, start, control, before !== null)
 
   for (const op of ops) {
     if (op.masterWeight === 0 && start.signers.get(owner) !== 0) {
@@ -60,9 +61,11 @@ export function optionRules(ctx: Context, owner: string, ops: SetOptions[]): voi
         `This turns off the main key of ${whose}. That key can no longer sign anything, and only the other signers control the account. No airdrop, claim or login needs this. Do not sign it.`))
     } else if (op.masterWeight !== null && op.masterWeight !== start.signers.get(owner)) {
       out.actions.push(`changes the weight of the main key of ${whose}`)
-      out.reasons.push(reason('stellar_master_key_weight', 'warn', `The transaction sets the weight of the main key of ${owner} to ${op.masterWeight}.`, `This changes how much the main key of ${whose} counts. Only sign it if you started this change yourself.`))
+      out.reasons.push(gained.keys.has(owner) && gained.power !== null
+        ? reason('stellar_master_key_weight', 'danger', `The transaction raises the weight of the main key of ${owner} to ${op.masterWeight}. The keys it adds or raises can then ${POWER[gained.power]}.`, `This makes the main key of ${whose}, which is not yours, strong enough to ${POWER[gained.power]} without asking you. Do not sign it unless you know who has that key.`)
+        : reason('stellar_master_key_weight', 'warn', `The transaction sets the weight of the main key of ${owner} to ${op.masterWeight}.`, `This changes how much the main key of ${whose} counts. Only sign it if you started this change yourself.`))
     }
-    if (op.signer) signerRules(ctx, owner, op.signer, start, control, before !== null)
+    if (op.signer) signerRules(ctx, owner, op.signer, start, control, gained, before !== null)
     const changed = (['low', 'med', 'high'] as const).filter((name) => op[name] !== null && op[name] !== start[name])
     if (changed.length > 0) {
       const text = changed.map((name) => `${name} from ${before ? start[name] : 'an unknown value'} to ${op[name]}`).join(', ')
@@ -101,7 +104,30 @@ export function optionRules(ctx: Context, owner: string, ops: SetOptions[]): voi
   }
 }
 
-function signerRules({ names, signer, out }: Context, owner: string, { key, weight }: NonNullable<SetOptions['signer']>, start: Control, end: Control, isRead: boolean): void {
+/** Payments need the medium threshold. Closing the account and changing its signers need the high one, which can be lower. */
+type Power = 'med' | 'high'
+const POWER: Readonly<Record<Power, string>> = { med: 'send out everything in the account', high: 'close the account or change who controls it' }
+const powerOf = (weight: number, { med, high }: Control): Power | null => (weight === 0 ? null : reaches(weight, med) ? 'med' : reaches(weight, high) ? 'high' : null)
+
+interface Gained {
+  keys: Set<string>
+  /** What all of them can do together after the transaction. */
+  power: Power | null
+}
+
+/** Keys of others that count for more after the transaction. They can belong to one person, so they are added up. */
+function gainedBy({ signer }: Context, owner: string, ops: SetOptions[], start: Control, end: Control, isRead: boolean): Gained {
+  // The main key is the user's own, unless another key signs here or the main key was turned off before.
+  const isMainForeign = (signer !== null && signer !== owner) || start.signers.get(owner) === 0
+  const keys = [...end.signers].filter(([key, weight]) => {
+    if (weight === 0 || key === signer) return false
+    if (key === owner && (!isMainForeign || !ops.some((op) => op.masterWeight !== null))) return false
+    return !isRead || weight > (start.signers.get(key) ?? 0)
+  })
+  return { keys: new Set(keys.map(([key]) => key)), power: powerOf(keys.reduce((sum, [, weight]) => sum + weight, 0), end) }
+}
+
+function signerRules({ names, signer, out }: Context, owner: string, { key, weight }: NonNullable<SetOptions['signer']>, start: Control, end: Control, gained: Gained, isRead: boolean): void {
   const whose = names.whose(owner)
   const was = start.signers.get(key.id) ?? 0
   if (weight === 0) {
@@ -116,11 +142,22 @@ function signerRules({ names, signer, out }: Context, owner: string, { key, weig
   const what = `${was > 0 ? 'changes the weight of' : 'adds'} the signer ${key.id} ${was > 0 ? `from ${was} to ${weight} on` : `with weight ${weight} to`} ${owner}`
   if (key.id === signer) {
     out.reasons.push(reason('stellar_signer_added', 'info', `The transaction ${what}.`, `This changes what your own key can do for ${whose}.`))
-  } else if (isRead && weight < was) {
+    return
+  }
+  if (isRead && weight < was) {
     out.reasons.push(reason('stellar_signer_changed', 'warn', `The transaction ${what}.`, `This lowers what ${nameOf(key)} can do for ${whose}. Only sign it if you started this change yourself.`))
-  } else if (reaches(weight, end.med) || !isRead) {
+    return
+  }
+  const alone = powerOf(weight, end)
+  if (alone === 'med' || !isRead) {
     out.reasons.push(reason('stellar_signer_added', 'danger', `The transaction ${what}. That is enough to move everything in the account.`,
       `This lets ${nameOf(key)} control ${whose}: it can send out all of the XLM and every asset without asking you. No airdrop, claim or login needs this. Do not sign it unless you made that key yourself.`))
+  } else if (alone === 'high') {
+    out.reasons.push(reason('stellar_signer_added', 'danger', `The transaction ${what}. That is enough to close the account or to change its signers, which needs ${plural(Math.max(end.high, 1), 'point')}.`,
+      `This lets ${nameOf(key)} take over ${whose}: it can close it and take all of the XLM, or make itself the only signer, without asking you. No airdrop, claim or login needs this. Do not sign it unless you made that key yourself.`))
+  } else if (gained.power !== null && gained.keys.has(key.id)) {
+    out.reasons.push(reason('stellar_signer_added', 'danger', `The transaction ${what}. Together, the ${plural(gained.keys.size, 'key')} it adds or raises can ${POWER[gained.power]}.`,
+      `This lets ${nameOf(key)} sign for ${whose}. With the other keys that this transaction adds or raises, it can ${POWER[gained.power]} without asking you, and all of them can belong to one person. Do not sign it unless you know whose keys they are.`))
   } else {
     out.reasons.push(reason('stellar_signer_added', 'warn', `The transaction ${what}, which needs ${plural(Math.max(end.med, 1), 'point')} to move funds.`,
       `This lets ${nameOf(key)} sign for ${whose} together with others. Only sign it if you are setting up shared control and know whose key it is.`))

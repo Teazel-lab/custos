@@ -7,6 +7,8 @@ import { concat } from './xdr'
  */
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+/** The value of each character, by its code. */
+const DIGIT = Uint8Array.from({ length: 128 }, (_, code) => Math.max(ALPHABET.indexOf(String.fromCharCode(code)), 0))
 const VERSION = { G: 6 << 3, M: 12 << 3, C: 2 << 3, W: 22 << 3, S: 18 << 3, T: 19 << 3, X: 23 << 3, P: 15 << 3, L: 11 << 3, B: 1 << 3 } as const
 export type KeyKind = keyof typeof VERSION
 const SIZE: Readonly<Record<KeyKind, readonly [min: number, max: number]>> = {
@@ -15,12 +17,15 @@ const SIZE: Readonly<Record<KeyKind, readonly [min: number, max: number]>> = {
 /** The longest one, a signed payload of 64 bytes. */
 export const MAX_STRKEY = 165
 
+const CRC = Uint16Array.from({ length: 256 }, (_, byte) => {
+  let crc = byte << 8
+  for (let i = 0; i < 8; i++) crc = crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1
+  return crc
+})
+
 function crc16(bytes: Uint8Array): number {
   let crc = 0
-  for (const byte of bytes) {
-    crc ^= byte << 8
-    for (let i = 0; i < 8; i++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff
-  }
+  for (const byte of bytes) crc = ((crc << 8) & 0xffff) ^ CRC[(crc >> 8) ^ byte]!
   return crc
 }
 
@@ -53,17 +58,18 @@ export function decodeKey(text: string): { kind: KeyKind; payload: Uint8Array } 
   let at = 0
   let bits = 0
   let value = 0
-  for (const char of text) {
-    value = ((value << 5) | ALPHABET.indexOf(char)) & 0xfff
+  for (let i = 0; i < text.length; i++) {
+    value = ((value << 5) | DIGIT[text.charCodeAt(i)]!) & 0xfff
     bits += 5
     if (bits >= 8) {
       bits -= 8
       bytes[at++] = (value >> bits) & 255
     }
   }
-  const payload = bytes.slice(1, -2)
   const [min, max] = SIZE[kind]
-  if (payload.length < min || payload.length > max || encodeKey(kind, payload) !== text) return null
+  const [size, isWhole] = [bytes.length - 3, text.length === Math.ceil((bytes.length * 8) / 5) && (value & ((1 << bits) - 1)) === 0]
+  if (size < min || size > max || !isWhole || bytes[0] !== VERSION[kind] || crc16(bytes.subarray(0, -2)) !== bytes.at(-2)! + bytes.at(-1)! * 256) return null
+  const payload = bytes.slice(1, -2)
   if (kind === 'B' && payload[0] !== 0) return null
   if (kind === 'P') {
     const size = new DataView(payload.buffer).getUint32(32)
