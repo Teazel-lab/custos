@@ -130,6 +130,17 @@ export function withdrawalShift(ctx: Context, { amount, minA, minB }: Withdrawal
   return FULL - partOf(Math.min((least * Math.sqrt(worth)) / Number(amount), Math.sqrt((least * worth) / rest)))
 }
 
+/**
+ * What some of the shares of a withdrawal are certain to stand for on one side, at the market price. A pool never gives more
+ * shares than the root of the two amounts multiplied, so the shares alone tell how much went in. The minimum can be more, when
+ * fees have added to the pool.
+ */
+export function certainOf({ amount, minA, minB }: Withdrawal, shares: bigint, side: number, market: number): bigint {
+  const [insisted, root] = [((side === 0 ? minA : minB) * shares) / amount, Math.sqrt(market)]
+  const held = side === 0 ? Number(shares) * root : Number(shares) / root
+  return Number.isFinite(held) && held > Number(insisted) ? BigInt(Math.floor(held)) : insisted
+}
+
 /** Many small deposits are each below what is worth a danger. */
 export function lossRules({ out }: Context, losses: Loss[]): void {
   const total = losses.reduce((sum, { value, left }) => ({ value: sum.value + value, left: sum.left + left }), { value: 0, left: 0 })

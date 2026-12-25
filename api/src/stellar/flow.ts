@@ -17,7 +17,8 @@ const MANY_RECIPIENTS = 5
 export function flowRules(ctx: Context): void {
   const { facts, out } = ctx
   const found = followFunds(ctx)
-  const likely = found === null ? null : drainAtAnyPrice(ctx, found)
+  // The search takes time, and next to another danger it cannot change the verdict.
+  const likely = found === null || out.reasons.some(({ severity }) => severity === 'danger') ? null : drainAtAnyPrice(ctx, found)
   const trail = likely ?? found
   if (trail === null) for (const owner of new Set([...facts.moves, ...facts.allowed].map((move) => move.owner))) callFlow(ctx, owner)
   else {

@@ -1,7 +1,7 @@
 import { isKnownAsset, XLM } from './assets'
 import { balanceKey, dustOf, holdsOf, type Context } from './context'
 import { isKept, ownerOf, type Side, type Trade } from './facts'
-import { depositCost, FULL, hasLowMinimum, marketOf, mostTaken, withdrawalShift } from './pools'
+import { certainOf, depositCost, FULL, hasLowMinimum, marketOf, mostTaken, withdrawalShift } from './pools'
 import { isCovered, keptBy, leftOf, WHOLE } from './worth'
 
 /**
@@ -109,16 +109,40 @@ interface Pot {
    */
   parts: Map<Source, Part[]>
   makers: Map<Source, Maker>
-  /** For one side of a pool, by what each source paid for them: the units that went in, and how much of the source they were. */
-  fed: Map<Source, { units: bigint; amount: bigint }>
   /** Units used up that neither the account had nor the transaction brings in for certain. */
   over: bigint
   /** All that ever came in, whatever happened to it. */
   came: bigint
 }
-const emptyPot = (): Pot => ({ sure: 0n, held: 0n, total: 0n, traded: 0n, parts: new Map(), makers: new Map(), fed: new Map(), over: 0n, came: 0n })
+const emptyPot = (): Pot => ({ sure: 0n, held: 0n, total: 0n, traded: 0n, parts: new Map(), makers: new Map(), over: 0n, came: 0n })
+
+/** What a source put into one side of a pool. */
+interface Fed {
+  /** The units that went in at most, and how much of the source they were. */
+  units: bigint
+  amount: bigint
+  /** How much of it the units on this side stand for. */
+  known: bigint
+  /** What the price of the deposits can have turned into the other side, and what it can have lost. `charged`: counted as lost. */
+  moved: bigint
+  lost: bigint
+  charged: bigint
+  /** What withdrawals showed to be neither of the two. */
+  freed: bigint
+}
+
+/** What the deposits of an account put into a pool, by side. */
+interface Stake {
+  /** Units of the first asset for one of the second. */
+  market: number | null
+  /** The most that can have gone in, and what is certain to have come out again. */
+  into: [bigint, bigint]
+  back: [bigint, bigint]
+  fed: [Map<Source, Fed>, Map<Source, Fed>]
+}
 
 const least = (a: bigint, b: bigint): bigint => (a < b ? a : b)
+const most = (a: bigint, b: bigint): bigint => (a > b ? a : b)
 const above = (a: bigint, b: bigint): bigint => (a > b ? a - b : 0n)
 const roundUp = (a: bigint, b: bigint): bigint => (a + b - 1n) / b
 const sumOf = (parts: Part[]): bigint => parts.reduce((total, { amount }) => total + amount, 0n)
@@ -368,10 +392,35 @@ export function followFunds(ctx: Context): Trail | null {
   const miss = (owner: string, kind: Unread['kind'], id: string) => unread.set(owner, [...(unread.get(owner) ?? []), { kind, id }])
   /** Shares are followed as two halves, because each one gives another asset back. */
   const half = (pool: string, side: number) => `pool:${pool}/${side}`
+  const stakes = new Map<string, Stake>()
+  const stakeOf = (owner: string, pool: string): Stake => {
+    const id = balanceKey(owner, `pool:${pool}`)
+    const found = stakes.get(id) ?? { market: null, into: [0n, 0n], back: [0n, 0n], fed: [new Map(), new Map()] }
+    stakes.set(id, found)
+    return found
+  }
   /** How much of a source comes back with some units, by what it put into that side of the pool. */
-  const fedTo = (owner: string, asset: string, source: Source, units: bigint): bigint => {
-    const { units: all, amount } = potOf(owner, asset).fed.get(source) ?? { units: 0n, amount: 0n }
-    return units < all ? (amount * units) / all : amount
+  const fedTo = (fed: Fed | undefined, units: bigint): bigint => (fed === undefined ? 0n : units < fed.units ? (fed.known * units) / fed.units : fed.known)
+  /**
+   * A deposit is judged by the worst price it accepts. The withdrawals can show that it was not that bad: no more of a side can
+   * be lost, or have turned into the other one, than what went in at most and is not certain to have come out.
+   */
+  const settle = (owner: string, pool: string, { into, back, fed }: Stake) => {
+    for (const side of [0, 1]) {
+      const short = above(into[side]!, back[side]!)
+      for (const [source, item] of fed[side]!) {
+        if (item.units === 0n) continue
+        const missing = roundUp(item.amount * least(short, item.units), item.units)
+        const lost = least(item.lost, missing)
+        const moved = least(item.moved, missing - lost)
+        const [home, away] = [item.lost - lost + item.moved - moved, item.moved - moved]
+        if (home === 0n) continue
+        source.lost -= above(item.charged, lost)
+        const { parts } = potOf(owner, half(pool, 1 - side))
+        parts.set(source, addTo([], { units: 0n, amount: above(sumOf(parts.get(source) ?? []), away) }))
+        Object.assign(item, { moved, lost, charged: least(item.charged, lost), freed: item.freed + home })
+      }
+    }
   }
 
   for (const op of tx.operations) {
@@ -425,6 +474,12 @@ export function followFunds(ctx: Context): Trail | null {
         const shares = holdsOf(ctx, owner, `pool:${op.pool}`)
         const own = shares === undefined ? op.amount : least(op.amount, above(shares, source.spent))
         source.spent += own
+        const stake = stakeOf(owner, op.pool)
+        if (op.amount > own && stake.market !== null) {
+          // More than what went in so far came from the other side, and says nothing about a deposit after this.
+          for (const side of [0, 1]) stake.back[side] = least(stake.back[side]! + certainOf(op, op.amount - own, side, stake.market), stake.into[side]!)
+          settle(owner, op.pool, stake)
+        }
         const halves = pool.map((_, side): Parts => {
           const { parts } = take(owner, half(op.pool, side), op.amount)
           source.turned += own
@@ -433,7 +488,7 @@ export function followFunds(ctx: Context): Trail | null {
         for (const [side, asset] of pool.entries()) {
           const minimum = side === 0 ? op.minA : op.minB
           // With a minimum far below what comes, any of it can be all of it.
-          const parts = halves[side]!.map(([item, { units, amount }]): Parts[number] => [item, { units: hasLowMinimum(op) ? 0n : (minimum * (units === 0n ? op.amount : units)) / op.amount, amount, known: units === 0n ? fedTo(owner, half(op.pool, side), item, minimum) : amount }])
+          const parts = halves[side]!.map(([item, { units, amount }]): Parts[number] => [item, { units: hasLowMinimum(op) ? 0n : (minimum * (units === 0n ? op.amount : units)) / op.amount, amount, known: units === 0n ? fedTo(stake.fed[side]!.get(item), minimum) : amount }])
           // Some of the other side can have turned into this one. The other side still counts in full, as nobody can tell.
           const shift = withdrawalShift(ctx, op, pool, 1 - side)
           for (const item of new Set(halves[1 - side]!.map(([from]) => from))) {
@@ -441,6 +496,15 @@ export function followFunds(ctx: Context): Trail | null {
             const same = parts.find(([from]) => from === item)
             if (same) same[1] = { ...same[1], amount: same[1].amount + moved }
             else parts.push([item, { units: hasLowMinimum(op) ? 0n : minimum, amount: moved, known: 0n }])
+          }
+          // Units that are certain to come back on the side they went in on are what they were, whatever the price was.
+          for (const entry of parts) {
+            const [[item, part], fed] = [entry, stake.fed[side]!.get(entry[0])]
+            if (stake.market === null || fed === undefined || fed.units === 0n) continue
+            const all = fed.freed + sumOf(halves.flat().flatMap(([from, one]) => (from === item ? [one] : [])))
+            const certain = part.units === 0n ? 0n : least((fed.amount * least(minimum, fed.units)) / fed.units, all)
+            const amount = most(part.amount + fed.freed, certain)
+            if (amount > part.amount) entry[1] = { units: part.units === 0n ? 0n : most(part.units, certainOf(op, op.amount, side, stake.market)), amount, known: most(knownOf(part), certain) }
           }
           put(owner, asset, minimum, parts)
           for (const [item, { units, amount }] of parts) if (units > 0n) made(owner, asset, item, units, amount)
@@ -453,6 +517,9 @@ export function followFunds(ctx: Context): Trail | null {
         if (!mine || !pool) break
         const market = markets.get(op.pool) ?? marketOf(ctx, pool, tx.operations.flatMap((other) => (other.type === op.type && other.pool === op.pool && isMine(ownerOf(input, other)) ? [other] : [])))
         markets.set(op.pool, market)
+        const stake = stakeOf(owner, op.pool)
+        stake.market = market
+        for (const side of [0, 1]) stake.into[side]! += mostTaken(op, side)
         for (const [side, asset] of pool.entries()) {
           // Whoever issues the other asset can make more of it and take this one out, so this is like a trade for it.
           if (isKnownAsset(asset) && pool.some((item) => !isKnownAsset(item))) {
@@ -462,18 +529,25 @@ export function followFunds(ctx: Context): Trail | null {
           // The pool can take less than this, and nobody knows how many shares it gives.
           const parts = turn(owner, asset, mostTaken(op, side), true)
           const cost = depositCost(op, side, market)
-          const { fed } = potOf(owner, half(op.pool, side))
+          const fed = stake.fed[side]!
+          const before = new Map(parts.map(([source]) => [source, source.lost]))
           const losses: Parameters<typeof lose>[0] = []
           for (const [source, part] of parts) {
             const { units, amount } = part
             const [lost, moved] = [(amount * cost.lost) / FULL, (amount * cost.moved) / FULL]
             losses.push([source, amount, lost])
-            const old = fed.get(source) ?? { units: 0n, amount: 0n }
-            fed.set(source, { units: old.units + units, amount: old.amount + (knownOf(part) * (FULL - cost.lost - cost.moved)) / FULL })
+            const old = fed.get(source) ?? { units: 0n, amount: 0n, known: 0n, moved: 0n, lost: 0n, charged: 0n, freed: 0n }
+            const known = old.known + (knownOf(part) * (FULL - cost.lost - cost.moved)) / FULL
+            // When any unit can be all of it, a single one that is missing can be as well.
+            fed.set(source, units === 0n ? { ...old, known } : { ...old, known, units: old.units + units, amount: old.amount + amount, moved: old.moved + moved, lost: old.lost + lost })
             put(owner, half(op.pool, side), 0n, [[source, { units: 0n, amount: amount - lost - moved }]], { isSure: false })
             put(owner, half(op.pool, 1 - side), 0n, [[source, { units: 0n, amount: moved }]], { isSure: false })
           }
           lose(losses)
+          for (const [source, lost] of before) {
+            const item = fed.get(source)
+            if (item) item.charged = least(item.charged + source.lost - lost, item.lost)
+          }
         }
         break
       }
