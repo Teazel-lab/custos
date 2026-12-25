@@ -110,7 +110,7 @@ export function renderLanding(root: HTMLElement): () => void {
                 el('p', { class: 'hero-trust', text: "When money is involved, trust isn't optional." }),
                 el('p', {
                   class: 'lede',
-                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON or NEAR and flags drainers, unlimited approvals and scam addresses before any funds move.',
+                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron or TON, reads every one on NEAR, which has no simulation, and flags drainers, unlimited approvals and scam addresses before any funds move.',
                 }),
                 el('div', { class: 'hero-actions', children: [primary, secondary] }),
                 featureRow(),

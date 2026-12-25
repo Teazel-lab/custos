@@ -61,6 +61,16 @@ describe('NEAR on the site', () => {
     expect(read('public', 'llms-full.txt')).toContain('"chain": "near"')
   })
 
+  it('claims no simulation for NEAR, and still does for the other chains', () => {
+    const answers = FAQ.map((item) => item.answer)
+    expect(answers.find((text) => text.startsWith('Custos is a pre-sign'))).toContain('Tron, TON or NEAR, Custos simulates it (NEAR has no simulation, so there it reads what the transaction asks for) and flags')
+    expect(answers.find((text) => text.startsWith('No. Custos never asks'))).toContain('The API simulates the transaction, or on NEAR reads what it asks for, and returns a verdict.')
+    for (const file of ['pages.ts', 'prerender.ts']) {
+      const line = read('src', file).split('\n').find((text) => text.includes('Custos simulates every transaction'))
+      expect(line, file).toContain('Solana, Starknet, Sui, Tron or TON, reads every one on NEAR, which has no simulation, and flags')
+    }
+  })
+
   it('shows an example body with the fields the API accepts', () => {
     const body = JSON.parse(/-d '(.*)'$/.exec(CHECK_NEAR)?.[1] ?? '') as Record<string, unknown>
     expect(Object.keys(body)).toEqual(['chain', 'transaction'])

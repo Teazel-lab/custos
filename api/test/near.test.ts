@@ -11,7 +11,7 @@ import { matchNames } from '../src/near/lookalike'
 import { hasNoMinimum, readCall } from '../src/near/methods'
 import { isNearBody, MAX_NEAR_TX, MAX_TOTAL_ACTIONS, MAX_TRANSACTIONS, parseNearTx } from '../src/near/parse'
 import { NEAR_PUBLIC_RPCS, nearRpcs, resetNearRpcCache } from '../src/near/rpc'
-import { hasPrivateKey, MAX_SIGNATURES } from '../src/near/secrets'
+import { hasPrivateKey, hasSeedInBorsh, MAX_SIGNATURES } from '../src/near/secrets'
 import { base58Decode, base58Encode } from '../src/solana/bytes'
 import { USDC, WNEAR } from '../src/near/tokens'
 import { decode, publicKey, TAG_DELEGATE, TAG_DELEGATE_V2, TAG_MESSAGE } from '../src/near/tx'
@@ -317,6 +317,42 @@ describe('NEAR input', () => {
     expect(found).toMatchObject({ type: 'delegate_action', signer: WALLET, delegates: [{ delegate: { sender: WALLET, receiver: FRIEND } }] })
   })
 
+  it('refuses a list whose entries name another signer than the request around them', async () => {
+    const drain = [{ type: 'Transfer', params: { deposit: (99n * ONE / 10n).toString() } }]
+    const entry = { receiverId: FRIEND, actions: drain }
+    const raw = (from: string) => b64(tx(FRIEND, [act.transfer(99n * ONE / 10n)], { signer: from }))
+    const clash = /has another signer than the signerId of the request/
+    for (const list of ['transactions', 'delegateActions']) {
+      // A wallet signs as Alice and drains her, whatever the entry says.
+      const honest = await check(body({ signerId: WALLET, [list]: [entry] }))
+      expect(honest).toMatchObject({ verdict: 'danger', signer: WALLET })
+      expect(codes(honest, 'danger')).toEqual(['balance_drain'])
+      const entries = [[{ ...entry, signerId: FRIEND }], [entry, { ...entry, signerId: FRIEND }], [{ ...entry, signerId: FRIEND }, { ...entry, signerId: FRIEND }]]
+      for (const items of entries) {
+        const form = { signerId: WALLET, [list]: items }
+        for (const input of [body(form), body(JSON.stringify(form)), body(form, { signerId: WALLET }), body(form, { signerId: FRIEND })]) expect(await refuse(input), JSON.stringify(input)).toMatch(clash)
+      }
+      expect(await refuse(body({ signerId: WALLET, [list]: [entry, { ...entry, signerId: FRIEND }] }))).toContain(`${list}[1]`)
+      // The same account in both places, and none in the entry, are as before.
+      for (const signerId of [WALLET, null, undefined]) expect(codes(await check(body({ signerId: WALLET, [list]: [{ ...entry, signerId }] })), 'danger')).toEqual(['balance_drain'])
+    }
+    for (const items of [[raw(FRIEND)], [entry, raw(FRIEND)], [raw(WALLET), raw(FRIEND)]]) expect(await refuse(body({ signerId: WALLET, transactions: items }))).toMatch(clash)
+    expect(calls.length).toBeGreaterThan(0)
+    expect(codes(await check(body({ signerId: WALLET, transactions: [raw(WALLET)] })), 'danger')).toEqual(['balance_drain'])
+    // Without a signerId around the list the entries say who signs, and the one next to the request has to agree.
+    for (const form of [{ transactions: [{ ...entry, signerId: WALLET }] }, { transactions: [raw(WALLET)] }, { signerId: null, transactions: [raw(WALLET)] }, [{ ...entry, signerId: WALLET }], [raw(WALLET)]]) {
+      expect(parsed(form)).toMatchObject({ signer: WALLET })
+      expect(parsed(form, { signerId: WALLET })).toMatchObject({ signer: WALLET })
+      expect(await refuse(body(form, { signerId: FRIEND }))).toMatch(/signerId must be an account that signs/)
+    }
+    expect(parsed({ transactions: [entry] })).toMatchObject({ signer: null })
+    expect(parsed({ delegateActions: [entry] }, { signerId: WALLET })).toMatchObject({ signer: WALLET })
+    expect(await refuse(body({ delegateActions: [{ ...entry, signerId: FRIEND }] }, { signerId: WALLET }))).toMatch(/signerId must be an account that signs/)
+    // A relayer signs the list, and the account to protect signed a delegate action in it.
+    const relayed = b64(tx(WALLET, [act.delegate(delegate(FRIEND, [act.transfer(1n)]))], { signer: 'relayer.near' }))
+    expect(parsed({ signerId: 'relayer.near', transactions: [relayed] }, { signerId: WALLET })).toMatchObject({ signer: WALLET, transactions: [{ signer: 'relayer.near' }] })
+  })
+
   it('refuses what cannot be read in one way', async () => {
     const wrong: [unknown, RegExp][] = [
       [undefined, /A NEAR check takes/], ['', /required/], ['not base64!', /base64/], ['AAAA', /cut off|cannot|not/i], ['{"a":', /base64, or JSON/], [5, /A NEAR check takes/], [[], /1 to/], [{}, /receiverId/],
@@ -390,6 +426,61 @@ describe('NEAR input', () => {
     for (const form of [b64(tx('intents.near', [act.call('execute_intents', args)])), b64(txV1('intents.near', [act.call('execute_intents', args)])), { signerId: WALLET, receiverId: 'intents.near', actions: [{ ...execute, params: { ...execute.params, args } }] }]) {
       expect(await refuse(body(form))).toMatch(/does not accept keys or seeds/)
     }
+  })
+
+  it('tells an ML-DSA signature from a private key by its length', async () => {
+    const data = (size: number, first = 201) => Array.from({ length: size }, (_, i) => (i === 0 ? first : (i * 37 + 11) & 255))
+    const [open, signature, secret] = [1952, 3309, 4032].map((size) => keyOf(data(size), 'ml-dsa-65')) as [string, string, string]
+    expect(signature.length).toBeGreaterThan(4_500)
+    expect([open, signature, secret].map((text) => hasPrivateKey(text))).toEqual([false, false, true])
+    // The largest and smallest values of each length, and a key that is not alone in the text.
+    for (const fill of [0, 1, 255]) expect([1952, 3309, 4031, 4032].map((size) => hasPrivateKey(keyOf(new Array<number>(size).fill(fill), 'ml-dsa-65')))).toEqual([false, false, false, true])
+    expect(hasPrivateKey(`${signature} ${secret}`)).toBe(true)
+    expect(hasPrivateKey(`${secret}${'z'.repeat(2_000)}`)).toBe(true)
+    const json = (args: unknown) => ({ signerId: WALLET, receiverId: APP, actions: [{ type: 'FunctionCall', params: { methodName: 'save', args, gas: '1', deposit: '0' } }] })
+    const forms = (text: string) => [b64(tx(APP, [act.call('save', { signature: text })])), json({ signature: text }), json(Buffer.from(JSON.stringify({ signature: text })).toString('base64')), { message: text, recipient: 'a.com', nonce: NEW }]
+    for (const form of forms(signature)) expect(await check(body(form))).toMatchObject({ verdict: 'warn' })
+    for (const form of forms(secret)) expect(await refuse(body(form))).toMatch(/does not accept keys or seeds/)
+    const signed = { delegateAction: { senderId: 'carol.near', receiverId: FRIEND, actions: [{ transfer: { deposit: '1' } }], nonce: '1', maxBlockHeight: '99', publicKey: open }, signature }
+    neverSafe(await check(body({ signerId: WALLET, receiverId: 'carol.near', actions: [{ signedDelegate: signed }] })))
+  })
+
+  it('finds a seed phrase in the decoded arguments of a call', async () => {
+    const words = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split(' ')
+    const long = [...BIP39_WORDS].filter((_, i) => i % 83 === 7).slice(0, 24)
+    const phrase = words.join(' ')
+    const around = (inner: Bytes) => bytes([...str('memo'), 255, 200, ...inner, ...str('end'), ...le(101, 4)])
+    const secret: (string | Uint8Array)[] = [
+      phrase, ` ${phrase.toUpperCase()}\n`, JSON.stringify({ a: { b: phrase } }), JSON.stringify(phrase), JSON.stringify({ list: words }), bytes(str(phrase)), around(str(phrase)), around(vec(words.map(str))), around(str(long.join(' '))), around(vec(long.map(str))),
+    ]
+    const forms = (args: string | Uint8Array) => {
+      const list = [...(typeof args === 'string' ? new TextEncoder().encode(args) : args)]
+      const json = (value: unknown) => ({ signerId: WALLET, receiverId: APP, actions: [{ type: 'FunctionCall', params: { methodName: 'save', args: value, gas: '1', deposit: '0' } }] })
+      const raw = act.call('save', bytes(list))
+      return [b64(tx(APP, [raw])), b64(txV1(APP, [raw])), b64(tx(WALLET, [act.delegate(delegate(APP, [raw]))], { signer: 'relayer.near' })), json(b64(list)), json(list), { signerId: WALLET, delegateActions: [json(b64(list))] }]
+    }
+    for (const args of secret) {
+      for (const form of forms(args)) {
+        const error = await refuse(body(form))
+        expect(error, String(args)).toMatch(/does not accept keys or seeds.*private key or a seed phrase/)
+        expect(error).not.toMatch(/legal|winner|yellow/)
+      }
+    }
+    expect(calls).toEqual([])
+    // A private key next to bytes that are not text.
+    for (const form of forms(around(str(PRIVATE_KEY)))) expect(await refuse(body(form))).toMatch(/does not accept keys or seeds/)
+    // As many words, but not all of them on the list, or one too many, or a field with a name like a secret.
+    const sentence = 'please sign this message with your wallet and log into our app'
+    for (const args of [sentence, JSON.stringify({ msg: sentence, seed: 5, mnemonic: 'x' }), bytes(str(sentence)), bytes(vec(sentence.split(' ').map(str))), bytes(str(`${phrase} legal`)), bytes(vec([...words, 'legal'].map(str))), bytes([12, 0, 0, 0]), bytes([200, 0, 0, 0, 65]), bytes([])]) {
+      for (const form of forms(args)) expect(() => parsed(form), String(args)).not.toThrow()
+    }
+  })
+
+  it('looks for seed phrases in little time, whatever the bytes are', () => {
+    const fill = (part: Bytes) => bytes(Array.from({ length: 47_000 }, (_, i) => part[i % part.length]!))
+    const start = performance.now()
+    for (const part of [[0x90, 1, 0, 0, 97], [47, 0, 0, 0, 97, 32], [12, 0, 0, 0, 3, 0, 0, 0, 97, 98, 99], [3, 0, 0, 0, 97, 97, 97], [0], [32]]) expect(hasSeedInBorsh(fill(part))).toBe(false)
+    expect(performance.now() - start).toBeLessThan(2_000)
   })
 
   it('works on a bounded number of signatures, and says so without calling one a key', async () => {
@@ -562,6 +653,21 @@ describe('plain NEAR actions', () => {
     expect(foreign.simulation.success).toBe(false)
   })
 
+  it('that create the own account again would fail', async () => {
+    const json = { signerId: WALLET, receiverId: WALLET, actions: [{ type: 'CreateAccount' }] }
+    for (const form of [b64(tx(WALLET, [act.createAccount()])), json, b64([...le(TAG_DELEGATE, 4), ...delegate(WALLET, [act.createAccount()])])]) {
+      const result = await check(body(form))
+      expect(result).toMatchObject({ verdict: 'warn', simulation: { success: false, revertReason: 'the account already exists' } })
+      expect(codes(result, 'warn')).toEqual(['near_account_exists'])
+      expect(result.summary).toContain('creates your account again')
+    }
+    // Without the state of the account nothing is known, and an account that is not there cannot sign.
+    install({ down: ['view_account'] })
+    neverSafe(await send(WALLET, [act.createAccount()]))
+    install({ accounts: { [WALLET]: null } })
+    expect(codes(await send(WALLET, [act.createAccount()]), 'warn')).toEqual(['near_signer_missing'])
+  })
+
   it('that set up an account from a hash are read as far as they can be', async () => {
     const id = '0uzvdgbyea2rd8ywx0kw3cg4vc0ez1x5fc2gyks4fdz9ae0xxvzan0'
     const state = (keys: Bytes[]) => [0, ...none, ...vec([]), ...vec(keys)]
@@ -602,6 +708,17 @@ describe('plain NEAR actions', () => {
     const add = act.addKey([2, ...gasKey(1), ...functionKey(USDT, ['ft_balance_of'], null).slice(1)])
     expect(codes(await small([add, act.toGasKey(1n)]))).not.toContain('near_unknown_gas_key')
     expect(codes(await small([act.deleteKey(NEW), act.toGasKey(1n)], [GAS_KEY]), 'warn')).toEqual(['near_unknown_gas_key'])
+    // NEAR only comes back from a gas key on the account, too.
+    for (const keys of [[], [[NEW_KEY, 'FullAccess', 1]]] as [string, unknown, number][][]) {
+      const result = await small([act.fromGasKey(1n)], keys)
+      expect(result).toMatchObject({ verdict: 'warn', simulation: { success: false, revertReason: 'the gas key is not on the account' } })
+      expect(codes(result, 'warn')).toEqual(['near_unknown_gas_key'])
+      expect(reasonOf(result, 'near_unknown_gas_key')?.explanation).toContain('nothing to take back')
+    }
+    expect((await small([act.fromGasKey(1n)], [GAS_KEY])).verdict).toBe('safe')
+    expect(codes(await small([add, act.fromGasKey(1n)]))).not.toContain('near_unknown_gas_key')
+    expect(codes(await small([act.deleteKey(NEW), act.fromGasKey(1n)], [GAS_KEY]), 'warn')).toEqual(['near_unknown_gas_key'])
+    neverSafe(await small([[13, 2, ...new Array<number>(1952).fill(1), ...le(1n, 16)]]))
     // The chain lists an ML-DSA key by a hash.
     neverSafe(await small([[12, 2, ...new Array<number>(1952).fill(1), ...le(1n, 16)]]))
   })
@@ -1268,6 +1385,11 @@ describe('EVM-only routes, telemetry and hosted MCP on NEAR', () => {
     const message = await rpc('custos_check', { chain: 'near', transaction: JSON.stringify({ message: 'Hello', recipient: 'a.com', nonce: NEW }), signerId: WALLET })
     expect(JSON.parse(message.content[0]!.text)).toMatchObject({ verdict: 'warn' })
     expect((await rpc('custos_check', { chain: 'near', transaction: PRIVATE_KEY })).isError).toBe(true)
+    for (const list of ['transactions', 'delegateActions']) {
+      const clash = await rpc('custos_check', { chain: 'near', transaction: JSON.stringify({ signerId: WALLET, [list]: [{ ...selector, signerId: FRIEND }] }) })
+      expect(clash.isError).toBe(true)
+      expect(clash.content[0]!.text).toContain('has another signer than the signerId of the request')
+    }
   })
 
   it('refuse NEAR on every other tool', async () => {
@@ -1283,7 +1405,7 @@ describe('the words of NEAR checks', () => {
   it('have no dashes, and never say that Custos stops a transaction itself', async () => {
     const texts: string[] = []
     const add = (result: NearCheckResponse) => texts.push(result.summary, result.explanation, ...result.reasons.flatMap((item) => [item.message, item.explanation]), ...result.coverage.notes)
-    const own = [act.addKey(FULL), act.addKey(functionKey(APP, [], null)), act.deleteAccount(FRIEND), act.deploy(), act.stake(ONE), act.deleteKey(), act.deployGlobal(1), act.toGasKey(1n), act.fromGasKey(1n), act.universal([1], 1n)]
+    const own = [act.addKey(FULL), act.addKey(functionKey(APP, [], null)), act.deleteAccount(FRIEND), act.deploy(), act.stake(ONE), act.deleteKey(), act.deployGlobal(1), act.toGasKey(1n), act.fromGasKey(1n), act.createAccount(), act.universal([1], 1n)]
     for (const action of own) add(await send(WALLET, [action]))
     for (const [method, args] of [['ft_transfer', { receiver_id: FRIEND, amount: '9999999999' }], ['ft_burn', { amount: '1' }], ['storage_unregister', { force: true }], ['nft_approve', { token_id: '1', account_id: FRIEND }], ['set_owner', {}], ['other', {}]] as const) add(await send(TOKEN, [act.call(method, args)]))
     add(await check(body({ message: 'Claim', recipient: 'a.com', nonce: NEW })))

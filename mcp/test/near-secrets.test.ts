@@ -31,6 +31,17 @@ describe("NEAR keys and signatures", () => {
   });
 });
 
+describe("ML-DSA keys and signatures", () => {
+  it("are told apart by their length", () => {
+    const text = (size: number, fill: number) => `ml-dsa-65:${fill === 0 ? "1".repeat(size) : base58(Buffer.alloc(size, fill))}`;
+    for (const fill of [0, 1, 201, 255]) expect([1952, 3309, 4031, 4032].map((size) => hasNearPrivateKey(`{"signature":"${text(size, fill)}"}`))).toEqual([false, false, false, true]);
+    expect(text(3309, 201).length).toBeGreaterThan(4500);
+    expect(hasNearPrivateKey(`${text(3309, 201)} ${text(4032, 201)}`)).toBe(true);
+    // A key with something behind it is still a key.
+    expect(hasNearPrivateKey(`${text(4032, 201)}${"z".repeat(2000)}`)).toBe(true);
+  });
+});
+
 describe("NEAR seed phrases", () => {
   it("are words of BIP-39 in one of its lengths", () => {
     const words = [...BIP39_WORDS];

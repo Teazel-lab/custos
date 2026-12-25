@@ -11,7 +11,7 @@ export interface FaqEntry {
 export const FAQ: readonly FaqEntry[] = [
   {
     question: 'What is Custos?',
-    answer: 'Custos is a pre-sign security check for AI agents. Before your agent signs a transaction on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON or NEAR, Custos simulates it and flags drainers, unlimited approvals and scam addresses. The verdict is safe, warn, or danger, with reasons.',
+    answer: 'Custos is a pre-sign security check for AI agents. Before your agent signs a transaction on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON or NEAR, Custos simulates it (NEAR has no simulation, so there it reads what the transaction asks for) and flags drainers, unlimited approvals and scam addresses. The verdict is safe, warn, or danger, with reasons.',
   },
   {
     question: 'How does my agent use Custos?',
@@ -19,7 +19,7 @@ export const FAQ: readonly FaqEntry[] = [
   },
   {
     question: 'Does Custos sign or send transactions?',
-    answer: 'No. Custos never asks for your private key or seed phrase, never signs for you, and never broadcasts a transaction. The API simulates the transaction and returns a verdict. The signature still happens in your own wallet.',
+    answer: 'No. Custos never asks for your private key or seed phrase, never signs for you, and never broadcasts a transaction. The API simulates the transaction, or on NEAR reads what it asks for, and returns a verdict. The signature still happens in your own wallet.',
   },
   {
     question: 'Which chains does Custos support?',

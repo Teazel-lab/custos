@@ -18,6 +18,11 @@ export function utf8(bytes: Uint8Array): string | null {
   }
 }
 
+const LOOSE = new TextDecoder()
+
+/** Text with a mark for whatever is not UTF-8. ASCII between other bytes, such as a key, comes out as it is. */
+export const looseText = (bytes: Uint8Array): string => LOOSE.decode(bytes)
+
 export class Reader {
   readonly bytes: Uint8Array
   at = 0

@@ -595,6 +595,30 @@ describe("stdio tools", () => {
       explanation: "Verdict: warn.", summary: "Check it.", checkedAt: "2026-12-25T00:00:00.000Z",
     };
 
+    it("gives no verdict when the entries of a list name another signer, as the API answers", async () => {
+      // The API reads every form, also base64, so it is the one place that compares the signers.
+      const error = "transactions[0] has another signer than the signerId of the request.";
+      const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({ error }, { status: 400 }));
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      const entry = { receiverId: "bob.near", actions: [{ type: "Transfer", params: { deposit: "5" } }] };
+      try {
+        for (const form of [
+          { signerId: WALLET, transactions: [{ ...entry, signerId: "bob.near" }] }, { signerId: WALLET, delegateActions: [{ ...entry, signerId: "bob.near" }] }, { signerId: "bob.near", transactions: [borsh("{}")] },
+        ]) {
+          const transaction = JSON.stringify(form);
+          const result = await session.client.callTool({ name: "custos_check", arguments: { chain: "near", transaction } }) as ToolResult;
+          expect(result.isError).toBe(true);
+          expect(result.content[0]?.text).toContain(error);
+          expect(result.structuredContent).toBeUndefined();
+          // Both signers reach the API as they are.
+          expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toEqual({ chain: "near", transaction });
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+      } finally {
+        await session.close();
+      }
+    });
+
     it("accepts base64, JSON, a list and a message, and posts only the declared fields", async () => {
       const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json(answer));
       const session = await connect(fetchMock as unknown as typeof fetch);
@@ -604,6 +628,7 @@ describe("stdio tools", () => {
           { chain: "near", transaction: execute(intents) }, { chain: "near", transaction: execute(JSON.stringify(intents)) }, { chain: "near", transaction: borsh(JSON.stringify(intents)) },
           { chain: "near", transaction: JSON.stringify({ receiverId: WALLET, actions: [{ signedDelegate: { delegateAction: { senderId: WALLET, receiverId: "bob.near", actions: [] }, signature: SIGNATURE } }] }) },
           { chain: "near", transaction: JSON.stringify({ message: "please sign this message with your wallet and log into our app", recipient: "app.near", nonce: new Array(32).fill(1) }) },
+          { chain: "near", transaction: execute({ signature: `ml-dsa-65:${"z".repeat(4519)}` }) },
           { chain: "near", transaction: `[${request}]` }, { chain: "near", transaction: message, signerId: WALLET, knownAddresses: [] },
         ]) {
           const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
@@ -638,6 +663,7 @@ describe("stdio tools", () => {
         }
         for (const transaction of [
           words, PRIVATE_KEY, `secp256k1:${"5".repeat(44)}`, JSON.stringify({ actions: [], secretKey: "x" }), JSON.stringify([{ mnemonic: "x" }]), JSON.stringify({ note: words.split(" ") }), execute({ signed: [...intents.signed, { signature: PRIVATE_KEY }] }),
+          execute({ signature: `ml-dsa-65:${"z".repeat(5507)}` }),
           JSON.stringify({ message: `my key is ${PRIVATE_KEY}`, recipient: "a" }), JSON.stringify({ actions: [{ type: "FunctionCall", params: { args: { k: PRIVATE_KEY } } }] }),
         ]) {
           const result = await session.client.callTool({ name: "custos_check", arguments: { chain: "near", transaction } }) as ToolResult;

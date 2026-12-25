@@ -129,18 +129,23 @@ function ownerRules({ accounts, keys, names, facts }: AnalyzeInput, owner: strin
   gasKeyRules(facts, owner, list.value, names, out)
 }
 
-/** NEAR can only go to a gas key that is on the account. One that the request adds first counts. */
+/** NEAR can only go to a gas key that is on the account, and only come back from one. One that the request adds first counts. */
 function gasKeyRules(facts: Facts, owner: string, list: Map<string, AccessKey>, names: Names, out: Analysis): void {
   const known = new Set([...list].filter(([, key]) => key.isGas).map(([key]) => key))
-  for (const { signer, receiver, steps } of facts.units) {
+  for (const { signer, receiver, steps, delegate } of facts.units) {
     if (signer !== owner || receiver !== owner) continue
     for (const { action } of steps) {
       if (action.type === 'AddKey' && action.permission.gasKey) known.add(action.key)
       else if (action.type === 'DeleteKey') known.delete(action.key)
-      if (action.type !== 'TransferToGasKey' || known.has(action.key)) continue
+      // NEAR refuses every withdrawal in a delegate action, whatever the key is.
+      const isWithdrawal = action.type === 'WithdrawFromGasKey' && delegate === null
+      if ((action.type !== 'TransferToGasKey' && !isWithdrawal) || known.has(action.key)) continue
       // The chain lists an ML-DSA key by its hash, so Custos cannot tell whether it is there.
       if (action.key.startsWith('ml-dsa-65:')) out.gaps.push({ kind: 'state', subject: owner })
-      else {
+      else if (isWithdrawal) {
+        fails(out, 'the gas key is not on the account', 'near_unknown_gas_key', `The key ${shortKey(action.key)} to take NEAR back from is not a gas key on ${owner}.`,
+          `The key ${shortKey(action.key)} is not a gas key on ${names.whose(owner)}, so there is nothing to take back and this would fail.`)
+      } else {
         fails(out, 'the gas key is not on the account', 'near_unknown_gas_key', `The key ${shortKey(action.key)} that gets the NEAR is not a gas key on ${owner}.`,
           `The key ${shortKey(action.key)} is not a gas key on ${names.whose(owner)}, so this would fail. Do not sign it if you do not know that key.`)
       }
@@ -243,6 +248,15 @@ function stepRules(input: AnalyzeInput, unit: Unit, { action, call, isNew }: Ste
   }
   switch (action.type) {
     case 'CreateAccount':
+      if (isOwn) {
+        // Somebody who signs with an account already has it. One that does not exist is a finding of its own.
+        out.actions.push(`creates ${whose} again`)
+        const own = accounts.get(receiver)
+        if (own?.kind === 'ok' && own.value.exists) {
+          fails(out, 'the account already exists', 'near_account_exists', `The request creates the account ${receiver}, which already exists.`, `This creates ${whose} again, which already exists, so it would fail.`)
+        }
+        return
+      }
       out.actions.push(`creates the account ${who}`)
       out.reasons.push(reason('near_create_account', 'info', `The request creates the account ${receiver}.`, `This makes a new account, ${who}. Whoever has its key controls what you send there.`))
       return

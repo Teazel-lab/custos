@@ -4,8 +4,8 @@ import { HttpError } from '../http'
 import { KNOWN_FIELDS, parseKnownAddresses, type KnownAddresses } from '../lookalike'
 import { WALLET_SENTENCE } from '../messages'
 import { isTestnetId, knownForm } from './account'
-import { NearParseError, utf8 } from './borsh'
-import { hasPrivateKey, isSecretText, isSeedPhrase, type KeyScan } from './secrets'
+import { looseText, NearParseError, utf8 } from './borsh'
+import { hasPrivateKey, hasSeedInBorsh, isSecretText, isSeedPhrase, type KeyScan } from './secrets'
 import { decode, type NearAction, type NearDelegate, type NearSignature, type NearTransaction } from './tx'
 import { account, bad, bytesOf, isRecord, noteUnknown, readJsonTransaction, type Json } from './wallet'
 
@@ -118,12 +118,25 @@ function finish(parsed: ParsedNear, wanted: string | null, scan: KeyScan): Parse
   if (wanted !== null && named !== null && wanted !== named && !inner.some((delegate) => delegate.sender === wanted)) return bad('signerId must be an account that signs in the transaction.')
   const accounts = [...signers, ...transactions.map((tx) => tx.receiver), ...[...delegates.map((item) => item.delegate), ...inner].flatMap((item) => [item.sender, item.receiver])]
   if (accounts.some((id) => id !== null && isTestnetId(id))) return bad('This transaction is for the NEAR testnet. Custos checks mainnet only.')
-  if (actions.some((action) => leaksKey(action, scan))) return bad(`${NO_KEYS} The arguments of a call hold a private key, and signing it would publish the key.`)
+  if (actions.some((action) => leaksSecret(action, scan))) return bad(`${NO_KEYS} The arguments of a call hold a private key or a seed phrase, and signing it would publish it.`)
   return { ...parsed, signer: wanted ?? named }
 }
 
-function leaksKey(action: NearAction, scan: KeyScan): boolean {
-  return action.type === 'FunctionCall' && hasPrivateKey(utf8(action.args) ?? '', scan)
+/** A key or seed phrase in the bytes a contract gets: in JSON, in plain text, or in Borsh. */
+function leaksSecret(action: NearAction, scan: KeyScan): boolean {
+  if (action.type !== 'FunctionCall') return false
+  if (hasPrivateKey(looseText(action.args), scan) || hasSeedInBorsh(action.args)) return true
+  const text = utf8(action.args)
+  return text !== null && hasSecret(jsonOr(text), scan, 0, true)
+}
+
+/** The value of JSON text, and any other text as it is. */
+function jsonOr(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
 }
 
 const EMPTY = { transactions: [], delegates: [], message: null, unknownFields: [] }
@@ -148,22 +161,35 @@ function readInput(input: unknown, signer: string | null, scan: KeyScan): Parsed
   mainnetOnly(input)
   const unknown = new Set<string>()
   const source = JSON.stringify(input)
-  const from = input.signerId === undefined || input.signerId === null ? signer : account(input.signerId, 'signerId')
+  const outer = input.signerId === undefined || input.signerId === null ? null : account(input.signerId, 'signerId')
+  const from = outer ?? signer
   if (input.message !== undefined) return { ...EMPTY, ...messageRequest(input, unknown), source, unknownFields: [...unknown] }
   if (input.transactions !== undefined) {
     noteUnknown(input, BATCH_FIELDS, unknown)
     if (!Array.isArray(input.transactions)) return bad('transactions must be a list.')
-    return { ...batch(input.transactions, from, unknown, scan), source }
+    const found = batch(input.transactions, from, unknown, scan)
+    oneSigner(outer, found.transactions.map((tx) => tx.signer), 'transactions')
+    return { ...found, source }
   }
   if (input.delegateActions !== undefined) {
     noteUnknown(input, DELEGATES_FIELDS, unknown)
     if (from === null) return bad('A signDelegateActions request needs a signerId.')
     const list = listed(input.delegateActions, 'delegateActions').map((entry, i) => readJsonTransaction(entry, `delegateActions[${i}].`, from, true, unknown))
+    oneSigner(outer, list.map((tx) => tx.signer), 'delegateActions')
     const delegates = list.map((tx) => ({ delegate: { version: 1 as const, sender: tx.signer!, receiver: tx.receiver, actions: tx.actions, key: tx.key, maxBlockHeight: null }, signature: null }))
     return { ...EMPTY, type: 'delegate_action', signer: from, delegates, source, unknownFields: [...unknown] }
   }
   const tx = readJsonTransaction(input, '', from, false, unknown)
   return { ...EMPTY, type: 'transaction', signer: tx.signer, transactions: [tx], source, unknownFields: [...unknown] }
+}
+
+/**
+ * The signerId around a list is the account a wallet signs with. In the types of NEAR Connect the entries have none, so a wallet
+ * can ignore one that is there. Taking it for the signer would judge the request for an account that does not sign it.
+ */
+function oneSigner(outer: string | null, signers: (string | null)[], name: string): void {
+  const i = outer === null ? -1 : signers.findIndex((signer) => signer !== outer)
+  if (i >= 0) bad(`${name}[${i}] has another signer than the signerId of the request. A wallet signs all of them with one account, so both must be the same.`)
 }
 
 function listed(value: unknown, name: string): unknown[] {

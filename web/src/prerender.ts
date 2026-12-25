@@ -91,7 +91,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     p('Pre-sign security for AI agents'),
     h1('Check before Your Agent Signs'),
     p("When money is involved, trust isn't optional."),
-    p('Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON or NEAR and flags drainers, unlimited approvals and scam addresses before any funds move.'),
+    p('Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron or TON, reads every one on NEAR, which has no simulation, and flags drainers, unlimited approvals and scam addresses before any funds move.'),
     p(a('/scanner', 'Run a free check'), ' · ', a('/docs', 'Read the docs'), ' · ', a('/report', 'File a report')),
     h2('Safe'),
     p('Reputation checks finished and no warn or danger signal fired. If ScamSniffer fails, or neither GoPlus nor Honeypot.is covers a token, complete is false and the verdict is warn.'),
