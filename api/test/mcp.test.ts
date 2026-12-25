@@ -4,7 +4,7 @@ import { resetReputationCaches } from '../src/agentrep'
 import { handle } from '../src/index'
 import type { AppEnv } from '../src/types'
 
-const PRESIGN = ['custos_check', 'BSC, 56', 'Base (8453)', 'setApprovalForAll', 'BLOCK', 'WARN', 'unchecked', 'Never send a private key', 'Never activate() automatically', 'OFFER custos_log_check', 'custos_check_signature', 'chain solana: transaction, signer', 'starknet: account, calls', 'sui: transaction, sender', 'tron: transaction', 'ton: transaction', 'near: transaction', 'do not sign or submit', 'times out']
+const PRESIGN = ['custos_check', 'BSC, 56', 'Base (8453)', 'setApprovalForAll', 'BLOCK', 'WARN', 'unchecked', 'Never send a private key', 'Never activate() automatically', 'OFFER custos_log_check', 'custos_check_signature', 'chain solana: transaction, signer', 'starknet: account, calls', 'sui: transaction, sender', 'tron: transaction', 'ton: transaction', 'near: transaction', 'stellar: transaction, signer', 'do not sign or submit', 'times out']
 const FROM = '0x0000000000000000000000000000000000000001'
 const TO = '0x0000000000000000000000000000000000000002'
 

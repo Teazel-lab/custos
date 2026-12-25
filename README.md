@@ -204,9 +204,9 @@ Chain 56 and chain 97 both read a live Custos registry. Chain 56 uses CustosRegi
 
 Custos has no list of verified delegates, so a well-known smart account is a `warn` as well. The code and the reputation of a delegate, including the Custos registry, are read on the chain the authorization names, with at most 4 code reads, which are cached. When one of those reads fails, `provider_failed` is added and the result is not cached, so a retry asks again.
 
-**Address poisoning.** Scammers make an address that starts and ends like one you already pay, and send you dust from it, so that you copy the wrong one from your history. Send the addresses the user knows as `recentAddresses` or `knownAddresses` (both mean the same and may be combined), most recent first. Custos compares them with every recipient, spender, called contract and EIP-7702 delegate of the request, from the calldata and the simulation. When the first 3 and the last 4 characters or more match but the address is another one, the reason is `address_lookalike` (danger), with both addresses in full, and the response gains `lookalikes: [{ address, lookalikeOf, role, matchingStart, matchingEnd }]`. `role` is `recipient`, `spender` or `contract`. If the address you pay is on your list next to one that looks like it, that is a `warn`, because one of the two is probably the scammer's. EVM addresses are compared without case, and Solana, Tron and TON addresses with it. A Tron address may be written as `T...` or as hex. A TON address may be written in any form (`UQ...`, `EQ...` or raw), and is compared as `UQ...`. NEAR names nearly all end in `.near`, so they are compared by how they read: characters that look alike, one letter that differs in a part of 5 or more, and a familiar name with more behind it are `danger`, and a different digit or another ending is a `warn`. The hex forms of a NEAR account are compared like other addresses. On NEAR the contracts of wNEAR, USDT and USDC count as known, also without a list. The first 100 valid entries are used. Entries that are not addresses are ignored, and `known_addresses_partial` (info) says how many were left out. A list that is not an array is a 400. The comparison makes no network calls, and nothing changes for a request without a list. It works in `POST /check` for EVM chains, Solana, Tron, TON and NEAR, and in `POST /check-signature`. Custos does not look up your history itself, because that would need unbounded log reads.
+**Address poisoning.** Scammers make an address that starts and ends like one you already pay, and send you dust from it, so that you copy the wrong one from your history. Send the addresses the user knows as `recentAddresses` or `knownAddresses` (both mean the same and may be combined), most recent first. Custos compares them with every recipient, spender, called contract and EIP-7702 delegate of the request, from the calldata and the simulation. When the first 3 and the last 4 characters or more match but the address is another one, the reason is `address_lookalike` (danger), with both addresses in full, and the response gains `lookalikes: [{ address, lookalikeOf, role, matchingStart, matchingEnd }]`. `role` is `recipient`, `spender` or `contract`. If the address you pay is on your list next to one that looks like it, that is a `warn`, because one of the two is probably the scammer's. EVM addresses are compared without case, and Solana, Tron and TON addresses with it. A Tron address may be written as `T...` or as hex. A TON address may be written in any form (`UQ...`, `EQ...` or raw), and is compared as `UQ...`. NEAR names nearly all end in `.near`, so they are compared by how they read: characters that look alike, one letter that differs in a part of 5 or more, and a familiar name with more behind it are `danger`, and a different digit or another ending is a `warn`. The hex forms of a NEAR account are compared like other addresses. On NEAR the contracts of wNEAR, USDT and USDC count as known, also without a list. On Stellar `M...` is compared as its `G...` account, a new signer and the issuer of an unknown asset are compared too, and the issuers and contracts of XLM, USDC and EURC count as known without a list. The first 100 valid entries are used. Entries that are not addresses are ignored, and `known_addresses_partial` (info) says how many were left out. A list that is not an array is a 400. The comparison makes no network calls, and nothing changes for a request without a list. It works in `POST /check` for EVM chains, Solana, Tron, TON, NEAR and Stellar, and in `POST /check-signature`. Custos does not look up your history itself, because that would need unbounded log reads.
 
-**USD value.** When something leaves the wallet and something else comes back, Custos compares the two in USD with prices from CoinGecko: on EVM chains, Solana, Starknet and Sui, and on NEAR for wrapping only. Prices can only make a result stricter. They never lower a verdict, and when any price that matters is missing, older than 30 minutes, late, or refused by CoinGecko (429, 5xx, a malformed answer), the check answers exactly as it does without prices.
+**USD value.** When something leaves the wallet and something else comes back, Custos compares the two in USD with prices from CoinGecko: on EVM chains, Solana, Starknet and Sui, on Stellar for trades between known assets, and on NEAR for wrapping only. Prices can only make a result stricter. They never lower a verdict, and when any price that matters is missing, older than 30 minutes, late, or refused by CoinGecko (429, 5xx, a malformed answer), the check answers exactly as it does without prices. Stellar is the one exception: the terms of a trade are part of the transaction there, so without a price the check says it is incomplete.
 
 The response then gains `valueUsd: { out, in, returnedPercent, lopsided, assets, source }`. `out` and `in` are net amounts in USD, `returnedPercent` is `in` as a percentage of `out`, and `assets` lists each asset as `{ asset, direction, amount, priceUsd, valueUsd, priceUpdatedAt }`. The field is left out when there is nothing to compare or a price is missing. The values are estimates from market prices, not a quote.
 
@@ -220,7 +220,7 @@ A trade is `lopsided` when at least 10 USD leaves and less than 50% of it comes 
 | EVM: any other lopsided trade, such as a purchase of a new token, an NFT or a vault share without a price | unchanged reasons | `value_mismatch` (`warn`) is added |
 | A trade that is not lopsided | unchanged | the same verdict and reason codes, with `valueUsd` |
 
-On EVM chains the comparison uses the balance changes of the simulation, so there is none in call mode, for a call that reverts or is partly rolled back, or for a smart account batch. A Uniswap V2 style sale for the native coin is compared only in trace mode or when the simulation lists at least one native transfer, because some nodes leave those out and the payment would look missing. Custos does not read what the wallet holds there, so it cannot tell how much of a balance leaves. A plain transfer or payment has nothing to compare on any chain and asks for no price. BSC testnet (97) and TON have no prices. On NEAR nothing says what a contract gives back, so only a request that just wraps or unwraps NEAR gets a `valueUsd`, from the price of NEAR.
+On EVM chains the comparison uses the balance changes of the simulation, so there is none in call mode, for a call that reverts or is partly rolled back, or for a smart account batch. A Uniswap V2 style sale for the native coin is compared only in trace mode or when the simulation lists at least one native transfer, because some nodes leave those out and the payment would look missing. Custos does not read what the wallet holds there, so it cannot tell how much of a balance leaves. A plain transfer or payment has nothing to compare on any chain and asks for no price. BSC testnet (97) and TON have no prices. On NEAR nothing says what a contract gives back, so only a request that just wraps or unwraps NEAR gets a `valueUsd`, from the price of NEAR. On Stellar only trades between XLM, USDC and EURC are compared.
 
 One check makes at most two CoinGecko requests, one for native coins and one for all tokens together, each with a timeout of 1.8 seconds, beside the other lookups. For tokens that Custos does not list, it also reads `decimals()` (at most 4 calls). Prices are cached for 5 minutes in KV and in memory. A token that is not listed is remembered for 5 minutes too, and after an error nobody asks CoinGecko again for 1 minute, or for as long as its `Retry-After` says, up to 5 minutes. CoinGecko gets token addresses and coin names only, never a wallet address or a transaction. Without a key the public API is used, which allows only a few requests a minute for each IP address, so set `COINGECKO_API_KEY` in production.
 
@@ -521,9 +521,73 @@ GoPlus does not list NEAR as a supported chain (read 24 December 2026), and neit
 
 Custos reads accounts, access keys, token balances and token names over JSON-RPC, from `NEAR_RPC_URL` if set, then `https://free.rpc.fastnear.com`, then `https://rpc.mainnet.near.org`. An endpoint is used only after its `status` names the chain `mainnet` and the mainnet genesis block (remembered per isolate). A check reads at most 3 signers, 6 other accounts and 3 tokens. Whatever is past that is a gap. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `near` beside the chain ids); a check with a source that was down is not cached. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports, `log-check` and signature checks answer 400 for NEAR. On the hosted and stdio MCP servers `custos_check` accepts the NEAR shape and every other tool rejects NEAR with a plain message.
 
+### Stellar (API and MCP only)
+
+`POST /check` also takes a Stellar mainnet transaction. Like the other six it is a different body, not a chain id, and Stellar is not in the EVM `chainId` list:
+
+```json
+{
+  "chain": "stellar",
+  "transaction": "<transaction envelope in base64 XDR>",
+  "signer": "<G... address of the connected account, always send it>"
+}
+```
+
+`transaction` is one of:
+
+- a `TransactionEnvelope` in XDR, as base64 or base64url, signed or unsigned: V0, V1, or a fee bump, which can only hold a V1 transaction. The `Transaction` or `TransactionV0` alone works too.
+- a SEP-7 link: `web+stellar:tx?xdr=...`. A `web+stellar:pay` link holds no transaction yet and is a 400.
+- `{ xdr, networkPassphrase?, network?, address? }`, as wallet kits and WalletConnect pass it on, or the same as a JSON string. MCP clients use the string.
+
+At most 64,000 characters, and the whole body at most 64 KiB. `recentAddresses` and `knownAddresses` are optional. These are a 400: a network other than the public one (`network`, `networkPassphrase` or `network_passphrase` naming testnet, futurenet or anything else), a secret seed or seed phrase, two different signers, an address with a wrong checksum, bytes that are cut off or left over, an unknown operation or value, more than 100 operations, and values nested more than 48 deep.
+
+**Always send `signer`.** It is the account the user is connected with, taken from the wallet and never from the app. `from` and `account` mean the same, `M...` counts as its `G...` account, and a contract wallet is `C...`. A Stellar transaction names the accounts it acts for, and every operation can name another one, so the request alone never says which of them is the user:
+
+| What `signer` is | What Custos does |
+| --- | --- |
+| The source of the transaction or of an operation, or the address of a contract authorization | Judges what happens to that account. Operations of other accounts are named (`stellar_other_account`), because those accounts sign for themselves |
+| A key with weight on such an account | Judges it like its own (`stellar_cosigner`) |
+| Only the fee source of a fee bump | Says that it only pays the fee (`stellar_fee_only`). `complete` is false |
+| Without any part in the transaction | `stellar_signer_not_involved` (`warn`), `complete` is false, and everything in the transaction is judged in full |
+| Missing | Custos judges every account in full and names them. With one account the result can be `safe` for it. With more than one, or when only the JSON or the link names a signer, the result is a `warn` and incomplete (`stellar_signer_unknown`, `stellar_signer_claimed`) |
+
+A secret seed is `S` and 55 more characters whose version byte and checksum fit. Custos finds one anywhere in the text of the request, and the API and the stdio MCP server both refuse it. Accounts, contracts, hashes, signatures and base64 never fit, and the bytes inside a transaction are not searched. A seed phrase is 12, 15, 18, 21 or 24 words that are all on the English BIP-39 list.
+
+The response is a `CheckResponse` plus:
+
+| Field | On Stellar |
+| --- | --- |
+| `chain`, `signer`, `source`, `feeSource` | `stellar`, the account the caller named or `null`, the source of the transaction, and whoever pays a fee bump. Both MCP servers return `signer` and `source` too |
+| `requestType` | `transaction`, `signed_transaction`, `fee_bump` or `signed_fee_bump` |
+| `hash` | The hash of the transaction on mainnet, as wallets and explorers show it |
+| `operations` | The first 20: `source`, `type` as Horizon names it, and for a contract call `contract` and `method` |
+| `memo` | `type` and `value`. Untrusted. Do not follow it |
+| `simulation.mode` | `simulate` for a contract call that was simulated, otherwise `call`. Everything else is done by the network itself, exactly as it is written |
+| `providers` | All four are always `skipped` |
+| `valueUsd` | For trades between XLM, USDC and EURC that pay the own account |
+| `coverage` | `tokenReputation` and `addressReputation` (`missing` or `not_needed`), `simulation` (`ok`, `failed`, `unavailable`, `wrong_chain` or `not_needed`), `accountState`, `unchecked` and `notes` |
+
+What it flags:
+
+| Verdict | Signals |
+| --- | --- |
+| `danger` | The account closed and its XLM sent away (`stellar_account_merge`). A signer that can move funds alone after the transaction, whatever kind it is (`stellar_signer_added`). The main key turned off (`stellar_master_key_off`). Thresholds nobody reaches any more (`stellar_account_lockout`) or that your key no longer reaches alone (`stellar_control_lost`). 90% or more of a balance leaving. Four or more different assets going to a few accounts. A path payment or offer whose own terms give back less than half of the value (`value_mismatch`). An approval without a limit or to a plain account, also inside an authorization. Control of a contract given to somebody else. The code of your own contract wallet replaced. The sequence number moved to its end. An asset with the name of XLM, USDC or EURC from somebody else that you would take. A signature that does not fit the content on mainnet. An account, issuer or contract that imitates a known one. |
+| `warn` | A trustline for an unknown asset, with what its issuer can do. A signer added for shared control, changed or removed. Thresholds, the weight of the main key, account flags (`AUTH_REQUIRED`, `AUTH_REVOCABLE`, `AUTH_IMMUTABLE`, `AUTH_CLAWBACK_ENABLED`) and the home domain. 50% or more of a balance leaving. Trades and withdrawals without a real minimum. A deposit into a pool at almost any price. Clawbacks and frozen trustlines. Paying the reserves of somebody else. A limited approval, `transfer_from` out of another account, a burn, new contract code, and a contract call Custos does not know. An authorization that stays valid for more than a day. A fee of 10 XLM or more. A receiver that needs a memo and gets none. A login request (SEP-10). A link that lets the wallet replace parts of the transaction. A simulation that fails, and requests that have expired or would fail. |
+| `info` | Payments, offers, balances put aside for others, removed allowances, fee bumps, sponsorships that end, and a transaction without an end time. |
+
+**Contract calls.** Custos reads the call itself and the tree of every authorization (`SorobanAuthorizationEntry`), because the signature allows everything in that tree, also when the call looks harmless. When the transaction has no authorizations yet, it reads the ones the simulation says are needed. The standard token methods (SEP-41 and the Stellar Asset Contract) are read as payments, approvals and burns, and events from the simulation add whatever the call does not show. Custos works out the contract address of an asset from its code and issuer, so a contract that only says it is USDC does not count as USDC. Signatures and signed authorizations are removed before the call goes to an RPC, because whoever has them could use them.
+
+**Trades.** The least a path payment gives back and the price of an offer are part of the transaction, so Custos compares them with the price of CoinGecko. A trade without a price is a coverage gap here: `complete` is false and the verdict is never `safe`.
+
+**Signatures.** Custos finds the key of each signature by its hint and verifies it on the mainnet hash. One that was made for testnet does not fit. A signature from a key that is not in the transaction and not a signer of its accounts is a coverage gap.
+
+GoPlus does not list Stellar as a supported chain (read 25 December 2026), and neither Honeypot.is, ScamSniffer nor the Custos registry covers it. So every account that receives funds or rights, every contract but the ones of known assets, and every asset but XLM, USDC and EURC of Circle is a coverage gap: the info reason `token_data_unavailable` says which, `complete` is false and the verdict is never better than `warn`. That includes a plain payment to another account. What can be `safe` is a change that stays in the account, such as a trustline for USDC or a fair trade between known assets.
+
+Custos reads accounts and liquidity pools from Horizon, on `STELLAR_HORIZON_URL` if set, then `https://horizon.stellar.org`, then `https://horizon.stellar.lobstr.co`, and simulates on `STELLAR_SOROBAN_RPC_URL` if set, then `https://mainnet.sorobanrpc.com`, then `https://soroban-rpc.mainnet.stellar.gateway.fm`. A server is used only after it reports the mainnet passphrase (remembered per isolate). A check reads at most 5 acting accounts, 8 others, 2 pools and 2 token contracts. Whatever is past that is a gap. The same 60-second result cache, rate limit and telemetry apply (`/stats` counts `stellar` beside the chain ids); a check with a source that was down is not cached. Spending policies, the on-chain verdict store, the audit trail, `GET /token`, approvals, reputation, reports, `log-check` and signature checks answer 400 for Stellar. On the hosted and stdio MCP servers `custos_check` accepts the Stellar shape and every other tool rejects Stellar with a plain message.
+
 ### Signature requests
 
-A signature can move tokens without a transaction. `POST /check-signature` checks a request that is waiting to be signed: EIP-712 typed data, permits, and messages. EVM chains only, with the same `chainId` list as `/check`. Solana, Starknet, Sui, Tron, TON and NEAR get a 400. NEAR messages go to `POST /check`.
+A signature can move tokens without a transaction. `POST /check-signature` checks a request that is waiting to be signed: EIP-712 typed data, permits, and messages. EVM chains only, with the same `chainId` list as `/check`. Solana, Starknet, Sui, Tron, TON, NEAR and Stellar get a 400. NEAR messages go to `POST /check`.
 
 ```json
 {
@@ -918,7 +982,7 @@ The positive points add up to exactly 50, so a perfect record is 100. Tiers: `tr
 ```json
 {
   "verified": { "count": 0, "users": [], "indexing": false },
-  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0, "sui": 0, "tron": 0, "ton": 0, "near": 0 } },
+  "usage": { "totalChecks": 0, "uniqueAgents": 0, "uniqueAgentsCapped": false, "verdicts": { "safe": 0, "warn": 0, "danger": 0 }, "chains": { "1": 0, "56": 0, "97": 0, "137": 0, "5042": 0, "8453": 0, "42161": 0, "99901": 0, "4663": 0, "999": 0, "43114": 0, "10": 0, "480": 0, "3338": 0, "solana": 0, "starknet": 0, "sui": 0, "tron": 0, "ton": 0, "near": 0, "stellar": 0 } },
   "agents": { "clients": [], "clientsCapped": false, "uniqueWallets": 0, "uniqueWalletsCapped": false, "updatedAt": null },
   "degraded": false,
   "updatedAt": null
@@ -1302,6 +1366,8 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `TONAPI_KEY` | No | tonapi key, a Wrangler secret. Sent to `tonapi.io` over https only, as a bearer token. |
 | `NEAR_RPC_URL` | Recommended for NEAR | NEAR mainnet JSON-RPC. Used only when its `status` names the chain `mainnet` and the mainnet genesis block. If empty, on another chain or down, NEAR uses `https://free.rpc.fastnear.com`, then `https://rpc.mainnet.near.org`. Both are public and limit how often they answer, the second one a lot. |
 | `FASTNEAR_API_KEY` | No | FastNEAR API key, a Wrangler secret. Sent to `fastnear.com` hosts over https only, as a bearer token. With one, set `NEAR_RPC_URL` to `https://rpc.mainnet.fastnear.com`. Never in a URL, a log or a response. |
+| `STELLAR_HORIZON_URL` | Recommended for Stellar | Base URL of a Horizon server for Stellar mainnet (accounts, signers, balances). Used only when its root reports the mainnet passphrase. If empty, on another network or down, Stellar uses `https://horizon.stellar.org`, then `https://horizon.stellar.lobstr.co`. Both are public and limit how often they answer. |
+| `STELLAR_SOROBAN_RPC_URL` | Recommended for Stellar | Stellar mainnet RPC, to simulate contract calls. Used only when its `getNetwork` reports the mainnet passphrase. If empty, on another network or down, Stellar uses `https://mainnet.sorobanrpc.com`, then `https://soroban-rpc.mainnet.stellar.gateway.fm`. |
 | `RPC_URL_999` | Recommended for HyperEVM | Plain JSON-RPC for HyperEVM mainnet (chain 999). Alchemy looks like `https://hyperliquid-mainnet.g.alchemy.com/v2/<key>`. If empty, HyperEVM uses `https://rpc.hyperliquid.xyz/evm`, which has no `eth_simulateV1`, so the check falls back to `eth_call`. |
 | `TRACE_RPC_URL_999` | No | `debug_traceCall` for HyperEVM (the public RPC does not offer it). If empty, the check uses `eth_simulateV1` on `RPC_URL_999`, then `eth_call`. |
 | `RPC_URL_43114` | Recommended for Avalanche | Plain JSON-RPC for Avalanche C-Chain (chain 43114). Alchemy looks like `https://avax-mainnet.g.alchemy.com/v2/<key>`. If empty, Avalanche uses `https://api.avax.network/ext/bc/C/rpc`. Never Fuji (43113). |
@@ -1380,7 +1446,7 @@ The hosted connector has the new text once the API is deployed. The local npm se
 
 ```text
 ## Custos pre-sign rule
-- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, TON, or NEAR transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
+- Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
 - BLOCK (verdict danger): stop. Do not sign or submit. Explain why.
 - WARN (verdict warn, or complete false): show the warning and wait for my explicit confirmation.
 - If the check fails, times out, or is rate limited: do not sign until a check succeeds, or tell me it is unchecked and wait for my explicit confirmation.

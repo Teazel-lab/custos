@@ -7,6 +7,7 @@ import {
 import { NEAR, USDC as NEAR_USDC, USDT as NEAR_USDT, WNEAR } from '../src/near/tokens'
 import { NATIVE_MINT } from '../src/solana/programs'
 import { SN_ETH, SN_STRK, SN_USDC } from '../src/starknet/tokens'
+import { contractOf, EURC, USDC as STELLAR_USDC, XLM } from '../src/stellar/assets'
 import { SUI_TYPE, USDC_TYPE } from '../src/sui/address'
 import { TRX, USDC as TRON_USDC, USDT as TRON_USDT, WTRX } from '../src/tron/tokens'
 import type { AppEnv, ChainKey, KvStore, ValueUsd } from '../src/types'
@@ -77,19 +78,19 @@ describe('CoinGecko platforms and native coins', () => {
     [56, 'binance-smart-chain', 'binancecoin'], [8453, 'base', 'ethereum'], [1, 'ethereum', 'ethereum'], [42161, 'arbitrum-one', 'ethereum'],
     [137, 'polygon-pos', 'polygon-ecosystem-token'], [5042, 'arc', 'usd-coin'], [99901, 'elysium-kinetiq', 'hyperliquid'], [4663, 'robinhood', 'ethereum'],
     [999, 'hyperevm', 'hyperliquid'], [43114, 'avalanche', 'avalanche-2'], [10, 'optimistic-ethereum', 'ethereum'], [480, 'world-chain', 'ethereum'],
-    [3338, 'peaq', 'peaq-2'], ['solana', 'solana', 'solana'], ['starknet', 'starknet', 'starknet'], ['sui', 'sui', 'sui'], ['tron', 'tron', 'tron'], ['near', 'near-protocol', 'near'],
+    [3338, 'peaq', 'peaq-2'], ['solana', 'solana', 'solana'], ['starknet', 'starknet', 'starknet'], ['sui', 'sui', 'sui'], ['tron', 'tron', 'tron'], ['near', 'near-protocol', 'near'], ['stellar', 'stellar', 'stellar'],
   ]
 
   it('covers every mainnet Custos supports and nothing else', () => {
-    const mainnets = [...CHAIN_IDS.filter((id) => !chainProfile(id).testnet), 'solana', 'starknet', 'sui', 'tron', 'near'].map(String).sort()
-    expect(mainnets).toHaveLength(18)
+    const mainnets = [...CHAIN_IDS.filter((id) => !chainProfile(id).testnet), 'solana', 'starknet', 'sui', 'tron', 'near', 'stellar'].map(String).sort()
+    expect(mainnets).toHaveLength(19)
     expect(expected.map(([chain]) => String(chain)).sort()).toEqual(mainnets)
     expect(Object.keys(PLATFORMS).sort()).toEqual(mainnets)
   })
 
   it.each(expected)('asks for chain %s on platform %s and for its coin %s', async (chain, platform, coin) => {
-    const token = chain === 'solana' ? 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN' : chain === 'sui' ? `0x${'7'.repeat(64)}::moon::MOON` : chain === 'starknet' ? SN_USDC : chain === 'tron' ? TRON_USDC : chain === 'near' ? NEAR_USDC : TOKEN
-    const native = chain === 'solana' ? 'SOL' : chain === 'sui' ? SUI_TYPE : chain === 'starknet' ? SN_STRK : chain === 'tron' ? TRX : chain === 'near' ? NEAR : nativeSymbol(chain)
+    const token = chain === 'solana' ? 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN' : chain === 'sui' ? `0x${'7'.repeat(64)}::moon::MOON` : chain === 'starknet' ? SN_USDC : chain === 'tron' ? TRON_USDC : chain === 'near' ? NEAR_USDC : chain === 'stellar' ? contractOf(EURC) : TOKEN
+    const native = chain === 'solana' ? 'SOL' : chain === 'sui' ? SUI_TYPE : chain === 'starknet' ? SN_STRK : chain === 'tron' ? TRX : chain === 'near' ? NEAR : chain === 'stellar' ? XLM : nativeSymbol(chain)
     install((url) => Response.json(Object.fromEntries(asked(url).map((id) => [id, { usd: 2, last_updated_at: seconds() }]))))
     expect(states(await lookupPrices(env(), chain, [native, token]))).toEqual({ [native]: 'priced', [token]: 'priced' })
     expect(sent).toHaveLength(2)
@@ -158,6 +159,26 @@ describe('NEAR prices', () => {
   it('does not take the names of other chains for the coin', async () => {
     install(lists({ [NEAR_USDT]: 1 }))
     for (const asset of ['ETH', 'near', 'wrap-near']) await lookupPrices(env(), 'near', [asset])
+    expect(sent.some((request) => request.url.includes('/simple/price?'))).toBe(false)
+  })
+})
+
+describe('Stellar prices', () => {
+  it('asks for XLM by its coin, for assets by their contract, and never by code and issuer', async () => {
+    const [usdc, eurc, xlm] = [contractOf(STELLAR_USDC), contractOf(EURC), contractOf(XLM)]
+    install(lists({ stellar: 0.12, [usdc]: 1 }))
+    expect(states(await lookupPrices(env(), 'stellar', [XLM, xlm, usdc, eurc, STELLAR_USDC]))).toEqual({ [XLM]: 'priced', [xlm]: 'priced', [usdc]: 'priced', [eurc]: 'unpriced', [STELLAR_USDC]: 'unknown' })
+    expect(sent.map((request) => request.url).sort()).toEqual([expect.stringContaining('/simple/price?ids=stellar&'), expect.stringContaining('/token_price/stellar?')])
+    // The case of an address matters on Stellar.
+    expect(asked(new URL(sent.find((request) => request.url.includes('token_price'))!.url))).toEqual([usdc, eurc])
+  })
+
+  it('leaves TON without prices and NEAR with its own', async () => {
+    install(lists({ near: 2.26, stellar: 0.12 }))
+    expect((await lookupPrices(env(), 'ton', ['TON'])).size).toBe(0)
+    expect((await lookupPrices(env(), 'near', [NEAR])).get(NEAR)).toMatchObject({ usd: 2.26 })
+    sent.length = 0
+    for (const asset of ['ETH', 'stellar', 'xlm']) await lookupPrices(env(), 'stellar', [asset])
     expect(sent.some((request) => request.url.includes('/simple/price?'))).toBe(false)
   })
 })

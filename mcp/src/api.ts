@@ -1,5 +1,6 @@
 import { authHeaders, checkBilling, type CheckBilling } from "./billing.js";
 import { hasNearPrivateKey, isNearSeedPhrase } from "./near-secrets.js";
+import { hasStellarSecret } from "./stellar-secrets.js";
 import { CLIENT_HEADERS, USER_AGENT } from "./version.js";
 
 /** Live Custos API. Override with CUSTOS_API_URL for a local worker. It must be https, or http on this machine. */
@@ -12,7 +13,7 @@ export const API_HEADERS = {
   ...CLIENT_HEADERS,
 };
 
-/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM, Solana, Tron, TON and NEAR only. */
+/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM, Solana, Tron, TON, NEAR and Stellar only. */
 const KNOWN_FIELDS = ["recentAddresses", "knownAddresses"] as const;
 const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value", "authorizationList", ...KNOWN_FIELDS]);
 const SOLANA_FIELDS = new Set(["chain", "transaction", "signer", ...KNOWN_FIELDS]);
@@ -27,6 +28,7 @@ const SUI_FIELDS = new Set(["chain", "transaction", "sender"]);
 const TRON_FIELDS = new Set(["chain", "transaction", "owner", ...KNOWN_FIELDS]);
 const TON_FIELDS = new Set(["chain", "transaction", "wallet", ...KNOWN_FIELDS]);
 const NEAR_FIELDS = new Set(["chain", "transaction", "signerId", ...KNOWN_FIELDS]);
+const STELLAR_FIELDS = new Set(["chain", "transaction", "signer", ...KNOWN_FIELDS]);
 const STARKNET_CALL_FIELDS = new Set(["contract_address", "entrypoint", "calldata"]);
 const SIGNATURE_FIELDS = new Set(["chainId", "from", "method", "typedData", "message", "authorization", ...KNOWN_FIELDS]);
 const SECRET_FIELDS = new Set([
@@ -111,6 +113,13 @@ export interface NearCheckInput extends KnownAddresses {
   signerId?: string;
 }
 
+/** The Stellar request: a transaction envelope in base64 XDR, a web+stellar:tx link or JSON with an xdr, and the account that signs it. */
+export interface StellarCheckInput extends KnownAddresses {
+  chain: "stellar";
+  transaction: string;
+  signer?: string;
+}
+
 export interface CheckInput extends KnownAddresses {
   chainId: ChainId;
   from: string;
@@ -147,8 +156,10 @@ export interface Providers {
 export interface CheckResult {
   verdict: string;
   complete: boolean;
-  /** NEAR only: the account Custos looked at as the one that signs. Null when nobody named one. */
+  /** NEAR and Stellar only: the account Custos looked at as the one that signs. Null when nobody named one. */
   signer?: string | null;
+  /** Stellar only: the account the transaction acts for. */
+  source?: string;
   reasons: Reason[];
   providers: Providers;
   explanation: string;
@@ -332,10 +343,14 @@ export async function checkTransaction(input: unknown, options: RequestOptions =
   });
   const payload = await readJson(response, "Check failed.");
   const result = parseCheckResult(payload);
-  if (!("chain" in tx) || tx.chain !== "near") return result;
+  if (!("chain" in tx) || (tx.chain !== "near" && tx.chain !== "stellar")) return result;
   // "your own account" in the text means this one, so the caller has to see which it is.
-  const { signer } = payload as Record<string, unknown>;
-  return typeof signer === "string" || signer === null ? { ...result, signer } : result;
+  const { signer, source } = payload as Record<string, unknown>;
+  return {
+    ...result,
+    ...(typeof signer === "string" || signer === null ? { signer } : {}),
+    ...(tx.chain === "stellar" && typeof source === "string" ? { source } : {}),
+  };
 }
 
 /** POST /check-signature. The request that is waiting to be signed, never a signature. */
@@ -807,7 +822,49 @@ function hasNearKey(value: unknown, depth = 0, inArgs = false): boolean {
   });
 }
 
-export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput | TronCheckInput | TonCheckInput | NearCheckInput {
+/** Shape only. The API decodes the transaction, and checks who acts in it. */
+function parseStellarInput(record: Record<string, unknown>): StellarCheckInput {
+  if (hasStellarKey(record)) throw new Error(NO_KEYS);
+  rejectUnknown(record, STELLAR_FIELDS);
+  const { signer } = record;
+  if (signer !== undefined && (typeof signer !== "string" || !/^(?:[GC][A-Z2-7]{55}|M[A-Z2-7]{68})$/.test(signer))) {
+    throw new Error("signer must be a Stellar address (G..., or C... for a contract wallet).");
+  }
+  const transaction = typeof record.transaction === "string" ? record.transaction.trim() : "";
+  if (transaction.length === 0 || transaction.length > 64_000) throw new Error("transaction must be a string of at most 64000 characters.");
+  if (transaction.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(transaction);
+    } catch {
+      throw new Error(STELLAR_TRANSACTION);
+    }
+    // A key or seed must not leave this machine.
+    if (hasStellarKey(parsed)) throw new Error(NO_KEYS);
+  } else if (/^web\+stellar:tx\?/i.test(transaction)) {
+    for (const value of new URLSearchParams(transaction.slice(transaction.indexOf("?") + 1)).values()) if (hasStellarSecret(value)) throw new Error(NO_KEYS);
+  } else if (!/^(?:[A-Za-z0-9+/]+={0,2}|[A-Za-z0-9_-]+={0,2})$/.test(transaction)) {
+    throw new Error(STELLAR_TRANSACTION);
+  }
+  return { chain: "stellar", transaction, ...(signer === undefined ? {} : { signer: signer as string }), ...knownAddresses(record) };
+}
+
+const STELLAR_TRANSACTION = "transaction must be a Stellar transaction in base64 XDR, a web+stellar:tx link, or JSON with an xdr.";
+
+/** A key or seed under any name, at any depth. */
+function hasStellarKey(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return hasStellarSecret(value);
+  if (!value || typeof value !== "object" || depth > 12) return false;
+  if (Array.isArray(value) && isNearSeedPhrase(value)) return true;
+  return Object.entries(value).some(([key, item]) => {
+    const name = key.toLowerCase().replaceAll("-", "_");
+    return SECRET_FIELDS.has(name) || TON_KEY_FIELDS.has(name) || STELLAR_KEY_FIELDS.has(name) || hasStellarKey(item, depth + 1);
+  });
+}
+
+const STELLAR_KEY_FIELDS = new Set(["secretseed", "secret_seed"]);
+
+export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput | TronCheckInput | TonCheckInput | NearCheckInput | StellarCheckInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Body must be a JSON object.");
   const record = input as Record<string, unknown>;
   if (record.chain === "starknet") return parseStarknetInput(record);
@@ -815,6 +872,7 @@ export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput |
   if (record.chain === "tron") return parseTronInput(record);
   if (record.chain === "ton") return parseTonInput(record);
   if (record.chain === "near") return parseNearInput(record);
+  if (record.chain === "stellar") return parseStellarInput(record);
   if (Object.prototype.hasOwnProperty.call(record, "chain")) return parseSolanaInput(record);
   for (const key of Object.keys(record)) {
     const normalized = key.toLowerCase().replaceAll("-", "_");

@@ -5,6 +5,7 @@ import {
 import { isTimeout, logProviderFailure, providerHeaders } from './goplus'
 import { NEAR, USDT as NEAR_USDT, WNEAR } from './near/tokens'
 import { NATIVE_MINT } from './solana/programs'
+import { contractOf, USDC as STELLAR_USDC, XLM } from './stellar/assets'
 import { SN_ETH, SN_STRK } from './starknet/tokens'
 import { normalizeType, SUI_TYPE, USDC_TYPE } from './sui/address'
 import { withTimeout } from './time'
@@ -59,7 +60,7 @@ interface Platform {
   probe?: string
 }
 
-/** The 18 mainnets with prices. TON has none. BSC testnet (97) is not here: its coins are worth nothing, and CoinGecko is never asked about it. */
+/** The 19 mainnets with prices. TON has none. BSC testnet (97) is not here: its coins are worth nothing, and CoinGecko is never asked about it. */
 export const PLATFORMS: Readonly<Partial<Record<ChainKey, Platform>>> = {
   56: { id: 'binance-smart-chain', native: 'binancecoin', probe: '0x55d398326f99059ff775485246999027b3197955' },
   8453: { id: 'base', native: 'ethereum', probe: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
@@ -80,6 +81,8 @@ export const PLATFORMS: Readonly<Partial<Record<ChainKey, Platform>>> = {
   sui: { id: 'sui', native: 'sui', probe: USDC_TYPE },
   tron: { id: 'tron', native: 'tron', probe: TRON_USDT },
   near: { id: 'near-protocol', native: 'near', probe: NEAR_USDT },
+  // CoinGecko names assets on Stellar by the C address of their contract.
+  stellar: { id: 'stellar', native: 'stellar', probe: contractOf(STELLAR_USDC) },
 }
 
 export type PriceAnswer =
@@ -124,6 +127,7 @@ function coinId(chain: ChainKey, platform: Platform, asset: string): string | nu
   if (chain === 'starknet') return asset === SN_STRK ? platform.native : asset === SN_ETH ? 'ethereum' : null
   if (chain === 'tron') return asset === TRX || asset === WTRX ? platform.native : null
   if (chain === 'near') return asset === NEAR || asset === WNEAR ? platform.native : null
+  if (chain === 'stellar') return asset === XLM || asset === contractOf(XLM) ? platform.native : null
   // The ERC-20 interface of Arc's native USDC is the same coin.
   if (chain === 5042 && asset.toLowerCase() === ARC_USDC) return platform.native
   // TON is not an EVM chain and has no entry in PLATFORMS, so nothing asks for it. It never reaches the EVM names below.
@@ -131,14 +135,14 @@ function coinId(chain: ChainKey, platform: Platform, asset: string): string | nu
   return asset === nativeSymbol(chain) || asset.toLowerCase() === wrappedNative(chain) ? platform.native : null
 }
 
-/** An asset that is only an id inside something else, so it has no contract address to ask for: TRC-10, and NFTs and NEP-245 tokens on NEAR. */
-const hasNoAddress = (chain: ChainKey, asset: string): boolean => (chain === 'tron' && asset.startsWith('trc10:')) || (chain === 'near' && asset.includes(':'))
+/** An asset that is only an id inside something else, so it has no contract address to ask for: TRC-10, NFTs and NEP-245 tokens on NEAR, and CODE:ISSUER on Stellar. */
+const hasNoAddress = (chain: ChainKey, asset: string): boolean => (chain === 'tron' && asset.startsWith('trc10:')) || ((chain === 'near' || chain === 'stellar') && asset.includes(':'))
 
 function refOf(chain: ChainKey, platform: Platform, asset: string): Ref | null {
   const coin = coinId(chain, platform, asset)
   if (coin) return { key: `price:coin:${coin}`, coin }
   if (asset.length > MAX_TYPE_CHARS || hasNoAddress(chain, asset)) return null
-  const address = chain === 'solana' || chain === 'sui' || chain === 'tron' ? asset : asset.toLowerCase()
+  const address = chain === 'solana' || chain === 'sui' || chain === 'tron' || chain === 'stellar' ? asset : asset.toLowerCase()
   return { key: `price:${platform.id}:${address}`, platform, address }
 }
 

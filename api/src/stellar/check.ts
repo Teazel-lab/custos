@@ -1,0 +1,309 @@
+import { cacheGet, cachePut } from '../cache'
+import { applyReputationCap, dedupe, judge } from '../check'
+import { stateCompleteness, templateExplanation } from '../explain'
+import { knownKey } from '../lookalike'
+import { lookupPrices } from '../prices'
+import type { AppEnv, CheckResponse, Providers, ValueUsd } from '../types'
+import { compareValue, type Flow } from '../value'
+import { analyze } from './analyze'
+import { contractOf, isKnownAsset, issuerOf, XLM } from './assets'
+import { balanceKey, type ExplainedReason } from './context'
+import { actors, collect, type Facts, type Side, type Trade } from './facts'
+import { stellarLookalikes } from './lookalike'
+import type { ParsedStellar, StellarRequestType } from './parse'
+import { clean, clip, coverageExplanation, coverageMessage, Names, summarize, type GapKind } from './plain'
+import { readAccount, readBalance, readLabel, readPool, session, simulate, type Account, type Answer, type Session, type Simulated } from './rpc'
+import { addressOf, isContract, keyBytes } from './strkey'
+import { signedHash, type Memo, type Signature } from './tx'
+
+const DEADLINE_MS = 14_000
+const CHECK_TTL = 60
+/** One call each. Whoever is past a cap is a gap. */
+export const ACTOR_CAP = 5
+export const PARTY_CAP = 8
+export const POOL_CAP = 2
+/** Three calls each. */
+export const TOKEN_CAP = 2
+const UNCHECKED_CAP = 50
+const OPERATION_CAP = 20
+const TEXT_CAP = 900
+
+/** What Stellar coverage looked like for this check. */
+export interface StellarCoverage {
+  /** GoPlus does not cover Stellar, so any asset but the known ones is `missing`. */
+  tokenReputation: 'missing' | 'not_needed'
+  /** `missing` as soon as anybody else receives funds, rights or a call. */
+  addressReputation: 'missing' | 'not_needed'
+  /** Only contract calls are simulated. Everything else is done by the network itself, exactly as it is written. */
+  simulation: 'ok' | 'failed' | 'unavailable' | 'wrong_chain' | 'not_needed'
+  accountState: 'ok' | 'unavailable' | 'wrong_chain' | 'not_needed'
+  /** Assets and accounts that could not be checked. */
+  unchecked: string[]
+  notes: string[]
+}
+
+export interface StellarOperationView {
+  /** The account the operation acts for. */
+  source: string
+  /** As Horizon names it: payment, set_options, invoke_host_function, ... */
+  type: string
+  /** The contract and method of a contract call. */
+  contract?: string
+  method?: string
+}
+
+/** The EVM check response, with the accounts, the operations and Stellar coverage added. Reasons always carry an explanation. */
+export interface StellarCheckResponse extends Omit<CheckResponse, 'reasons'> {
+  chain: 'stellar'
+  /** The account the caller named as the one that signs. Null when the caller named none. */
+  signer: string | null
+  /** The account the transaction acts for, unless an operation names another one. */
+  source: string
+  /** Whoever pays the fee, when that is somebody else (a fee bump). */
+  feeSource?: string
+  requestType: StellarRequestType
+  /** The hash of the transaction on mainnet, as wallets and explorers show it. */
+  hash: string
+  operations: StellarOperationView[]
+  /** Untrusted text or number, chosen by whoever built the transaction. */
+  memo?: { type: string; value: string }
+  reasons: ExplainedReason[]
+  summary: string
+  coverage: StellarCoverage
+}
+
+/**
+ * Stellar mainnet check. Reads every operation, looks at the accounts on a Horizon server verified as mainnet, and simulates
+ * contract calls on a Stellar RPC verified the same way. No reputation source covers Stellar, so a request that involves
+ * anyone else is always incomplete and never `safe`.
+ */
+export async function runStellarCheck(env: AppEnv, input: ParsedStellar, parent?: AbortSignal): Promise<StellarCheckResponse> {
+  return (await judgeStellar(env, input, parent)).result
+}
+
+/** `isFinal` is false when a source was down, so the same check may say more in a moment. */
+async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSignal): Promise<{ result: StellarCheckResponse; isFinal: boolean }> {
+  const on = session(env, parent ?? AbortSignal.timeout(DEADLINE_MS))
+  const { tx, feeBump } = input.envelope
+  const { signer } = input
+  const hasCalls = tx.operations.some((op) => op.type === 'invoke_host_function')
+  const poolIds = [...new Set(tx.operations.flatMap((op) => (op.type === 'liquidity_pool_deposit' || op.type === 'liquidity_pool_withdraw' ? [op.pool] : [])))]
+  // Stellar runs a contract call only when it is the only operation, and so does the simulation.
+  const canSimulate = hasCalls && tx.operations.length === 1
+  const [actorStates, poolStates, sim] = await Promise.all([
+    readAll(actors(input).slice(0, ACTOR_CAP), (id) => readAccount(on, id)),
+    readAll(poolIds.slice(0, POOL_CAP), (id) => readPool(on, id)),
+    canSimulate ? simulate(on, tx) : null,
+  ])
+  const pools = values(poolStates)
+  const facts = collect(input, actorStates, pools, sim?.kind === 'ok' ? sim.value : null)
+
+  const parties = [...facts.parties.keys()].filter((id) => id.startsWith('G') && !actorStates.has(id)).slice(0, PARTY_CAP)
+  const tokens = tokensToRead(facts)
+  const names = new Names(signer)
+  const [partyStates, balances, labels, signatures] = await Promise.all([
+    readAll(parties, (id) => readAccount(on, id)),
+    readBalances(on, facts, tx.source.id),
+    readAll(tokens, (token) => readLabel(on, tx.source.id, token)),
+    checkSignatures(input, actorStates),
+  ])
+  for (const [token, label] of values(labels)) names.setLabel(token, label)
+  const accounts = new Map([...actorStates, ...partyStates])
+  const { values: trades, total, shown } = await compareTrades(on, facts, names)
+  const analysis = analyze({ input, facts, names, accounts, pools, sim, balances: values(balances), values: trades, total, signatures, now: BigInt(Math.floor(Date.now() / 1000)) })
+
+  const lookalike = stellarLookalikes(input.known, facts.parties)
+  const found: ExplainedReason[] = [...lookalike.reasons.map((reason) => ({ ...reason, explanation: reason.explanation ?? reason.message })), ...analysis.reasons]
+  const gaps = new Set<GapKind>(analysis.gaps.map((gap) => gap.kind))
+  const unchecked = [...new Set(analysis.gaps.flatMap((gap) => (gap.subject ? [clean(gap.subject, 200)] : [])))].slice(0, UNCHECKED_CAP)
+  if (gaps.size > 0) found.push({ code: 'token_data_unavailable', severity: 'info', message: coverageMessage(gaps), explanation: coverageExplanation(gaps, unchecked) })
+  const reasons = ordered(dedupe(found) as ExplainedReason[])
+  const providers: Providers = { goplus: 'skipped', honeypot: 'skipped', scamSniffer: 'skipped', registry: 'skipped' }
+  // Missing data never reads as safe: an incomplete safe is a warn, as on every other chain.
+  const { verdict, score, complete } = applyReputationCap(judge(reasons), providers, gaps.size > 0)
+  const simulation = simulationState(hasCalls, sim)
+  const result: StellarCheckResponse = {
+    chain: 'stellar',
+    signer,
+    source: tx.source.id,
+    ...(feeBump ? { feeSource: feeBump.source.id } : {}),
+    requestType: input.type,
+    hash: hex(feeBump ? signedHash(feeBump.bytes, true) : signedHash(tx.bytes)),
+    verdict,
+    score,
+    complete,
+    providers,
+    reasons,
+    operations: operationViews(input),
+    ...memoView(tx.memo),
+    simulation: {
+      mode: simulation === 'ok' || simulation === 'failed' ? 'simulate' : 'call',
+      success: analysis.success && simulation !== 'unavailable' && simulation !== 'wrong_chain',
+      revertReason: analysis.failure ?? (simulation === 'unavailable' || simulation === 'wrong_chain' ? 'simulation unavailable' : null),
+      assetChanges: analysis.assetChanges,
+      approvals: facts.approvals.slice(0, OPERATION_CAP).map((item) => ({ ...item, token: clean(item.token, 200) })),
+    },
+    explanation: stateCompleteness(complete, templateExplanation(verdict, reasons)),
+    summary: summarize(analysis.actions, verdict, complete, reasons),
+    checkedAt: new Date().toISOString(),
+    ...(lookalike.lookalikes.length > 0 ? { lookalikes: lookalike.lookalikes } : {}),
+    ...(shown ? { valueUsd: shown } : {}),
+    coverage: {
+      tokenReputation: gaps.has('token') ? 'missing' : 'not_needed',
+      addressReputation: gaps.has('address') ? 'missing' : 'not_needed',
+      simulation,
+      accountState: stateOf(actorStates.get(signer ?? tx.source.id), signer),
+      unchecked,
+      notes: ['GoPlus, Honeypot.is, ScamSniffer and the Custos registry do not cover Stellar, so assets and accounts there cannot be checked.'],
+    },
+  }
+  const down = [actorStates, partyStates, poolStates, balances, labels].some((answers: ReadonlyMap<string, Answer<unknown>>) => [...answers.values()].some((answer) => answer.kind !== 'ok'))
+  return { result, isFinal: !down && (sim === null || sim.kind === 'ok') && !gaps.has('price') }
+}
+
+function simulationState(hasCalls: boolean, sim: Answer<Simulated> | null): StellarCoverage['simulation'] {
+  if (!hasCalls) return 'not_needed'
+  if (sim === null) return 'failed'
+  return sim.kind === 'ok' ? (sim.value.ok ? 'ok' : 'failed') : sim.kind
+}
+
+function stateOf(answer: Answer<Account> | undefined, signer: string | null): StellarCoverage['accountState'] {
+  if (signer !== null && isContract(signer)) return 'not_needed'
+  return answer?.kind ?? 'unavailable'
+}
+
+const hex = (bytes: Uint8Array): string => [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+const memoView = (memo: Memo): Pick<StellarCheckResponse, 'memo'> => (memo.type === 'none' ? {} : { memo: { type: memo.type, value: clean(memo.value, 100) } })
+
+function operationViews({ envelope: { tx } }: ParsedStellar): StellarOperationView[] {
+  return tx.operations.slice(0, OPERATION_CAP).map((op) => ({
+    source: (op.source ?? tx.source).id,
+    type: op.type,
+    ...(op.type === 'invoke_host_function' && op.call.type === 'invoke' ? { contract: op.call.contract, method: op.call.fn } : {}),
+  }))
+}
+
+async function readAll<T>(items: string[], read: (item: string) => Promise<Answer<T>>): Promise<Map<string, Answer<T>>> {
+  return new Map(await Promise.all(items.map(async (item): Promise<[string, Answer<T>]> => [item, await read(item)])))
+}
+
+/** What was read. Anything that did not answer is left out, and the rules treat it as a gap. */
+function values<T>(answers: Map<string, Answer<T | null>>): Map<string, T> {
+  return new Map([...answers].flatMap(([key, answer]): [string, T][] => (answer.kind === 'ok' && answer.value !== null ? [[key, answer.value]] : [])))
+}
+
+/** Token contracts that no classic asset stands behind. */
+const tokensToRead = (facts: Facts): string[] => [...new Set([...facts.moves.map((move) => move.asset), ...facts.approvals.map((item) => item.token)])].filter((asset) => asset !== XLM && issuerOf(asset) === null).slice(0, TOKEN_CAP)
+
+/** Balances that Horizon does not know: of token contracts, and of accounts that are contracts themselves. */
+function readBalances(on: Session, { moves }: Facts, source: string): Promise<Map<string, Answer<bigint | null>>> {
+  const pairs = new Map(moves.flatMap(({ owner, asset }): [string, [string, string]][] =>
+    ((asset !== XLM && issuerOf(asset) === null) || isContract(owner) ? [[balanceKey(owner, asset), [contractOf(asset), owner]]] : [])))
+  return readAll([...pairs.keys()].slice(0, TOKEN_CAP), (key) => readBalance(on, source, ...pairs.get(key)!))
+}
+
+/** What each trade gives and gets in USD, for the assets Custos knows. CoinGecko lists them by their contract. */
+async function compareTrades(on: Session, facts: Facts, names: Names): Promise<{ values: Map<Trade, ValueUsd>; total: ValueUsd | null; shown: ValueUsd | null }> {
+  // An asset nobody vouches for has no price Custos would trust, and then the other side cannot be compared either.
+  const trades = facts.trades.filter((trade) => [...trade.out, ...trade.back].every((side) => isKnownAsset(side.asset)))
+  const found = new Map<Trade, ValueUsd>()
+  if (trades.length === 0) return { values: found, total: null, shown: null }
+  const priced = (asset: string) => (asset === XLM ? XLM : contractOf(asset))
+  const prices = await lookupPrices(on.env, 'stellar', [...new Set(trades.flatMap((trade) => [...trade.out, ...trade.back].map((side) => priced(side.asset))))], on.signal)
+  const byKey = new Map([...prices].map(([asset, price]) => [facts.assetOf(asset), price]))
+  const flow = (sides: Side[]): Flow[] => {
+    const sums = new Map<string, bigint>()
+    for (const { asset, amount } of sides) sums.set(asset, (sums.get(asset) ?? 0n) + amount)
+    return [...sums].map(([asset, amount]) => ({ asset, amount, decimals: names.decimals(asset), vouched: true }))
+  }
+  const compare = (list: Trade[]) => compareValue(byKey, { out: flow(list.flatMap((trade) => trade.out)), in: flow(list.flatMap((trade) => trade.back)) })
+  for (const trade of trades) {
+    const value = compare([trade])
+    if (value) found.set(trade, value)
+  }
+  const total = compare(trades)
+  // The field is about what comes back to the wallet, so it needs every trade, and none that pays somebody else.
+  const isWhole = trades.length === facts.trades.length && trades.every((trade) => trade.to === trade.owner)
+  return { values: found, total, shown: isWhole ? total : null }
+}
+
+/**
+ * Finds the key of each signature by its hint and verifies it on the hash for mainnet. A signature that fits none of the
+ * accounts in the transaction can be from anybody.
+ */
+async function checkSignatures({ envelope: { tx, feeBump }, signer }: ParsedStellar, accounts: ReadonlyMap<string, Answer<Account>>): Promise<'ok' | 'forged' | 'unchecked'> {
+  const keys = new Set([...actorsOf(accounts), tx.source.id, ...tx.operations.flatMap((op) => op.source?.id ?? []), ...(feeBump ? [feeBump.source.id] : []), ...tx.extraSigners.filter((item) => item.type === 'key').map((item) => item.id), ...(signer !== null && !isContract(signer) ? [signer] : [])])
+  const all: [Signature, Uint8Array][] = [...tx.signatures.map((item): [Signature, Uint8Array] => [item, signedHash(tx.bytes)]), ...(feeBump ? feeBump.signatures.map((item): [Signature, Uint8Array] => [item, signedHash(feeBump.bytes, true)]) : [])]
+  const states = await Promise.all(all.map(async ([{ hint, bytes }, hash]) => {
+    const fitting = [...keys].filter((id) => keyBytes(id).subarray(28).every((byte, i) => byte === hint[i]))
+    if (fitting.length === 0) return 'unchecked'
+    const results = await Promise.all(fitting.map((id) => verify(keyBytes(id), bytes, hash)))
+    return results.includes('ok') ? 'ok' : results.includes('unchecked') ? 'unchecked' : 'forged'
+  }))
+  return states.includes('forged') ? 'forged' : states.includes('unchecked') ? 'unchecked' : 'ok'
+}
+
+/** Accounts that were read, and the keys that may sign for them. */
+const actorsOf = (accounts: ReadonlyMap<string, Answer<Account>>): string[] =>
+  [...accounts].flatMap(([id, answer]) => [id, ...(answer.kind === 'ok' ? answer.value.signers.flatMap((item) => (item.key.startsWith('G') && addressOf(item.key) ? [item.key] : [])) : [])])
+
+async function verify(key: Uint8Array, signature: Uint8Array, hash: Uint8Array): Promise<'ok' | 'forged' | 'unchecked'> {
+  if (signature.length !== 64) return 'forged'
+  try {
+    const imported = await crypto.subtle.importKey('raw', key as BufferSource, { name: 'Ed25519' }, false, ['verify'])
+    return (await crypto.subtle.verify({ name: 'Ed25519' }, imported, signature as BufferSource, hash as BufferSource)) ? 'ok' : 'forged'
+  } catch {
+    return 'unchecked'
+  }
+}
+
+const RANK = { danger: 0, warn: 1, info: 2 }
+
+/** Worst first, and with the text cut, so that many findings cannot bury the one that matters. */
+function ordered(reasons: ExplainedReason[]): ExplainedReason[] {
+  return [...reasons]
+    .sort((a, b) => RANK[a.severity] - RANK[b.severity])
+    .map((reason) => ({ ...reason, message: clip(reason.message, TEXT_CAP), explanation: clip(reason.explanation, TEXT_CAP) }))
+}
+
+export interface CachedStellarCheck {
+  result: StellarCheckResponse
+  hit: boolean
+}
+
+/** runStellarCheck behind the same 60s request-hash cache as EVM checks. A check with a source that was down is not cached. */
+export async function cachedStellarCheck(env: AppEnv, input: ParsedStellar): Promise<CachedStellarCheck> {
+  const key = `check:stellar:${await stellarRequestHash(input)}`
+  const cached = await cacheGet(env.CACHE, key)
+  if (cached !== null) {
+    try {
+      return { result: JSON.parse(cached) as StellarCheckResponse, hit: true }
+    } catch {
+      // A corrupt entry is a miss.
+    }
+  }
+  const { result, isFinal } = await judgeStellar(env, input)
+  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify(result), CHECK_TTL)
+  return { result, hit: false }
+}
+
+/** Covers everything the rules read: the whole input, the account to protect, who named it, and the known addresses. */
+export async function stellarRequestHash({ source, signer, claimed, known }: ParsedStellar): Promise<string> {
+  const canonical = JSON.stringify(['stellar', source, signer, claimed, knownKey(known)])
+  return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical))))
+}
+
+/** One log line per uncached check. No transaction, no accounts, no memo. */
+export function logStellarCheck(route: 'check' | 'mcp', plan: string, result: StellarCheckResponse): void {
+  console.log(JSON.stringify({
+    route,
+    plan,
+    chain: 'stellar',
+    requestType: result.requestType,
+    verdict: result.verdict,
+    score: result.score,
+    complete: result.complete,
+    mode: result.simulation.mode,
+    reasons: result.reasons.map((reason) => reason.code),
+  }))
+}

@@ -4,7 +4,7 @@ description: >-
   MANDATORY pre-sign security check. Load this skill BEFORE preparing, signing, or
   broadcasting anything on BNB Smart Chain (BSC, BNB Chain, chain 56), BSC testnet
   (chain 97), Base (chain 8453), Ethereum (chain 1), Arbitrum One (chain 42161),
-  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), Robinhood Chain (chain 4663), HyperEVM (chain 999), Avalanche (chain 43114), Optimism (chain 10), World Chain (chain 480), or peaq (chain 3338), or on Solana, Starknet, Sui, Tron, TON or NEAR mainnet: any send, transfer, payment, token approval
+  Polygon (chain 137), Arc (chain 5042), Elysium (chain 99901), Robinhood Chain (chain 4663), HyperEVM (chain 999), Avalanche (chain 43114), Optimism (chain 10), World Chain (chain 480), or peaq (chain 3338), or on Solana, Starknet, Sui, Tron, TON, NEAR or Stellar mainnet: any send, transfer, payment, token approval
   (approve, permit, setApprovalForAll), revoke, swap, trade, contract call, deploy,
   bridge, stake, or mint, including through a wallet CLI such as baw or cast.
   Check the transaction with Custos (custos_check or POST /check) and obey the verdict.
@@ -17,10 +17,10 @@ description: >-
 
 ## MANDATORY pre-sign check
 
-Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338`, and on Solana, Starknet, Sui, Tron, TON and NEAR mainnet:
+Do this every time, without being asked, for every transaction, token approval, or swap on chain `56`, `97`, `8453`, `1`, `42161`, `137`, `5042`, `99901`, `4663`, `999`, `43114`, `10`, `480`, or `3338`, and on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar mainnet:
 
 1. Run the check **before preparing or signing**: `custos_check` if the MCP tool is there, otherwise `POST /check` (below), on the exact `chainId`, `from`, `to`, `data`, and `value`. Check again if any of them changes.
-   On Solana, Starknet, Sui, Tron, TON and NEAR, use the fields in **Solana, Starknet, Sui, Tron, TON and NEAR** below instead.
+   On Solana, Starknet, Sui, Tron, TON, NEAR and Stellar, use the fields in **Solana, Starknet, Sui, Tron, TON, NEAR and Stellar** below instead.
    For a message or typed data to sign (permit, Permit2, x402, order, login), use **Signature requests** below instead.
 2. **Block** (`danger`): abort. Do not sign or submit. Tell the owner why.
 3. **Warn** (`warn`, or `complete: false`): show the warning and get the owner's explicit confirmation before anything is signed.
@@ -60,9 +60,9 @@ On Robinhood Chain, Avalanche and Optimism, GoPlus checks tokens and spenders li
 
 On World Chain, GoPlus checks tokens but has no spender or contract data, so a check that involves a spender or contract comes back with `complete: false` (reason `token_data_unavailable`). Treat it the same way. The native coin is `ETH`.
 
-Solana mainnet, Starknet mainnet, Sui mainnet, Tron mainnet, TON mainnet and NEAR mainnet are also covered. They are not EVM and have no chain id: see **Solana, Starknet, Sui, Tron, TON and NEAR** below.
+Solana mainnet, Starknet mainnet, Sui mainnet, Tron mainnet, TON mainnet, NEAR mainnet and Stellar mainnet are also covered. They are not EVM and have no chain id: see **Solana, Starknet, Sui, Tron, TON, NEAR and Stellar** below.
 
-If the chain is not one of those fourteen, Solana, Starknet, Sui, Tron, TON, or NEAR, this skill does not apply. Do not invent another Custos URL.
+If the chain is not one of those fourteen, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar, this skill does not apply. Do not invent another Custos URL.
 
 ## Request
 
@@ -92,9 +92,9 @@ Body, and only these fields:
 
 Read `verdict`, `complete`, `reasons`, and `providers` from the JSON response. `verdict` is `safe`, `warn`, or `danger`. `complete` is a boolean. `reasons` is a list of `{ code, severity, message }`. `providers` says whether `goplus`, `honeypot`, `scamSniffer`, and `registry` answered (`answered`, `failed`, `skipped`, or `unconfigured` for the registry).
 
-### Solana, Starknet, Sui, Tron, TON and NEAR
+### Solana, Starknet, Sui, Tron, TON, NEAR and Stellar
 
-These six are not EVM, so the body is different. Send it to the same `POST /check`, or pass the same fields to `custos_check`. Do not add `chainId`, `from`, `to`, `data`, or `value`. Solana, Tron, TON and NEAR also take the optional `recentAddresses` above. Starknet and Sui do not. `scripts/check.mjs` and every other Custos tool are EVM only.
+These seven are not EVM, so the body is different. Send it to the same `POST /check`, or pass the same fields to `custos_check`. Do not add `chainId`, `from`, `to`, `data`, or `value`. Solana, Tron, TON, NEAR and Stellar also take the optional `recentAddresses` above. Starknet and Sui do not. `scripts/check.mjs` and every other Custos tool are EVM only.
 
 Solana mainnet: `transaction` is the base64 serialized transaction (legacy or v0, signed or unsigned) and `signer` is the base58 public key that signs it.
 
@@ -153,6 +153,14 @@ NEAR mainnet: `transaction` is the transaction in base64 (Borsh, signed or unsig
 ```
 
 `danger` means do not sign. The most important cases are `near_full_access_key` and `near_contract_deploy`, which let somebody else move everything in the account, `near_account_delete`, which sends all of its NEAR away, and `balance_drain`. No airdrop, claim or login needs any of them. NEAR has no simulation and no source covers its accounts, so a check that calls a contract or sends something to another account comes back with `complete: false`. Warn and ask the owner. Check again if you rebuild the transaction.
+
+Stellar mainnet: `transaction` is the transaction envelope in base64 XDR (signed or unsigned, also a fee bump), a `web+stellar:tx` link, or `{ xdr, networkPassphrase }`. With `custos_check`, send an object as a JSON string. Always send `signer`, the `G...` address of the connected account of the user, taken from the wallet and never from the app. A transaction only names the accounts it acts for. Without `signer` the text names that account and does not call it the user's, and a transaction for more than one account is never `safe`. `source` in the result is the account the transaction acts for.
+
+```json
+{ "chain": "stellar", "transaction": "<base64 XDR>", "signer": "<G... address>" }
+```
+
+`danger` means do not sign. The most important cases are `stellar_account_merge`, which closes the account and sends all of its XLM away, `stellar_signer_added` and `stellar_master_key_off`, which let somebody else control it, `unlimited_approval`, also inside a contract authorization, and `balance_drain`. No airdrop, claim or login needs any of them. A login request (`stellar_login`) moves nothing, but whoever gets the signature is logged in as the user. No source covers accounts or assets on Stellar, so a check that sends something to another account or calls an app comes back with `complete: false`. Warn and ask the owner. Check again if you rebuild the transaction. Never send a secret seed (`S...`).
 
 ### Signature requests
 

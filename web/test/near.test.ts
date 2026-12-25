@@ -55,7 +55,7 @@ describe('NEAR on the site', () => {
       expect(read('src', file), file).toContain('chain "near"')
       expect(read('src', file), file).toContain('CHECK_NEAR')
     }
-    expect(TERMS.flatMap((section) => section.blocks.flat()).join('\n')).toContain('Tron mainnet, TON mainnet and NEAR mainnet')
+    expect(TERMS.flatMap((section) => section.blocks.flat()).join('\n')).toContain('Tron mainnet, TON mainnet, NEAR mainnet and Stellar mainnet')
     expect(LEGAL_UPDATED).toBe('16 December 2026')
     expect(read('public', 'llms.txt')).toContain('NEAR mainnet')
     expect(read('public', 'llms-full.txt')).toContain('"chain": "near"')
@@ -63,11 +63,11 @@ describe('NEAR on the site', () => {
 
   it('claims no simulation for NEAR, and still does for the other chains', () => {
     const answers = FAQ.map((item) => item.answer)
-    expect(answers.find((text) => text.startsWith('Custos is a pre-sign'))).toContain('Tron, TON or NEAR, Custos simulates it (NEAR has no simulation, so there it reads what the transaction asks for) and flags')
-    expect(answers.find((text) => text.startsWith('No. Custos never asks'))).toContain('The API simulates the transaction, or on NEAR reads what it asks for, and returns a verdict.')
+    expect(answers.find((text) => text.startsWith('Custos is a pre-sign'))).toContain('Tron, TON, NEAR or Stellar, Custos simulates it (NEAR has no simulation, and Stellar only one for contract calls, so there it reads what the transaction asks for) and flags')
+    expect(answers.find((text) => text.startsWith('No. Custos never asks'))).toContain('The API simulates the transaction, or on NEAR and Stellar reads what it asks for, and returns a verdict.')
     for (const file of ['pages.ts', 'prerender.ts']) {
       const line = read('src', file).split('\n').find((text) => text.includes('Custos simulates every transaction'))
-      expect(line, file).toContain('Solana, Starknet, Sui, Tron or TON, reads every one on NEAR, which has no simulation, and flags')
+      expect(line, file).toContain('Solana, Starknet, Sui, Tron or TON, reads every one on NEAR, which has no simulation, and on Stellar, where it simulates contract calls, and flags')
     }
   })
 

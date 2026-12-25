@@ -32,6 +32,11 @@ export const CHECK_NEAR = `curl -s -X POST ${API_BASE}/check \\
   -H 'Content-Type: application/json' \\
   -d '{"chain":"near","transaction":{"signerId":"YOUR_ACCOUNT.near","receiverId":"RECIPIENT.near","actions":[{"type":"Transfer","params":{"deposit":"1000000000000000000000000"}}]},"signerId":"YOUR_ACCOUNT.near"}'`
 
+/** The base64 XDR a wallet is asked to sign. The signer is the connected account, taken from the wallet. */
+export const CHECK_STELLAR = `curl -s -X POST ${API_BASE}/check \\
+  -H 'Content-Type: application/json' \\
+  -d '{"chain":"stellar","transaction":"TRANSACTION_ENVELOPE_XDR","signer":"G_YOUR_ACCOUNT"}'`
+
 export const CHECK_FETCH = `const response = await fetch("${API_BASE}/check", {
   method: "POST",
   headers: { "content-type": "application/json" },
