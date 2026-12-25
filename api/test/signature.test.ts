@@ -1062,7 +1062,7 @@ describe('request validation', () => {
 
   it('shows the expected shape in the error', async () => {
     expect((await send(text('hi', { method: 'nope' }))).body.error).toContain('"method": "personal_sign"')
-    expect((await send(text('hi', { chainId: 'solana' }))).body.error).toContain('EVM chains only, not Solana, Starknet, Sui, Tron or TON')
+    expect((await send(text('hi', { chainId: 'solana' }))).body.error).toContain('EVM chains only, not Solana, Starknet, Sui, Tron, TON or NEAR')
     expect((await send(text('hi', { chainId: 'sui' }))).body.error).toContain('not supported on Sui yet')
     expect((await send(text('hi', { chain: 'starknet' }))).body.error).toContain('not supported on Starknet yet')
   })

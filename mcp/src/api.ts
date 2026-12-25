@@ -1,4 +1,5 @@
 import { authHeaders, checkBilling, type CheckBilling } from "./billing.js";
+import { hasNearPrivateKey, isNearSeedPhrase } from "./near-secrets.js";
 import { CLIENT_HEADERS, USER_AGENT } from "./version.js";
 
 /** Live Custos API. Override with CUSTOS_API_URL for a local worker. It must be https, or http on this machine. */
@@ -11,7 +12,7 @@ export const API_HEADERS = {
   ...CLIENT_HEADERS,
 };
 
-/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM, Solana, Tron and TON only. */
+/** Both names mean the same list: addresses the user already knows, for the address poisoning check. EVM, Solana, Tron, TON and NEAR only. */
 const KNOWN_FIELDS = ["recentAddresses", "knownAddresses"] as const;
 const CHECK_FIELDS = new Set(["chainId", "from", "to", "data", "value", "authorizationList", ...KNOWN_FIELDS]);
 const SOLANA_FIELDS = new Set(["chain", "transaction", "signer", ...KNOWN_FIELDS]);
@@ -25,6 +26,7 @@ const STARKNET_FIELDS = new Set(["chain", "account", "calls"]);
 const SUI_FIELDS = new Set(["chain", "transaction", "sender"]);
 const TRON_FIELDS = new Set(["chain", "transaction", "owner", ...KNOWN_FIELDS]);
 const TON_FIELDS = new Set(["chain", "transaction", "wallet", ...KNOWN_FIELDS]);
+const NEAR_FIELDS = new Set(["chain", "transaction", "signerId", ...KNOWN_FIELDS]);
 const STARKNET_CALL_FIELDS = new Set(["contract_address", "entrypoint", "calldata"]);
 const SIGNATURE_FIELDS = new Set(["chainId", "from", "method", "typedData", "message", "authorization", ...KNOWN_FIELDS]);
 const SECRET_FIELDS = new Set([
@@ -102,6 +104,13 @@ export interface TonCheckInput extends KnownAddresses {
   wallet?: string;
 }
 
+/** The NEAR request: a transaction in base64 or as JSON, or a signMessage request, and the account that signs it. */
+export interface NearCheckInput extends KnownAddresses {
+  chain: "near";
+  transaction: string;
+  signerId?: string;
+}
+
 export interface CheckInput extends KnownAddresses {
   chainId: ChainId;
   from: string;
@@ -138,6 +147,8 @@ export interface Providers {
 export interface CheckResult {
   verdict: string;
   complete: boolean;
+  /** NEAR only: the account Custos looked at as the one that signs. Null when nobody named one. */
+  signer?: string | null;
   reasons: Reason[];
   providers: Providers;
   explanation: string;
@@ -320,7 +331,11 @@ export async function checkTransaction(input: unknown, options: RequestOptions =
     signal: AbortSignal.timeout(20_000),
   });
   const payload = await readJson(response, "Check failed.");
-  return parseCheckResult(payload);
+  const result = parseCheckResult(payload);
+  if (!("chain" in tx) || tx.chain !== "near") return result;
+  // "your own account" in the text means this one, so the caller has to see which it is.
+  const { signer } = payload as Record<string, unknown>;
+  return typeof signer === "string" || signer === null ? { ...result, signer } : result;
 }
 
 /** POST /check-signature. The request that is waiting to be signed, never a signature. */
@@ -753,13 +768,53 @@ function hasKey(value: unknown, depth = 0): boolean {
   });
 }
 
-export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput | TronCheckInput | TonCheckInput {
+/** Shape only. The API decodes the transaction, and checks that the account is the signer inside. */
+function parseNearInput(record: Record<string, unknown>): NearCheckInput {
+  if (hasNearKey(record)) throw new Error(NO_KEYS);
+  rejectUnknown(record, NEAR_FIELDS);
+  const { signerId } = record;
+  if (signerId !== undefined && (typeof signerId !== "string" || signerId.length < 2 || signerId.length > 64 || !NEAR_ACCOUNT.test(signerId))) {
+    throw new Error("signerId must be a NEAR account ID, like alice.near.");
+  }
+  const transaction = typeof record.transaction === "string" ? record.transaction.trim() : "";
+  if (transaction.length === 0 || transaction.length > 64_000) throw new Error("transaction must be a string of at most 64000 characters.");
+  if (/^[[{]/.test(transaction)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(transaction);
+    } catch {
+      throw new Error(NEAR_TRANSACTION);
+    }
+    // A key or seed must not leave this machine.
+    if (hasNearKey(parsed)) throw new Error(NO_KEYS);
+  } else if (!/^(?:[A-Za-z0-9+/]+={0,2}|[A-Za-z0-9_-]+={0,2})$/.test(transaction)) {
+    throw new Error(NEAR_TRANSACTION);
+  }
+  return { chain: "near", transaction, ...(signerId === undefined ? {} : { signerId: signerId as string }), ...knownAddresses(record) };
+}
+
+const NEAR_TRANSACTION = "transaction must be a NEAR transaction in base64, or JSON.";
+const NEAR_ACCOUNT = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+
+/** A key or seed under any name, at any depth. The arguments of a call may have fields with any name. */
+function hasNearKey(value: unknown, depth = 0, inArgs = false): boolean {
+  if (typeof value === "string") return hasNearPrivateKey(value) || isNearSeedPhrase(value.trim().split(/\s+/, 25));
+  if (!value || typeof value !== "object" || depth > 12) return false;
+  if (Array.isArray(value) && isNearSeedPhrase(value)) return true;
+  return Object.entries(value).some(([key, item]) => {
+    const name = key.toLowerCase().replaceAll("-", "_");
+    return (!inArgs && (SECRET_FIELDS.has(name) || TON_KEY_FIELDS.has(name))) || hasNearKey(item, depth + 1, inArgs || key === "args");
+  });
+}
+
+export function parseCheckInput(input: unknown): CheckInput | SolanaCheckInput | StarknetCheckInput | SuiCheckInput | TronCheckInput | TonCheckInput | NearCheckInput {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Body must be a JSON object.");
   const record = input as Record<string, unknown>;
   if (record.chain === "starknet") return parseStarknetInput(record);
   if (record.chain === "sui") return parseSuiInput(record);
   if (record.chain === "tron") return parseTronInput(record);
   if (record.chain === "ton") return parseTonInput(record);
+  if (record.chain === "near") return parseNearInput(record);
   if (Object.prototype.hasOwnProperty.call(record, "chain")) return parseSolanaInput(record);
   for (const key of Object.keys(record)) {
     const normalized = key.toLowerCase().replaceAll("-", "_");

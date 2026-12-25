@@ -50,8 +50,8 @@ describe('Solana on the site', () => {
     expect(FAQ.map((item) => item.answer).join('\n')).toContain('Solana mainnet')
     expect(read('src', 'pages.ts')).toContain('chain "solana"')
     expect(read('src', 'prerender.ts')).toContain('chain "solana"')
-    // Mainnets: every EVM chain but BSC testnet (97), plus Solana, Starknet, Sui, Tron and TON. The description names three of them.
-    const mainnets = CHAIN_IDS.filter((id) => id !== 97).length + 5
+    // Mainnets: every EVM chain but BSC testnet (97), plus Solana, Starknet, Sui, Tron, TON and NEAR. The description names three of them.
+    const mainnets = CHAIN_IDS.filter((id) => id !== 97).length + 6
     const description = `When money is involved, trust isn't optional. Custos reviews a transaction on BNB Chain, Base, Solana and ${mainnets - 3} more chains before an AI agent signs it.`
     expect(description).toMatch(/Solana/)
     expect(description.length).toBeLessThanOrEqual(200)

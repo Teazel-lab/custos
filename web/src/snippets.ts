@@ -27,6 +27,11 @@ export const CHECK_TON = `curl -s -X POST ${API_BASE}/check \\
   -H 'Content-Type: application/json' \\
   -d '{"chain":"ton","transaction":{"network":"-239","messages":[{"address":"RECIPIENT_ADDRESS","amount":"1000000000"}]},"wallet":"UQ_YOUR_ADDRESS"}'`
 
+/** What an app hands to a NEAR wallet. The deposit is in yoctoNEAR, so this sends 1 NEAR. The outer signerId is the connected account. */
+export const CHECK_NEAR = `curl -s -X POST ${API_BASE}/check \\
+  -H 'Content-Type: application/json' \\
+  -d '{"chain":"near","transaction":{"signerId":"YOUR_ACCOUNT.near","receiverId":"RECIPIENT.near","actions":[{"type":"Transfer","params":{"deposit":"1000000000000000000000000"}}]},"signerId":"YOUR_ACCOUNT.near"}'`
+
 export const CHECK_FETCH = `const response = await fetch("${API_BASE}/check", {
   method: "POST",
   headers: { "content-type": "application/json" },

@@ -143,6 +143,12 @@ TONCENTER_API_KEY=
 # Optional tonapi key. Sent to tonapi.io only, as a bearer token.
 TONAPI_KEY=
 
+# NEAR mainnet JSON-RPC. Its status must name the chain mainnet and the mainnet genesis block or it is not used. Empty,
+# wrong-chain or failing falls back to https://free.rpc.fastnear.com, then https://rpc.mainnet.near.org.
+NEAR_RPC_URL=
+# Optional FastNEAR key. Sent to fastnear.com only, as a bearer token. Use it with NEAR_RPC_URL=https://rpc.mainnet.fastnear.com.
+FASTNEAR_API_KEY=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 

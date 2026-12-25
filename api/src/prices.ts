@@ -3,6 +3,7 @@ import {
   ARB_USDC, ARC_USDC, AVAX_USDC, ELYSIUM_USDC, ETH_USDC, HYPEREVM_USDC, nativeSymbol, OP_USDC, POLYGON_USDC, ROBINHOOD_USDG, WORLD_USDC, wrappedNative,
 } from './chains'
 import { isTimeout, logProviderFailure, providerHeaders } from './goplus'
+import { NEAR, USDT as NEAR_USDT, WNEAR } from './near/tokens'
 import { NATIVE_MINT } from './solana/programs'
 import { SN_ETH, SN_STRK } from './starknet/tokens'
 import { normalizeType, SUI_TYPE, USDC_TYPE } from './sui/address'
@@ -58,7 +59,7 @@ interface Platform {
   probe?: string
 }
 
-/** The 17 mainnets. BSC testnet (97) is not here: its coins are worth nothing, and CoinGecko is never asked about it. */
+/** The 18 mainnets with prices. TON has none. BSC testnet (97) is not here: its coins are worth nothing, and CoinGecko is never asked about it. */
 export const PLATFORMS: Readonly<Partial<Record<ChainKey, Platform>>> = {
   56: { id: 'binance-smart-chain', native: 'binancecoin', probe: '0x55d398326f99059ff775485246999027b3197955' },
   8453: { id: 'base', native: 'ethereum', probe: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
@@ -78,6 +79,7 @@ export const PLATFORMS: Readonly<Partial<Record<ChainKey, Platform>>> = {
   starknet: { id: 'starknet', native: 'starknet', probe: SN_STRK },
   sui: { id: 'sui', native: 'sui', probe: USDC_TYPE },
   tron: { id: 'tron', native: 'tron', probe: TRON_USDT },
+  near: { id: 'near-protocol', native: 'near', probe: NEAR_USDT },
 }
 
 export type PriceAnswer =
@@ -121,6 +123,7 @@ function coinId(chain: ChainKey, platform: Platform, asset: string): string | nu
   if (chain === 'sui') return asset === SUI_TYPE ? platform.native : null
   if (chain === 'starknet') return asset === SN_STRK ? platform.native : asset === SN_ETH ? 'ethereum' : null
   if (chain === 'tron') return asset === TRX || asset === WTRX ? platform.native : null
+  if (chain === 'near') return asset === NEAR || asset === WNEAR ? platform.native : null
   // The ERC-20 interface of Arc's native USDC is the same coin.
   if (chain === 5042 && asset.toLowerCase() === ARC_USDC) return platform.native
   // TON is not an EVM chain and has no entry in PLATFORMS, so nothing asks for it. It never reaches the EVM names below.
@@ -128,20 +131,21 @@ function coinId(chain: ChainKey, platform: Platform, asset: string): string | nu
   return asset === nativeSymbol(chain) || asset.toLowerCase() === wrappedNative(chain) ? platform.native : null
 }
 
-const isTrc10 = (chain: ChainKey, asset: string): boolean => chain === 'tron' && asset.startsWith('trc10:')
+/** An asset that is only an id inside something else, so it has no contract address to ask for: TRC-10, and NFTs and NEP-245 tokens on NEAR. */
+const hasNoAddress = (chain: ChainKey, asset: string): boolean => (chain === 'tron' && asset.startsWith('trc10:')) || (chain === 'near' && asset.includes(':'))
 
 function refOf(chain: ChainKey, platform: Platform, asset: string): Ref | null {
   const coin = coinId(chain, platform, asset)
   if (coin) return { key: `price:coin:${coin}`, coin }
-  if (asset.length > MAX_TYPE_CHARS || isTrc10(chain, asset)) return null
+  if (asset.length > MAX_TYPE_CHARS || hasNoAddress(chain, asset)) return null
   const address = chain === 'solana' || chain === 'sui' || chain === 'tron' ? asset : asset.toLowerCase()
   return { key: `price:${platform.id}:${address}`, platform, address }
 }
 
 /**
  * Prices for assets as they are named in `simulation.assetChanges`. Never throws, and answers within PRICE_BUDGET_MS.
- * The map is empty for a chain without prices and for more than PRICE_ASSET_CAP assets. A TRC-10 token has an id and no
- * contract address, so it is never asked for and stays `unknown`.
+ * The map is empty for a chain without prices and for more than PRICE_ASSET_CAP assets. An asset without a
+ * contract address of its own is never asked for and stays `unknown`.
  */
 export async function lookupPrices(env: AppEnv, chain: ChainKey, assets: string[], signal?: AbortSignal): Promise<Prices> {
   const platform = PLATFORMS[chain]
@@ -155,7 +159,7 @@ export async function lookupPrices(env: AppEnv, chain: ChainKey, assets: string[
     // What did arrive is in the book. The rest is unknown.
   }
   const { entries } = bookFor(env.CACHE)
-  for (const [asset, ref] of refs) answers.set(asset, ref ? answerOf(entries.get(ref.key)) : { state: isTrc10(chain, asset) ? 'unknown' : 'unpriced' })
+  for (const [asset, ref] of refs) answers.set(asset, ref ? answerOf(entries.get(ref.key)) : { state: hasNoAddress(chain, asset) ? 'unknown' : 'unpriced' })
   return answers
 }
 

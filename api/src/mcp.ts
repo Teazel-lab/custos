@@ -15,7 +15,7 @@ import { WALLET_SENTENCE } from './messages'
 import { allowRequest } from './ratelimit'
 import { reportFor } from './registry'
 import { statusAddress, statusFor } from './status'
-import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, trackSuiCheck, trackTronCheck, trackTonCheck, type Background } from './telemetry'
+import { trackCheck, trackSignatureCheck, trackSolanaCheck, trackStarknetCheck, trackSuiCheck, trackTronCheck, trackTonCheck, trackNearCheck, type Background } from './telemetry'
 import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
 import { cachedStarknetCheck, logStarknetCheck } from './starknet/check'
 import { isStarknetBody, MAX_CALLDATA_PER_CALL, MAX_CALLS, parseStarknetTx } from './starknet/parse'
@@ -29,6 +29,9 @@ import { namesTron } from './tron/unsupported'
 import { cachedTonCheck, logTonCheck } from './ton/check'
 import { isTonBody, parseTonTx } from './ton/parse'
 import { namesTon } from './ton/unsupported'
+import { cachedNearCheck, logNearCheck } from './near/check'
+import { isNearBody, parseNearTx } from './near/parse'
+import { namesNear } from './near/unsupported'
 import { logSignatureCheck, runSignatureCheck } from './signature/check'
 import { MAX_MESSAGE, parseSignatureRequest, SIGN_METHODS } from './signature/parse'
 import { CHAIN_ERROR, isChainId } from './chains'
@@ -48,8 +51,8 @@ const SERVER_INFO = { name: 'custos-hosted', title: 'Custos', version: '1.0.0' }
 
 /** Sent on initialize. mcp/src/server.ts has the same text. */
 const PRESIGN_INSTRUCTIONS =
-  'ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron or TON transaction, approval (approve, permit, setApprovalForAll) or swap; custos_check_signature for messages/typed data. ' +
-  'Pass exact chainId, from, to, data, value (chain solana: transaction, signer; starknet: account, calls; sui: transaction, sender; tron: transaction; ton: transaction); recheck on change. ' +
+  'ALWAYS call custos_check BEFORE preparing, signing or broadcasting any BNB (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, TON or NEAR transaction, approval (approve, permit, setApprovalForAll) or swap; custos_check_signature for messages/typed data. ' +
+  'Pass exact chainId, from, to, data, value (chain solana: transaction, signer; starknet: account, calls; sui: transaction, sender; tron: transaction; ton: transaction; near: transaction); recheck on change. ' +
   'BLOCK (danger): stop, do not sign or submit; say why. Danger stands even when complete is false. ' +
   'WARN (warn or complete false): show it; get an explicit yes. ' +
   'Safe still needs wallet confirmation. ' +
@@ -60,12 +63,12 @@ const PRESIGN_INSTRUCTIONS =
   'Using Custos means accepting the Terms (https://custosprotocol.com/terms) and Privacy Policy (https://custosprotocol.com/privacy).'
 
 const CHECK_DESCRIPTION =
-  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, or TON transaction, token approval, or swap. ' +
+  'MUST be called before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, TON, or NEAR transaction, token approval, or swap. ' +
   'On BLOCK (verdict danger) stop. On WARN warn the user and get explicit confirmation. ' +
   'Check a transaction before it is signed on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338). Arc and World Chain have no spender reputation source, and Elysium, HyperEVM and peaq have no token or spender reputation source, so a check there with a token, spender or contract is incomplete. ' +
   'Send only chainId, from, to, data, and value, plus authorizationList when the transaction has one (EIP-7702). Do not send a private key, seed phrase, or keystore. ' +
-  'Solana mainnet is also supported with a different shape: send only chain "solana", transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not send chainId, from, to, data or value with it. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Starknet mainnet has a third shape: send only chain "starknet", account (the 0x address of the account contract that sends the invoke), and calls (1 to 20 of { contract_address, entrypoint, calldata }, calldata as felts in 0x hex or decimal strings, a u256 as low then high). Do not mix it with the EVM or Solana fields. A Starknet check simulates the calls and decodes approvals, transfers and account changes. GoPlus, Honeypot.is, ScamSniffer and the Custos registry do not cover Starknet, so a check with an unknown token, spender, recipient or contract is incomplete. Sui mainnet has a fourth shape: send only chain "sui", transaction (the base64 BCS TransactionData, the unsigned bytes from tx.build()), and sender (the 0x address that sends it). Do not mix it with the fields of another shape. A Sui check reads the commands, simulates them and uses GoPlus for coins. No source covers addresses or packages on Sui, so a check with a recipient or an app package is incomplete. Tron mainnet has a fifth shape: send only chain "tron", transaction (the unsigned TronWeb transaction as a JSON string, with raw_data_hex, or the raw_data_hex alone), and optionally owner (the T... address of the wallet). A Tron check decodes the transaction, simulates contract calls, and uses GoPlus for TRC-20 tokens and addresses. It flags permission updates that hand over the wallet. TON mainnet has its own shape: send only chain "ton", transaction (the TON Connect sendTransaction request as a JSON string, or a message BOC in base64 or hex), and optionally wallet (the UQ... or EQ... address that signs). A TON check reads every message, confirms jetton wallets with their master and simulates the request. It flags requests that hand over the wallet or empty it. No source covers addresses on TON, so a check with a recipient is incomplete. Every other tool is EVM only. ' +
-  'For an EVM, Solana, Tron or TON check you may add recentAddresses: addresses the user already pays or trusts. Custos then flags a recipient or spender that only looks like one of them (address poisoning). ' +
+  'Solana mainnet is also supported with a different shape: send only chain "solana", transaction (the base64 serialized legacy or v0 transaction, signed or unsigned), and signer (the base58 public key of the wallet that signs). Do not send chainId, from, to, data or value with it. A Solana check simulates the transaction and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). Starknet mainnet has a third shape: send only chain "starknet", account (the 0x address of the account contract that sends the invoke), and calls (1 to 20 of { contract_address, entrypoint, calldata }, calldata as felts in 0x hex or decimal strings, a u256 as low then high). Do not mix it with the EVM or Solana fields. A Starknet check simulates the calls and decodes approvals, transfers and account changes. GoPlus, Honeypot.is, ScamSniffer and the Custos registry do not cover Starknet, so a check with an unknown token, spender, recipient or contract is incomplete. Sui mainnet has a fourth shape: send only chain "sui", transaction (the base64 BCS TransactionData, the unsigned bytes from tx.build()), and sender (the 0x address that sends it). Do not mix it with the fields of another shape. A Sui check reads the commands, simulates them and uses GoPlus for coins. No source covers addresses or packages on Sui, so a check with a recipient or an app package is incomplete. Tron mainnet has a fifth shape: send only chain "tron", transaction (the unsigned TronWeb transaction as a JSON string, with raw_data_hex, or the raw_data_hex alone), and optionally owner (the T... address of the wallet). A Tron check decodes the transaction, simulates contract calls, and uses GoPlus for TRC-20 tokens and addresses. It flags permission updates that hand over the wallet. TON mainnet has its own shape: send only chain "ton", transaction (the TON Connect sendTransaction request as a JSON string, or a message BOC in base64 or hex), and optionally wallet (the UQ... or EQ... address that signs). A TON check reads every message, confirms jetton wallets with their master and simulates the request. It flags requests that hand over the wallet or empty it. No source covers addresses on TON, so a check with a recipient is incomplete. NEAR mainnet has its own shape: send only chain "near", transaction (a transaction in base64 Borsh, signed or unsigned, or as a JSON string: the { signerId, receiverId, actions } an app hands to a wallet, a list of them, or a NEP-413 signMessage request with message, recipient and nonce), and signerId (the connected account that signs, like alice.near). Always send signerId with JSON: a signerId inside the JSON is only what the app claims, a wallet can ignore it, and without yours the check is incomplete and never safe. For base64 Borsh it is optional, because the signed bytes name the signer. The result has signer, the account Custos looked at. A NEAR check reads every action, also inside delegate actions, and looks at the accounts, keys and token balances. It flags full access keys, account deletion, contract deployment and drains. NEAR has no simulation and no source covers its accounts, so a check with a function call or a recipient is incomplete. Every other tool is EVM only. ' +
+  'For an EVM, Solana, Tron, TON or NEAR check you may add recentAddresses: addresses the user already pays or trusts. Custos then flags a recipient or spender that only looks like one of them (address poisoning). ' +
   'Custos does not sign or broadcast. Returns verdict, complete, reasons, providers, and explanation. ' +
   'Danger stops the signer even when complete is false: do not sign, and tell the owner. ' +
   'warn, or complete false when the verdict is not danger: stop and ask the owner to confirm. ' +
@@ -84,7 +87,7 @@ const SIGNATURE_DESCRIPTION =
   'On BLOCK (verdict danger) do not sign, and tell the user why. On WARN (warn, or complete false) show the summary and get explicit confirmation. Permits and unknown typed data are never safe, and signing a bare hash is always danger. ' +
   'safe with complete true: the user may confirm it in their own wallet. Do not skip that confirmation. ' +
   'If this tool errors, do not sign until a check succeeds, or tell the user it is unchecked and ask for explicit confirmation. ' +
-  'Custos does not sign anything. Solana, Starknet, Sui, Tron and TON messages are not supported. For a transaction use custos_check.'
+  'Custos does not sign anything. Solana, Starknet, Sui, Tron and TON messages are not supported. For a NEAR message and for any transaction use custos_check.'
 
 const REPORT_DESCRIPTION =
   'Read Custos community-report counts for an address from GET /report/:address. ' +
@@ -127,6 +130,7 @@ const FELT_ADDRESS = '^0x[0-9a-fA-F]{1,64}$'
 const TRON_ADDRESS = '^(?:T[1-9A-HJ-NP-Za-km-z]{33}|(?:0x)?41[0-9a-fA-F]{40})$'
 const VALUE = '^(?:0x[0-9a-fA-F]+|\\d+)$'
 const TON_ADDRESS = '^(?:[A-Za-z0-9+/]{48}|[A-Za-z0-9_-]{48}|(?:0|-1):[0-9a-fA-F]{64})$'
+const NEAR_ACCOUNT = '^[a-z0-9]+(?:[._-][a-z0-9]+)*$'
 const CHAIN_ENUM = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338]
 const CHAIN = { type: 'number', enum: CHAIN_ENUM }
 const CHAIN_NAMES = '56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, 480 World Chain, or 3338 peaq.'
@@ -195,6 +199,7 @@ const CHECK_OUTPUT = {
     },
     explanation: STRING,
     summary: STRING,
+    signer: { type: ['string', 'null'], description: 'NEAR only: the account Custos looked at as the one that signs. It must be the connected account of the user. Null when nobody named one.' },
     policy: {
       type: 'object',
       properties: { applied: { type: 'boolean' }, hash: STRING, spendRecorded: { type: 'boolean' } },
@@ -456,7 +461,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        chainId: { type: 'number', enum: CHAIN_ENUM, description: `EVM shape: ${CHAIN_NAMES} Send with from, to, data and value (all five required), and never with chain, transaction, signer, sender, owner, wallet, account or calls.` },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: `EVM shape: ${CHAIN_NAMES} Send with from, to, data and value (all five required), and never with chain, transaction, signer, sender, owner, wallet, signerId, account or calls.` },
         from: { type: 'string', pattern: ADDRESS, description: 'EVM shape: simulated sender. Not a private key.' },
         to: { type: 'string', pattern: ADDRESS, description: 'EVM shape: transaction target.' },
         data: { type: 'string', pattern: HEX_DATA, description: 'EVM shape: calldata, or 0x when empty.' },
@@ -478,12 +483,13 @@ const TOOLS = [
           },
         },
         ...KNOWN_INPUT,
-        chain: { type: 'string', enum: ['solana', 'starknet', 'sui', 'tron', 'ton'], description: 'Solana shape: the string "solana", with transaction and signer (all three required). Starknet shape: the string "starknet", with account and calls (all three required). Sui shape: the string "sui", with transaction and sender (all three required). Tron shape: the string "tron", with transaction (both required) and optionally owner. TON shape: the string "ton", with transaction (both required) and optionally wallet. Never with chainId, from, to, data or value.' },
-        transaction: { type: 'string', maxLength: MAX_SUI_TX_BASE64, description: 'Solana: the base64 serialized transaction (legacy or v0, signed or unsigned, at most 1232 bytes, 1644 characters). Sui: the base64 BCS TransactionData (the unsigned bytes from tx.build(), at most 48000 bytes). Tron: the unsigned transaction object from TronWeb as a JSON string, including raw_data_hex, or the raw_data_hex alone. TON: the TON Connect sendTransaction request as a JSON string, or the BOC of an external message, an internal message or a wallet request, in base64 or hex.' },
+        chain: { type: 'string', enum: ['solana', 'starknet', 'sui', 'tron', 'ton', 'near'], description: 'Solana shape: the string "solana", with transaction and signer (all three required). Starknet shape: the string "starknet", with account and calls (all three required). Sui shape: the string "sui", with transaction and sender (all three required). Tron shape: the string "tron", with transaction (both required) and optionally owner. TON shape: the string "ton", with transaction (both required) and optionally wallet. NEAR shape: the string "near", with transaction (both required) and signerId (always with JSON, optional with base64). Never with chainId, from, to, data or value.' },
+        transaction: { type: 'string', maxLength: MAX_SUI_TX_BASE64, description: 'Solana: the base64 serialized transaction (legacy or v0, signed or unsigned, at most 1232 bytes, 1644 characters). Sui: the base64 BCS TransactionData (the unsigned bytes from tx.build(), at most 48000 bytes). Tron: the unsigned transaction object from TronWeb as a JSON string, including raw_data_hex, or the raw_data_hex alone. TON: the TON Connect sendTransaction request as a JSON string, or the BOC of an external message, an internal message or a wallet request, in base64 or hex. NEAR: the transaction in base64 Borsh, or a JSON string with the { signerId, receiverId, actions } an app hands to a wallet, a list of them, or a signMessage request.' },
         signer: { type: 'string', pattern: '^[1-9A-HJ-NP-Za-km-z]{32,44}$', description: 'Solana: the base58 public key of the fee payer or agent that signs. Must be one of the transaction signers. Not a private key.' },
         sender: { type: 'string', pattern: FELT_ADDRESS, description: 'Sui: the address that sends the transaction (0x hex, up to 64 digits). Must be the sender inside the transaction. Not a private key.' },
         owner: { type: 'string', pattern: TRON_ADDRESS, description: 'Tron, optional: the wallet to protect (T..., or hex starting with 41). Must be the owner_address inside the transaction. Not a private key.' },
         wallet: { type: 'string', pattern: TON_ADDRESS, description: 'TON, optional: the wallet that signs (UQ..., EQ... or raw 0:<hex>). Send it whenever the transaction does not name it. Not a private key.' },
+        signerId: { type: 'string', pattern: NEAR_ACCOUNT, minLength: 2, maxLength: 64, description: 'NEAR: the connected account that signs, like alice.near. Always send it when transaction is JSON, also when the JSON has a signerId, which is only what the app claims. Optional for base64 Borsh, which names its signer in the signed bytes. Not a private key.' },
         account: { type: 'string', pattern: FELT_ADDRESS, description: 'Starknet: the address of the account contract that sends the invoke (0x hex, up to 64 digits). Not a private key.' },
         calls: {
           type: 'array',
@@ -819,6 +825,12 @@ function rejectTon(args: object): void {
   if (namesTon(args)) throw new HttpError(400, TON_EVM_ONLY)
 }
 
+const NEAR_EVM_ONLY = 'This tool is not supported on NEAR yet. NEAR is only supported by custos_check. This tool works on EVM chains only.'
+
+function rejectNear(args: object): void {
+  if (namesNear(args)) throw new HttpError(400, NEAR_EVM_ONLY)
+}
+
 async function runTool(name: string, env: AppEnv, args: object, request: Request, ctx?: Background): Promise<unknown> {
   if (name === 'custos_check') return checkTool(env, args, ctx)
   rejectSolana(args)
@@ -826,6 +838,7 @@ async function runTool(name: string, env: AppEnv, args: object, request: Request
   rejectSui(args)
   rejectTron(args)
   rejectTon(args)
+  rejectNear(args)
   if (name === 'custos_check_signature') return signatureTool(env, args, ctx)
   if (name === 'custos_report') return reportTool(env, args)
   if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
@@ -883,12 +896,22 @@ async function tonCheckTool(env: AppEnv, args: object, ctx?: Background): Promis
   return checkView(cached.result)
 }
 
+async function nearCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
+  const input = parseNearTx(args)
+  const cached = await cachedNearCheck(env, input)
+  if (!cached.hit) logNearCheck('mcp', 'free', cached.result)
+  trackNearCheck(ctx, env.CACHE, input.signer, cached.result.verdict)
+  // "your own account" in the text means this one, so the caller has to see which it is.
+  return { ...checkView(cached.result), signer: cached.result.signer }
+}
+
 async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   // Before the Solana test, which claims every call with a `chain`.
   if (isStarknetBody(args)) return starknetCheckTool(env, args, ctx)
   if (isSuiBody(args)) return suiCheckTool(env, args, ctx)
   if (isTronBody(args)) return tronCheckTool(env, args, ctx)
   if (isTonBody(args)) return tonCheckTool(env, args, ctx)
+  if (isNearBody(args)) return nearCheckTool(env, args, ctx)
   if (isSolanaBody(args)) return solanaCheckTool(env, args, ctx)
   const tx = parseTx(args)
   const cached = await cachedCheck(mcpGoPlus(env), tx)

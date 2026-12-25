@@ -72,6 +72,10 @@ declare global {
     TONCENTER_API_KEY?: string
     /** Optional tonapi key. Sent to tonapi.io only, as a bearer token. */
     TONAPI_KEY?: string
+    /** NEAR mainnet JSON-RPC. Must report chain_id mainnet and the mainnet genesis block. Empty uses https://free.rpc.fastnear.com, then https://rpc.mainnet.near.org. */
+    NEAR_RPC_URL?: string
+    /** Optional FastNEAR key. Sent to fastnear.com only, as a bearer token. */
+    FASTNEAR_API_KEY?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
