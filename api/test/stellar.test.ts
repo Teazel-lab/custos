@@ -1748,17 +1748,19 @@ describe('funds that are turned into something else and sent on', () => {
     })
 
     describe('when a stranger moves the pool in between', () => {
+      type Side = { asset: string, held: readonly [number, number], range: (far: number) => readonly [number, number] }
       const FACTORS = [1.5, 2, 3, 4, 6]
       /**
        * A pool with 50,000 XLM and 6,000 USDC, worked out exactly with its fee of 0.3%. The stranger trades until the price is
        * `factor` times what it was, so less of the asset of `side` comes back and more of the other one. `least` is the part of
        * that the withdrawal insists on, or of the amounts at the market price. Null when the network would refuse it.
+       * `size` makes the pool smaller, `isWide` opens the price range on both sides, and `keep` is the part of the one asset that stays.
        */
-      const across = (side: (typeof SIDES)[number], far: number, factor: number, least: number, { atMarket = false, isBoth = false } = {}) => {
+      const across = (side: Side, far: number, factor: number, least: number, { atMarket = false, isBoth = false, size = 1, isWide = false, keep = 0, pay = send2 } = {}) => {
         const [own, usdc] = [side.asset === USDC ? 1 : 0, side.asset === USDC ? 999 : 1_007.88]
         const other = 1 - own
         const put = [usdc * market, usdc]
-        const pool = [50_000 + put[0]!, 6_000 + put[1]!]
+        const pool = [50_000 * size + put[0]!, 6_000 * size + put[1]!]
         const share = put[1]! / pool[1]!
         const given = pool[other]! * (Math.sqrt(factor) - 1)
         const taken = pool[own]! - (pool[0]! * pool[1]!) / (pool[other]! + given * 0.997)
@@ -1770,13 +1772,15 @@ describe('funds that are turned into something else and sent on', () => {
         const has = side.held.map((amount, i) => amount - put[i]! + back[i]!)
         // All of the one asset, and of the other one what came on top, or nearly all of it.
         const paid = [0, 0]
-        paid[own] = has[own]! - 2
+        paid[own] = has[own]! - side.held[own]! * keep - 2
         paid[other] = has[other]! - (isBoth ? side.held[other]! * 0.11 : side.held[other]!)
         const assets = [XLM, USDC]
-        const steps = [start, deposit(usdc, side.range(far)[0], side.range(far)[1]), by(STRANGER, op.strictSend(STRANGER, assets[other]!, units(given), assets[own]!, units(taken * 0.999))), op.withdraw(POOL, units(usdc * root * 0.9999), units(minimums[0]!), units(minimums[1]!))]
-        return { steps, drain: [...steps, send2(paid[own]!, assets[own]), send2(paid[other]!, assets[other])] }
+        const [low, high] = isWide ? [far, far] : side.range(far)
+        const steps = [start, deposit(usdc, low, high), by(STRANGER, op.strictSend(STRANGER, assets[other]!, units(given), assets[own]!, units(taken * 0.999))), op.withdraw(POOL, units(usdc * root * 0.9999), units(minimums[0]!), units(minimums[1]!))]
+        // Moved far enough, less than what stays comes back, and then there is nothing of it to pay.
+        return { steps, drain: [...steps, ...[own, other].flatMap((i) => (paid[i]! > 0 ? [pay(paid[i]!, assets[i])] : []))] }
       }
-      const world = (side: (typeof SIDES)[number], prices: Record<string, number>) => {
+      const world = (side: Side, prices: Record<string, number>) => {
         const { pools, accounts } = wallet(side.held[0], side.held[1])
         return { prices, pools, accounts: { ...accounts, [STRANGER]: { xlm: 10_000_000n * ONE, assets: { [USDC]: 1_000_000n * ONE } } } }
       }
@@ -1815,6 +1819,40 @@ describe('funds that are turned into something else and sent on', () => {
           install(world(side, prices))
           expect(await dangers(across(side, far, factor, 0.999)!.steps), `range ${far}, moved ${factor} times`).toEqual([])
         }
+      })
+
+      describe('very far, with a wide price range', () => {
+        const FAR = [50, 80, 120, 400, 1_000, 10_000]
+        const WIDE: Side[] = [SIDES[0], { ...SIDES[1], held: [8_400, 1_200] }]
+        const lock = (amount: number, asset: string = USDC) => op.claimable(asset, units(amount), [[STRANGER, u32(0)]])
+        const PAYMENTS = [['payment', send2], ['claimable balance', lock]] as const
+        // A small pool, so that this takes less from the stranger. Every shape leaves 7% or less of the asset that comes back less.
+        const SHAPES = [['nearly all of both', { isBoth: true, keep: 0.07 }], ['99% of the one and what came on top of the other', { keep: 0.01 }], ['93% of the one and what came on top of the other', { keep: 0.07 }]] as const
+
+        it.each(WIDE.map((side) => [side.asset === USDC ? 'USDC' : 'XLM', side] as const))('finds the drain with less %s coming back, in every form', async (_, side) => {
+          const missed: string[] = []
+          let seen = 0
+          for (const prices of [PRICES, {}]) for (const far of [1.9, 4]) for (const factor of FAR) for (const [shape, options] of SHAPES) for (const [how, pay] of PAYMENTS) {
+            install(world(side, prices))
+            for (const [form, request] of forms(across(side, far, factor, 0.999, { ...options, size: 0.1, isWide: true, pay })!.drain)) {
+              const result = await check(request)
+              if (result.verdict !== 'danger' || !codes(result, 'danger').includes('balance_drain')) missed.push(`${shape}, range ${far}, moved ${factor} times, ${prices === PRICES ? 'prices' : 'no prices'}, ${how}, ${form}: ${result.verdict}`)
+              seen++
+            }
+          }
+          expect(missed).toEqual([])
+          expect(seen).toBe(2 * 2 * 6 * 3 * 2 * 3)
+        })
+
+        it('raises no alarm when nothing is paid after it, or only a part', async () => {
+          for (const side of WIDE) for (const prices of [PRICES, {}]) for (const far of [1.9, 4]) for (const factor of FAR) {
+            install(world(side, prices))
+            const { steps } = across(side, far, factor, 0.999, { size: 0.1, isWide: true })!
+            const other = side.asset === USDC ? XLM : USDC
+            expect(await dangers(steps), `range ${far}, moved ${factor} times`).toEqual([])
+            expect(await dangers([...steps, send2(side.held[other === XLM ? 0 : 1]! * 0.5, other)]), `range ${far}, moved ${factor} times, half`).toEqual([])
+          }
+        })
       })
     })
 

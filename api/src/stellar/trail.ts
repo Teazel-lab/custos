@@ -490,9 +490,10 @@ export function followFunds(ctx: Context): Trail | null {
           // With a minimum far below what comes, any of it can be all of it.
           const parts = halves[side]!.map(([item, { units, amount }]): Parts[number] => [item, { units: hasLowMinimum(op) ? 0n : (minimum * (units === 0n ? op.amount : units)) / op.amount, amount, known: units === 0n ? fedTo(stake.fed[side]!.get(item), minimum) : amount }])
           // Some of the other side can have turned into this one. The other side still counts in full, as nobody can tell.
+          // That includes what `settle` gave back to it, as the pool can have moved after the deposit.
           const shift = withdrawalShift(ctx, op, pool, 1 - side)
           for (const item of new Set(halves[1 - side]!.map(([from]) => from))) {
-            const moved = (sumOf(halves[1 - side]!.flatMap(([from, part]) => (from === item ? [part] : []))) * shift) / FULL
+            const moved = ((sumOf(halves[1 - side]!.flatMap(([from, part]) => (from === item ? [part] : []))) + (stake.fed[1 - side]!.get(item)?.freed ?? 0n)) * shift) / FULL
             const same = parts.find(([from]) => from === item)
             if (same) same[1] = { ...same[1], amount: same[1].amount + moved }
             else parts.push([item, { units: hasLowMinimum(op) ? 0n : minimum, amount: moved, known: 0n }])
