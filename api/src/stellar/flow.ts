@@ -93,17 +93,40 @@ function sourceFlow(ctx: Context, trail: Trail, source: Source): void {
   if (balance < (kind === 'asset' ? dustOf(asset) : 1n)) return
   const amount = drawn > gone ? drawn : gone
   const percent = shareOf(amount, balance)
-  if (shareOf(gone, balance) >= DRAIN_PERCENT) {
+  const loose = looseLoss(trail, source, gone)
+  if (loose?.isLost && shareOf(gone, balance) < DRAIN_PERCENT) {
+    const [message, explanation] = flowText(ctx, source, loose.amount, loose.percent, true)
+    out.reasons.push(reason('balance_drain', 'danger', message, `${explanation} The transaction also changes an open offer, and Custos cannot tell how much of your funds that gives back. ${NEARLY_ALL}`))
+  } else if (shareOf(gone, balance) >= DRAIN_PERCENT) {
     const [message, explanation] = flowText(ctx, source, amount, percent)
     out.reasons.push(reason('balance_drain', 'danger', message, `${explanation} ${source.isUnpaid ? UNPAID : 'That looks like a drain.'} ${NEARLY_ALL}`))
   } else if (percent >= LARGE_PERCENT) {
     const [message, explanation] = flowText(ctx, source, amount, percent)
     out.reasons.push(reason('large_outflow', 'warn', message, `${explanation} Make sure that is what you intend.`))
+  } else if (loose) {
+    const [message, explanation] = flowText(ctx, source, loose.amount, loose.percent, true)
+    out.reasons.push(reason('large_outflow', 'warn', message, `${explanation} ${UNPAID} Some or all of it can be in the offer already that this changes. Make sure that is what you intend.`))
   }
 }
 
+/**
+ * A loss of nearly everything outside of offers, in a transaction that changes some. It is the same loss when the offers stay
+ * as they are. `isLost`: also without what a changed offer takes for something unknown, as that can have been in it before.
+ */
+function looseLoss(trail: Trail, source: Source, gone: bigint): { amount: bigint; percent: bigint; isLost: boolean } | null {
+  const { asset, sent, turned, passed, lost, repriced } = source
+  const loose = trail.looseOf(source)
+  if (loose === undefined || loose < dustOf(asset)) return null
+  // When everything stays in the account, the terms of its trades only count when they are far off.
+  const all = passed > 0n || sent > repriced || (turned > 0n && shareOf(lost, turned) >= DRAIN_PERCENT) ? gone : sent
+  const sure = all > repriced ? all - repriced : 0n
+  const isLost = shareOf(sure, loose) >= DRAIN_PERCENT
+  const amount = isLost ? sure : all
+  return isLost || (repriced > 0n && shareOf(all, loose) >= DRAIN_PERCENT) ? { amount, percent: shareOf(amount, loose), isLost } : null
+}
+
 /** The facts, and the same for the user: what leaves, and where it or what it was turned into ends up. */
-function flowText({ facts, names }: Context, source: Source, amount: bigint, percent: bigint): [message: string, explanation: string] {
+function flowText({ facts, names }: Context, source: Source, amount: bigint, percent: bigint, isLoose = false): [message: string, explanation: string] {
   const { kind, owner, asset, claimed, sent, turned, passed, lost, isTurned, isMerged, isUnpaid } = source
   const [ids, more] = [[...source.to].slice(0, 3), source.to.size > 3 ? ' and others' : '']
   const listOf = (show: (id: string) => string) => `${ids.map(show).join(', ')}${more}`
@@ -115,12 +138,12 @@ function flowText({ facts, names }: Context, source: Source, amount: bigint, per
     return [`Shares of ${owner} in the liquidity pool ${asset} are taken out, and ${message}. That is ${percent}% of what the account has there.`,
       `This takes shares out of the liquidity pool ${shortId(asset)}, and then ${text}. That is ${percent}% of what ${names.holds(owner)} there.`]
   }
-  const [units, text] = [`${amount} units of ${asset} (${percent}% of the balance)`, names.amount(asset, amount)]
+  const [units, text] = [`${amount} units of ${asset} (${percent}% of the balance${isLoose ? ' outside of offers' : ''})`, names.amount(asset, amount)]
   if (isMerged && passed > 0n) {
     const [on, onTo] = ids.length > 0 ? [` to ${listOf((id) => id)}`, ` to ${listOf((id) => names.account(id))}`] : ['', '']
     return [`The transaction closes ${owner}, and ${units} go on from there${on}.`, `This closes ${names.whose(owner)}, and then ${text} that was in it goes on${onTo}.`]
   }
-  const what = `${text}, ${percent}% of what ${names.holds(owner)}${claimed > 0n ? ', counting what this claims' : ''}`
+  const what = `${text}, ${percent}% of what ${names.holds(owner)}${isLoose ? ' outside of offers' : ''}${claimed > 0n ? ', counting what this claims' : ''}`
   if (isTurned && passed > 0n && !isUnpaid) {
     const [message, onward] = goes('comes back')
     return [`${units} leave ${owner}${sent > 0n ? ', in part directly' : ''}, and ${message}.`,

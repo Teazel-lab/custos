@@ -1195,6 +1195,129 @@ describe('funds that are turned into something else and sent on', () => {
     expect(await dangers([op.sell(USDC, XLM, 0n, 1, 1, 7n), pay(990n)])).toEqual(['balance_drain'])
   })
 
+  // What a trade there and back leaves of an amount, at 0.12 USD for XLM.
+  const roundTrip = (amount: bigint, back: bigint) => [op.strictSend(WALLET, XLM, amount * ONE, USDC, (amount * 117n * ONE) / 1_000n), op.strictSend(WALLET, USDC, (amount * 117n * ONE) / 1_000n, XLM, back * ONE)]
+  const offer = (amount: bigint, id = 0n) => op.sell(XLM, USDC, amount * ONE, 116, 1_000, id)
+  const times = (count: number, body: Bytes) => Array.from({ length: count }, () => body)
+  const gift = (amount: bigint) => by(FRIEND, op.pay(WALLET, amount * ONE))
+
+  it('lets what comes in pay for one offer only', async () => {
+    const trust = op.trust(USDC)
+    for (const prices of [PRICES, {}]) {
+      install({ prices, accounts: RICH, claims: { [toHex(Uint8Array.from(HASH))]: [XLM, 5_000n * ONE] } })
+      for (const [name, ops] of Object.entries({
+        'there and back, one offer': [...roundTrip(5_000n, 4_900n), offer(5_000n), pay(4_890n, XLM), pay(570n)],
+        'there and back, ten offers': [...roundTrip(1_000n, 975n), ...times(10, offer(975n)), pay(1_128n)],
+        'there and back, ten buy offers': [...roundTrip(1_000n, 975n), ...times(10, op.buy(XLM, USDC, 113n * ONE, 86, 10)), pay(1_128n)],
+        'there and back, ten offers, claimable balance': [...roundTrip(1_000n, 975n), ...times(10, offer(975n)), op.claimable(USDC, 1_128n * ONE, [[STRANGER, none]])],
+        'a payment from another account, one offer': [gift(9_900n), offer(9_900n), pay(9_900n, XLM), pay(1_145n)],
+        'a payment from another account, eleven offers': [gift(1_000n), ...times(10, offer(1_000n)), offer(990n), pay(1_270n)],
+        'a claim, one offer': [op.claim(HASH), offer(10_000n), pay(4_990n, XLM), pay(1_155n)],
+        'a claim, three offers': [op.claim(HASH), ...times(2, offer(5_000n)), offer(4_990n), pay(1_730n)],
+      })) expect(await dangers([trust, ...ops]), name).toContain('balance_drain')
+      // Offers for an asset that Custos does not know do not even need a payment.
+      expect(await dangers([trust, op.trust(MOON), ...roundTrip(1_000n, 975n), ...times(10, op.sell(XLM, MOON, 975n * ONE, 1, 1))])).toEqual(['balance_drain'])
+      // All of it is for sale at a fair price, and nothing is sent on.
+      const kept = await send([trust, ...roundTrip(1_000n, 975n), ...times(10, offer(975n))])
+      expect([kept.verdict, codes(kept, 'warn')]).toEqual(['warn', ['large_outflow']])
+      // One offer of what came back is no loss, and neither is a small payment after it.
+      expect(await dangers([trust, ...roundTrip(1_000n, 975n), offer(975n), pay(100n, XLM)])).toEqual([])
+      expect(codes(await send([trust, ...roundTrip(1_000n, 975n), offer(975n)]), 'warn')).toEqual([])
+    }
+    install({ prices: PRICES, accounts: RICH })
+    const { explanation } = reasonOf(await send([trust, ...roundTrip(5_000n, 4_900n), offer(5_000n), pay(4_890n, XLM), pay(570n)]), 'balance_drain')!
+    expect(explanation).toContain('99% of what you hold')
+  })
+
+  it('lets what comes in pay for one deposit only', async () => {
+    const world = { prices: PRICES, accounts: { [WALLET]: { xlm: 10_000n * ONE, assets: { [USDC]: 5_000n * ONE, [EURC]: 0n } } }, pools: { [POOL_ID]: [XLM, USDC] as [string, string] }, claims: { [toHex(Uint8Array.from(HASH))]: [XLM, 1_000n * ONE] as [string, bigint] } }
+    const deposits = times(10, op.deposit(POOL, 990n * ONE, 119n * ONE, price(82, 10), price(85, 10)))
+    const out = op.withdraw(POOL, 3_400n * ONE, 9_800n * ONE, 1_170n * ONE)
+    install(world)
+    for (const [name, first, amount] of [['a payment', [gift(1_000n)], 10_800n], ['there and back', roundTrip(1_000n, 990n), 9_790n], ['a claim', [op.claim(HASH)], 10_800n]] as const) {
+      expect(await dangers([...first, ...deposits, out, pay(amount, XLM)]), name).toEqual(['balance_drain'])
+      expect(await dangers([...first, ...deposits]), name).toEqual([])
+    }
+    // With an asset that somebody can make more of.
+    install({ ...world, accounts: { [WALLET]: { xlm: 10_000n * ONE, assets: { [MOON]: 5_000n * ONE, [USDC]: 0n } } }, pools: { [POOL_ID]: [XLM, MOON] } })
+    expect(await dangers([...roundTrip(1_000n, 975n), ...times(10, op.deposit(POOL, 975n * ONE, 100n * ONE, price(95, 10), price(100, 10)))])).toEqual(['balance_drain'])
+  })
+
+  it('is not misled by an offer that nobody takes', async () => {
+    const far = (amount: bigint, rate: number) => op.sell(XLM, USDC, amount * ONE, rate, 1)
+    const [out, paid] = [op.strictSend(WALLET, XLM, 9_800n * ONE, USDC, 1_150n * ONE), pay(1_150n)]
+    for (const prices of [PRICES, {}]) {
+      install({ prices, accounts: RICH })
+      expect(await dangers([op.trust(USDC), far(50n, 1_000_000), out, paid])).toEqual(['balance_drain'])
+      expect(await dangers([op.trust(USDC), out, far(50n, 1_000_000), paid])).toEqual(['balance_drain'])
+      expect(await dangers([op.trust(USDC), ...Array.from({ length: 20 }, (_, i) => far(5n, 1_000 * (i + 1) ** 2)), out, paid])).toEqual(['balance_drain'])
+      expect(await dangers([op.trust(USDC), far(50n, 1_000_000), out])).toEqual([])
+    }
+  })
+
+  it('does not lose funds that a small withdrawal could have moved', async () => {
+    const pools = { [POOL_ID]: [XLM, USDC] as [string, string] }
+    const both = [pay(9_800n, XLM), pay(1_150n)]
+    // Into the pool, a trace of it out and into something that stays, then the rest.
+    install({ prices: PRICES, pools, accounts: { [WALLET]: { xlm: 10_000n * ONE, assets: { [USDC]: 1_200n * ONE, [EURC]: 0n } } } })
+    const inside = op.deposit(POOL, 9_900n * ONE, 1_180n * ONE, price(82, 10), price(85, 10))
+    expect(await dangers([inside, op.withdraw(POOL, 1n, 2n, 1n), op.strictSend(WALLET, XLM, 2n, EURC, 1n), op.strictSend(WALLET, USDC, 1n, EURC, 1n), op.withdraw(POOL, 3_300n * ONE, 9_800n * ONE, 1_150n * ONE), ...both])).toEqual(['balance_drain', 'balance_drain'])
+    // Out of the pool without a minimum.
+    install({ prices: PRICES, pools, accounts: { [WALLET]: { xlm: 20_000n * ONE, assets: { [USDC]: 9_000n * ONE, [EURC]: 0n }, shares: POOL_ID } } })
+    expect(await dangers([op.withdraw(POOL, 5n * ONE, 10n, 10n), op.strictSend(WALLET, XLM, 10n, EURC, 1n), op.strictSend(WALLET, USDC, 10n, EURC, 8n), ...both])).toEqual(['balance_drain'])
+  })
+
+  it('counts a closed account once, however often it is made again', async () => {
+    install({ prices: PRICES, accounts: { [WALLET]: { xlm: 100n * ONE, assets: {} }, [SPONSOR]: { xlm: 11n * ONE, assets: {}, signers: [[SPONSOR, 1], [WALLET, 1]] } } })
+    const again = Array.from({ length: 10 }, () => [by(SPONSOR, op.merge(WALLET)), op.create(SPONSOR, 2n * ONE)]).flat()
+    const result = await send([...again, pay(98n, XLM)])
+    expect(codes(result, 'danger')).toContain('balance_drain')
+    // Most of what is paid was in the wallet, not in the account that is closed.
+    expect(result.reasons.filter((item) => ['balance_drain', 'large_outflow'].includes(item.code)).map((item) => item.message).join()).toContain(`leave ${WALLET}`)
+  })
+
+  it('judges a loss the same when an offer changes next to it', async () => {
+    // 9,000 XLM are in offers, and 1,000 are not.
+    const accounts = { [WALLET]: { xlm: 10_002n * ONE, assets: { [USDC]: 0n }, selling: 9_000n * ONE } }
+    const cancel = op.sell(XLM, USDC, 0n, 1, 1, 7n)
+    for (const prices of [PRICES, {}]) {
+      install({ prices, accounts })
+      for (const [name, ops] of Object.entries({
+        'no change': [pay(990n, XLM)],
+        'a new price, there and back': [offer(9_000n, 7n), ...roundTrip(990n, 970n), pay(960n, XLM)],
+        'a new price': [offer(9_000n, 7n), pay(990n, XLM)],
+        'taken back': [cancel, pay(950n, XLM)],
+        'taken back, and a part of it too': [cancel, pay(1_100n, XLM)],
+        'taken back, for something unknown': [cancel, op.sell(XLM, MOON, 1_005n * ONE, 1, 1)],
+        'raised, and what comes in is sent on': [op.sell(XLM, USDC, 1_005n * ONE, 116, 1_000, 7n), pay(116n)],
+      })) expect(await dangers(ops), name).toEqual(['balance_drain'])
+      expect(await dangers([cancel, pay(300n, XLM)])).toEqual([])
+      expect(codes(await send([offer(9_000n, 7n)]))).toEqual(expect.arrayContaining(['large_outflow']))
+      expect(await dangers([offer(9_000n, 7n)])).toEqual([])
+      // What an offer for something unknown takes can have been in it before.
+      const raised = await send([op.sell(XLM, MOON, 3_000n * ONE, 1, 1, 7n)])
+      expect([codes(raised, 'danger'), reasonOf(raised, 'large_outflow')?.explanation]).toEqual([[], expect.stringContaining('100% of what you hold outside of offers')])
+    }
+    const { message, explanation } = reasonOf(await send([cancel, pay(1_100n, XLM)]), 'balance_drain')!
+    expect(message).toContain('100% of the balance outside of offers')
+    expect(explanation).toContain('cannot tell how much of your funds that gives back')
+    // A new price alone takes nothing out, also when nearly everything is in offers.
+    install({ prices: PRICES, accounts: { [WALLET]: { xlm: 9_007n * ONE, assets: { [USDC]: 0n }, selling: 9_000n * ONE } } })
+    expect(codes(await send([op.sell(XLM, USDC, 1_000n * ONE, 11, 100, 7n)]))).not.toContain('balance_drain')
+  })
+
+  it('knows what a trade back into the same asset costs', async () => {
+    install({ accounts: { [WALLET]: { assets: { [MOON]: 1_000n * ONE, [USDC]: 0n } } } })
+    const round = (amount: bigint, back: bigint) => op.strictSend(WALLET, MOON, amount * ONE, MOON, back * ONE, [XLM])
+    const fair = await send([round(990n, 985n)])
+    expect([codes(fair, 'danger'), codes(fair, 'warn')]).toEqual([[], ['large_outflow']])
+    expect(await dangers([round(990n, 50n)])).toContain('balance_drain')
+    expect(await dangers([round(990n, 985n), pay(980n, MOON)])).toEqual(['balance_drain'])
+    // A bad trade next to it is still one, and does not make the other one bad.
+    expect(await dangers([round(50n, 49n), op.strictSend(WALLET, MOON, 920n * ONE, USDC, 1n)])).toEqual(['balance_drain'])
+    expect(await dangers([round(920n, 915n), op.strictSend(WALLET, MOON, 50n * ONE, USDC, 1n)])).toEqual([])
+  })
+
   it('does not count a return that an authorization lets a contract take again', async () => {
     const [prices, accounts] = [PRICES, { [WALLET]: { xlm: 10_000n * ONE, assets: { [USDC]: 5_000n * ONE } } }]
     const [given, paid] = [moved(XLM_CONTRACT, WALLET, APP, 9_900n * ONE), moved(USDC_CONTRACT, APP, WALLET, 1_150n * ONE, USDC)]

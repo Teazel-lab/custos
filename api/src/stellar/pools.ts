@@ -76,12 +76,16 @@ export function lossRules({ out }: Context, losses: Loss[]): void {
   out.reasons.push(reason('value_mismatch', 'danger', facts, `${facts} The transaction itself allows that, so you can lose the difference. Do not sign it.`))
 }
 
+/**
+ * Whether a withdrawal accepts less than half of what its shares stand for. A pool starts with as many shares as the root of
+ * the product of its two sides, and fees only add to the sides. So the two amounts multiplied are never less than the shares
+ * squared, whatever the price is, and half of each is a quarter of that.
+ */
+export const hasLowMinimum = ({ amount, minA, minB }: Withdrawal): boolean => amount === 0n || minA * minB * 4n < amount * amount
+
 export function withdrawalRules({ names, pools, out }: Context, op: Withdrawal): void {
   const pool = pools.get(op.pool)
   if (!pool) out.gaps.push({ kind: 'pool', subject: op.pool })
   out.actions.push(`takes ${pool ? `${names.asset(pool[0])} and ${names.asset(pool[1])}` : 'two assets'} out of a liquidity pool`)
-  // A pool starts with as many shares as the root of the product of its two sides, and fees only add to the sides. So the
-  // two amounts multiplied are never less than the shares squared, whatever the price is, and half of each is a quarter of that.
-  const isLow = op.minA * op.minB * 4n < op.amount * op.amount
-  if (isLow || op.minA <= NO_MINIMUM || op.minB <= NO_MINIMUM) out.reasons.push(reason('stellar_no_minimum', 'warn', 'The withdrawal accepts less than half of what the shares stand for.', 'This sets no real minimum for what you get out of the pool, so you could get far less than your part is worth. A normal app sets one close to the shown amount.'))
+  if (hasLowMinimum(op) || op.minA <= NO_MINIMUM || op.minB <= NO_MINIMUM) out.reasons.push(reason('stellar_no_minimum', 'warn', 'The withdrawal accepts less than half of what the shares stand for.', 'This sets no real minimum for what you get out of the pool, so you could get far less than your part is worth. A normal app sets one close to the shown amount.'))
 }
