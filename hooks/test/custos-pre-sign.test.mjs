@@ -262,6 +262,13 @@ test("TON is another network, never a covered EVM chain", () => {
   assert.equal(detectChain({ rpcUrl: "https://eth-boston.example.com" }), 1);
 });
 
+test("NEAR is another network, never a covered EVM chain", () => {
+  for (const rpcUrl of ["https://rpc.mainnet.near.org", "https://free.rpc.fastnear.com", "https://near-mainnet.g.alchemy.com/v2/abc"]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
+  for (const rpcUrl of ["https://eth-near.example.com", "https://near.example.com", "https://near.org.example.com", "https://eth-mainnet.g.alchemy.com/v2/near"]) assert.equal(detectChain({ rpcUrl }), UNRESOLVED, rpcUrl);
+  // The name must stand alone: "linear" is not NEAR.
+  assert.equal(detectChain({ rpcUrl: "https://eth-linear.example.com" }), 1);
+});
+
 test("chain detection", () => {
   assert.equal(detectChain(), 56);
   for (const chain of ["56", "bsc", "BNB"]) assert.equal(detectChain({ chain }), 56, chain);

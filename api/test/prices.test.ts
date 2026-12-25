@@ -4,6 +4,7 @@ import {
   lookupPrices, PLATFORMS, PRICE_ASSET_CAP, PRICE_BACKOFF_MAX_SECONDS, PRICE_BACKOFF_SECONDS, PRICE_BUDGET_MS, PRICE_DOWN_KEY, PRICE_FAILED_TTL_SECONDS,
   PRICE_MAX_AGE_SECONDS, PRICE_TIMEOUT_MS, PRICE_TTL_SECONDS, type Prices,
 } from '../src/prices'
+import { NEAR, USDC as NEAR_USDC, USDT as NEAR_USDT, WNEAR } from '../src/near/tokens'
 import { NATIVE_MINT } from '../src/solana/programs'
 import { SN_ETH, SN_STRK, SN_USDC } from '../src/starknet/tokens'
 import { SUI_TYPE, USDC_TYPE } from '../src/sui/address'
@@ -76,19 +77,19 @@ describe('CoinGecko platforms and native coins', () => {
     [56, 'binance-smart-chain', 'binancecoin'], [8453, 'base', 'ethereum'], [1, 'ethereum', 'ethereum'], [42161, 'arbitrum-one', 'ethereum'],
     [137, 'polygon-pos', 'polygon-ecosystem-token'], [5042, 'arc', 'usd-coin'], [99901, 'elysium-kinetiq', 'hyperliquid'], [4663, 'robinhood', 'ethereum'],
     [999, 'hyperevm', 'hyperliquid'], [43114, 'avalanche', 'avalanche-2'], [10, 'optimistic-ethereum', 'ethereum'], [480, 'world-chain', 'ethereum'],
-    [3338, 'peaq', 'peaq-2'], ['solana', 'solana', 'solana'], ['starknet', 'starknet', 'starknet'], ['sui', 'sui', 'sui'], ['tron', 'tron', 'tron'],
+    [3338, 'peaq', 'peaq-2'], ['solana', 'solana', 'solana'], ['starknet', 'starknet', 'starknet'], ['sui', 'sui', 'sui'], ['tron', 'tron', 'tron'], ['near', 'near-protocol', 'near'],
   ]
 
   it('covers every mainnet Custos supports and nothing else', () => {
-    const mainnets = [...CHAIN_IDS.filter((id) => !chainProfile(id).testnet), 'solana', 'starknet', 'sui', 'tron'].map(String).sort()
-    expect(mainnets).toHaveLength(17)
+    const mainnets = [...CHAIN_IDS.filter((id) => !chainProfile(id).testnet), 'solana', 'starknet', 'sui', 'tron', 'near'].map(String).sort()
+    expect(mainnets).toHaveLength(18)
     expect(expected.map(([chain]) => String(chain)).sort()).toEqual(mainnets)
     expect(Object.keys(PLATFORMS).sort()).toEqual(mainnets)
   })
 
   it.each(expected)('asks for chain %s on platform %s and for its coin %s', async (chain, platform, coin) => {
-    const token = chain === 'solana' ? 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN' : chain === 'sui' ? `0x${'7'.repeat(64)}::moon::MOON` : chain === 'starknet' ? SN_USDC : chain === 'tron' ? TRON_USDC : TOKEN
-    const native = chain === 'solana' ? 'SOL' : chain === 'sui' ? SUI_TYPE : chain === 'starknet' ? SN_STRK : chain === 'tron' ? TRX : nativeSymbol(chain)
+    const token = chain === 'solana' ? 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN' : chain === 'sui' ? `0x${'7'.repeat(64)}::moon::MOON` : chain === 'starknet' ? SN_USDC : chain === 'tron' ? TRON_USDC : chain === 'near' ? NEAR_USDC : TOKEN
+    const native = chain === 'solana' ? 'SOL' : chain === 'sui' ? SUI_TYPE : chain === 'starknet' ? SN_STRK : chain === 'tron' ? TRX : chain === 'near' ? NEAR : nativeSymbol(chain)
     install((url) => Response.json(Object.fromEntries(asked(url).map((id) => [id, { usd: 2, last_updated_at: seconds() }]))))
     expect(states(await lookupPrices(env(), chain, [native, token]))).toEqual({ [native]: 'priced', [token]: 'priced' })
     expect(sent).toHaveLength(2)
@@ -118,12 +119,13 @@ describe('CoinGecko platforms and native coins', () => {
   })
 
   it('prices wrapped native coins as the native coin', async () => {
-    install(lists({ ethereum: 3000, solana: 200, starknet: 0.1, tron: 0.3, 'usd-coin': 1 }))
+    install(lists({ ethereum: 3000, solana: 200, starknet: 0.1, tron: 0.3, near: 2.26, 'usd-coin': 1 }))
     const weth = wrappedNative(1) as string
     expect((await lookupPrices(env(), 1, ['ETH', weth])).get(weth)).toMatchObject({ usd: 3000 })
     expect((await lookupPrices(env(), 'solana', [NATIVE_MINT])).get(NATIVE_MINT)).toMatchObject({ usd: 200 })
     expect((await lookupPrices(env(), 'starknet', [SN_ETH])).get(SN_ETH)).toMatchObject({ usd: 3000 })
     expect((await lookupPrices(env(), 'tron', [WTRX])).get(WTRX)).toMatchObject({ usd: 0.3 })
+    expect((await lookupPrices(env(), 'near', [NEAR, WNEAR])).get(WNEAR)).toMatchObject({ usd: 2.26 })
     const arc = '0x3600000000000000000000000000000000000000'
     expect((await lookupPrices(env(), 5042, ['USDC', arc])).get(arc)).toMatchObject({ usd: 1 })
     expect(sent.every((item) => item.url.includes('/simple/price?'))).toBe(true)
@@ -141,6 +143,22 @@ describe('CoinGecko platforms and native coins', () => {
     install(lists({ [TRON_USDT]: 1 }))
     expect(states(await lookupPrices(env(), 'tron', [TRON_USDT, TRON_USDC, 'trc10:1002000']))).toEqual({ [TRON_USDT]: 'priced', [TRON_USDC]: 'unpriced', 'trc10:1002000': 'unknown' })
     expect(sent.map((item) => asked(new URL(item.url)))).toEqual([[TRON_USDT, TRON_USDC]])
+  })
+})
+
+describe('NEAR prices', () => {
+  it('asks for tokens by account ID, and never for an NFT or a token inside a contract', async () => {
+    install(lists({ [NEAR_USDT]: 1 }))
+    const item = 'nft.example.near:12'
+    expect(states(await lookupPrices(env(), 'near', [NEAR_USDT, NEAR_USDC, item]))).toEqual({ [NEAR_USDT]: 'priced', [NEAR_USDC]: 'unpriced', [item]: 'unknown' })
+    expect(sent.map((request) => asked(new URL(request.url)))).toEqual([[NEAR_USDT, NEAR_USDC]])
+    expect(sent[0]!.url).toContain('/token_price/near-protocol?')
+  })
+
+  it('does not take the names of other chains for the coin', async () => {
+    install(lists({ [NEAR_USDT]: 1 }))
+    for (const asset of ['ETH', 'near', 'wrap-near']) await lookupPrices(env(), 'near', [asset])
+    expect(sent.some((request) => request.url.includes('/simple/price?'))).toBe(false)
   })
 })
 

@@ -14,7 +14,7 @@ export const KNOWN_CAP = 100
 const MIN_START = 3
 const MIN_END = 4
 /** Findings per check. One is enough to stop. */
-const FINDING_CAP = 5
+export const FINDING_CAP = 5
 /** Both names mean the same list. */
 export const KNOWN_FIELDS = ['recentAddresses', 'knownAddresses'] as const
 
@@ -49,7 +49,8 @@ export function parseKnownAddresses(record: Record<string, unknown>, normalize: 
 
 export type Role = Lookalike['role']
 
-function shared(a: string, b: string): { start: number; end: number } {
+/** How many characters two addresses share at each end. */
+export function shared(a: string, b: string): { start: number; end: number } {
   // The 0x that every EVM address starts with says nothing.
   const [x, y] = [a, b].map((text) => (text.startsWith('0x') ? text.slice(2) : text)) as [string, string]
   const limit = Math.min(x.length, y.length)
@@ -94,11 +95,15 @@ export function findLookalikes(known: KnownAddresses | undefined, targets: Map<s
           explanation: `The ${role} ${address} imitates ${best.lookalikeOf}, which you know. Only the start and the end match. This is address poisoning: copy the address from a source you trust.`,
         })
   }
-  if (known.skipped > 0) {
-    const text = `${known.skipped === 1 ? '1 entry' : `${known.skipped} entries`} of your known addresses ${known.skipped === 1 ? 'was' : 'were'} not compared. Custos compares the first ${KNOWN_CAP} that are valid addresses for this chain.`
-    reasons.push({ code: 'known_addresses_partial', severity: 'info', message: text, explanation: text })
-  }
+  reasons.push(...partialReason(known))
   return { reasons, lookalikes }
+}
+
+/** Says how many entries of the list were not compared. */
+export function partialReason(known: KnownAddresses): Reason[] {
+  if (known.skipped === 0) return []
+  const text = `${known.skipped === 1 ? '1 entry' : `${known.skipped} entries`} of your known addresses ${known.skipped === 1 ? 'was' : 'were'} not compared. Custos compares the first ${KNOWN_CAP} that are valid addresses for this chain.`
+  return [{ code: 'known_addresses_partial', severity: 'info', message: text, explanation: text }]
 }
 
 /** What the known addresses add to a cache key: the same transaction can get another answer with another list. */

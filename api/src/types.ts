@@ -108,6 +108,10 @@ export interface AppEnv {
   TONCENTER_API_KEY?: string
   /** Optional tonapi key. Sent to tonapi.io only, as a bearer token. */
   TONAPI_KEY?: string
+  /** NEAR mainnet JSON-RPC. Must report chain_id mainnet and the mainnet genesis block. Empty uses https://free.rpc.fastnear.com, then https://rpc.mainnet.near.org. */
+  NEAR_RPC_URL?: string
+  /** Optional FastNEAR key. Sent to fastnear.com only, as a bearer token. */
+  FASTNEAR_API_KEY?: string
   /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
   STATS_RPC_URL_56?: string
   /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */
@@ -143,8 +147,8 @@ export interface AppEnv {
 
 export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 3338 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901
 
-/** Counter and stats key: an EVM chain id, `solana`, `starknet`, `sui`, `tron` or `ton`. Those five are not EVM and never enter ChainId. */
-export type ChainKey = ChainId | 'solana' | 'starknet' | 'sui' | 'tron' | 'ton'
+/** Counter and stats key: an EVM chain id, `solana`, `starknet`, `sui`, `tron`, `ton` or `near`. Those six are not EVM and never enter ChainId. */
+export type ChainKey = ChainId | 'solana' | 'starknet' | 'sui' | 'tron' | 'ton' | 'near'
 
 /** Whether a reputation source returned a body we could use. */
 export type ProviderState = 'answered' | 'failed' | 'skipped'

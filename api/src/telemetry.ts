@@ -146,6 +146,15 @@ export function trackTonCheck(ctx: Background | undefined, kv: KvStore | undefin
   }
 }
 
+/** Counts a NEAR check. Keyed by a hash of `near:<signer>`, like TON. */
+export function trackNearCheck(ctx: Background | undefined, kv: KvStore | undefined, signer: string | null, verdict: Verdict): void {
+  try {
+    ctx?.waitUntil(recordCheck(kv, { chainId: 'near', from: signer === null ? EXAMPLE_SENDER : `near:${signer}` }, verdict))
+  } catch {
+    // The check already has its answer.
+  }
+}
+
 /** Never rejects. A failed read skips the write, so an outage cannot reset a counter. */
 export async function recordCheck(kv: KvStore | undefined, tx: { chainId: ChainKey; from: string }, verdict: Verdict): Promise<void> {
   if (!kv) return
@@ -244,11 +253,11 @@ export function zeroChains(): Record<ChainKey, number> {
   return Object.fromEntries(CHAIN_KEYS.map((id) => [id, 0])) as Record<ChainKey, number>
 }
 
-/** Every counter key: the EVM chain ids, `solana`, `starknet`, `sui`, `tron` and `ton`. */
-export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana', 'starknet', 'sui', 'tron', 'ton']
+/** Every counter key: the EVM chain ids, `solana`, `starknet`, `sui`, `tron`, `ton` and `near`. */
+export const CHAIN_KEYS: readonly ChainKey[] = [...CHAIN_IDS, 'solana', 'starknet', 'sui', 'tron', 'ton', 'near']
 
 /**
- * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338, starknet, sui, tron, ton) is missing from a
+ * Chains 56, 97 and 8453 must be present. A chain added later (1, 42161, 137, 5042, 99901, 4663, solana, 999, 43114, 10, 480, 3338, starknet, sui, tron, ton, near) is missing from a
  * value written before it was supported, and counts as zero. Throws on anything else.
  */
 export function normalizeChains(raw: unknown): Record<ChainKey, number> {

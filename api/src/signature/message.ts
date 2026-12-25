@@ -10,7 +10,7 @@ import type { Analysis, SignatureKind } from './types'
 const TEXT_SHOWN = 500
 const HEX = /^0[xX](?:[0-9a-fA-F]{2})+$/
 /** Characters that change or hide what the reader sees. Tab, line feed and carriage return are fine. */
-const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/u
+export const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/u
 /** What a reader does not see around or inside a value: spaces, control and format characters, fillers, variation selectors. */
 const INVISIBLE = /[\s\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]+/gu
 /** Quotes at both ends. The lookbehind starts the last match only at the first quote of a run: without it, a long run in the middle takes quadratic time. */
@@ -19,7 +19,7 @@ const SECRET = /\b(?:(?:seed|recovery|secret|backup|mnemonic)[\s_-]*(?:phrase|wo
 const ASK = /\b(?:enter|send|share|provide|type|paste|submit|reveal|give|verify|confirm|import|input|tell|export|reply|include|disclose|supply|upload|need|require[ds]?|fill)\b/i
 /** "Never share your private key" is advice. The clause ends at a comma, so "never mind, enter your seed phrase" still asks. */
 const NEVER = /\b(?:never|not|don['’]?t|won['’]?t|no one|nobody)\b[^,;:]*/gi
-const ASSETS = /\b(?:approv(?:e|al|es|ing)|allowance|permit|setapprovalforall|unlimited|transfer(?:s|ring)?|withdraw(?:al|als|s)?|spend(?:er|ing)?|claim(?:s|ing)?|airdrop|delegat(?:e|ion|es)|all (?:my|your) (?:funds|assets|tokens|nfts))\b/i
+export const ASSETS = /\b(?:approv(?:e|al|es|ing)|allowance|permit|setapprovalforall|unlimited|transfer(?:s|ring)?|withdraw(?:al|als|s)?|spend(?:er|ing)?|claim(?:s|ing)?|airdrop|delegat(?:e|ion|es)|all (?:my|your) (?:funds|assets|tokens|nfts))\b/i
 
 /** The byte length an RLP list starting at `at` claims to span, or null when it is not a list. */
 function rlpListEnd(bytes: Uint8Array, at: number): number | null {
@@ -151,7 +151,7 @@ function typedDataInText(request: SignatureRequest, text: string, now: number): 
 }
 
 /** Any text about a seed phrase or key: danger when it asks for one, a warning when it only mentions one. */
-function secretFinding(text: string): Reason | null {
+export function secretFinding(text: string): (Reason & { explanation: string }) | null {
   let mentioned = false
   for (const sentence of text.split(/[.!?\n]+/)) {
     if (!SECRET.test(sentence)) continue

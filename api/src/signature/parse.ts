@@ -148,7 +148,7 @@ export function parseSignatureRequest(body: unknown): SignatureRequest {
   if (!isRecord(body)) throw new HttpError(400, `Body must be a JSON object. ${SIGNATURE_SHAPE}`)
   scan(body)
   if (own(body, 'chain') !== undefined || typeof body.chainId === 'string') {
-    throw new HttpError(400, `Signature checks cover EVM chains only, not Solana, Starknet, Sui, Tron or TON. ${CHAIN_ERROR} It is a number.`)
+    throw new HttpError(400, `Signature checks cover EVM chains only, not Solana, Starknet, Sui, Tron, TON or NEAR. ${CHAIN_ERROR} It is a number.`)
   }
   for (const key of Object.keys(body)) {
     if (!FIELDS.has(key)) throw new HttpError(400, `Unknown field ${key.slice(0, 32)}. ${SIGNATURE_SHAPE}`)
