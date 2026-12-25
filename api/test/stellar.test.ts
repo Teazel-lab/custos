@@ -1519,6 +1519,224 @@ describe('funds that are turned into something else and sent on', () => {
     expect(asked).toHaveLength(OFFER_CAP)
   })
 
+  describe('deposits with a maximum far above what the pool takes', () => {
+    // 10,000 XLM for the wallet, and pools at the market price.
+    const wallet = (xlm: number, assets: Record<string, bigint> = { [USDC]: ONE }) => ({ pools: POOLED, accounts: { [WALLET]: { xlm: units(xlm), assets, entries: 3 }, [STRANGER]: { assets: { [USDC]: 0n } } } })
+    const swap = (from: string, amount: number, to: string, minimum: number) => op.strictSend(WALLET, from, units(amount), to, units(minimum))
+    const deposit = (a: number, b: number, [low, high] = [82, 85]) => op.deposit(POOL, units(a), units(b), price(low!, 10), price(high!, 10))
+    const send2 = (xlm: number) => op.pay(STRANGER, units(xlm))
+    const around = [swap(XLM, 3_333, USDC, 396), swap(USDC, 396, XLM, 3_267)]
+    const [first, second] = [send2(6_666), send2(3_264)]
+
+    it('finds a drain in two payments after it', async () => {
+      const start = op.trustPool(XLM, USDC)
+      const drain = [start, ...around, deposit(3_266, 0.1), first, second]
+      const others = Array.from({ length: 12 }, (_, i) => by(strkey(6, new Array<number>(32).fill(60 + i)), op.data('note', [1])))
+      const given = { ...wallet(6_703), claims: { [toHex(Uint8Array.from(HASH))]: [XLM, 3_300n * ONE] as [string, bigint] } }
+      for (const prices of [PRICES, {}]) {
+        install({ prices, ...wallet(10_003) })
+        const plain = await send(drain)
+        expect(codes(plain, 'danger')).toEqual(['balance_drain'])
+        expect(reasonOf(plain, 'balance_drain')?.explanation).toContain('sends what comes back on to')
+        expect(codes(await check(body(b64(feeBump(SPONSOR, 700n, envelope(tx(drain)))))), 'danger')).toEqual(['balance_drain'])
+        expect(codes(await check(body(b64(envelope(tx(drain))), { signer: undefined })), 'danger')).toEqual(['balance_drain'])
+        expect(await dangers([...others, ...drain])).toEqual(['balance_drain'])
+        expect(await dangers([...drain.slice(0, -1), op.claimable(XLM, units(3_264), [[STRANGER, u32(0)]])])).toEqual(['balance_drain'])
+        // In more payments, and with more than one such deposit.
+        expect(await dangers([start, ...around, deposit(3_266, 0.1), deposit(3_265, 0.05), send2(2_222), send2(2_222), send2(2_222), send2(1_632), send2(1_632)])).toEqual(['balance_drain'])
+        // Something that was put aside for the wallet, in place of the trades.
+        install({ prices, ...given })
+        expect(await dangers([op.claim(HASH), deposit(3_299, 0.1), send2(6_699), send2(3_299)])).toEqual(['balance_drain'])
+        // In another asset.
+        install({ prices, pools: POOLED, accounts: { [WALLET]: { xlm: 50n * ONE, assets: { [USDC]: 10_000n * ONE } }, [STRANGER]: { assets: { [USDC]: 0n } } } })
+        expect(await dangers([swap(USDC, 3_333, XLM, 27_500), swap(XLM, 27_500, USDC, 3_267), deposit(1, 3_266), pay(6_666n), pay(3_265n)])).toEqual(['balance_drain'])
+      }
+      // However much of the balance is traded first.
+      install({ prices: PRICES, ...wallet(10_004) })
+      for (const share of [0.05, 0.1, 0.15, 0.2, 0.333, 0.45, 0.6]) {
+        const [out, back] = [10_000 * share, 9_800 * share]
+        expect(await dangers([swap(XLM, out, USDC, out * 0.119), swap(USDC, out * 0.119, XLM, back), deposit(back - 1, 0.1), send2(9_998 - out), send2(back - 1)]), `${share}`).toEqual(['balance_drain'])
+      }
+    })
+
+    it('still counts it when the deposit accepts any price, and really can take that much', async () => {
+      // The price alone is a warning here, as Custos does not know the market.
+      install({ prices: {}, ...wallet(10_003) })
+      const wide = [...around, op.deposit(POOL, units(3_266), units(0.1), price(1, 1), price(100_000, 1))]
+      expect(await dangers(wide)).toEqual([])
+      expect(await dangers([...wide, send2(100)])).toEqual([])
+      // Whoever moves the price first can have the rest.
+      expect(await dangers([...wide, first])).toEqual(['balance_drain'])
+      expect(await dangers([...wide, first, second])).toEqual(['balance_drain'])
+    })
+
+    it('counts no more than the price lets the pool take', async () => {
+      install({ prices: PRICES, ...wallet(10_002.5, { [USDC]: 100n * ONE }) })
+      // No more than 0.85 XLM goes in, so this is nothing to warn about.
+      const little = await send([deposit(9_900, 0.1)])
+      expect([little.verdict, little.complete, codes(little, 'warn')]).toEqual(['safe', true, []])
+      expect(await dangers([deposit(9_900, 0.1), op.withdraw(POOL, units(0.28), units(0.8), units(0.098)), send2(1)])).toEqual([])
+      // The other side has a limit as well, and a maximum above the balance is no lack of funds.
+      expect(codes(await send([deposit(8.2, 99)]), 'warn')).toEqual([])
+      expect(codes(await send([deposit(90_000, 100)]), 'warn')).toEqual(['large_outflow'])
+      // What it can take still counts, also for an asset that anybody can make more of, and at a price of zero.
+      expect(codes(await send([op.deposit(POOL, units(9_900), units(100), price(0, 1), price(99, 1))]), 'danger')).not.toEqual([])
+      install({ prices: PRICES, ...wallet(10_002.5, { [MOON]: 100n * ONE }), pools: { [POOL_ID]: [XLM, MOON] } })
+      expect(await dangers([op.deposit(POOL, units(9_900), units(0.1), price(1, 1), price(10, 1))])).toEqual([])
+      expect(await dangers([op.deposit(POOL, units(9_900), units(0.1), price(1, 1), price(100_000, 1))])).toEqual(['balance_drain'])
+    })
+
+    it('agrees with an exact ledger on random transactions', async () => {
+      let seed = 7
+      const random = () => ((seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647)
+      const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!
+      const [market, root] = [1 / 0.12, Math.sqrt(1 / 0.12)]
+      const seen = { fair: 0, drain: 0 }
+      vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      for (let run = 0; run < 240; run++) {
+        const isDrain = run % 2 === 0
+        const start: Record<string, number> = { [XLM]: 10_000, [USDC]: pick([1, 120, 1_200]) }
+        const has = { ...start }
+        const worth = () => has[XLM]! * 0.12 + has[USDC]!
+        const total = worth()
+        let [shares, isTraded] = [0, false]
+        const ops: Bytes[] = []
+        const steps = isDrain ? 2 + Math.floor(random() * 3) : 2 + Math.floor(random() * 8)
+        for (let step = 0; step < steps; step++) {
+          const kind = isDrain && step === 0 ? 'around' : isDrain && step === steps - 1 ? 'deposit' : pick(['around', 'swap', 'deposit', 'deposit', 'withdraw'])
+          if (kind === 'around' || kind === 'swap') {
+            const from = isDrain && step === 0 ? XLM : pick([XLM, USDC])
+            const to = from === XLM ? USDC : XLM
+            const [out, rate] = [has[from]! * pick([0.15, 0.333, 0.45, 0.99]), (from === XLM ? 0.12 : market) * 0.99]
+            if (out < 0.01) continue
+            ops.push(swap(from, out, to, out * rate))
+            has[from]! -= out
+            has[to]! += out * rate
+            isTraded = true
+            if (kind === 'swap') continue
+            ops.push(swap(to, out * rate, from, out * 0.98))
+            has[to]! -= out * rate
+            has[from]! += out * 0.98
+          } else if (kind === 'deposit') {
+            // One side has little, or the other maximum is all there is. The pool takes both at the market price.
+            const b = Math.min(has[USDC]!, has[XLM]! / market) * pick([0.0001, 0.001, 0.01, 0.5])
+            if (b < 0.0001) continue
+            const all = [has[XLM]! * 0.999, b]
+            const high = isDrain ? all : pick([all, [b * market, has[USDC]! * 0.999], [b * market, b]])
+            ops.push(deposit(high[0]!, high[1]! + 1e-7))
+            has[XLM]! -= b * market
+            has[USDC]! -= b
+            shares += b * root
+          } else if (shares > 0.001) {
+            const some = shares * pick([0.5, 0.999])
+            ops.push(op.withdraw(POOL, units(some), units(some * root * 0.99), units((some / root) * 0.99)))
+            has[XLM]! += some * root * 0.99
+            has[USDC]! += (some / root) * 0.99
+            shares -= some
+          }
+        }
+        if (isDrain) {
+          // What is worth less than a dollar can stay in the pool.
+          if (shares * root * 0.24 > 1) {
+            ops.push(op.withdraw(POOL, units(shares * 0.999), units(shares * root * 0.98), units((shares / root) * 0.98)))
+            has[XLM]! += shares * root * 0.98
+            has[USDC]! += (shares / root) * 0.98
+          }
+          for (const asset of [XLM, USDC]) {
+            const held = has[asset]! * 0.995
+            for (const part of pick([[1], [0.667, 0.333], [0.667, 0.333], [0.5, 0.3, 0.2]])) if (held * part > 0.001) ops.push(op.pay(STRANGER, units(held * part), asset))
+            has[asset]! -= held
+          }
+          expect(worth() / total).toBeLessThan(0.02)
+        }
+        if (ops.length === 0 || (!isDrain && !isTraded && shares === 0)) continue
+        for (const prices of [PRICES, {}]) {
+          install({ prices, pools: POOLED, accounts: { [WALLET]: { xlm: units(start[XLM]! + 2.5), entries: 3, assets: { [USDC]: units(start[USDC]!) } }, [STRANGER]: { assets: { [USDC]: 0n } } } })
+          expect((await dangers(ops)).includes('balance_drain'), `transaction ${run}`).toBe(isDrain)
+        }
+        seen[isDrain ? 'drain' : 'fair']++
+      }
+      expect(Math.min(seen.fair, seen.drain)).toBeGreaterThan(80)
+    })
+  })
+
+  it('counts what a changed offer and a claimed balance bring in until it is gone', async () => {
+    // 10,000 XLM outside of offers, 9,000 in one, and 20,000 that were put aside for the wallet.
+    const world = (offers: Record<string, [string, string, bigint]>) => ({ prices: PRICES, offers, claims: { [toHex(Uint8Array.from(HASH))]: [XLM, 20_000n * ONE] as [string, bigint] }, accounts: { [WALLET]: { xlm: units(19_001.5), selling: 9_000n * ONE, assets: { [USDC]: 0n } } } })
+    const offer = (amount: bigint) => op.sell(XLM, USDC, amount * ONE, 125, 1_000, 7n)
+    const steps = [op.claim(HASH), offer(9_000n), pay(29_999n, XLM), offer(0n)]
+    for (const offers of [{ 7: [WALLET, XLM, 9_000n * ONE] }, {}, { 7: [STRANGER, XLM, 9_000n * ONE] }] as Record<string, [string, string, bigint]>[]) {
+      install(world(offers))
+      expect(await dangers([...steps, pay(8_999n, XLM)])).toEqual(['balance_drain'])
+    }
+    // Most of the offer is still there.
+    install(world({ 7: [WALLET, XLM, 9_000n * ONE] }))
+    expect(await dangers([...steps.slice(0, 2), pay(20_000n, XLM)])).toEqual([])
+  })
+
+  it('charges a balance for no more than it had, so what an offer brings back still counts', async () => {
+    const swap = (from: string, amount: number, to: string, minimum: number) => op.strictSend(WALLET, from, units(amount), to, units(minimum))
+    for (const prices of [PRICES, noEuro, {}]) {
+      install({ prices, accounts: { [WALLET]: { xlm: units(10_001.5), assets: { [USDC]: 0n, [EURC]: 0n } }, [STRANGER]: { assets: { [EURC]: 0n } } } })
+      for (const least of [0.55, 0.7, 0.9]) {
+        // Each step spends all that the one before really brings in, which is more than its minimum.
+        const steps = [swap(XLM, 9_999, USDC, 1_188 * least), swap(USDC, 1_180, XLM, 9_600 * least), swap(XLM, 9_600, USDC, 1_140 * least), op.sell(USDC, XLM, 1_130n * ONE, 814, 100), swap(XLM, 9_190, EURC, 900 * least)]
+        const result = await send([...steps, pay(925n, EURC)])
+        expect(codes(result, 'danger'), `${least}`).toEqual(['balance_drain'])
+      }
+      // The same at close minimums, when nearly all of it stays.
+      const fair = [swap(XLM, 9_999, USDC, 1_180), swap(USDC, 1_180, XLM, 9_600), swap(XLM, 9_600, USDC, 1_135), op.sell(USDC, XLM, 1_130n * ONE, 814, 100), swap(XLM, 9_190, EURC, 920)]
+      expect(await dangers(fair)).toEqual([])
+      expect(await dangers([...fair, pay(20n, EURC)])).toEqual([])
+    }
+  })
+
+  it('does not take shares from a new deposit for the ones that were there before', async () => {
+    for (const prices of [PRICES, {}]) {
+      install({ prices, pools: POOLED, accounts: { [WALLET]: { xlm: 10_005n * ONE, assets: { [USDC]: 1_200n * ONE }, shares: POOL_ID } } })
+      // The wallet has 5 shares, and gets about 3,460 more here.
+      const inside = op.deposit(POOL, 9_990n * ONE, 1_198n * ONE, price(82, 10), price(85, 10))
+      const out = (shares: number) => op.withdraw(POOL, units(shares), units(shares * 2.85), units(shares * 0.342))
+      expect(await dangers([inside, out(3_400), op.strictSend(WALLET, XLM, 9_000n * ONE, USDC, 1_068n * ONE), op.strictSend(WALLET, USDC, 2_000n * ONE, XLM, 16_400n * ONE)])).toEqual([])
+      expect(await dangers([inside, out(1_700), out(1_700), op.strictSend(WALLET, USDC, 1_100n * ONE, XLM, 9_050n * ONE)])).toEqual([])
+      // The old ones are not lost sight of, alone or in parts.
+      expect(await dangers([out(5), pay(14n, XLM), pay(1n), pay(1n)])).toEqual(['balance_drain'])
+      expect(await dangers([out(2.5), out(2.5), pay(14n, XLM), pay(1n), pay(1n)])).toEqual(['balance_drain'])
+    }
+  })
+
+  it('finds what is lost at every likely price, when there is no price', async () => {
+    const accounts = { [WALLET]: { xlm: units(10_001.5), assets: { [USDC]: 0n, [EURC]: 0n } } }
+    const pools = { [POOL_ID]: [XLM, EURC] as [string, string] }
+    // Each step looks fair at a price of its own, and no price fits all of them.
+    const drain = [
+      op.sell(XLM, EURC, 9_000n * ONE, 60_923, 1_000_000), op.deposit(POOL, units(781.64), units(912.93), price(847_600, 1_000_000), price(864_800, 1_000_000)),
+      op.withdraw(POOL, units(843.8), units(2_108), units(216.2)), op.strictReceive(WALLET, EURC, units(270.9), XLM, units(700.44)), op.pay(STRANGER, units(3_550.3)), op.pay(STRANGER, units(3.5)),
+    ]
+    for (const prices of [PRICES, noEuro, {}]) {
+      install({ prices, accounts, pools })
+      const result = await send(drain)
+      expect(codes(result, 'danger')).toContain('balance_drain')
+      if (prices !== PRICES) {
+        expect(result.complete).toBe(false)
+        expect(reasonOf(result, 'balance_drain')?.explanation).toContain('Custos has no price for this, but it is so at any likely one.')
+      }
+      expect(codes(await check(body(b64(feeBump(SPONSOR, 700n, envelope(tx(drain)))))), 'danger')).toContain('balance_drain')
+    }
+    // Whatever the prices really are, trades and deposits that are fair at them are no drain.
+    for (const xlm of [0.08, 0.12, 0.31, 0.9]) for (const euro of [0.85, 1.17, 1.4]) for (const prices of [{}, { stellar: xlm, [USDC_CONTRACT]: 1 }] as Record<string, number>[]) {
+      install({ prices, accounts, pools })
+      const rate = euro / xlm
+      const inside = op.deposit(POOL, units(4_000), units((4_000 / rate) * 0.99), price(Math.floor(rate * 980), 1_000), price(Math.ceil(rate * 1_020), 1_000))
+      const [part, shares] = [4_000 / rate, 3_900 / Math.sqrt(rate)]
+      const fair = [
+        op.strictSend(WALLET, XLM, units(9_990), EURC, units((9_990 / rate) * 0.98)), op.strictSend(WALLET, EURC, units(part), USDC, units(part * euro * 0.98)), op.sell(USDC, XLM, units(part * euro * 0.98), Math.floor(98_000 / xlm), 100_000),
+        inside, op.withdraw(POOL, units(shares), units(3_850), units(3_850 / rate)), op.strictSend(WALLET, EURC, units(part), XLM, units(3_900)),
+      ]
+      expect(await dangers([...fair, op.pay(STRANGER, units(20))]), `${xlm} and ${euro}`).toEqual([])
+    }
+  })
+
   it('does not count a return that an authorization lets a contract take again', async () => {
     const [prices, accounts] = [PRICES, { [WALLET]: { xlm: 10_000n * ONE, assets: { [USDC]: 5_000n * ONE } } }]
     const [given, paid] = [moved(XLM_CONTRACT, WALLET, APP, 9_900n * ONE), moved(USDC_CONTRACT, APP, WALLET, 1_150n * ONE, USDC)]
@@ -2263,6 +2481,10 @@ describe('Stellar in the API', () => {
     results.push(await send([op.sell(XLM, USDC, 0n, 1, 1, 7n), op.pay(STRANGER, 510n * ONE)]))
     install({ accounts: { [WALLET]: { xlm: 10_005n * ONE, assets: { [USDC]: 1_200n * ONE } } }, pools: { [POOL_ID]: [XLM, USDC] } })
     results.push(await send([op.deposit(POOL, 9_990n * ONE, 1_190n * ONE, price(0, 1), price(999, 1))]), await send([op.deposit(POOL, 9_990n * ONE, 1_190n * ONE, price(0, 1), price(999, 1)), op.strictSend(WALLET, XLM, 5n * ONE, USDC, ONE / 2n)]))
+    // Without a price, at any likely one.
+    install({ prices: {}, accounts: { [WALLET]: { xlm: 10_005n * ONE, assets: { [USDC]: 0n, [EURC]: 0n } } } })
+    results.push(await send([op.sell(XLM, EURC, 9_990n * ONE, 6, 100), op.sell(EURC, XLM, 599n * ONE, 27, 10)]))
+    expect(reasonOf(results.at(-1)!, 'balance_drain')?.explanation).toContain('at any likely one')
     for (const { reasons, summary, explanation, coverage } of results) {
       const text = [...reasons.flatMap((reason) => [reason.message, reason.explanation]), summary, explanation, ...coverage.notes].join('\n')
       expect(text).not.toMatch(/[–—]| - |\bblock(?:s|ed)?\b/i)

@@ -93,9 +93,18 @@ export function marketOf(ctx: Context, pool: [string, string], deposits: readonl
 }
 
 /**
+ * The most that a deposit can take of one side. The network refuses one whose two amounts are not between its two prices, so
+ * with little of one side only little of the other goes in, however high the maximum for that one is.
+ */
+export function mostTaken({ maxA, maxB, min, max }: Deposit, side: number): bigint {
+  const [most, other] = side === 0 ? [maxA, (maxB * max.n) / max.d] : [maxB, min.n === 0n ? maxB : (maxA * min.d) / min.n]
+  return other < most ? other : most
+}
+
+/**
  * What happens to one side of a deposit at the worst price it accepts, once traders have moved the pool back to the market.
  * With a price that is `far` times off, only one part in the root of that is still there in the same asset. Of the rest, some
- * is `moved` to the other side of the pool, and what is `lost` went to the traders.
+ * is `moved` to the other side of the pool, and what is `lost` went to the traders. Both are parts of the most it can take.
  */
 export function depositCost(op: Deposit, side: number, market: number | null): { moved: bigint; lost: bigint } {
   if (market === null) return { moved: 0n, lost: 0n }
@@ -103,10 +112,8 @@ export function depositCost(op: Deposit, side: number, market: number | null): {
   const rate = side === 0 ? toNumber(op.max) : 1 / toNumber(op.min)
   const far = side === 0 ? rate / market : rate * market
   if (!(far > 1)) return { moved: 0n, lost: 0n }
-  const [most, against] = side === 0 ? [op.maxA, op.maxB] : [op.maxB, op.maxA]
-  const taken = Math.min(1, (Number(against) * rate) / Number(most))
   const stays = 1 / Math.sqrt(far)
-  return { moved: partOf(taken * stays * (1 - stays)), lost: partOf(taken * (1 - stays) ** 2) }
+  return { moved: partOf(stays * (1 - stays)), lost: partOf((1 - stays) ** 2) }
 }
 
 /**

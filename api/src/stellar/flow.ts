@@ -1,6 +1,7 @@
 import { issuerOf } from './assets'
 import { DRAIN_PERCENT, dustOf, fails, holdsOf, reason, sourceOf, type Context } from './context'
 import { mostOf, totalOf, type Movement } from './facts'
+import { atLikelyPrices } from './likely'
 import { shortId } from './strkey'
 import { followFunds, goneOf, type Source, type Trail } from './trail'
 import { isCovered } from './worth'
@@ -15,14 +16,44 @@ const MANY_RECIPIENTS = 5
 
 export function flowRules(ctx: Context): void {
   const { facts, out } = ctx
-  const trail = followFunds(ctx)
+  const found = followFunds(ctx)
+  const likely = found === null ? null : drainAtAnyPrice(ctx, found)
+  const trail = likely ?? found
   if (trail === null) for (const owner of new Set([...facts.moves, ...facts.allowed].map((move) => move.owner))) callFlow(ctx, owner)
   else {
     out.passedOn = trail.passedOn
-    for (const source of trail.sources) sourceFlow(ctx, trail, source)
+    for (const source of trail.sources) sourceFlow(ctx, trail, source, likely !== null)
     unreadFlow(ctx, trail)
   }
   spreadRules(ctx, trail)
+}
+
+/** Without a price: the trail that looks best, when nearly everything is lost at each likely price. */
+function drainAtAnyPrice(ctx: Context, found: Trail): Trail | null {
+  const worstOf = (trail: Trail): bigint => trail.sources.reduce((worst, source) => {
+    const share = drainShare(trail, source)
+    return share > worst ? share : worst
+  }, 0n)
+  if (worstOf(found) >= DRAIN_PERCENT) return null
+  let best: { trail: Trail; worst: bigint } | null = null
+  for (const priced of atLikelyPrices(ctx)) {
+    const trail = followFunds(priced)!
+    const worst = worstOf(trail)
+    if (worst < DRAIN_PERCENT) return null
+    if (best === null || worst < best.worst) best = { trail, worst }
+  }
+  return best?.trail ?? null
+}
+
+/** How much of a source is gone, in percent. 0 when it is too small to be drained, or when nobody knows how much was there. */
+function drainShare(trail: Trail, source: Source): bigint {
+  const { kind, owner, asset } = source
+  const balance = trail.balanceOf(source)
+  // An issuer can make as much of its own asset as it likes.
+  if ((kind === 'asset' && issuerOf(asset) === owner) || balance === undefined || balance < (kind === 'asset' ? dustOf(asset) : 1n)) return 0n
+  const gone = goneOf(source)
+  const [share, loose] = [shareOf(gone, balance), looseLoss(trail, source, gone)]
+  return loose?.isLost && loose.percent > share ? loose.percent : share
 }
 
 const shareOf = (amount: bigint, balance: bigint): bigint => (amount >= balance ? 100n : (amount * 100n) / balance)
@@ -70,6 +101,7 @@ function callFlow(ctx: Context, owner: string): void {
 
 const sum = (moves: Movement[]): bigint => moves.reduce((total, move) => total + move.amount, 0n)
 const UNPAID = 'Custos does not know that what comes back is worth it.'
+const ANY_PRICE = 'Custos has no price for this, but it is so at any likely one.'
 const NEARLY_ALL = 'Do not sign it unless you mean to move nearly everything.'
 
 function tooLittle({ names, out }: Context, owner: string, asset: string, amount: bigint, balance: bigint): void {
@@ -77,7 +109,7 @@ function tooLittle({ names, out }: Context, owner: string, asset: string, amount
 }
 
 /** What is gone in the end of one balance or of the shares of one pool. */
-function sourceFlow(ctx: Context, trail: Trail, source: Source): void {
+function sourceFlow(ctx: Context, trail: Trail, source: Source, isAtAnyPrice: boolean): void {
   const { out } = ctx
   const { kind, owner, asset, drawn } = source
   // An issuer can make as much of its own asset as it likes.
@@ -94,13 +126,14 @@ function sourceFlow(ctx: Context, trail: Trail, source: Source): void {
   const amount = drawn > gone ? drawn : gone
   const percent = shareOf(amount, balance)
   const loose = looseLoss(trail, source, gone)
+  const nearlyAll = isAtAnyPrice ? `${ANY_PRICE} ${NEARLY_ALL}` : NEARLY_ALL
   if (loose?.isLost && shareOf(gone, balance) < DRAIN_PERCENT) {
     const [message, explanation] = flowText(ctx, source, loose.amount, loose.percent, true)
     const note = loose.isKnown ? 'That counts what the changed offers give back.' : 'The transaction also changes an open offer, and Custos cannot tell how much of your funds that gives back.'
-    out.reasons.push(reason('balance_drain', 'danger', message, `${explanation} ${note} ${NEARLY_ALL}`))
+    out.reasons.push(reason('balance_drain', 'danger', message, `${explanation} ${note} ${nearlyAll}`))
   } else if (shareOf(gone, balance) >= DRAIN_PERCENT) {
     const [message, explanation] = flowText(ctx, source, amount, percent)
-    out.reasons.push(reason('balance_drain', 'danger', message, `${explanation} ${source.isUnpaid ? UNPAID : 'That looks like a drain.'} ${NEARLY_ALL}`))
+    out.reasons.push(reason('balance_drain', 'danger', message, `${explanation} ${source.isUnpaid ? UNPAID : 'That looks like a drain.'} ${nearlyAll}`))
   } else if (percent >= LARGE_PERCENT) {
     const [message, explanation] = flowText(ctx, source, amount, percent)
     out.reasons.push(reason('large_outflow', 'warn', message, `${explanation} Make sure that is what you intend.`))

@@ -1,7 +1,7 @@
 import { isKnownAsset, XLM } from './assets'
 import { balanceKey, dustOf, holdsOf, type Context } from './context'
 import { isKept, ownerOf, type Side, type Trade } from './facts'
-import { depositCost, FULL, hasLowMinimum, marketOf, withdrawalShift } from './pools'
+import { depositCost, FULL, hasLowMinimum, marketOf, mostTaken, withdrawalShift } from './pools'
 import { isCovered, keptBy, leftOf, WHOLE } from './worth'
 
 /**
@@ -259,7 +259,8 @@ export function followFunds(ctx: Context): Trail | null {
     const own = before + instead
     const taken = { own, parts: [] as Parts, traded: least(units, pot.traded) }
     if (units === 0n) return taken
-    const rest = above(pot.total, units - instead)
+    // Only what came out of the pot is gone from it. What the balance pays for leaves the pot as it is.
+    const rest = above(pot.total, covered + again - instead)
     for (const [source, parts] of pot.parts) {
       // What leaves the balance does not come out of the same balance a second time. And what may be in two places at once is
       // still there only once, so nothing is more of a source than what is left of it.
@@ -283,6 +284,14 @@ export function followFunds(ctx: Context): Trail | null {
     else Object.assign(pot, { total: rest, held: pot.held - (again - instead), traded: least(pot.traded, rest) })
     return taken
   }
+  /**
+   * How much of some units the balance itself can still give. The rest is more than a trade had to bring in, and must not be
+   * charged to the balance, or what comes back to it later would seem to be gone already.
+   */
+  const givenBy = (source: Source, units: bigint): bigint => {
+    const free = freeOf(source)
+    return free === undefined ? units : least(units, above(free, source.spent))
+  }
   /** `isUnpaid`: something comes back that does not make up for it. `isChange`: an offer that was there before takes it. */
   const send = (owner: string, asset: string, to: string | null, amount: bigint, { stays = false, isUnpaid = false, isChange = false } = {}) => {
     if (amount === 0n || to === owner) return
@@ -292,7 +301,7 @@ export function followFunds(ctx: Context): Trail | null {
       const source = sourceOf('asset', owner, asset)
       source.drawn += own
       source.sent += own
-      if (!stays) source.spent += own
+      if (!stays) source.spent += givenBy(source, own)
       if (isChange) source.repriced += own
       source.isUnpaid ||= isUnpaid
       if (to !== null) source.to.add(to)
@@ -313,12 +322,11 @@ export function followFunds(ctx: Context): Trail | null {
     if (own === 0n) return parts
     const source = sourceOf('asset', owner, asset)
     // Beyond what the account had, it can only be something that a step before brings in, and that is followed already.
-    const free = freeOf(source)
-    const part = free === undefined ? own : least(own, above(free, source.spent))
+    const part = givenBy(source, own)
     source.isTurned = true
     source.drawn += own
     source.turned += part
-    if (!stays) source.spent += own
+    if (!stays) source.spent += part
     return part > 0n ? [...parts, [source, { units: part, amount: part }]] : parts
   }
   const areFair = new Map<string, boolean>()
@@ -413,8 +421,12 @@ export function followFunds(ctx: Context): Trail | null {
           break
         }
         const source = sourceOf('pool', owner, op.pool)
+        // Beyond the shares the account had, they are from a deposit before, and what paid for that is followed already.
+        const shares = holdsOf(ctx, owner, `pool:${op.pool}`)
+        const own = shares === undefined ? op.amount : least(op.amount, above(shares, source.spent))
+        source.spent += own
         const halves = pool.map((_, side): Parts => {
-          const { own, parts } = take(owner, half(op.pool, side), op.amount)
+          const { parts } = take(owner, half(op.pool, side), op.amount)
           source.turned += own
           return own > 0n ? [...parts, [source, { units: own, amount: own }]] : parts
         })
@@ -444,11 +456,11 @@ export function followFunds(ctx: Context): Trail | null {
         for (const [side, asset] of pool.entries()) {
           // Whoever issues the other asset can make more of it and take this one out, so this is like a trade for it.
           if (isKnownAsset(asset) && pool.some((item) => !isKnownAsset(item))) {
-            send(owner, asset, null, side === 0 ? op.maxA : op.maxB, { stays: true, isUnpaid: true })
+            send(owner, asset, null, mostTaken(op, side), { stays: true, isUnpaid: true })
             continue
           }
           // The pool can take less than this, and nobody knows how many shares it gives.
-          const parts = turn(owner, asset, side === 0 ? op.maxA : op.maxB, true)
+          const parts = turn(owner, asset, mostTaken(op, side), true)
           const cost = depositCost(op, side, market)
           const { fed } = potOf(owner, half(op.pool, side))
           const losses: Parameters<typeof lose>[0] = []
