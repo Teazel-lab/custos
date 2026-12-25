@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearGoPlusRateLimitForTests } from '../src/goplus'
 import { handle } from '../src/index'
 import { contractOf, hasValidCode, matchCode } from '../src/stellar/assets'
-import { ACTOR_CAP, PARTY_CAP, type StellarCheckResponse } from '../src/stellar/check'
+import { ACTOR_CAP, BALANCE_CAP, PARTY_CAP, POOL_CAP, type StellarCheckResponse } from '../src/stellar/check'
 import { isStellarBody, MAX_STELLAR_TX, parseStellarTx } from '../src/stellar/parse'
 import { HORIZONS, horizons, resetStellarRpcCache, SOROBAN_RPCS, sorobanRpcs } from '../src/stellar/rpc'
 import { hasSeed } from '../src/stellar/secrets'
@@ -630,7 +630,11 @@ describe('closing and controlling an account', () => {
     install({ accounts: { [WALLET]: { signers: [[WALLET, 10], [FRIEND, 4]], thresholds: [1, 10, 5] } } })
     expect(codes(await send([add(STRANGER, 5)]), 'danger')).toEqual(['stellar_signer_added'])
     expect(codes(await send([add(FRIEND, 5)]), 'danger')).toEqual(['stellar_signer_added'])
-    // Below both thresholds it needs somebody else, who was there before.
+    // Below both thresholds it needs the key that was there before, and that one can belong to the same person.
+    const second = await send([add(STRANGER, 4)])
+    expect(codes(second, 'danger')).toEqual(['stellar_signer_added'])
+    expect(reasonOf(second, 'stellar_signer_added')?.message).toContain(`Together with ${FRIEND}, it can then close the account`)
+    install({ accounts: { [WALLET]: { signers: [[WALLET, 10]], thresholds: [1, 10, 5] } } })
     expect(codes(await send([add(STRANGER, 4)]), 'danger')).toEqual([])
     expect(codes(await send([add(STRANGER, 4)]), 'warn')).toEqual(['stellar_signer_added'])
     // The high threshold falls in another step, before or after.
@@ -648,6 +652,76 @@ describe('closing and controlling an account', () => {
     expect(codes(await send([add(FRIEND, 3), add(STRANGER, 2)]), 'danger')).toEqual([])
     // The key of the signer itself is not one of somebody else.
     expect(codes(await send([op.options({ master: 12 }), add(STRANGER, 3)]), 'danger')).toEqual([])
+  })
+
+  it('calls a lower threshold danger when it lets somebody else act without the signer', async () => {
+    const control = (signers: [string, number][], thresholds: [number, number, number]) => install({ accounts: { [WALLET]: { signers, thresholds } } })
+    control([[WALLET, 2], [STRANGER, 1]], [2, 2, 2])
+    for (const [options, power] of [[{ low: 1, med: 1, high: 1 }, 'send out everything'], [{ med: 1 }, 'send out everything'], [{ high: 1 }, 'close the account or change who controls it']] as const) {
+      const result = await send([op.options(options)])
+      expect(codes(result, 'danger'), JSON.stringify(options)).toEqual(['stellar_thresholds'])
+      expect(reasonOf(result, 'stellar_thresholds')?.message).toContain(`Then ${STRANGER} can ${power}`)
+      expect(reasonOf(result, 'stellar_thresholds')?.explanation).toContain(`the key ${STRANGER.slice(0, 6)}`)
+      expect(result.summary).toContain(STRANGER.slice(0, 6))
+    }
+    // In steps, and with the weight going down at the same time.
+    expect(codes(await send([op.options({ med: 3 }), op.options({ med: 1 })]), 'danger')).toContain('stellar_thresholds')
+    control([[WALLET, 5], [STRANGER, 3]], [4, 4, 4])
+    expect(codes(await send([op.options({ med: 2, signer: [signerKey.key(STRANGER), 2] })]), 'danger')).toEqual(['stellar_thresholds'])
+    // Two at once, and each of two alone.
+    control([[WALLET, 3], [STRANGER, 1], [FRIEND, 1]], [3, 3, 3])
+    const together = await send([op.options({ low: 2, med: 2, high: 2 })])
+    expect(reasonOf(together, 'stellar_thresholds')).toMatchObject({ severity: 'danger', message: expect.stringMatching(new RegExp(`(${STRANGER}, ${FRIEND}|${FRIEND}, ${STRANGER}) can send out everything in the account, together`)) })
+    control([[WALLET, 2], [STRANGER, 1], [FRIEND, 1]], [2, 2, 2])
+    expect(reasonOf(await send([op.options({ low: 1, med: 1, high: 1 })]), 'stellar_thresholds')).toMatchObject({ severity: 'danger', message: expect.stringContaining('each alone') })
+    // The own key, one that could do it before, and one that still cannot.
+    control([[WALLET, 2]], [3, 3, 3])
+    expect(codes(await send([op.options({ low: 1, med: 1, high: 1 })]), 'danger')).toEqual([])
+    control([[WALLET, 3], [FRIEND, 3]], [3, 3, 3])
+    expect(codes(await send([op.options({ low: 1, med: 1, high: 1 })]), 'danger')).toEqual([])
+    control([[WALLET, 5], [STRANGER, 1]], [5, 5, 5])
+    expect(codes(await send([op.options({ low: 2, med: 2, high: 2 })]), 'danger')).toEqual([])
+    // Whoever signs with another key of the account sees what the main key gains.
+    install({ accounts: { [SPONSOR]: { signers: [[SPONSOR, 1], [WALLET, 2]], thresholds: [2, 2, 2] } } })
+    expect(reasonOf(await check(body(b64(envelope(tx([op.options({ low: 1, med: 1, high: 1 })], { source: SPONSOR }))))), 'stellar_thresholds')).toMatchObject({ severity: 'danger', explanation: expect.stringContaining('the main key') })
+  })
+
+  it('adds a new signer to the ones that were there before', async () => {
+    const add = (id: string, weight: number) => op.options({ signer: [signerKey.key(id), weight] })
+    install({ accounts: { [WALLET]: { signers: [[WALLET, 2], [STRANGER, 1]], thresholds: [2, 2, 2] } } })
+    const second = await send([add(FRIEND, 1)])
+    expect(codes(second, 'danger')).toEqual(['stellar_signer_added'])
+    expect(reasonOf(second, 'stellar_signer_added')).toMatchObject({ message: expect.stringContaining(`Together with ${STRANGER}, it can then send out everything`), explanation: expect.stringContaining(`the key ${STRANGER.slice(0, 6)}`) })
+    // One key in two steps.
+    install({ accounts: { [WALLET]: { signers: [[WALLET, 5]], thresholds: [5, 5, 5] } } })
+    const steps = await send([add(STRANGER, 1), add(STRANGER, 5)])
+    expect(codes(steps, 'danger')).toEqual(['stellar_signer_added', 'stellar_signer_added'])
+    expect(JSON.stringify(steps)).not.toContain('undefined')
+    // Three points needed, and only two are there without the signer.
+    install({ accounts: { [WALLET]: { signers: [[WALLET, 3], [STRANGER, 1]], thresholds: [3, 3, 3] } } })
+    expect(codes(await send([add(FRIEND, 1)]), 'danger')).toEqual([])
+    // Others could already act together, but not these two.
+    install({ accounts: { [WALLET]: { signers: [[WALLET, 1], [SPONSOR, 1], [ISSUER, 1]], thresholds: [2, 2, 2] } } })
+    expect(codes(await send([add(STRANGER, 1)]), 'danger')).toEqual(['stellar_signer_added'])
+  })
+
+  it('says that the low threshold is enough to lock an account', async () => {
+    const add = (weight: number) => op.options({ signer: [signerKey.key(STRANGER), weight] })
+    install({ accounts: { [WALLET]: { signers: [[WALLET, 5]], thresholds: [2, 5, 5] } } })
+    const low = await send([add(2)])
+    expect(reasonOf(low, 'stellar_signer_added')).toMatchObject({ severity: 'warn', explanation: expect.stringContaining('alone it can already use up all transaction numbers of the account') })
+    expect(reasonOf(low, 'stellar_signer_added')?.explanation).not.toContain('together with others')
+    expect(reasonOf(await send([add(1)]), 'stellar_signer_added')?.explanation).toContain('together with others')
+    install({ accounts: { [WALLET]: { signers: [[WALLET, 5], [STRANGER, 1]], thresholds: [2, 5, 5] } } })
+    expect(reasonOf(await send([op.options({ low: 1 })]), 'stellar_thresholds')).toMatchObject({ severity: 'warn', explanation: expect.stringContaining('can use up all transaction numbers') })
+  })
+
+  it('is quick with as many signers as fit in a transaction', async () => {
+    const ops = Array.from({ length: 100 }, (_, i) => op.options({ low: 255, med: 255, high: 255, signer: [signerKey.key(strkey(6, new Array<number>(32).fill(i + 100))), 1 + (i % 7)] }))
+    install({ accounts: { [WALLET]: { signers: [[WALLET, 255]], thresholds: [255, 255, 255] } } })
+    const start = performance.now()
+    expect((await send(ops)).verdict).toBe('danger')
+    expect(performance.now() - start).toBeLessThan(1_500)
   })
 
   it('sees a main key come back that is not the one of the signer', async () => {
@@ -789,11 +863,29 @@ describe('assets', () => {
     expect(reasonOf(skewed, 'value_mismatch')?.message).toMatch(/about \$\d+\.\d\d goes into the pool, and about \$\d+\.\d\d of it is left/)
     expect(codes(await send([op.deposit(POOL, 4_000n * ONE, 5n * ONE, price(700, 1), price(750, 1))]), 'danger')).toEqual(['value_mismatch'])
     expect(codes(await send([op.deposit(POOL, 4_000n * ONE, 50n * ONE, price(0, 1), price(0, 1))]), 'danger')).toEqual(['value_mismatch'])
+    // Accepting even more is no better, on either side of the market.
+    for (const [min, max] of [[price(10, 100), price(9, 1)], [price(8, 1), price(900, 1)], [price(0, 1), price(1_000, 1)]] as const) {
+      const wide = await send([op.deposit(POOL, 4_000n * ONE, 400n * ONE, min, max)])
+      expect(codes(wide, 'danger')).toEqual(['value_mismatch'])
+      expect(codes(wide, 'warn')).toContain('stellar_wide_price')
+    }
+    // Many small ones make a big one.
+    const small = op.deposit(POOL, ONE, 4n * ONE, price(10, 100), price(11, 100))
+    expect(codes(await send([small]), 'danger')).toEqual([])
+    expect(codes(await send(new Array<Bytes>(20).fill(small)), 'danger')).toEqual(['value_mismatch'])
     // Off, but not by enough to lose half, or for too little to matter.
     for (const deposit of [op.deposit(POOL, 400n * ONE, 100n * ONE, price(39, 10), price(41, 10)), op.deposit(POOL, 400n * ONE, 40n * ONE, price(100, 10), price(180, 10)), op.deposit(POOL, ONE, 4n * ONE, price(10, 100), price(11, 100))]) {
       const result = await send([deposit])
       expect([codes(result, 'danger'), codes(result, 'warn')]).toEqual([[], ['stellar_pool_price']])
     }
+    // More pools than Custos reads.
+    const pools = Array.from({ length: POOL_CAP }, (_, i) => new Array<number>(32).fill(40 + i))
+    const deposits = [...pools, POOL].map((id) => op.deposit(id, ONE, ONE, price(82, 10), price(85, 10)))
+    install({ ...world, pools: { ...world.pools, ...Object.fromEntries(pools.map((id) => [toHex(Uint8Array.from(id)), [XLM, USDC] as [string, string]])) } })
+    expect(codes(await send(deposits.slice(1)), 'danger')).toEqual([])
+    expect(codes(await send(deposits), 'danger')).toEqual(['stellar_past_limit'])
+    // Withdrawals do not take the place of a deposit.
+    expect(codes(await send([...pools.map((id) => op.withdraw(id, ONE, ONE, ONE)), op.deposit(POOL, 40n * ONE, 400n * ONE, price(10, 100), price(11, 100))]), 'danger')).toEqual(['value_mismatch'])
     // Without both prices nobody can tell.
     for (const [given, pool] of [[{}, [XLM, USDC]], [{ stellar: 0.12 }, [XLM, USDC]], [world.prices, [XLM, MOON]]] as const) {
       install({ ...world, prices: given, pools: { [POOL_ID]: [...pool] as [string, string] } })
@@ -1162,7 +1254,8 @@ describe('contract calls', () => {
     for (const simulation of [{ events: [drain] }, { events: [into, back, drain] }, { events: [back, drain, into] }, { events: [into, drain, moved(USDC_CONTRACT, WALLET, VAULT, 1_200n * ONE, USDC)] }, { events: [into, back, drain], auth: [auth.source(taken)] }]) {
       install({ ...world, simulation })
       const result = await call(APP, swap)
-      expect([result.verdict, codes(result, 'danger')]).toEqual(['danger', ['balance_drain']])
+      // The last one also allows more USDC to leave than there is, whatever comes back.
+      expect([result.verdict, codes(result, 'danger')]).toEqual(['danger', simulation.auth ? ['balance_drain', 'balance_drain'] : ['balance_drain']])
       expect(result).not.toHaveProperty('valueUsd')
       expect(result.simulation.assetChanges).toEqual([{ asset: 'XLM', from: WALLET, to: APP, amount: String(9_900n * ONE) }])
     }
@@ -1181,6 +1274,113 @@ describe('contract calls', () => {
     const loan = await call(APP, swap)
     expect(codes(loan)).not.toContain('insufficient_balance')
     expect(loan.simulation.assetChanges).toEqual([{ asset: USDC, from: WALLET, to: APP, amount: String(ONE) }])
+  })
+
+  it('does not let an asset without a price hide what the known ones are worth', async () => {
+    const swap = ['swap', [val.address(WALLET)]] as [string, Bytes[]]
+    const [prices, accounts] = [{ stellar: 0.12, [USDC_CONTRACT]: 1 }, { [WALLET]: { xlm: 10_000n * ONE, assets: { [USDC]: 1_000n * ONE, [MOON]: 100n * ONE } } }]
+    const [drain, dust] = [moved(XLM_CONTRACT, WALLET, APP, 9_900n * ONE), moved(USDC_CONTRACT, APP, WALLET, 100_001n, USDC)]
+    const moon = contractOf(MOON)
+    const [fakeOut, fakeIn, stroop] = [moved(TOKEN, WALLET, APP, 1n, 'FAKE'), moved(TOKEN, APP, WALLET, MAX, 'FAKE'), moved(moon, APP, WALLET, 1n, MOON)]
+    for (const extra of [[], [fakeOut], [fakeIn], [stroop], [fakeOut, stroop]]) for (const given of [prices, {}]) {
+      install({ prices: given, accounts, simulation: { events: [drain, dust, ...extra] } })
+      const result = await call(APP, swap)
+      expect(codes(result, 'danger')).toEqual(['balance_drain'])
+      if (extra.includes(fakeOut) || extra.includes(stroop)) expect(result).not.toHaveProperty('valueUsd')
+    }
+    // Below a drain, it still says how little comes back.
+    install({ prices, accounts, simulation: { events: [moved(XLM_CONTRACT, WALLET, APP, 5_000n * ONE), dust, fakeOut] } })
+    expect(codes(await call(APP, swap), 'warn')).toEqual(expect.arrayContaining(['value_mismatch', 'large_outflow']))
+    // A fair swap stays one, also next to an asset without a price.
+    install({ prices, accounts, simulation: { events: [drain, moved(USDC_CONTRACT, APP, WALLET, 1_180n * ONE, USDC), stroop] } })
+    expect(codes(await call(APP, swap), 'danger')).toEqual([])
+    // It pays for the XLM, and not for the other asset that leaves with it.
+    const all = moved(moon, WALLET, APP, 100n * ONE, MOON)
+    install({ prices, accounts, simulation: { events: [moved(XLM_CONTRACT, WALLET, APP, 100n * ONE), moved(USDC_CONTRACT, APP, WALLET, 12n * ONE, USDC), all] } })
+    expect(codes(await call(APP, swap), 'danger')).toEqual(['balance_drain'])
+    // An asset without a price for something real is a sale, and for a few cents it is not.
+    for (const [amount, found] of [[50n * ONE, []], [ONE / 50n, ['balance_drain']]] as const) {
+      install({ prices, accounts, simulation: { events: [all, moved(USDC_CONTRACT, APP, WALLET, amount, USDC)] } })
+      expect(codes(await call(APP, swap), 'danger')).toEqual(found)
+    }
+  })
+
+  it('does not let something small that comes back hide a sweep', async () => {
+    const assets = ['AAA', 'BBB', 'CCC', 'DDD'].map((name) => `${name}:${ISSUER}`)
+    install({ accounts: { [WALLET]: { assets: Object.fromEntries(assets.map((name) => [name, 100n * ONE])) } }, simulation: { events: [...assets.map((name) => moved(contractOf(name), WALLET, APP, 50n * ONE, name)), moved(XLM_CONTRACT, APP, WALLET, ONE)] } })
+    expect(codes(await call(APP, ['go', []]), 'danger')).toEqual(['asset_sweep'])
+  })
+
+  it('judges what an authorization allows, whatever the simulation gives back', async () => {
+    const accounts = { [WALLET]: { xlm: 10_000n * ONE } }
+    const prices = { stellar: 0.12, [USDC_CONTRACT]: 1 }
+    const allow = (amount: bigint) => auth.source(tree(APP, 'go', [], [tree(XLM_CONTRACT, ...token.transfer(WALLET, STRANGER, amount))]))
+    const [gone, back] = [(amount: bigint) => moved(XLM_CONTRACT, WALLET, STRANGER, amount), (amount: bigint) => moved(XLM_CONTRACT, STRANGER, WALLET, amount)]
+    for (const [entries, needed] of [[[allow(9_900n * ONE)], []], [[], [allow(9_900n * ONE)]]] as const) {
+      install({ prices, accounts, simulation: { events: [gone(9_900n * ONE), back(9_900n * ONE)], auth: [...needed] } })
+      const result = await call(APP, ['go', []], [...entries])
+      expect(codes(result, 'danger')).toEqual(['balance_drain'])
+      expect(reasonOf(result, 'balance_drain')?.explanation).toContain('the contract can keep it when it really runs')
+      expect(result.simulation.assetChanges).toEqual([])
+      expect(result).not.toHaveProperty('valueUsd')
+    }
+    // A fair trade for the small rest does not pay for all of it, and one for all of it does.
+    const paid = (amount: bigint) => moved(USDC_CONTRACT, STRANGER, WALLET, amount, USDC)
+    install({ prices, accounts, simulation: { events: [gone(9_900n * ONE), back(8_000n * ONE), paid(228n * ONE)] } })
+    const partly = await call(APP, ['go', []], [allow(9_900n * ONE)])
+    expect(codes(partly, 'danger')).toEqual(['balance_drain'])
+    expect(partly.valueUsd).toMatchObject({ out: 228, in: 228 })
+    install({ prices, accounts, simulation: { events: [gone(9_900n * ONE), back(100n * ONE), paid(1_170n * ONE)] } })
+    expect(codes(await call(APP, ['go', []], [allow(9_900n * ONE)]), 'danger')).toEqual([])
+    // Half of it is a warning, and an approval for the rest is one for everything.
+    install({ prices, accounts, simulation: { events: [gone(6_000n * ONE), back(6_000n * ONE)] } })
+    expect(codes(await call(APP, ['go', []], [allow(6_000n * ONE)]), 'warn')).toContain('large_outflow')
+    const both = auth.source(tree(APP, 'go', [], [tree(XLM_CONTRACT, ...token.transfer(WALLET, STRANGER, 6_000n * ONE)), tree(XLM_CONTRACT, ...token.approve(WALLET, APP, 4_000n * ONE))]))
+    expect(codes(await call(APP, ['go', []], [both]), 'danger')).toContain('unlimited_approval')
+  })
+
+  it('adds up the same transfer in more than one authorization of an account', async () => {
+    const half = tree(USDC_CONTRACT, ...token.transfer(WALLET, STRANGER, 495n * ONE))
+    expect(codes(await call(APP, ['go', []], [auth.address(WALLET, half), auth.address(WALLET, half)]), 'danger')).toEqual(['balance_drain'])
+    // The simulation repeats the ones the request has.
+    install({ simulation: { auth: [auth.address(WALLET, half)] } })
+    const once = await call(APP, ['go', []], [auth.address(WALLET, half)])
+    expect(codes(once, 'danger')).toEqual([])
+    expect(once.simulation.assetChanges).toEqual([{ asset: USDC, from: WALLET, to: STRANGER, amount: String(495n * ONE) }])
+  })
+
+  it('reads the tokens of the call first, and never lets the limit hide one', async () => {
+    const made = Array.from({ length: BALANCE_CAP + 2 }, (_, i) => strkey(2, new Array<number>(32).fill(100 + i)))
+    const fake = (count: number) => made.slice(0, count).map((id) => moved(id, WALLET, STRANGER, 1n, 'FAKE'))
+    const balances = { [TOKEN]: { [WALLET]: 100n }, ...Object.fromEntries(made.map((id) => [id, { [WALLET]: 1_000n }])) }
+    const allow = auth.source(tree(APP, 'go', [], [tree(TOKEN, ...token.transfer(WALLET, STRANGER, 99n))]))
+    for (const count of [2, made.length]) {
+      install({ balances, simulation: { events: fake(count) } })
+      expect(codes(await call(APP, ['go', []], [allow]), 'danger'), String(count)).toContain('balance_drain')
+    }
+    // Only the simulation shows it, after more than Custos reads.
+    install({ balances, simulation: { events: [...fake(2), moved(TOKEN, WALLET, STRANGER, 99n, 'REAL')] } })
+    expect(codes(await call(APP, ['go', []]), 'danger')).toEqual(['balance_drain'])
+    install({ balances, simulation: { events: [...fake(BALANCE_CAP), moved(TOKEN, WALLET, STRANGER, 99n, 'REAL')] } })
+    const past = await call(APP, ['go', []])
+    neverSafe(past)
+    expect(reasonOf(past, 'stellar_past_limit')).toMatchObject({ severity: 'danger', message: expect.stringContaining(TOKEN) })
+  })
+
+  it('reads an account that has to allow the call, also when only the simulation names it', async () => {
+    install({ accounts: { [SPONSOR]: { signers: [[SPONSOR, 1], [WALLET, 1]] } } })
+    const transfer = tree(USDC_CONTRACT, ...token.transfer(SPONSOR, STRANGER, 990n * ONE))
+    expect(codes(await call(APP, ['go', []], [auth.address(SPONSOR, transfer)]), 'danger')).toEqual(['balance_drain'])
+    install({ accounts: { [SPONSOR]: { signers: [[SPONSOR, 1], [WALLET, 1]] } }, simulation: { auth: [auth.address(SPONSOR, transfer)] } })
+    expect(codes(await call(APP, ['go', []]), 'danger')).toEqual(['balance_drain'])
+    // Many others who signed their own part already, as a relayer sends them.
+    install()
+    const others = (signature?: Bytes) => Array.from({ length: ACTOR_CAP + 2 }, (_, i) => strkey(6, new Array<number>(32).fill(60 + i))).map((id) => auth.address(id, tree(USDC_CONTRACT, ...token.transfer(id, STRANGER, ONE)), LEDGER + 100, signature))
+    expect(codes(await call(APP, ['go', []], others(val.vec([val.u32(1)]))), 'danger')).toEqual([])
+    expect(codes(await call(APP, ['go', []], others()), 'danger')).toEqual(['stellar_past_limit'])
+    // Nobody can read who controls a contract wallet.
+    const other = await call(APP, ['go', []], [auth.address(VAULT, tree(USDC_CONTRACT, ...token.transfer(VAULT, STRANGER, ONE)))])
+    expect(reasonOf(other, 'stellar_other_account')?.explanation).toContain('check this again with that address as signer')
   })
 
   it('reads a transfer with an id in its data', async () => {
@@ -1285,6 +1485,18 @@ describe('simulation', () => {
     expect(codes(await harmless(), 'warn')).toEqual(['stellar_restore_needed'])
   })
 
+  it('is not blinded by events and permissions that are made to be hard to read', async () => {
+    const deep = Array.from({ length: MAX_NESTING + 2 }).reduce<Bytes>((inner) => val.vec([inner]), val.void())
+    const drain = moved(USDC_CONTRACT, WALLET, STRANGER, 990n * ONE, USDC)
+    const noise = [event(APP, [val.symbol('log')], deep), ...new Array<string>(600).fill(event(APP, [val.symbol('fn_call')], deep, 2))]
+    install({ simulation: { events: [...noise, drain] } })
+    const result = await call(APP, ['go', []])
+    expect(result.coverage.simulation).toBe('ok')
+    expect(codes(result, 'danger')).toEqual(['balance_drain'])
+    install({ simulation: { auth: [auth.source(tree(APP, 'go', [deep]))] } })
+    expect(codes(await call(APP, ['go', []]), 'danger')).toEqual(['stellar_unread_permission'])
+  })
+
   it('never sends a signature to the RPC', async () => {
     const transfer = token.transfer(WALLET, FRIEND, ONE)
     const secret = val.bytes([222, 173, 190, 239, 222, 173, 190, 239])
@@ -1362,6 +1574,33 @@ describe('Horizon and the RPC', () => {
     }
   })
 
+  it('cannot be led past the account of the signer by the accounts of others', async () => {
+    const others = Array.from({ length: ACTOR_CAP + 2 }, (_, i) => strkey(6, new Array<number>(32).fill(60 + i)))
+    const padded = (operation: Bytes, source = WALLET) => check(body(b64(envelope(tx([...others.slice(1).map((id) => by(id, op.data('note', [1]))), by(source, operation)], { source: others[0]! })))))
+    const accounts = { [WALLET]: { xlm: 10_000n * ONE }, [SPONSOR]: { xlm: 10_000n * ONE, assets: {}, signers: [[SPONSOR, 1], [WALLET, 1]] as [string, number][] } }
+    install({ accounts })
+    const drain = await padded(op.pay(STRANGER, 9_900n * ONE))
+    expect(codes(drain, 'danger')).toEqual(['balance_drain'])
+    expect(drain.coverage.accountState).toBe('ok')
+    // An account that the signer has a key for is past the limit, and nobody can tell.
+    for (const [operation, code] of [[op.merge(STRANGER), 'stellar_account_merge'], [op.pay(STRANGER, 9_900n * ONE), 'stellar_past_limit'], [op.options({ signer: [signerKey.key(STRANGER), 1] }), 'stellar_signer_added'], [op.options({ med: 1 }), 'stellar_past_limit'], [op.create(STRANGER, 9_900n * ONE), 'stellar_past_limit']] as const) {
+      const result = await padded(operation, SPONSOR)
+      expect(codes(result, 'danger'), code).toEqual([code])
+      expect(reasonOf(result, 'stellar_signer_not_involved')?.explanation).toContain('could not read whether your key also controls')
+      neverSafe(result)
+    }
+    expect((await padded(op.merge(STRANGER), SPONSOR)).summary).toContain('closes the account')
+    // The same next to something harmless of the signer.
+    const mixed = await check(body(b64(envelope(tx([...others.slice(1).map((id) => by(id, op.data('note', [1]))), by(SPONSOR, op.merge(STRANGER)), by(WALLET, op.data('note', [1]))], { source: others[0]! })))))
+    expect(codes(mixed, 'danger')).toEqual(['stellar_account_merge'])
+    expect(mixed.reasons.some((item) => item.code === 'stellar_other_account' && item.explanation.includes('could not read whether your key also controls them'))).toBe(true)
+    // Nothing leaves here.
+    expect(codes(await padded(op.data('note', [2])), 'danger')).toEqual([])
+    // The same without anybody named.
+    const transaction = b64(envelope(tx([...others.slice(1).map((id) => by(id, op.data('note', [1]))), by(WALLET, op.pay(STRANGER, 9_900n * ONE))], { source: others[0]! })))
+    expect(codes(await check(body(transaction, { signer: undefined })), 'danger')).toEqual(['stellar_past_limit'])
+  })
+
   it('reads a limited number of accounts, and the rest are a gap', async () => {
     const many = Array.from({ length: ACTOR_CAP + 3 }, (_, i) => strkey(6, new Array<number>(32).fill(60 + i)))
     const result = await send(many.map((id) => by(id, op.pay(WALLET, 1n))))
@@ -1415,7 +1654,12 @@ describe('Stellar in the API', () => {
       await check(body(transaction, { signer: FRIEND })),
       await send([op.claimable(XLM, ONE, [[WALLET, [...u32(3), ...some(none)]]]), op.claimable(XLM, ONE, [[WALLET, [...u32(5), ...i64(5_000n)]]]), op.options({ master: 3, med: 3, high: 2, signer: [signerKey.key(STRANGER), 2] }), op.options({ signer: [signerKey.key(FRIEND), 1] })], {}, { cond: [...u32(2), ...none, ...some([...u32(4_000_000_000), ...u32(0)]), ...none, ...i64(500n), ...u32(50), ...list([])] }),
       await call(USDC_CONTRACT, token.approve(WALLET, APP, 950n * ONE)),
+      await send(Array.from({ length: ACTOR_CAP + 1 }, (_, i) => by(strkey(6, new Array<number>(32).fill(60 + i)), op.pay(STRANGER, ONE)))),
     ]
+    const shared = (thresholds: [number, number, number]) => install({ accounts: { [WALLET]: { xlm: 10_000n * ONE, signers: [[WALLET, 9], [FRIEND, 1], [SPONSOR, 1]], thresholds } }, prices: { stellar: 0.12, [USDC_CONTRACT]: 1 }, pools: { [POOL_ID]: [XLM, USDC] }, simulation: { events: [moved(XLM_CONTRACT, WALLET, APP, 9_900n * ONE), moved(XLM_CONTRACT, APP, WALLET, 9_000n * ONE), moved(TOKEN, WALLET, APP, 1n), moved(USDC_CONTRACT, APP, WALLET, ONE, USDC)] } })
+    shared([5, 5, 5])
+    results.push(await send([op.options({ low: 1, med: 2, high: 2 })]), await send([op.options({ high: 1 })]), await send([op.options({ low: 1 }), op.options({ signer: [signerKey.key(STRANGER), 1] })]), await send([op.options({ signer: [signerKey.hash(HASH), 4] })]), await send([op.deposit(POOL, 400n * ONE, 400n * ONE, price(0, 1), price(9, 1))]))
+    results.push(await call(APP, ['go', []], [auth.source(tree(APP, 'go', [], [tree(XLM_CONTRACT, ...token.transfer(WALLET, APP, 9_900n * ONE))])), auth.address(VAULT, tree(APP, 'go', []))]))
     for (const { reasons, summary, explanation, coverage } of results) {
       const text = [...reasons.flatMap((reason) => [reason.message, reason.explanation]), summary, explanation, ...coverage.notes].join('\n')
       expect(text).not.toMatch(/[–—]| - |\bblock(?:s|ed)?\b/i)

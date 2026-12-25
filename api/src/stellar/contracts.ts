@@ -1,7 +1,8 @@
 import { providerReason } from '../messages'
 import { issuerOf } from './assets'
-import { DRAIN_PERCENT, fails, holdsOf, reason, type Context } from './context'
+import { DRAIN_PERCENT, fails, holdsOf, reason, sourceOf, type Context } from './context'
 import type { FoundCall } from './calls'
+import { mostOf } from './facts'
 import { plural, clean } from './plain'
 import { isContract, shortId } from './strkey'
 import type { Operation } from './tx'
@@ -41,6 +42,14 @@ export function callRules(ctx: Context, owner: string, op: Invoke, canList: () =
   }
   for (const call of concerns) oneCall(ctx, call, canList)
   approvalRules(ctx)
+  if (sim?.kind === 'ok' && sim.value.ok && sim.value.unreadAuth > 0) {
+    out.gaps.push({ kind: 'call' })
+    out.reasons.push(reason('stellar_unread_permission', 'danger', `The call needs ${plural(sim.value.unreadAuth, 'permission')} that Custos could not read.`, 'This needs a permission that is written in a way Custos cannot read, and no normal app does that. It could allow anything. Do not sign it.'))
+  }
+  for (const id of new Set([...op.auth, ...(sim?.kind === 'ok' && sim.value.ok ? sim.value.auth : [])].flatMap(({ address }) => (address !== null && isContract(address) && !isMine(address) ? [address] : [])))) {
+    out.gaps.push({ kind: 'signer', subject: id })
+    out.reasons.push(reason('stellar_other_account', 'info', `The contract wallet ${id} has to allow a part of the call too. Custos cannot read who controls it.`, `The contract wallet ${shortId(id)} has to allow a part of this too, and Custos cannot tell whether your key controls it. If it is yours, check this again with that address as signer.`))
+  }
   for (const { address, until } of op.auth) {
     if (address === null || until === null || !isMine(address) || sim?.kind !== 'ok' || !sim.value.ok) continue
     if (BigInt(until) - BigInt(sim.value.ledger) > DAY) {
@@ -170,11 +179,12 @@ function coverOf(ctx: Context, owner: string, token: string): 'all' | 'part' | '
   const balance = isIssuer ? undefined : holdsOf(ctx, owner, token)
   if (balance === undefined) {
     if (!isIssuer) out.gaps.push({ kind: 'balance', subject: token })
+    if (total > 0n && ctx.skipped.has(sourceOf(owner, token))) ctx.unseen.add(sourceOf(owner, token))
     const decimals = names.decimals(token)
     return decimals !== null && total >= HUGE_ALLOWANCE * 10n ** BigInt(decimals) ? 'all' : 'unknown'
   }
   // Judged against what is left when the call also sends some of it away, as on Sui.
-  const sent = facts.moves.reduce((sum, move) => (move.owner === owner && move.asset === token ? sum + move.amount : sum), 0n)
+  const sent = mostOf(facts, owner, token)
   return total * 100n >= (balance > sent ? balance - sent : 0n) * DRAIN_PERCENT ? 'all' : 'part'
 }
 

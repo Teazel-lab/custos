@@ -35,8 +35,14 @@ export interface AnalyzeInput {
   values: ReadonlyMap<Trade, ValueUsd>
   /** Bad trades that are each too small to count, together. Null when they do not add up to a loss. */
   total: ValueUsd | null
+  /** The same for only those sides of a trade that have a price, where another side has none. What comes back without one counts as nothing. */
+  parts: ReadonlyMap<Trade, ValueUsd>
+  /** Like `parts`, with all that the request allows to leave, also when the simulation shows some of it coming back. */
+  covers: ReadonlyMap<Trade, ValueUsd>
   /** USD for one whole unit of an asset, where Custos trusts the price. */
   rates: ReadonlyMap<string, number>
+  /** Accounts, pools and balances, as balanceKey(), that were not asked for because the request has too many of them. */
+  skipped: ReadonlySet<string>
   signatures: 'ok' | 'forged' | 'unchecked'
   /** Unix seconds. */
   now: bigint
@@ -49,12 +55,20 @@ export interface Context extends AnalyzeInput {
   /** The account the caller names. */
   signer: string | null
   out: Analysis
+  /** Whatever is in `skipped` and loses funds or gives rights away. */
+  unseen: Set<string>
 }
 
 /** The same share as on the other chains: this much of a balance leaving is a drain. */
 export const DRAIN_PERCENT = 90n
 
 export const balanceKey = (owner: string, asset: string): string => `${owner}|${asset}`
+
+/** An asset that Horizon does not know the balance of: of a token contract, or of an account that is a contract itself. */
+export const isOnContract = (owner: string, asset: string): boolean => isContract(owner) || (asset !== XLM && issuerOf(asset) === null)
+
+/** What stands for a balance in `skipped`. */
+export const sourceOf = (owner: string, asset: string): string => (isOnContract(owner, asset) ? balanceKey(owner, asset) : owner)
 
 export function reason(code: string, severity: Severity, message: string, explanation: string): ExplainedReason {
   return { code, severity, message, explanation }
@@ -69,7 +83,7 @@ export function fails(out: Analysis, failure: string, code: string, message: str
 
 /** What an owner can spend of an asset. Undefined when it could not be read. */
 export function holdsOf({ accounts, balances }: Context, owner: string, asset: string): bigint | undefined {
-  if (isContract(owner) || (asset !== XLM && issuerOf(asset) === null)) return balances.get(balanceKey(owner, asset))
+  if (isOnContract(owner, asset)) return balances.get(balanceKey(owner, asset))
   const answer = accounts.get(owner)
   if (answer?.kind !== 'ok') return undefined
   return asset === XLM ? answer.value.available : answer.value.holdings.get(asset) ?? 0n

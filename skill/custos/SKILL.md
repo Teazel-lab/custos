@@ -160,7 +160,7 @@ Stellar mainnet: `transaction` is the transaction envelope in base64 XDR (signed
 { "chain": "stellar", "transaction": "<base64 XDR>", "signer": "<G... address>" }
 ```
 
-`danger` means do not sign. The most important cases are `stellar_account_merge`, which closes the account and sends all of its XLM away, `stellar_signer_added` and `stellar_master_key_off`, which let somebody else control it, `unlimited_approval`, also inside a contract authorization, and `balance_drain`. No airdrop, claim or login needs any of them. A login request (`stellar_login`) moves nothing, but whoever gets the signature is logged in as the user. No source covers accounts or assets on Stellar, so a check that sends something to another account or calls an app comes back with `complete: false`. Warn and ask the owner. Check again if you rebuild the transaction. Never send a secret seed (`S...`).
+`danger` means do not sign. The most important cases are `stellar_account_merge`, which closes the account and sends all of its XLM away, `stellar_signer_added`, `stellar_thresholds` and `stellar_master_key_off`, which let somebody else control it, `unlimited_approval`, also inside a contract authorization, and `balance_drain`. No airdrop, claim or login needs any of them. A login request (`stellar_login`) moves nothing, but whoever gets the signature is logged in as the user. No source covers accounts or assets on Stellar, so a check that sends something to another account or calls an app comes back with `complete: false`. Warn and ask the owner. Check again if you rebuild the transaction. Never send a secret seed (`S...`).
 
 ### Signature requests
 

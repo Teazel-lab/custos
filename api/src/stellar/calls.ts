@@ -1,4 +1,4 @@
-import type { HostCall, Invocation, ScVal } from './scval'
+import type { AuthEntry, HostCall, Invocation, ScVal } from './scval'
 import { addressOf } from './strkey'
 import type { Operation } from './tx'
 
@@ -93,14 +93,17 @@ const keyOf = ({ contract, fn, args }: { contract: string; fn: string; args: ScV
 
 /**
  * Reads the call itself and the tree of every authorization. The same call shows up in more than one tree when more than one
- * account has to allow it, but it happens once. Inside one tree it can really happen twice, so the most of any tree counts.
+ * account has to allow it, but it happens once. One account that allows it twice, in one tree or in two, allows it to happen
+ * twice, so the most that any account allows counts. What the simulation recorded repeats what the request already has.
  */
-export function readCalls(operation: Extract<Operation, { type: 'invoke_host_function' }>, owner: string, auth = operation.auth): Calls {
+export function readCalls(operation: Extract<Operation, { type: 'invoke_host_function' }>, owner: string, recorded: AuthEntry[] = []): Calls {
   const found = new Map<string, FoundCall[]>()
   const creates = new Map<string, Calls['creates'][number]>()
   const addCreate = (call: Calls['creates'][number]) => creates.set(JSON.stringify(call), call)
-  const addTree = (root: Invocation, by: string) => {
-    const seen = new Map<string, number>()
+  const counts = new Map<string, Map<string, number>>()
+  const addTree = (root: Invocation, by: string, from: 'call' | 'request' | 'simulation') => {
+    const seen = counts.get(`${from}|${by}`) ?? new Map<string, number>()
+    counts.set(`${from}|${by}`, seen)
     const walk = ({ call, subs }: Invocation, isInner: boolean) => {
       if (call.type === 'create') addCreate(call)
       else {
@@ -117,10 +120,10 @@ export function readCalls(operation: Extract<Operation, { type: 'invoke_host_fun
     walk(root, false)
   }
   if (operation.call.type === 'create') addCreate(operation.call)
-  if (operation.call.type === 'invoke') addTree({ call: operation.call, subs: [] }, owner)
+  if (operation.call.type === 'invoke') addTree({ call: operation.call, subs: [] }, owner, 'call')
   const top = operation.call.type === 'invoke' ? keyOf(operation.call) : null
-  for (const entry of auth) {
-    addTree(entry.root, entry.address ?? owner)
+  for (const [entry, from] of [...operation.auth.map((entry) => [entry, 'request'] as const), ...recorded.map((entry) => [entry, 'simulation'] as const)]) {
+    addTree(entry.root, entry.address ?? owner, from)
     // A tree may start below the call of the transaction: a contract asks for a transfer that is its own root.
     if (entry.root.call.type === 'invoke' && keyOf(entry.root.call) !== top) found.get(keyOf(entry.root.call))!.forEach((call) => { call.isInner = true })
   }

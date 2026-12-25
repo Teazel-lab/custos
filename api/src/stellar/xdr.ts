@@ -3,6 +3,9 @@
 /** Input that Stellar would not accept. The message goes to the caller, so it never repeats the input. */
 export class StellarParseError extends Error {}
 
+/** Values inside values, deeper than Custos reads them. */
+export class NestingError extends StellarParseError {}
+
 export const fail = (message: string): never => {
   throw new StellarParseError(message)
 }
@@ -91,7 +94,7 @@ export class Reader {
   }
 
   nested<T>(read: () => T, max = MAX_NESTING): T {
-    if (this.#depth >= max) fail('The transaction is nested too deeply.')
+    if (this.#depth >= max) throw new NestingError('The transaction is nested too deeply.')
     this.#depth += 1
     try {
       return read()

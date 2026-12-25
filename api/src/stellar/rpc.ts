@@ -4,7 +4,7 @@ import { MAINNET_PASSPHRASE, XLM } from './assets'
 import { authEntry, scVal, type AuthEntry, type ScVal } from './scval'
 import { encodeKey } from './strkey'
 import { decodeAsset, unsignedEnvelope, viewEnvelope, type StellarTx } from './tx'
-import { Reader } from './xdr'
+import { NestingError, Reader, StellarParseError } from './xdr'
 
 /** Public mainnet endpoints, in order. All four answered with the mainnet passphrase on 25 Dec 2026. */
 export const HORIZONS: readonly string[] = ['https://horizon.stellar.org', 'https://horizon.stellar.lobstr.co']
@@ -12,7 +12,7 @@ export const SOROBAN_RPCS: readonly string[] = ['https://mainnet.sorobanrpc.com'
 const CALL_MS = 4_000
 /** An account can hold 1,000 trustlines. */
 const MAX_ANSWER = 2_000_000
-/** Events of one simulation that are read. */
+/** Events of one simulation that count. The network allows far fewer. */
 const MAX_EVENTS = 500
 
 type Body = Record<string, unknown>
@@ -228,22 +228,30 @@ export interface ContractEvent {
   data: ScVal
 }
 
-/** Null for an event that is only for debugging or that was undone. */
-function eventFrom(raw: unknown): ContractEvent | null {
+/** Something a contract wrote. It can nest values deeper than Custos reads them, which must not hide everything else. */
+function lenient<T>(read: () => T, kind: typeof StellarParseError = StellarParseError): T | null {
+  try {
+    return read()
+  } catch (err) {
+    if (err instanceof kind) return null
+    throw err
+  }
+}
+
+/** Null for an event that is only for debugging or that was undone. Those are not counted, because a contract can cause any number of them. */
+function eventFrom(raw: unknown): (() => ContractEvent) | null {
   const from = bytesOf(raw)
   const counts = from.bool()
   from.ext()
   const contract = from.optional(() => encodeKey('C', from.fixed(32)))
   const type = from.u32()
   from.ext()
-  const topics = from.list(100, () => scVal(from))
-  const data = scVal(from)
-  return counts && type === 1 && contract ? { contract, topics, data } : null
+  return counts && type === 1 && contract ? () => ({ contract, topics: from.list(100, () => scVal(from)), data: scVal(from) }) : null
 }
 
 export type Simulated =
   /** `auth` is what the call needs, as the network recorded it. */
-  | { ok: true; events: ContractEvent[]; auth: AuthEntry[]; ledger: number; needsRestore: boolean }
+  | { ok: true; events: ContractEvent[]; auth: AuthEntry[]; /** Entries that could not be read. */ unreadAuth: number; ledger: number; needsRestore: boolean }
   /** The text of the error can hold words the contract chose. */
   | { ok: false; error: string }
 
@@ -260,10 +268,14 @@ export const simulate = (on: Session, tx: StellarTx): Promise<Answer<Simulated>>
     if (!object(result)) throw new Error('soroban simulation')
     const events = body.events ?? []
     const needed = object(result)!.auth ?? []
-    if (!Array.isArray(events) || events.length > MAX_EVENTS || !Array.isArray(needed)) throw new Error('soroban simulation')
+    if (!Array.isArray(events) || !Array.isArray(needed)) throw new Error('soroban simulation')
+    const counted = events.flatMap((raw: unknown) => eventFrom(raw) ?? [])
+    if (counted.length > MAX_EVENTS) throw new Error('soroban simulation')
+    const entries = needed.map((raw: unknown) => { const from = bytesOf(raw); return lenient(() => authEntry(from, decodeAsset), NestingError) })
     return {
       ok: true, ledger: count(body.latestLedger), needsRestore: object(body.restorePreamble) !== null,
-      events: events.flatMap((raw: unknown) => eventFrom(raw) ?? []), auth: needed.map((raw: unknown) => authEntry(bytesOf(raw), decodeAsset)),
+      // The contract of a real asset only writes plain events, so one that cannot be read is not about one.
+      events: counted.flatMap((read) => lenient(read) ?? []), auth: entries.filter((entry) => entry !== null), unreadAuth: entries.filter((entry) => entry === null).length,
     }
   })
 }
