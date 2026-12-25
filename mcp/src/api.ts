@@ -1,4 +1,5 @@
 import { authHeaders, checkBilling, type CheckBilling } from "./billing.js";
+import { hasNearPrivateKey, isNearSeedPhrase } from "./near-secrets.js";
 import { CLIENT_HEADERS, USER_AGENT } from "./version.js";
 
 /** Live Custos API. Override with CUSTOS_API_URL for a local worker. It must be https, or http on this machine. */
@@ -788,16 +789,12 @@ function parseNearInput(record: Record<string, unknown>): NearCheckInput {
 
 const NEAR_TRANSACTION = "transaction must be a NEAR transaction in base64, or JSON.";
 const NEAR_ACCOUNT = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
-/** 64 bytes of ed25519 key are 86 to 88 base58 characters, and a public key 43 or 44. For secp256k1 it is the other way round. */
-const NEAR_PRIVATE_KEY = /ed25519:[1-9A-HJ-NP-Za-km-z]{80,90}(?![1-9A-HJ-NP-Za-km-z])|secp256k1:[1-9A-HJ-NP-Za-km-z]{40,46}(?![1-9A-HJ-NP-Za-km-z])|ml-dsa-65:[1-9A-HJ-NP-Za-km-z]{3000}/;
-/** Seed words are 3 to 8 letters long and come in fixed numbers. A message can be any other sentence. */
-const isSeedWords = (words: unknown[]) => [12, 15, 18, 21, 24].includes(words.length) && words.every((word) => typeof word === "string" && /^[a-z]{3,8}$/i.test(word));
 
 /** A key or seed under any name, at any depth. The arguments of a call may have fields with any name. */
 function hasNearKey(value: unknown, depth = 0, inArgs = false): boolean {
-  if (typeof value === "string") return NEAR_PRIVATE_KEY.test(value) || isSeedWords(value.trim().split(/\s+/, 25));
+  if (typeof value === "string") return hasNearPrivateKey(value) || isNearSeedPhrase(value.trim().split(/\s+/, 25));
   if (!value || typeof value !== "object" || depth > 12) return false;
-  if (Array.isArray(value) && isSeedWords(value)) return true;
+  if (Array.isArray(value) && isNearSeedPhrase(value)) return true;
   return Object.entries(value).some(([key, item]) => {
     const name = key.toLowerCase().replaceAll("-", "_");
     return (!inArgs && (SECRET_FIELDS.has(name) || TON_KEY_FIELDS.has(name))) || hasNearKey(item, depth + 1, inArgs || key === "args");

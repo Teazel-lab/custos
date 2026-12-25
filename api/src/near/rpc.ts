@@ -173,6 +173,8 @@ export function readAccount(on: Session, id: string): Promise<Answer<Account>> {
 
 export interface AccessKey {
   isFull: boolean
+  /** Has a balance of its own, which pays the fees of what it signs. */
+  isGas: boolean
   nonce: bigint
 }
 
@@ -191,7 +193,7 @@ export function readKeys(on: Session, id: string): Promise<Answer<Map<string, Ac
       const { permission } = access
       const kind = typeof permission === 'string' ? permission : Object.keys(object(permission) ?? {})[0]
       if (!kind) throw new Error('near keys')
-      return [entry.public_key, { isFull: kind === 'FullAccess' || kind === 'GasKeyFullAccess', nonce: whole(access.nonce) }]
+      return [entry.public_key, { isFull: kind === 'FullAccess' || kind === 'GasKeyFullAccess', isGas: kind.startsWith('GasKey'), nonce: whole(access.nonce) }]
     }))
   })
 }

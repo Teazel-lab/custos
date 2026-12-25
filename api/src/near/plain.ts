@@ -74,6 +74,7 @@ function split(asset: string): [contract: string, id: string | null] {
 const MISSING: readonly [kind: string, message: string, explanation: string][] = [
   ['signer', 'the account that would sign', 'The request does not say which account signs it, so Custos could not look at its balance or keys. Send it as signerId.'],
   ['request', 'a part of the request that Custos can read', 'Custos could not read every part of this request, so it may do more than is described here.'],
+  ['signature', 'proof that a signature in the request belongs to its content', 'This carries a signature Custos could not verify. It verifies only ed25519 signatures, and only in Borsh, so it cannot tell whether this one belongs to the content.'],
   ['state', 'the state of an account on NEAR mainnet', 'The state of your account or of a receiver could not be read, so balances, keys and contracts may be missing.'],
   ['simulation', 'a simulation, which NEAR does not offer for transactions', 'NEAR has no way to simulate a call that changes something, so Custos describes what the call asks for and not what the contract really does.'],
   ['call', 'what a contract does with a call', 'Custos does not know what a contract does with one of these calls, so it can do more than is described here.'],

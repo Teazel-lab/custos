@@ -16,7 +16,7 @@ const skeleton = (name: string): string => TWINS.reduce((text, [from, to]) => te
 /** A shorter part that differs by one letter is usually just another name. */
 const MIN_PART = 5
 
-type Match = 'twin' | 'letter' | 'digit' | 'suffix' | 'ending'
+type Match = 'twin' | 'letter' | 'digit' | 'suffix' | 'ending' | 'ends'
 
 /** The one part between dots that differs, in both names, or null. */
 function differentPart(a: string, b: string): [string, string] | null {
@@ -55,23 +55,26 @@ const HOW: Readonly<Record<Match, string>> = {
   digit: 'Only a digit is different.',
   suffix: 'The familiar name is only the start of it. Whoever owns the end of the name controls the account.',
   ending: 'The start is the same, but the ending is another one, so it can belong to somebody else.',
+  ends: 'Only the start and the end match.',
 }
 /** People number their accounts and use more than one ending, so these two are no proof of anything. */
 const WEAK: ReadonlySet<Match> = new Set(['digit', 'ending'])
-const ORDER: readonly Match[] = ['twin', 'suffix', 'letter', 'digit', 'ending']
+const ORDER: readonly Match[] = ['twin', 'suffix', 'letter', 'digit', 'ending', 'ends']
 
 /** Compares whoever receives something with the known addresses, and token contracts with the ones Custos knows. */
 export function nearLookalikes(known: KnownAddresses | undefined, targets: Map<string, Role>): { reasons: Reason[]; lookalikes: Lookalike[] } {
   const list = known?.list ?? []
   const isName = (id: string) => accountKind(id) === 'named'
-  const others = findLookalikes({ list: list.filter((id) => !isName(id)), skipped: 0 }, new Map([...targets].filter(([id]) => !isName(id))))
-  const reasons = [...others.reasons]
-  const lookalikes = [...others.lookalikes]
   const listed = new Set(list)
+  const compared = [...list, ...KNOWN_TOKENS.filter((id) => !listed.has(id))]
+  const others = findLookalikes({ list: compared.filter((id) => !isName(id)), skipped: 0 }, new Map([...targets].filter(([id]) => !isName(id) && !nearToken(id))))
+  const lookalikes = [...others.lookalikes]
+  // There is one reason for each. Its words are about a list, so a token contract that is not on it gets other ones.
+  const reasons = lookalikes.map(({ address, lookalikeOf, role }, i) => (listed.has(lookalikeOf) ? others.reasons[i]! : finding(address, role, lookalikeOf, 'ends', listed.has(address), false)))
   for (const [name, role] of targets) {
     if (lookalikes.length >= FINDING_CAP) break
     if (!isName(name) || nearToken(name)) continue
-    const matches = [...list, ...KNOWN_TOKENS.filter((id) => !listed.has(id))].filter(isName).flatMap((other) => {
+    const matches = compared.filter(isName).flatMap((other) => {
       const match = matchNames(name, other)
       return match ? [{ other, match }] : []
     })
@@ -85,6 +88,14 @@ export function nearLookalikes(known: KnownAddresses | undefined, targets: Map<s
 }
 
 function finding(name: string, role: Role, other: string, match: Match, isListed: boolean, isUsers: boolean): Reason {
+  const whose = isUsers ? 'from your known addresses' : `the real ${nearToken(other)?.symbol ?? 'token'} contract`
+  if (isListed && !isUsers) {
+    return {
+      code: 'address_lookalike', severity: 'warn',
+      message: `The ${role} ${name} is on your list of known addresses, but it is not ${other}, ${whose}, and looks almost the same.`,
+      explanation: `Your known addresses hold ${name}, which looks almost the same as ${whose}, ${other}. It may be a scammer's. Compare every character before you sign.`,
+    }
+  }
   if (isListed) {
     return {
       code: 'address_lookalike', severity: 'warn',
@@ -92,7 +103,6 @@ function finding(name: string, role: Role, other: string, match: Match, isListed
       explanation: `Your known addresses hold two that look almost the same, ${name} and ${other}. One may be a scammer's. Compare every character before you sign.`,
     }
   }
-  const whose = isUsers ? 'from your known addresses' : `the real ${nearToken(other)?.symbol ?? 'token'} contract`
   return {
     code: 'address_lookalike', severity: WEAK.has(match) ? 'warn' : 'danger',
     message: `The ${role} ${name} is not ${other}, ${whose}, but looks like it. ${HOW[match]}`,

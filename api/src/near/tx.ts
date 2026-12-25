@@ -1,5 +1,6 @@
 import { base58Decode, base58Encode } from '../solana/bytes'
 import { isAccountId } from './account'
+import { longDecode, longEncode } from './base58'
 import { fail, Reader } from './borsh'
 
 /**
@@ -19,6 +20,9 @@ export const TAG_MESSAGE = 2 ** 31 + 413
 
 const KEY_TYPES = ['ed25519', 'secp256k1', 'ml-dsa-65'] as const
 const KEY_SIZES = [32, 64, 1952] as const
+const ML_DSA = 2
+/** 64 bytes are at most 88 characters. */
+const MAX_SHORT_KEY = 88
 const SIGNATURE_SIZES = [64, 65, 3309] as const
 
 export interface Permission {
@@ -79,7 +83,7 @@ export interface NearDelegate {
   maxBlockHeight: bigint | null
 }
 
-const keyText = (type: number, bytes: Uint8Array): string => `${KEY_TYPES[type]}:${base58Encode(bytes)}`
+const keyText = (type: number, bytes: Uint8Array): string => `${KEY_TYPES[type]}:${type === ML_DSA ? longEncode(bytes) : base58Encode(bytes)}`
 
 /** "ed25519:<base58>" with the right length, or null. */
 export function publicKey(text: string): string | null {
@@ -87,8 +91,11 @@ export function publicKey(text: string): string | null {
   const found = /^(?:(ed25519|secp256k1|ml-dsa-65):)?([1-9A-HJ-NP-Za-km-z]{32,2700})$/.exec(text)
   if (!found) return null
   const type = found[1] ? KEY_TYPES.indexOf(found[1] as (typeof KEY_TYPES)[number]) : 0
-  const bytes = base58Decode(found[2]!)
-  return bytes?.length === KEY_SIZES[type] ? keyText(type, bytes) : null
+  const data = found[2]!
+  if (type !== ML_DSA && data.length > MAX_SHORT_KEY) return null
+  const bytes = type === ML_DSA ? longDecode(data) : base58Decode(data)
+  // Bytes have only one form in base58, so the text is already the one keyText() gives.
+  return bytes?.length === KEY_SIZES[type] ? `${KEY_TYPES[type]}:${data}` : null
 }
 
 /** The bytes of a key in the form publicKey() gives. */

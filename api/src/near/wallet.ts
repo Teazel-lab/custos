@@ -110,7 +110,7 @@ function globalContract(value: unknown, name: string): GlobalContract {
     const [id, hash] = [value.accountId ?? value.AccountId, value.codeHash ?? value.CodeHash]
     if (!isUnset(id) && isUnset(hash)) return { account: account(id, `${name} account`) }
     // Bytes of a hash are not needed as text by any rule, so only their length counts.
-    if (typeof hash === 'string' && isUnset(id) && (/^[0-9a-f]{64}$/i.test(hash) || base58Decode(hash)?.length === 32)) return { hash }
+    if (typeof hash === 'string' && isUnset(id) && (/^[0-9a-f]{64}$/i.test(hash) || (hash.length <= 44 && base58Decode(hash)?.length === 32))) return { hash }
     if (typeof hash === 'object' && isUnset(id) && bytesOf(hash)?.length === 32) return { hash: 'bytes' }
   }
   return bad(`${name} needs a contractIdentifier with an accountId or a codeHash.`)

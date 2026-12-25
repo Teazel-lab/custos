@@ -35,8 +35,9 @@ export const NEW = pub(9)
 export const OWN_KEY = keyOf(OWN)
 export const NEW_KEY = keyOf(NEW)
 export const edKey = (bytes: Bytes): Bytes => [0, ...bytes]
-/** Looks like a key pair, and is made up. */
-export const PRIVATE_KEY = keyOf(Array.from({ length: 64 }, (_, i) => i + 1))
+/** The key pair and the signature of the first test in RFC 8032. The key is public knowledge, and controls nothing. */
+export const PRIVATE_KEY = keyOf(hex('9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'))
+export const SIGNATURE = keyOf(hex('e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b'))
 
 export const act = {
   createAccount: (): Bytes => [0],

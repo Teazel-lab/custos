@@ -573,7 +573,17 @@ describe("stdio tools", () => {
   describe("NEAR", () => {
     const WALLET = "alice.near";
     const PUBLIC_KEY = `ed25519:${"5".repeat(44)}`;
-    const PRIVATE_KEY = `ed25519:${"5".repeat(88)}`;
+    // The key pair and the signature of the first test in RFC 8032.
+    const PRIVATE_KEY = "ed25519:49W385L4rePHy6PAaQUovbD2aacgN4HsKXSMeUzRg4fmwXszN91JuMFrQRj3vMDpZuRF3ZknQBuRBoWQJEfXstMw";
+    const SIGNATURE = "ed25519:5awYiUvGiDFA33EJjj4TXJG44a5afJc8QjWRpGgQiu6b23jCr7yndW2fmp9ujwqJVe32J456wV3VF78Asb1obnTc";
+    const intents = { signed: [{ standard: "nep413", payload: { message: "{}", nonce: "AQ==", recipient: "intents.near" }, public_key: PUBLIC_KEY, signature: SIGNATURE }] };
+    const execute = (args: unknown) => JSON.stringify({ signerId: WALLET, receiverId: "intents.near", actions: [{ type: "FunctionCall", params: { methodName: "execute_intents", args, gas: "1", deposit: "0" } }] });
+    const text = (value: string) => [...Buffer.from(new Uint32Array([value.length]).buffer), ...Buffer.from(value)];
+    /** The same call as a V0 transaction in Borsh. */
+    const borsh = (args: string) => Buffer.from([
+      ...text(WALLET), 0, ...new Array<number>(32).fill(7), ...new Array<number>(8).fill(1), ...text("intents.near"), ...new Array<number>(32).fill(3),
+      1, 0, 0, 0, 2, ...text("execute_intents"), ...text(args), ...new Array<number>(8 + 16).fill(0),
+    ]).toString("base64");
     const request = JSON.stringify({ signerId: WALLET, receiverId: "bob.near", actions: [{ type: "DeleteKey", params: { publicKey: PUBLIC_KEY } }, { type: "FunctionCall", params: { methodName: "roll", args: { seed: 5 }, gas: "1", deposit: "0" } }] });
     const message = JSON.stringify({ message: "I would like to log in to this app and accept all of its terms", recipient: "app.near", nonce: new Array(32).fill(1) });
     const answer = {
@@ -591,6 +601,9 @@ describe("stdio tools", () => {
       try {
         for (const args of [
           { chain: "near", transaction: request, recentAddresses: ["bob.near"] }, { chain: "near", transaction: "CgAAAGFsaWNlLm5lYXI=", signerId: WALLET },
+          { chain: "near", transaction: execute(intents) }, { chain: "near", transaction: execute(JSON.stringify(intents)) }, { chain: "near", transaction: borsh(JSON.stringify(intents)) },
+          { chain: "near", transaction: JSON.stringify({ receiverId: WALLET, actions: [{ signedDelegate: { delegateAction: { senderId: WALLET, receiverId: "bob.near", actions: [] }, signature: SIGNATURE } }] }) },
+          { chain: "near", transaction: JSON.stringify({ message: "please sign this message with your wallet and log into our app", recipient: "app.near", nonce: new Array(32).fill(1) }) },
           { chain: "near", transaction: `[${request}]` }, { chain: "near", transaction: message, signerId: WALLET, knownAddresses: [] },
         ]) {
           const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
@@ -624,7 +637,7 @@ describe("stdio tools", () => {
           expect(result.isError, JSON.stringify(args).slice(0, 100)).toBe(true);
         }
         for (const transaction of [
-          words, PRIVATE_KEY, `secp256k1:${"5".repeat(44)}`, JSON.stringify({ actions: [], secretKey: "x" }), JSON.stringify([{ mnemonic: "x" }]), JSON.stringify({ note: words.split(" ") }),
+          words, PRIVATE_KEY, `secp256k1:${"5".repeat(44)}`, JSON.stringify({ actions: [], secretKey: "x" }), JSON.stringify([{ mnemonic: "x" }]), JSON.stringify({ note: words.split(" ") }), execute({ signed: [...intents.signed, { signature: PRIVATE_KEY }] }),
           JSON.stringify({ message: `my key is ${PRIVATE_KEY}`, recipient: "a" }), JSON.stringify({ actions: [{ type: "FunctionCall", params: { args: { k: PRIVATE_KEY } } }] }),
         ]) {
           const result = await session.client.callTool({ name: "custos_check", arguments: { chain: "near", transaction } }) as ToolResult;

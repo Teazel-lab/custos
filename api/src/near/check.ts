@@ -167,16 +167,16 @@ async function transactionFindings(on: Session, input: ParsedNear, facts: Facts)
   const pairs = balancePairs(facts)
   const unknown = [...facts.tokens].filter((token) => !nearToken(token)).slice(0, TOKEN_CAP)
   const flows = wrapFlows(facts)
-  const [accounts, keys, balances, labels, forged, prices] = await Promise.all([
+  const [accounts, keys, balances, labels, signatures, prices] = await Promise.all([
     readAll([...owners, ...parties], (id) => readAccount(on, id)),
     readAll(owners, (id) => readKeys(on, id)),
     readAll(pairs, (pair) => readBalance(on, ...(pair.split('|').reverse() as [string, string]))),
     readAll(unknown, (token) => readLabel(on, token)),
-    forgedUnits(facts.units),
+    checkSignatures(facts.units),
     isComparable(flows) ? lookupPrices(on.env, 'near', [NEAR, WNEAR], on.signal) : null,
   ])
   const analysis = analyze({
-    facts, signer: input.signer, names: new Names(input.signer), accounts, keys, forged, unknownFields: input.unknownFields,
+    facts, signer: input.signer, names: new Names(input.signer), accounts, keys, forged: signatures.forged, hasUncheckedSignature: signatures.hasUnchecked, unknownFields: input.unknownFields,
     balances: values(balances), labels: values(labels),
   })
   const down = [accounts, keys, balances, labels].some((answers: ReadonlyMap<string, Answer<unknown>>) => [...answers.values()].some((answer) => answer.kind !== 'ok'))
@@ -217,21 +217,29 @@ function wrapFlows({ units, wrapped }: Facts): Flows | null {
   return amount > 0n ? { out: flow(NEAR), in: flow(WNEAR) } : { out: flow(WNEAR), in: flow(NEAR) }
 }
 
-/** Transactions and delegate actions that carry a signature for other content. Unsigned ones, and keys Custos cannot check, are not in it. */
-async function forgedUnits(units: Unit[]): Promise<Set<Unit>> {
-  const results = await Promise.all(units.map(async (unit) => (unit.signature !== null && (await isForged(unit.signature)) ? [unit] : [])))
-  return new Set(results.flat())
+interface Signatures {
+  /** Transactions and delegate actions that carry a signature for other content. */
+  forged: Set<Unit>
+  /** Something is signed, and Custos cannot tell whether the signature belongs to it. */
+  hasUnchecked: boolean
 }
 
-async function isForged({ key, signature, signed }: NearSignature): Promise<boolean> {
-  if (!key.startsWith('ed25519:')) return false
-  if (signature.length !== 64) return true
+async function checkSignatures(units: Unit[]): Promise<Signatures> {
+  const states = await Promise.all(units.map((unit) => (unit.signature === null ? null : verifySignature(unit.signature))))
+  // A signed delegate action in JSON has no signature here: it signs the Borsh form, which Custos does not build.
+  const isJson = units.some((unit) => unit.steps.some(({ action }) => action.type === 'Delegate' && action.signature === null))
+  return { forged: new Set(units.filter((_, i) => states[i] === 'forged')), hasUnchecked: isJson || states.includes('unchecked') }
+}
+
+async function verifySignature({ key, signature, signed }: NearSignature): Promise<'ok' | 'forged' | 'unchecked'> {
+  if (!key.startsWith('ed25519:')) return 'unchecked'
+  if (signature.length !== 64) return 'forged'
   try {
     const hash = await crypto.subtle.digest('SHA-256', signed as BufferSource)
     const imported = await crypto.subtle.importKey('raw', keyBytes(key) as BufferSource, { name: 'Ed25519' }, false, ['verify'])
-    return !(await crypto.subtle.verify({ name: 'Ed25519' }, imported, signature as BufferSource, hash))
+    return (await crypto.subtle.verify({ name: 'Ed25519' }, imported, signature as BufferSource, hash)) ? 'ok' : 'forged'
   } catch {
-    return false
+    return 'unchecked'
   }
 }
 

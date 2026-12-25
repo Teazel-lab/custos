@@ -1,11 +1,11 @@
 import { secretField } from '../auth'
-import { base58Decode } from '../solana/bytes'
 import { fromBase64 } from '../ton/cell'
 import { HttpError } from '../http'
 import { KNOWN_FIELDS, parseKnownAddresses, type KnownAddresses } from '../lookalike'
 import { WALLET_SENTENCE } from '../messages'
 import { isTestnetId, knownForm } from './account'
 import { NearParseError, utf8 } from './borsh'
+import { hasPrivateKey, isSecretText, isSeedPhrase, type KeyScan } from './secrets'
 import { decode, type NearAction, type NearDelegate, type NearSignature, type NearTransaction } from './tx'
 import { account, bad, bytesOf, isRecord, noteUnknown, readJsonTransaction, type Json } from './wallet'
 
@@ -62,34 +62,14 @@ export function isNearBody(body: unknown): boolean {
 }
 
 const KEY_NAMES = new Set(['secretkey', 'secret_key', 'privkey', 'priv_key', 'keypair', 'key_pair', 'extendedsecretkey'])
-const KEY_TEXT = /(ed25519|secp256k1|ml-dsa-65):([1-9A-HJ-NP-Za-km-z]{40,6000})/g
-const SEED_LENGTHS = new Set([12, 15, 18, 21, 24])
-/** A public ML-DSA key is 1952 bytes, and its private key 4032. No other key is this long in base58. */
-const LONGEST_SHORT_KEY = 100
-
-/** A NEAR private key looks like a public one with other bytes: 64 for ed25519, 32 for secp256k1. */
-export function hasPrivateKey(text: string): boolean {
-  return [...text.matchAll(KEY_TEXT)].some(([, type, data]) => {
-    if (type === 'ml-dsa-65') return data!.length > 3_000
-    if (data!.length > LONGEST_SHORT_KEY) return false
-    return base58Decode(data!)?.length === (type === 'ed25519' ? 64 : 32)
-  })
-}
-
-/** Seed words are 3 to 8 letters long and come in fixed numbers. Any normal sentence of that length has a shorter word. */
-function isSeedPhrase(words: unknown[]): boolean {
-  return SEED_LENGTHS.has(words.length) && words.every((word) => typeof word === 'string' && /^[a-z]{3,8}$/i.test(word))
-}
-
-const isSecretText = (text: string): boolean => hasPrivateKey(text) || isSeedPhrase(text.trim().split(/\s+/, 25))
 
 /** A key or seed under any name, at any depth a request has. What a contract gets may have fields with any name. */
-function hasSecret(value: unknown, depth = 0, inArgs = false): boolean {
-  if (typeof value === 'string') return isSecretText(value)
+function hasSecret(value: unknown, scan: KeyScan, depth = 0, inArgs = false): boolean {
+  if (typeof value === 'string') return isSecretText(value, scan)
   if (!value || typeof value !== 'object' || depth > 12) return false
-  if (Array.isArray(value)) return isSeedPhrase(value) || value.some((item) => hasSecret(item, depth + 1, inArgs))
+  if (Array.isArray(value)) return isSeedPhrase(value) || value.some((item) => hasSecret(item, scan, depth + 1, inArgs))
   if (!inArgs && (secretField(value) || Object.keys(value).some((key) => KEY_NAMES.has(key.toLowerCase().replaceAll('-', '_'))))) return true
-  return Object.entries(value).some(([key, item]) => hasSecret(item, depth + 1, inArgs || key === 'args'))
+  return Object.entries(value).some(([key, item]) => hasSecret(item, scan, depth + 1, inArgs || key === 'args'))
 }
 
 /** A network can be a name, or the object Wallet Selector has for one. */
@@ -105,7 +85,8 @@ function mainnetOnly(record: Json): void {
 export function parseNearTx(body: unknown): ParsedNear {
   if (!isRecord(body)) return bad('Body must be a JSON object.')
   if (body.chain !== NEAR_CHAIN || body.chainId !== undefined) return bad(NEAR_SHAPE)
-  if (hasSecret(body)) return bad(NO_KEYS)
+  const scan: KeyScan = new Map()
+  if (hasSecret(body, scan)) return bad(NO_KEYS)
   for (const key of Object.keys(body)) {
     if (!TOP_FIELDS.has(key)) return bad(`Unknown field ${key.slice(0, 32)}. A NEAR check takes chain, transaction and signerId.`)
   }
@@ -113,17 +94,17 @@ export function parseNearTx(body: unknown): ParsedNear {
   const signer = body.signerId === undefined || body.signerId === null ? null : account(body.signerId, 'signerId')
   let parsed: ParsedNear
   try {
-    parsed = readInput(body.transaction, signer)
+    parsed = readInput(body.transaction, signer, scan)
   } catch (err) {
     if (err instanceof HttpError) throw err
     return bad(err instanceof NearParseError ? err.message : 'transaction could not be parsed.')
   }
   const known = parseKnownAddresses(body, knownForm)
-  return { ...finish(parsed, signer), ...(known ? { known } : {}) }
+  return { ...finish(parsed, signer, scan), ...(known ? { known } : {}) }
 }
 
 /** What has to hold for every form of the input. */
-function finish(parsed: ParsedNear, wanted: string | null): ParsedNear {
+function finish(parsed: ParsedNear, wanted: string | null, scan: KeyScan): ParsedNear {
   const { transactions, delegates } = parsed
   const all = [...transactions.flatMap((tx) => tx.actions), ...delegates.flatMap(({ delegate }) => delegate.actions)]
   const inner = all.flatMap((action) => (action.type === 'Delegate' ? [action.delegate] : []))
@@ -137,32 +118,32 @@ function finish(parsed: ParsedNear, wanted: string | null): ParsedNear {
   if (wanted !== null && named !== null && wanted !== named && !inner.some((delegate) => delegate.sender === wanted)) return bad('signerId must be an account that signs in the transaction.')
   const accounts = [...signers, ...transactions.map((tx) => tx.receiver), ...[...delegates.map((item) => item.delegate), ...inner].flatMap((item) => [item.sender, item.receiver])]
   if (accounts.some((id) => id !== null && isTestnetId(id))) return bad('This transaction is for the NEAR testnet. Custos checks mainnet only.')
-  if (actions.some(leaksKey)) return bad(`${NO_KEYS} The arguments of a call hold a private key, and signing it would publish the key.`)
+  if (actions.some((action) => leaksKey(action, scan))) return bad(`${NO_KEYS} The arguments of a call hold a private key, and signing it would publish the key.`)
   return { ...parsed, signer: wanted ?? named }
 }
 
-function leaksKey(action: NearAction): boolean {
-  return action.type === 'FunctionCall' && hasPrivateKey(utf8(action.args) ?? '')
+function leaksKey(action: NearAction, scan: KeyScan): boolean {
+  return action.type === 'FunctionCall' && hasPrivateKey(utf8(action.args) ?? '', scan)
 }
 
 const EMPTY = { transactions: [], delegates: [], message: null, unknownFields: [] }
 
-function readInput(input: unknown, signer: string | null): ParsedNear {
+function readInput(input: unknown, signer: string | null, scan: KeyScan): ParsedNear {
   if (typeof input === 'string') {
     const text = input.trim()
     if (text.length === 0) return bad('transaction is required.')
     if (text.length > MAX_NEAR_TX) return bad(`transaction is too large (at most ${MAX_NEAR_TX} characters).`)
-    if (!/^[[{]/.test(text)) return { ...EMPTY, ...fromBytes(text), source: text }
+    if (!/^[[{]/.test(text)) return { ...EMPTY, ...fromBytes(text, scan), source: text }
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
     } catch {
       return bad('transaction must be a NEAR transaction in base64, or JSON.')
     }
-    if (hasSecret(parsed)) return bad(NO_KEYS)
-    return readInput(parsed, signer)
+    if (hasSecret(parsed, scan)) return bad(NO_KEYS)
+    return readInput(parsed, signer, scan)
   }
-  if (Array.isArray(input)) return { ...batch(input, signer, new Set()), source: JSON.stringify(input) }
+  if (Array.isArray(input)) return { ...batch(input, signer, new Set(), scan), source: JSON.stringify(input) }
   if (!isRecord(input)) return bad(NEAR_SHAPE)
   mainnetOnly(input)
   const unknown = new Set<string>()
@@ -172,7 +153,7 @@ function readInput(input: unknown, signer: string | null): ParsedNear {
   if (input.transactions !== undefined) {
     noteUnknown(input, BATCH_FIELDS, unknown)
     if (!Array.isArray(input.transactions)) return bad('transactions must be a list.')
-    return { ...batch(input.transactions, from, unknown), source }
+    return { ...batch(input.transactions, from, unknown, scan), source }
   }
   if (input.delegateActions !== undefined) {
     noteUnknown(input, DELEGATES_FIELDS, unknown)
@@ -191,22 +172,22 @@ function listed(value: unknown, name: string): unknown[] {
 }
 
 /** Several transactions for one signature request. Each one is base64 or an object. */
-function batch(input: unknown[], signer: string | null, unknown: Set<string>): Omit<ParsedNear, 'source'> {
+function batch(input: unknown[], signer: string | null, unknown: Set<string>, scan: KeyScan): Omit<ParsedNear, 'source'> {
   const transactions = listed(input, 'transactions').map((entry, i): NearTransaction => {
     if (isRecord(entry)) mainnetOnly(entry)
     if (typeof entry !== 'string') return readJsonTransaction(entry, `transactions[${i}].`, signer, false, unknown)
-    const { transactions: found } = fromBytes(entry.trim())
+    const { transactions: found } = fromBytes(entry.trim(), scan)
     return found[0] ?? bad(`transactions[${i}] must be a transaction. Send a message or a delegate action on its own.`)
   })
   return { ...EMPTY, type: 'transactions', signer: transactions[0]!.signer, transactions, unknownFields: [...unknown] }
 }
 
-function fromBytes(text: string): Omit<ParsedNear, 'source' | 'unknownFields'> {
+function fromBytes(text: string, scan: KeyScan): Omit<ParsedNear, 'source' | 'unknownFields'> {
   const bytes = fromBase64(text)
   if (!bytes || bytes.length === 0) return bad('transaction must be a NEAR transaction in base64, or JSON.')
   const found = decode(bytes)
   if (found.kind === 'message') {
-    if (isSecretText(found.message)) return bad(NO_KEYS)
+    if (isSecretText(found.message, scan)) return bad(NO_KEYS)
     return { ...EMPTY, type: 'message', signer: null, message: { message: found.message, recipient: found.recipient, callbackUrl: found.callbackUrl } }
   }
   if (found.kind === 'delegate') return { ...EMPTY, type: 'delegate_action', signer: found.delegate.sender, delegates: [{ delegate: found.delegate, signature: found.signature }] }

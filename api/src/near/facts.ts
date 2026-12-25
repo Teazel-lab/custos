@@ -33,7 +33,7 @@ export interface Unit {
 export interface Movement {
   owner: string | null
   asset: string
-  /** Null for a burn. */
+  /** Null for a burn. The owner itself for NEAR that goes to a gas key of the own account. */
   to: string | null
   amount: bigint
   /** One of a kind, so there is no share of a balance. */
@@ -107,7 +107,8 @@ function collectStep({ signer, receiver }: Unit, { action, call }: Step, out: Fa
       party(receiver, 'recipient')
       return
     case 'TransferToGasKey':
-      pay(action.deposit)
+      // On the own account too: the NEAR leaves what the account can spend, and whoever has the key can burn it on fees.
+      if (action.deposit > 0n) out.moves.push({ owner: signer, asset: NEAR, to: receiver, amount: action.deposit })
       party(receiver, 'recipient')
       return
     case 'DeterministicStateInit':

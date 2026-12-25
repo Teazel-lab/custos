@@ -1,19 +1,24 @@
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearGoPlusRateLimitForTests } from '../src/goplus'
 import { handle } from '../src/index'
 import { accountKind, isAccountId, knownForm } from '../src/near/account'
 import { NearParseError } from '../src/near/borsh'
 import { PARTY_CAP, type NearCheckResponse } from '../src/near/check'
+import { longDecode, longEncode } from '../src/near/base58'
+import { BIP39_WORDS } from '../src/near/bip39'
 import { matchNames } from '../src/near/lookalike'
 import { hasNoMinimum, readCall } from '../src/near/methods'
-import { hasPrivateKey, isNearBody, MAX_NEAR_TX, MAX_TOTAL_ACTIONS, MAX_TRANSACTIONS, parseNearTx } from '../src/near/parse'
+import { isNearBody, MAX_NEAR_TX, MAX_TOTAL_ACTIONS, MAX_TRANSACTIONS, parseNearTx } from '../src/near/parse'
 import { NEAR_PUBLIC_RPCS, nearRpcs, resetNearRpcCache } from '../src/near/rpc'
+import { hasPrivateKey, MAX_SIGNATURES } from '../src/near/secrets'
+import { base58Decode, base58Encode } from '../src/solana/bytes'
 import { USDC, WNEAR } from '../src/near/tokens'
 import { decode, publicKey, TAG_DELEGATE, TAG_DELEGATE_V2, TAG_MESSAGE } from '../src/near/tx'
 import { counterKey, normalizeChains, readUsage } from '../src/telemetry'
 import {
   act, APP, APP_KEY, b64, body, byAccount, byHash, calls, check, codes, delegate, delegateV2, edKey, env, FRIEND, FULL, functionKey, gasKey, hex, install, keyOf, Kv, le, NEW, NEW_KEY, NFT, none, NOW_HEIGHT,
-  ONE, OWN, OWN_KEY, post, PRIVATE_KEY, reasonOf, refuse, send, signer, some, str, STRANGER, TGAS, TOKEN, tx, txV1, USDT, vec, WALLET, type Bytes, type Json,
+  ONE, OWN, OWN_KEY, post, PRIVATE_KEY, reasonOf, refuse, send, SIGNATURE, signer, some, str, STRANGER, TGAS, TOKEN, tx, txV1, USDT, vec, WALLET, type Bytes, type Json,
 } from './near-harness'
 
 const original = globalThis.fetch
@@ -26,6 +31,8 @@ const read = (list: Bytes) => {
 }
 const only = (action: Bytes) => read(tx(FRIEND, [action])).actions[0]!
 const parsed = (transaction: unknown, extra: Json = {}) => parseNearTx(body(transaction, extra))
+/** A key on the account that holds NEAR for fees, as the RPC writes it. */
+const GAS_KEY: [string, unknown, number] = [NEW_KEY, { GasKeyFunctionCall: { balance: '0', num_nonces: 1, allowance: null, receiver_id: APP, method_names: [] } }, 1]
 const HOLDS = { balances: { [USDT]: { [WALLET]: '100000000' }, [WNEAR]: { [WALLET]: '0' }, [TOKEN]: { [WALLET]: '100000' } }, labels: { [TOKEN]: { symbol: 'MOON', decimals: 2 } } }
 const ft = (receiver: string, amount: string) => act.call('ft_transfer', { receiver_id: receiver, amount }, 1n)
 /** The rule of the house: a verdict of safe needs a complete check. */
@@ -216,6 +223,32 @@ describe('NEAR Borsh', () => {
   })
 })
 
+describe('long NEAR keys', () => {
+  it('have the same base58 as the short ones, with much less work', () => {
+    const samples = [[], [0], [0, 0, 5], [255], [58], new Array<number>(1952).fill(0), new Array<number>(1952).fill(255), [0, 0, ...new Array<number>(1950).fill(7)], Array.from({ length: 1952 }, (_, i) => (i * 97 + 13) & 255)]
+    for (let size = 1; size < 60; size++) samples.push(Array.from({ length: size }, (_, i) => (i * i * 31 + size * 7) & 255))
+    for (const sample of samples) {
+      const text = longEncode(bytes(sample))
+      expect(text).toBe(base58Encode(bytes(sample)))
+      if (sample.length > 0) expect(longDecode(text)).toEqual(bytes(sample))
+    }
+    for (const text of ['', '0', 'abcI', `${'2'.repeat(20)}l`]) expect(longDecode(text)).toBeNull()
+  })
+
+  it('are read in Borsh and JSON, also many of them at once', () => {
+    const key = (fill: number) => Array.from({ length: 1952 }, (_, i) => (i * fill + 1) & 255)
+    const text = keyOf(key(3), 'ml-dsa-65')
+    expect(publicKey(text)).toBe(text)
+    expect(publicKey(keyOf(key(3).slice(1), 'ml-dsa-65'))).toBeNull()
+    expect(publicKey(`ed25519:${'2'.repeat(2_700)}`)).toBeNull()
+    const found = read(tx(WALLET, Array.from({ length: 22 }, (_, i) => [6, 2, ...key(i + 1)])))
+    expect(found.actions).toHaveLength(22)
+    expect(found.actions[2]).toEqual({ type: 'DeleteKey', key: text })
+    // A hash is 32 bytes, so longer text is not decoded.
+    expect(() => parsed({ signerId: WALLET, receiverId: WALLET, actions: [{ type: 'UseGlobalContract', params: { contractIdentifier: { codeHash: 'z'.repeat(60_000) } } }] })).toThrow(/codeHash/)
+  })
+})
+
 describe('NEAR input', () => {
   const selector = { signerId: WALLET, receiverId: FRIEND, actions: [{ type: 'Transfer', params: { deposit: '5' } }] }
 
@@ -320,6 +353,75 @@ describe('NEAR input', () => {
     expect(() => parsed({ message: 'I would like to log in to this app and accept all of its terms', recipient: 'a.com', nonce: NEW })).not.toThrow()
   })
 
+  /** execute_intents as solvers and apps send it: the signatures of the users are arguments of the call. */
+  const intents = { signed: [
+    { standard: 'nep413', payload: { message: '{"signer_id":"alice.near","intents":[]}', nonce: 'AQ==', recipient: 'intents.near' }, public_key: OWN_KEY, signature: SIGNATURE },
+    { standard: 'raw_ed25519', payload: '{"signer_id":"bob.near","intents":[]}', public_key: NEW_KEY, signature: keyOf([...new Array<number>(32).fill(250), ...new Array<number>(31).fill(9), 15]) },
+  ] }
+  const execute = { type: 'FunctionCall', params: { methodName: 'execute_intents', args: intents, gas: '1', deposit: '0' } }
+
+  it('takes a call that carries signatures, which look like private keys', async () => {
+    const [v0, v1] = [tx, txV1].map((write) => b64(write('intents.near', [act.call('execute_intents', intents)])))
+    const inDelegate = b64(tx(WALLET, [act.delegate(delegate('intents.near', [act.call('execute_intents', intents)]))], { signer: 'relayer.near' }))
+    const json = { signerId: WALLET, receiverId: 'intents.near', actions: [execute] }
+    const inBase64 = { ...json, actions: [{ ...execute, params: { ...execute.params, args: Buffer.from(JSON.stringify(intents)).toString('base64') } }] }
+    for (const form of [v0, v1, inDelegate, json, JSON.stringify(json), [json], [v0], { transactions: [json] }, inBase64, { ...json, actions: [{ ...execute, params: { ...execute.params, args: JSON.stringify(intents) } }] }]) {
+      const result = await check(body(form))
+      expect(codes(result), JSON.stringify(form).slice(0, 80)).toContain('near_unknown_call')
+      neverSafe(result)
+    }
+    const signed = { delegateAction: { senderId: 'carol.near', receiverId: FRIEND, actions: [{ transfer: { deposit: '1' } }], nonce: '1', maxBlockHeight: '99', publicKey: NEW_KEY }, signature: SIGNATURE }
+    expect(() => parsed({ signerId: WALLET, receiverId: 'carol.near', actions: [{ signedDelegate: signed }] })).not.toThrow()
+    expect(() => parsed({ message: `Signed before: ${SIGNATURE}`, recipient: 'a.com', nonce: NEW })).not.toThrow()
+  })
+
+  it('still finds a private key next to signatures, and one with a damaged public half', async () => {
+    const seed = Buffer.from(base58Decode(PRIVATE_KEY.slice(8))!.subarray(0, 32))
+    const real = createPublicKey(createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' })).export({ format: 'der', type: 'spki' }).subarray(-32)
+    expect(keyOf([...seed, ...real])).toBe(PRIVATE_KEY)
+    for (let i = 0; i < 20; i++) {
+      const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair
+      const secret = [...new Uint8Array((await crypto.subtle.exportKey('pkcs8', pair.privateKey)) as ArrayBuffer)].slice(-32)
+      expect(hasPrivateKey(keyOf([...secret, ...new Uint8Array((await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer)]))).toBe(true)
+      expect(hasPrivateKey(keyOf([...new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, Uint8Array.of(i)))]))).toBe(false)
+    }
+    expect(hasPrivateKey(keyOf([...seed, ...new Array<number>(32).fill(255)]))).toBe(true)
+    const args = { signed: [...intents.signed, { signature: PRIVATE_KEY }] }
+    for (const form of [b64(tx('intents.near', [act.call('execute_intents', args)])), b64(txV1('intents.near', [act.call('execute_intents', args)])), { signerId: WALLET, receiverId: 'intents.near', actions: [{ ...execute, params: { ...execute.params, args } }] }]) {
+      expect(await refuse(body(form))).toMatch(/does not accept keys or seeds/)
+    }
+  })
+
+  it('works on a bounded number of signatures, and says so without calling one a key', async () => {
+    const many = (count: number) => ({ list: Array.from({ length: count }, (_, i) => keyOf([...new Array<number>(62).fill(i + 1), 1, 1])) })
+    const call = (count: number) => b64(tx(APP, [act.call('save', many(count))]))
+    expect(() => parsed(call(MAX_SIGNATURES))).not.toThrow()
+    // The same one again costs nothing.
+    expect(() => parsed(b64(tx(APP, [act.call('save', { list: new Array(200).fill(SIGNATURE) })])))).not.toThrow()
+    const error = await refuse(body(call(MAX_SIGNATURES + 1)))
+    expect(error).toMatch(/at most 64 different signatures/)
+    expect(error).not.toMatch(/key/)
+  })
+
+  it('tells a seed phrase from a sentence with as many words', async () => {
+    // The hash of english.txt in bitcoin/bips.
+    expect(createHash('sha256').update(`${[...BIP39_WORDS].join('\n')}\n`).digest('hex')).toBe('2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda')
+    const pick = (count: number) => [...BIP39_WORDS].filter((_, i) => i % 83 === 7).slice(0, count)
+    const message = (text: string) => ({ message: text, recipient: 'a.com', nonce: NEW })
+    for (const count of [12, 15, 18, 21, 24]) {
+      expect(pick(count)).toHaveLength(count)
+      for (const text of [pick(count).join(' '), `  ${pick(count).join('\n ').toUpperCase()} `]) expect(await refuse(body(message(text)))).toMatch(/does not accept keys or seeds/)
+      expect(await refuse(body(b64([...le(TAG_MESSAGE, 4), ...str(pick(count).join(' ')), ...NEW, ...str('a.com'), ...none])))).toMatch(/does not accept keys or seeds/)
+    }
+    const sentence = 'please sign this message with your wallet and log into our app with your main account and accept the terms before you start trading'.split(' ')
+    for (const count of [12, 15, 18, 21, 24]) {
+      const text = sentence.slice(0, count).join(' ')
+      expect(text.split(' ')).toHaveLength(count)
+      expect(() => parsed(message(text)), text).not.toThrow()
+      expect(() => parsed(b64([...le(TAG_MESSAGE, 4), ...str(text), ...NEW, ...str('a.com'), ...none])), text).not.toThrow()
+    }
+  })
+
   it('refuses the testnet in every place it can be named', async () => {
     for (const input of [body(selector, { network: 'testnet' }), body(selector, { networkId: 'testnet' }), body({ ...selector, network: 'testnet' }), body({ ...selector, networkId: 'near:testnet' }), body({ ...selector, network: { networkId: 'testnet', nodeUrl: 'x' } }),
       body([{ ...selector, network: 'testnet' }]), body({ transactions: [selector], network: 'testnet' }), body({ message: 'a', recipient: 'b', nonce: NEW, network: 'testnet' }), body({ ...selector, signerId: 'alice.testnet' }),
@@ -352,7 +454,7 @@ describe('plain NEAR actions', () => {
 
   it('that stay in the own account can be safe', async () => {
     for (const actions of [[act.transfer(ONE)], [act.deleteKey(APP_KEY)], [act.stake(0n)], [act.toGasKey(ONE)], [act.fromGasKey(ONE)]]) {
-      install({ keys: { [WALLET]: [[OWN_KEY, 'FullAccess', 5], [keyOf(APP_KEY), { FunctionCall: { allowance: '1', receiver_id: APP, method_names: [] } }, 1]] } })
+      install({ keys: { [WALLET]: [[OWN_KEY, 'FullAccess', 5], [keyOf(APP_KEY), { FunctionCall: { allowance: '1', receiver_id: APP, method_names: [] } }, 1], GAS_KEY] } })
       const result = await send(WALLET, actions)
       expect(result, JSON.stringify(result.reasons)).toMatchObject({ verdict: 'safe', score: 100, complete: true })
     }
@@ -469,6 +571,39 @@ describe('plain NEAR actions', () => {
     expect(codes(await send(id, [act.universal(state([[0, ...OWN], [0, ...NEW]]), 0n)], {}, { signer: id }), 'warn')).toEqual(['near_state_init'])
     neverSafe(await send(id, [act.universal([9], 0n)], {}, { signer: id }))
     expect(codes(await send('0s69284a5453e7be5632b28b6a01baecf6c12c156d', [act.deterministic(byAccount('ft.near'), ONE)]), 'warn')).toEqual(['near_state_init'])
+  })
+
+  it('put NEAR on a gas key of the own account, which counts as leaving', async () => {
+    const funded = (amount: bigint) => { install({ keys: { [WALLET]: [[OWN_KEY, 'FullAccess', 5], GAS_KEY] } }); return send(WALLET, [act.toGasKey(amount)]) }
+    const all = await funded(99n * ONE / 10n)
+    expect(all.verdict).toBe('danger')
+    expect(codes(all, 'danger')).toEqual(['balance_drain'])
+    expect(reasonOf(all, 'balance_drain')?.explanation).toMatch(/9\.9 NEAR, 99% of what you hold, on a gas key/)
+    expect(all.simulation.assetChanges).toEqual([{ asset: 'NEAR', from: WALLET, to: WALLET, amount: (99n * ONE / 10n).toString() }])
+    const half = await funded(5n * ONE)
+    expect(half.verdict).toBe('warn')
+    expect(codes(half, 'warn')).toEqual(['large_outflow'])
+    expect((await funded(4n * ONE)).verdict).toBe('safe')
+    expect(codes(await funded(11n * ONE), 'warn')).toEqual(['insufficient_balance'])
+    // Together with what goes to somebody else, in one batch.
+    const both = await check(body([b64(tx(WALLET, [act.toGasKey(45n * ONE / 10n)])), b64(tx(FRIEND, [act.transfer(45n * ONE / 10n)]))]))
+    expect(codes(both, 'danger')).toEqual(['balance_drain'])
+  })
+
+  it('warn about a gas key that is not on the account, or is another kind of key', async () => {
+    const small = async (actions: Bytes[], keys: [string, unknown, number][] = []) => { install({ keys: { [WALLET]: [[OWN_KEY, 'FullAccess', 5], ...keys] } }); return send(WALLET, actions) }
+    for (const keys of [[], [[NEW_KEY, 'FullAccess', 1]], [[NEW_KEY, { FunctionCall: { allowance: null, receiver_id: APP, method_names: [] } }, 1]]] as [string, unknown, number][][]) {
+      const result = await small([act.toGasKey(1n)], keys)
+      expect(codes(result, 'warn')).toEqual(['near_unknown_gas_key'])
+      expect(result.simulation).toMatchObject({ success: false, revertReason: 'the gas key is not on the account' })
+    }
+    expect((await small([act.toGasKey(1n)], [[NEW_KEY, { GasKeyFullAccess: { balance: '0', num_nonces: 1 } }, 1]])).verdict).toBe('safe')
+    // One that the request adds first is there by then, and one that it removes first is gone.
+    const add = act.addKey([2, ...gasKey(1), ...functionKey(USDT, ['ft_balance_of'], null).slice(1)])
+    expect(codes(await small([add, act.toGasKey(1n)]))).not.toContain('near_unknown_gas_key')
+    expect(codes(await small([act.deleteKey(NEW), act.toGasKey(1n)], [GAS_KEY]), 'warn')).toEqual(['near_unknown_gas_key'])
+    // The chain lists an ML-DSA key by a hash.
+    neverSafe(await small([[12, 2, ...new Array<number>(1952).fill(1), ...le(1n, 16)]]))
   })
 
   it('pay a gas key of somebody else with a warning', async () => {
@@ -709,6 +844,31 @@ describe('NEAR delegate actions', () => {
     expect(codes(await relay(act.delegate(inner, [1, ...new Array<number>(65).fill(0)])), 'danger')).toContain('near_signature_mismatch')
   })
 
+  it('say when their signature could not be verified', async () => {
+    const unchecked = (result: NearCheckResponse) => {
+      expect(reasonOf(result, 'token_data_unavailable')?.message).toContain('proof that a signature in the request belongs to its content')
+      expect(reasonOf(result, 'token_data_unavailable')?.explanation).toContain('This carries a signature Custos could not verify.')
+      expect(codes(result)).not.toContain('near_signature_mismatch')
+      neverSafe(result)
+    }
+    const [secp, mlDsa] = [[1, ...new Array<number>(64).fill(3)], [2, ...new Array<number>(1952).fill(3)]]
+    const withKey = (key: Bytes, signature: Bytes): Bytes => [...str(WALLET), ...key, ...le(100n, 8), ...str(WALLET), ...new Array<number>(32).fill(3), ...vec([act.transfer(1n)]), ...signature]
+    unchecked(await check(body(b64(withKey(secp, [1, ...new Array<number>(65).fill(0)])))))
+    unchecked(await check(body(b64(withKey(mlDsa, [2, ...new Array<number>(3309).fill(0)])))))
+    // Without a signature there is nothing to verify.
+    expect(reasonOf(await check(body(b64(withKey(secp, [])))), 'token_data_unavailable')).toBeUndefined()
+    // JSON has the signature, but not the bytes it signs. Also when nobody names the relayer.
+    const signed = { delegateAction: { senderId: WALLET, receiverId: WALLET, actions: [{ transfer: { deposit: '1' } }], nonce: '1', maxBlockHeight: String(NOW_HEIGHT + 100), publicKey: OWN_KEY }, signature: SIGNATURE }
+    for (const from of [{ signerId: 'relayer.near' }, {}]) unchecked(await check(body({ ...from, receiverId: WALLET, actions: [{ signedDelegate: signed }] })))
+    const importKey = crypto.subtle.importKey
+    crypto.subtle.importKey = (async () => { throw new Error('no such curve') }) as unknown as typeof importKey
+    try {
+      unchecked(await check(body(b64([...delegate(WALLET, [act.transfer(1n)]), 0, ...new Array<number>(64).fill(0)]))))
+    } finally {
+      crypto.subtle.importKey = importKey
+    }
+  })
+
   it('expire, and can be valid for too long', async () => {
     const until = (height: number) => check(body(b64([...le(TAG_DELEGATE, 4), ...delegate(WALLET, [act.transfer(1n)], { until: height })])))
     expect(codes(await until(NOW_HEIGHT + 200), 'warn')).toEqual([])
@@ -802,6 +962,23 @@ describe('NEAR address poisoning', () => {
       expect(codes(result, 'danger'), fake).toEqual(['address_lookalike'])
     }
     expect(codes(await send(USDT, [ft(FRIEND, '5')]), 'danger')).toEqual([])
+  })
+
+  it('knows the USDC contract too, which is a long number', async () => {
+    const fake = `${USDC.slice(0, 8)}${'0'.repeat(48)}${USDC.slice(-8)}`
+    const result = await send(fake, [ft(FRIEND, '5')])
+    expect(codes(result, 'danger')).toEqual(['address_lookalike'])
+    expect(result.lookalikes).toEqual([{ address: fake, lookalikeOf: USDC, role: 'contract', matchingStart: 8, matchingEnd: 8 }])
+    expect(reasonOf(result, 'address_lookalike')?.message).toContain('the real USDC contract')
+    expect(reasonOf(result, 'address_lookalike')?.message).not.toContain('your known addresses')
+    // The words follow the list: USDC on it, another account on it, and the fake one on it.
+    expect(reasonOf(await send(fake, [ft(FRIEND, '5')], { knownAddresses: [USDC] }), 'address_lookalike')).toMatchObject({ severity: 'danger', message: expect.stringContaining('from your known addresses') })
+    expect(codes(await send(fake, [ft(FRIEND, '5')], { knownAddresses: [FRIEND] }), 'danger')).toEqual(['address_lookalike'])
+    const listed = reasonOf(await send(fake, [ft(FRIEND, '5')], { knownAddresses: [fake] }), 'address_lookalike')
+    expect(listed).toMatchObject({ severity: 'warn', message: expect.stringContaining('the real USDC contract') })
+    // The real one imitates nobody, and neither does any other long account.
+    expect(codes(await send(USDC, [ft(FRIEND, '5')], { knownAddresses: [fake] }))).not.toContain('address_lookalike')
+    expect(codes(await send('a'.repeat(64), [act.transfer(1n)]))).not.toContain('address_lookalike')
   })
 })
 
@@ -1110,6 +1287,10 @@ describe('the words of NEAR checks', () => {
     for (const action of own) add(await send(WALLET, [action]))
     for (const [method, args] of [['ft_transfer', { receiver_id: FRIEND, amount: '9999999999' }], ['ft_burn', { amount: '1' }], ['storage_unregister', { force: true }], ['nft_approve', { token_id: '1', account_id: FRIEND }], ['set_owner', {}], ['other', {}]] as const) add(await send(TOKEN, [act.call(method, args)]))
     add(await check(body({ message: 'Claim', recipient: 'a.com', nonce: NEW })))
+    const fakeUsdc = `${USDC.slice(0, 8)}${'0'.repeat(48)}${USDC.slice(-8)}`
+    for (const known of [[], [USDC], [fakeUsdc]]) add(await send(fakeUsdc, [act.transfer(1n)], { knownAddresses: known }))
+    add(await check(body({ receiverId: WALLET, actions: [{ signedDelegate: { delegateAction: { senderId: WALLET, receiverId: WALLET, actions: [{ transfer: { deposit: '1' } }] }, signature: SIGNATURE } }] })))
+    for (const amount of [5n, 9n]) add(await send(WALLET, [act.toGasKey(amount * ONE)]))
     expect(texts.join('\n')).not.toMatch(/[–—]| - |\bblock(?:s|ed)? (?:it|this|the transaction|a transaction)\b/i)
   })
 })

@@ -26,7 +26,7 @@ const TEXT_CAP = 20
 /** Blocks in a day at 0.6 seconds each. */
 const DAY_OF_BLOCKS = 144_000n
 
-export type GapKind = 'signer' | 'request' | 'state' | 'simulation' | 'call' | 'token' | 'address' | 'balance'
+export type GapKind = 'signer' | 'request' | 'signature' | 'state' | 'simulation' | 'call' | 'token' | 'address' | 'balance'
 export type ExplainedReason = Reason & { explanation: string }
 
 export interface AnalyzeInput {
@@ -43,6 +43,8 @@ export interface AnalyzeInput {
   labels: ReadonlyMap<string, TokenLabel>
   /** Units whose signature does not belong to their content. */
   forged: ReadonlySet<Unit>
+  /** A signature Custos could not verify. */
+  hasUncheckedSignature: boolean
   unknownFields: string[]
 }
 
@@ -91,13 +93,14 @@ function fails(out: Analysis, failure: string, code: string, message: string, ex
   out.reasons.push(reason(code, 'warn', message, explanation))
 }
 
-function requestRules({ facts, signer, unknownFields, forged }: AnalyzeInput, out: Analysis): void {
+function requestRules({ facts, signer, unknownFields, forged, hasUncheckedSignature }: AnalyzeInput, out: Analysis): void {
   if (signer === null) out.gaps.push({ kind: 'signer' })
   if (unknownFields.length > 0) {
     out.gaps.push({ kind: 'request' })
     out.reasons.push(reason('near_unknown_field', 'warn', `The request has fields Custos does not know: ${unknownFields.slice(0, 5).join(', ')}.`,
       'This request has fields Custos does not know. A wallet could read something in them that is not described here.'))
   }
+  if (hasUncheckedSignature) out.gaps.push({ kind: 'signature' })
   if (forged.size > 0) {
     out.reasons.push(reason('near_signature_mismatch', 'danger', 'A signature in the transaction does not belong to its content.',
       'This is already signed, but the signature is for something else than what is in it. Somebody changed it, or it was signed with another key. Do not use it.'))
@@ -123,6 +126,26 @@ function ownerRules({ accounts, keys, names, facts }: AnalyzeInput, owner: strin
       `${plural(full.length, 'key')} can do everything with ${names.whose(owner)}. If you do not know one of them, remove it.`))
   }
   lockoutRules(facts, owner, list.value, names, out)
+  gasKeyRules(facts, owner, list.value, names, out)
+}
+
+/** NEAR can only go to a gas key that is on the account. One that the request adds first counts. */
+function gasKeyRules(facts: Facts, owner: string, list: Map<string, AccessKey>, names: Names, out: Analysis): void {
+  const known = new Set([...list].filter(([, key]) => key.isGas).map(([key]) => key))
+  for (const { signer, receiver, steps } of facts.units) {
+    if (signer !== owner || receiver !== owner) continue
+    for (const { action } of steps) {
+      if (action.type === 'AddKey' && action.permission.gasKey) known.add(action.key)
+      else if (action.type === 'DeleteKey') known.delete(action.key)
+      if (action.type !== 'TransferToGasKey' || known.has(action.key)) continue
+      // The chain lists an ML-DSA key by its hash, so Custos cannot tell whether it is there.
+      if (action.key.startsWith('ml-dsa-65:')) out.gaps.push({ kind: 'state', subject: owner })
+      else {
+        fails(out, 'the gas key is not on the account', 'near_unknown_gas_key', `The key ${shortKey(action.key)} that gets the NEAR is not a gas key on ${owner}.`,
+          `The key ${shortKey(action.key)} is not a gas key on ${names.whose(owner)}, so this would fail. Do not sign it if you do not know that key.`)
+      }
+    }
+  }
 }
 
 /** Whether the owner still has a full access key after the request. */
@@ -617,6 +640,16 @@ function shareRules(names: Names, asset: string, moves: Movement[], balance: big
   const share = (amount: bigint) => (amount >= balance ? 100n : (amount * 100n) / balance)
   const [percent, gone] = [share(sent), share(sum(moves.filter((move) => !move.isStake)))]
   const text = names.amount(asset, sent)
+  // NEAR on a gas key of the own account is not sent to anybody, so it gets words of its own.
+  if (moves.every((move) => move.to === move.owner)) {
+    if (percent < LARGE_PERCENT) return
+    const message = `${units(sent, asset)} (${percent}% of the balance) go to a gas key of the account.`
+    const explanation = `This puts ${text}, ${percent}% of what you hold, on a gas key. Whoever has that key can use up all of it on network fees.`
+    out.reasons.push(percent >= DRAIN_PERCENT
+      ? reason('balance_drain', 'danger', message, `${explanation} No normal use needs that much. Do not sign it unless the key is yours and you mean to do this.`)
+      : reason('large_outflow', 'warn', message, `${explanation} Make sure the key is yours and that you mean to do this.`))
+    return
+  }
   if (gone >= DRAIN_PERCENT) {
     out.reasons.push(reason('balance_drain', 'danger', `${units(sent, asset)} (${percent}% of the balance) leave the account.`,
       `This sends out ${text}, ${percent}% of what you hold. That looks like a drain. Custos cannot see what you may get back.`))
@@ -626,7 +659,7 @@ function shareRules(names: Names, asset: string, moves: Movement[], balance: big
 }
 
 function spreadRules({ facts, names }: AnalyzeInput, out: Analysis): void {
-  const outgoing = facts.moves.filter((move) => move.to !== null && !move.isStake)
+  const outgoing = facts.moves.filter((move) => move.to !== null && move.to !== move.owner && !move.isStake)
   const places = new Set(outgoing.map((move) => move.to!))
   const assets = new Set(outgoing.map((move) => move.asset))
   if (assets.size >= SWEEP_AT && places.size * 2 <= assets.size) {
