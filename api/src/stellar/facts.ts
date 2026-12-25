@@ -3,7 +3,7 @@ import type { Approval } from '../types'
 import { contractOf, hasValidCode, isKnownAsset, issuerOf, KNOWN_ASSETS, KNOWN_ISSUERS, XLM } from './assets'
 import { needsOf, readCall, readCalls, type Calls, type FoundCall } from './calls'
 import { isOpen } from './claims'
-import type { Account, Answer, Simulated } from './rpc'
+import type { Account, Answer, Claim, Simulated } from './rpc'
 import type { ParsedStellar } from './parse'
 import type { AuthEntry, ScVal } from './scval'
 import { decodeKey } from './strkey'
@@ -36,6 +36,8 @@ export interface Trade {
   kind: 'offer' | 'path' | 'contract'
   /** `out` as the authorizations allow it, before anything the simulation gave back. */
   allowed: Side[]
+  /** `back` without what the authorizations allow to be taken again, whatever the simulation did with that. */
+  kept: Side[]
 }
 
 export interface Facts {
@@ -45,12 +47,16 @@ export interface Facts {
   isMine: (id: string) => boolean
   /** Whether Custos could not read if the signer controls it too. It is judged like an account of the signer. */
   isUnsure: (id: string) => boolean
+  /** Accounts that were not read, and that the signer has no key for. */
+  cleared: ReadonlySet<string>
   /** How the signer the caller named takes part. `unnamed`: the caller named nobody. */
   part: 'unnamed' | 'acts' | 'cosigns' | 'pays' | 'none'
   moves: Movement[]
   /** What contract calls may take, by the calls and the authorizations alone. A simulation can show less than what happens later. */
   allowed: Movement[]
   trades: Trade[]
+  /** The trade that an operation makes for its own account, or that pays somebody else. */
+  tradeOf: Map<Operation, Trade>
   /** Whoever gets funds, rights or a call, apart from the account to protect. */
   parties: Map<string, Role>
   /** Assets that move or are trusted. `true` when the request makes the account take or hold it. */
@@ -107,6 +113,10 @@ function assetFinder(accounts: ReadonlyMap<string, Answer<Account>>, sim: Simula
   }
 }
 
+/** A balance put aside only stays with the owner when nobody else can claim it and nothing keeps the owner from it. */
+export const isKept = ({ claimants }: Extract<Operation, { type: 'create_claimable_balance' }>, owner: string, now: bigint): boolean =>
+  claimants.every((item) => item.id === owner) && claimants.some((item) => isOpen(item.when, now))
+
 /** What an amount is worth at the price of an offer. */
 const atPrice = (amount: bigint, { n, d }: Price): bigint => (amount * n) / d
 
@@ -115,7 +125,7 @@ const amountIn = (data: ScVal): bigint | null => {
   return value?.type === 'i128' && value.value > 0n ? value.value : null
 }
 
-export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answer<Account>>, pools: ReadonlyMap<string, [string, string]>, sim: Simulated | null, now: bigint): Facts {
+export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answer<Account>>, pools: ReadonlyMap<string, [string, string]>, sim: Simulated | null, now: bigint, claims: ReadonlyMap<string, Claim> = new Map(), cleared: ReadonlySet<string> = new Set()): Facts {
   const { signer, envelope: { tx, feeBump } } = input
   const assetOf = assetFinder(accounts, sim)
   const calls: Calls = { calls: [], creates: [] }
@@ -152,10 +162,10 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
   const sources = new Set([tx.source.id, ...tx.operations.flatMap((op) => op.source?.id ?? [])])
   const isDone = new Set(authorizers(entries).filter((id) => !sources.has(id) && entries.every((entry) => entry.address !== id || entry.isSigned)))
   // The signer could have a key for an account that could not be read, or that was past the limit.
-  const isUnsure = (id: string): boolean => !isDone.has(id) && part !== 'unnamed' && part !== 'none' && id !== signer && !delegated.has(id) && isAccount(id) && acting.has(id) && accounts.get(id)?.kind !== 'ok'
+  const isUnsure = (id: string): boolean => !isDone.has(id) && part !== 'unnamed' && part !== 'none' && id !== signer && !delegated.has(id) && isAccount(id) && acting.has(id) && accounts.get(id)?.kind !== 'ok' && !cleared.has(id)
   const isMine = (id: string): boolean => (part === 'unnamed' || part === 'none' ? acting.has(id) : isUnsure(id) || (part !== 'pays' && (id === signer || signsFor(id))))
 
-  const facts: Facts = { acting: [...acting], isMine, isUnsure, part, moves: [], allowed: [], trades: [], parties: new Map(), assets: new Map(), ...calls, approvals: [], assetOf }
+  const facts: Facts = { acting: [...acting], isMine, isUnsure, cleared, part, moves: [], allowed: [], trades: [], tradeOf: new Map(), parties: new Map(), assets: new Map(), ...calls, approvals: [], assetOf }
   const meet = (id: string, role: Role) => {
     if (id !== signer && !facts.parties.has(id)) facts.parties.set(id, role)
   }
@@ -165,10 +175,15 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
     if (to !== null && to !== owner) meet(to, 'recipient')
     if (amount > 0n && to !== owner) facts.moves.push({ owner, asset, to, amount, kind })
   }
-  const swap = (owner: string, out: Side, back: Side, to: string, kind: Trade['kind']) => {
+  const trade = (op: Operation, owner: string, out: Side, back: Side, to: string, kind: Trade['kind']) => {
+    const made: Trade = { owner, out: [out], back: [back], to, kind, allowed: [out], kept: [back] }
+    facts.trades.push(made)
+    facts.tradeOf.set(op, made)
+  }
+  const swap = (op: Operation, owner: string, out: Side, back: Side, kind: Trade['kind']) => {
     touch(out.asset, false)
-    touch(back.asset, to === owner)
-    facts.trades.push({ owner, out: [out], back: [back], to, kind, allowed: [out] })
+    touch(back.asset, true)
+    trade(op, owner, out, back, owner, kind)
     facts.moves.push({ owner, asset: out.asset, to: null, amount: out.amount, kind: 'trade' })
   }
 
@@ -185,20 +200,20 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
       case 'path_payment_strict_send':
       case 'path_payment_strict_receive': {
         const [out, back] = [{ asset: op.sendAsset, amount: op.sendAmount }, { asset: op.destAsset, amount: op.destAmount }]
-        if (op.to.id === owner) swap(owner, out, back, owner, 'path')
+        if (op.to.id === owner) swap(op, owner, out, back, 'path')
         else {
           send(owner, op.sendAsset, op.to.id, op.sendAmount)
           touch(op.destAsset, false)
-          facts.trades.push({ owner, out: [out], back: [back], to: op.to.id, kind: 'path', allowed: [out] })
+          trade(op, owner, out, back, op.to.id, 'path')
         }
         break
       }
       case 'manage_sell_offer':
       case 'create_passive_sell_offer':
-        if (op.amount > 0n) swap(owner, { asset: op.selling, amount: op.amount }, { asset: op.buying, amount: atPrice(op.amount, op.price) }, owner, 'offer')
+        if (op.amount > 0n) swap(op, owner, { asset: op.selling, amount: op.amount }, { asset: op.buying, amount: atPrice(op.amount, op.price) }, 'offer')
         break
       case 'manage_buy_offer':
-        if (op.amount > 0n) swap(owner, { asset: op.selling, amount: atPrice(op.amount, op.price) }, { asset: op.buying, amount: op.amount }, owner, 'offer')
+        if (op.amount > 0n) swap(op, owner, { asset: op.selling, amount: atPrice(op.amount, op.price) }, { asset: op.buying, amount: op.amount }, 'offer')
         break
       case 'account_merge':
         meet(op.to.id, 'recipient')
@@ -207,9 +222,12 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
         const others = op.claimants.filter((item) => item.id !== owner)
         for (const item of others) meet(item.id, 'recipient')
         touch(op.asset, false)
-        // It only stays with the owner when nobody else can claim it and nothing keeps the owner from it.
-        const isKept = others.length === 0 && op.claimants.some((item) => isOpen(item.when, now))
-        if (!isKept) send(owner, op.asset, others[0]?.id ?? null, op.amount)
+        if (!isKept(op, owner, now)) send(owner, op.asset, others[0]?.id ?? null, op.amount)
+        break
+      }
+      case 'claim_claimable_balance': {
+        const claim = claims.get(op.id)
+        if (claim) touch(claim.asset, true)
         break
       }
       case 'change_trust':
@@ -280,6 +298,8 @@ export function mostOf({ moves, allowed }: Facts, owner: string, asset: string):
   return net > gross ? net : gross
 }
 
+const atLeast = (amount: bigint): bigint => (amount > 0n ? amount : 0n)
+
 interface Tools {
   send: (owner: string, asset: string, to: string | null, amount: bigint) => void
   touch: (asset: string, isTaken: boolean) => void
@@ -344,7 +364,7 @@ function contractFacts(facts: Facts, sim: Simulated | null, { send, touch, meet 
     for (const side of sides) touch(side.asset, true)
     if (out.length === 0) continue
     const assets = new Set([...out, ...facts.allowed.filter((move) => move.owner === owner)].map((move) => move.asset))
-    facts.trades.push({ owner, out: out.map(({ asset, amount }) => ({ asset, amount })), back: sides, to: owner, kind: 'contract', allowed: [...assets].map((asset) => ({ asset, amount: mostOf(facts, owner, asset) })) })
+    facts.trades.push({ owner, out: out.map(({ asset, amount }) => ({ asset, amount })), back: sides, to: owner, kind: 'contract', allowed: [...assets].map((asset) => ({ asset, amount: mostOf(facts, owner, asset) })), kept: sides.map(({ asset, amount }) => ({ asset, amount: atLeast(amount - totalOf(facts.allowed, owner, asset)) })) })
     for (const move of out) move.kind = 'trade'
   }
 }

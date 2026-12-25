@@ -2,9 +2,9 @@ import { toBase64 } from '../ton/cell'
 import type { AppEnv } from '../types'
 import { MAINNET_PASSPHRASE, XLM } from './assets'
 import { authEntry, scVal, type AuthEntry, type ScVal } from './scval'
-import { encodeKey } from './strkey'
+import { encodeKey, keyBytes } from './strkey'
 import { decodeAsset, unsignedEnvelope, viewEnvelope, type StellarTx } from './tx'
-import { NestingError, Reader, StellarParseError } from './xdr'
+import { NestingError, Reader, StellarParseError, toHex } from './xdr'
 
 /** Public mainnet endpoints, in order. All four answered with the mainnet passphrase on 25 Dec 2026. */
 export const HORIZONS: readonly string[] = ['https://horizon.stellar.org', 'https://horizon.stellar.lobstr.co']
@@ -145,6 +145,8 @@ export interface Account {
   balance: bigint
   /** Other assets by key, less what open offers hold back. */
   holdings: Map<string, bigint>
+  /** What open offers hold back, by asset. */
+  locked: Map<string, bigint>
   sequence: bigint
   /** Unix seconds and the ledger in which that number was last changed. Null when Horizon does not say. */
   sequenceTime: bigint | null
@@ -161,7 +163,7 @@ export interface Account {
 }
 
 const MISSING: Account = {
-  exists: false, available: 0n, balance: 0n, holdings: new Map(), sequence: 0n, sequenceTime: null, sequenceLedger: null, signers: [], low: 0, med: 0, high: 0, isRevocable: false, isClawback: false, needsMemo: false, homeDomain: null,
+  exists: false, available: 0n, balance: 0n, holdings: new Map(), locked: new Map(), sequence: 0n, sequenceTime: null, sequenceLedger: null, signers: [], low: 0, med: 0, high: 0, isRevocable: false, isClawback: false, needsMemo: false, homeDomain: null,
 }
 /** Each entry an account keeps holds back half an XLM, and the account itself counts as two. */
 const BASE_RESERVE = 5_000_000n
@@ -169,7 +171,7 @@ const BASE_RESERVE = 5_000_000n
 function accountFrom(body: Body): Account {
   const [thresholds, flags] = [object(body.thresholds), object(body.flags)]
   if (!thresholds || !flags || !Array.isArray(body.balances) || !Array.isArray(body.signers) || typeof body.sequence !== 'string') throw new Error('stellar account')
-  const holdings = new Map<string, bigint>()
+  const [holdings, locks] = [new Map<string, bigint>(), new Map<string, bigint>()]
   let [balance, held] = [0n, 0n]
   for (const item of body.balances as unknown[]) {
     const row = object(item)
@@ -178,12 +180,14 @@ function accountFrom(body: Body): Account {
     else if (typeof row.asset_code === 'string' && typeof row.asset_issuer === 'string') {
       const [total, locked] = [units(row.balance), units(row.selling_liabilities)]
       holdings.set(`${row.asset_code}:${row.asset_issuer}`, total > locked ? total - locked : 0n)
+      locks.set(`${row.asset_code}:${row.asset_issuer}`, locked)
     } else if (typeof row.liquidity_pool_id === 'string') holdings.set(`pool:${row.liquidity_pool_id}`, units(row.balance))
   }
   const entries = 2 + count(body.subentry_count) + count(body.num_sponsoring ?? 0) - count(body.num_sponsored ?? 0)
+  locks.set(XLM, held)
   const kept = BigInt(Math.max(entries, 0)) * BASE_RESERVE + held
   return {
-    exists: true, balance, available: balance > kept ? balance - kept : 0n, holdings, sequence: BigInt(body.sequence), sequenceTime: optional(body.sequence_time), sequenceLedger: optional(body.sequence_ledger),
+    exists: true, balance, available: balance > kept ? balance - kept : 0n, holdings, locked: locks, sequence: BigInt(body.sequence), sequenceTime: optional(body.sequence_time), sequenceLedger: optional(body.sequence_ledger),
     signers: (body.signers as unknown[]).map((item) => {
       const row = object(item)
       if (typeof row?.key !== 'string') throw new Error('stellar signer')
@@ -200,6 +204,41 @@ export const readAccount = (on: Session, id: string): Promise<Answer<Account>> =
   fromHorizon(on, async (url) => {
     const body = await horizon(on, url, `accounts/${id}`)
     return body ? accountFrom(body) : MISSING
+  })
+
+/** Accounts in one answer of Horizon, which gives no more than that. */
+export const CONTROLLED_CAP = 200
+
+/**
+ * Every account the signer has a key for, by its id. One question settles who else in a transaction matters to the signer,
+ * however many accounts it has. Null when there are more than fit in one answer, because then a missing one says nothing.
+ */
+export const readControlled = (on: Session, signer: string): Promise<Answer<Map<string, Account> | null>> =>
+  fromHorizon(on, async (url) => {
+    const found = object((await horizon(on, url, `accounts?signer=${signer}&limit=${CONTROLLED_CAP}`))?._embedded)?.records
+    if (!Array.isArray(found)) throw new Error('stellar accounts')
+    if (found.length >= CONTROLLED_CAP) return null
+    return new Map((found as unknown[]).map((item): [string, Account] => {
+      const body = object(item)
+      if (typeof body?.account_id !== 'string') throw new Error('stellar accounts')
+      return [body.account_id, accountFrom(body)]
+    }))
+  })
+
+/** What a claimable balance holds. */
+export interface Claim {
+  asset: string
+  amount: bigint
+}
+
+/** By its B address. Null when there is no such balance, also when it was claimed. */
+export const readClaim = (on: Session, id: string): Promise<Answer<Claim | null>> =>
+  fromHorizon(on, async (url) => {
+    // Horizon names it by its XDR: the kind as four bytes, where the address has one.
+    const body = await horizon(on, url, `claimable_balances/000000${toHex(keyBytes(id))}`)
+    if (!body) return null
+    if (typeof body.asset !== 'string') throw new Error('stellar claim')
+    return { asset: body.asset === 'native' ? XLM : body.asset, amount: units(body.amount) }
   })
 
 /** The last ledger that closed. */

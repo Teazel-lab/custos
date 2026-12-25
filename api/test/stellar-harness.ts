@@ -198,11 +198,15 @@ export function signature(id: string, body: Bytes, type = 2, network = PASSPHRAS
 }
 
 export type Json = Record<string, unknown>
-export interface AccountWorld { xlm?: bigint; assets?: Record<string, bigint>; signers?: [string, number][]; thresholds?: [number, number, number]; flags?: Json; data?: Json; sequence?: bigint; /** When and in which ledger that number was last changed. */ changed?: [time: bigint, ledger: number]; entries?: number; selling?: bigint; shares?: string }
+export interface AccountWorld { xlm?: bigint; assets?: Record<string, bigint>; signers?: [string, number][]; thresholds?: [number, number, number]; flags?: Json; data?: Json; sequence?: bigint; /** When and in which ledger that number was last changed. */ changed?: [time: bigint, ledger: number]; entries?: number; selling?: bigint; /** What open offers hold back of other assets. */ locked?: Record<string, bigint>; shares?: string }
 export interface World {
   /** Null does not exist. An account that is not listed is a plain one with 100 XLM and 1000 USDC. */
   accounts?: Record<string, AccountWorld | null>
   pools?: Record<string, [string, string] | null>
+  /** Claimable balances, by the hash in their id. */
+  claims?: Record<string, [asset: string, amount: bigint]>
+  /** Accounts that everybody has a key for, on top of the ones in `accounts`. */
+  controlled?: string[]
   simulation?: { events?: string[]; auth?: Bytes[]; error?: string; restore?: boolean; body?: unknown }
   /** By token contract, then owner. */
   balances?: Record<string, Record<string, bigint>>
@@ -219,8 +223,8 @@ export interface World {
 export const calls: { url: string; body: Json; text: string; init: RequestInit }[] = []
 const decimal = (amount: bigint) => `${amount / ONE}.${(amount % ONE).toString().padStart(7, '0')}`
 
-function accountBody(id: string, { xlm = 100n * ONE, assets = { [USDC]: 1000n * ONE }, signers = [[id, 1]], thresholds = [0, 0, 0], flags = {}, data = {}, sequence = SEQUENCE, changed, entries, selling = 0n, shares }: AccountWorld): Json {
-  const rows: Json[] = Object.entries(assets).map(([name, amount]) => ({ balance: decimal(amount), buying_liabilities: '0.0000000', selling_liabilities: '0.0000000', asset_type: 'credit_alphanum4', asset_code: name.split(':')[0], asset_issuer: name.split(':')[1] }))
+function accountBody(id: string, { xlm = 100n * ONE, assets = { [USDC]: 1000n * ONE }, signers = [[id, 1]], thresholds = [0, 0, 0], flags = {}, data = {}, sequence = SEQUENCE, changed, entries, selling = 0n, locked = {}, shares }: AccountWorld): Json {
+  const rows: Json[] = Object.entries(assets).map(([name, amount]) => ({ balance: decimal(amount), buying_liabilities: '0.0000000', selling_liabilities: decimal(locked[name] ?? 0n), asset_type: 'credit_alphanum4', asset_code: name.split(':')[0], asset_issuer: name.split(':')[1] }))
   if (shares) rows.push({ balance: '5.0000000', liquidity_pool_id: shares, asset_type: 'liquidity_pool_shares' })
   return {
     id, account_id: id, sequence: String(sequence), ...(changed ? { sequence_time: String(changed[0]), sequence_ledger: changed[1] } : {}), subentry_count: entries ?? rows.length, num_sponsoring: 0, num_sponsored: 0,
@@ -259,7 +263,17 @@ export function install(world: World = {}): void {
       const path = url.slice(horizon.length + 1)
       const missing = () => Response.json({ type: 'https://stellar.org/horizon-errors/not_found', title: 'Resource Missing', status: 404 }, { status: 404 })
       if (path === '') return Response.json({ horizon_version: '30.0.1', network_passphrase: network, history_latest_ledger: LEDGER })
+      if (path.startsWith('accounts?signer=')) {
+        const signer = new URL(url).searchParams.get('signer')!
+        const known = Object.entries({ [signer]: {}, ...world.accounts }).filter(([, account]) => account !== null) as [string, AccountWorld][]
+        const records = [...known.map(([id, account]) => accountBody(id, account)).filter((item) => (item.signers as { key: string; weight: number }[]).some(({ key: name, weight }) => name === signer && weight > 0)), ...(world.controlled ?? []).map((id) => accountBody(id, { signers: [[signer, 1]] }))]
+        return Response.json({ _embedded: { records: records.slice(0, Number(new URL(url).searchParams.get('limit'))) } })
+      }
       const [kind, id = ''] = path.split('/')
+      if (kind === 'claimable_balances') {
+        const claim = id.startsWith('00000000') ? world.claims?.[id.slice(8)] : undefined
+        return claim ? Response.json({ id, asset: claim[0] === XLM ? 'native' : claim[0], amount: decimal(claim[1]) }) : missing()
+      }
       if (kind === 'accounts') {
         const account = world.accounts && id in world.accounts ? world.accounts[id] : {}
         return account ? Response.json(accountBody(id, account)) : missing()

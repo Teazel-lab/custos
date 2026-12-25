@@ -1,10 +1,9 @@
 import type { Approval, AssetChange, Reason, Severity, ValueUsd } from '../types'
 import { issuerOf, XLM } from './assets'
-import type { Facts } from './facts'
+import type { Facts, Trade } from './facts'
 import type { ParsedStellar } from './parse'
 import type { GapKind, Names } from './plain'
-import type { Account, Answer, Simulated } from './rpc'
-import type { Trade } from './facts'
+import type { Account, Answer, Claim, Simulated } from './rpc'
 import { isContract } from './strkey'
 
 export type ExplainedReason = Reason & { explanation: string }
@@ -17,6 +16,8 @@ export interface Analysis {
   actions: string[]
   success: boolean
   failure: string | null
+  /** What trades of the transaction bring in and a later operation sends on, by asset. */
+  passedOn: ReadonlyMap<string, bigint>
 }
 
 export interface AnalyzeInput {
@@ -27,6 +28,8 @@ export interface AnalyzeInput {
   accounts: ReadonlyMap<string, Answer<Account>>
   /** The two assets of each liquidity pool that could be read. */
   pools: ReadonlyMap<string, [string, string]>
+  /** What each claimable balance holds that could be read. */
+  claims: ReadonlyMap<string, Claim>
   /** Null when there is nothing to simulate. */
   sim: Answer<Simulated> | null
   /** What an owner holds of a token that is not in its account, as balanceKey(). */
@@ -41,7 +44,7 @@ export interface AnalyzeInput {
   covers: ReadonlyMap<Trade, ValueUsd>
   /** USD for one whole unit of an asset, where Custos trusts the price. */
   rates: ReadonlyMap<string, number>
-  /** Accounts, pools and balances, as balanceKey(), that were not asked for because the request has too many of them. */
+  /** Accounts, pools, claimable balances and balances, as balanceKey(), that were not asked for because the request has too many of them. */
   skipped: ReadonlySet<string>
   signatures: 'ok' | 'forged' | 'unchecked'
   /** Unix seconds. */
@@ -61,6 +64,9 @@ export interface Context extends AnalyzeInput {
 
 /** The same share as on the other chains: this much of a balance leaving is a drain. */
 export const DRAIN_PERCENT = 90n
+
+/** Below one XLM a balance is too small to be drained. Another asset can be worth a lot in small parts. */
+export const dustOf = (asset: string): bigint => (asset === XLM ? 10n ** 7n : 1n)
 
 export const balanceKey = (owner: string, asset: string): string => `${owner}|${asset}`
 

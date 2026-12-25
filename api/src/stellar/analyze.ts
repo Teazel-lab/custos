@@ -4,34 +4,24 @@ import { LOPSIDED_PERCENT, valueSentence } from '../value'
 import { codeOf, hasValidCode, isKnownAsset, issuerOf, KNOWN_ASSETS, matchCode, XLM } from './assets'
 import { claimWindow, isOpen, windowText } from './claims'
 import { callRules } from './contracts'
-import { DRAIN_PERCENT, fails, holdsOf, reason, sourceOf, type Analysis, type AnalyzeInput, type Context } from './context'
-import { mostOf, ownerOf, totalOf, type Movement, type Side, type Trade } from './facts'
+import { fails, reason, type Analysis, type AnalyzeInput, type Context } from './context'
+import { ownerOf, type Trade } from './facts'
+import { flowRules } from './flow'
 import { optionRules } from './options'
 import { clean, plural, xlm } from './plain'
 import { depositRules, lossRules, withdrawalRules, type Loss } from './pools'
 import { isContract, shortId } from './strkey'
 import type { Operation } from './tx'
 
-/** The same share as on the other chains: this much of a balance leaving is a large outflow. */
-const LARGE_PERCENT = 50n
 const ONE = 10n ** 7n
-/** Below this many XLM a balance is too small to be drained. */
-const XLM_DUST = ONE
 /** A plain operation costs 0.00001 XLM, and a large contract call a few XLM. */
 const HIGH_FEE = 10n * ONE
-/** This many different assets going to a few places is a sweep. */
-const SWEEP_AT = 4
-const MANY_RECIPIENTS = 5
 /** Payments and calls that get a reason of their own. The amounts of all of them count. */
 export const TEXT_CAP = 20
 /** A minimum of this many units is none, whatever the asset is. */
 const NO_MINIMUM = 10n
 /** Neither is 0.01 of XLM, USDC or EURC. Another asset can be worth a lot in small parts. */
 const NO_KNOWN_MINIMUM = ONE / 100n
-/** Without a price, less than one XLM, USDC or EURC does not make up for nearly all of an asset Custos does not know. */
-const REAL_RETURN = ONE
-/** Without a price, neither does less than this part of the number of units sent, between assets Custos knows. No two of them are that far apart. */
-const REAL_PART = 100n
 /** A minute, as for the time a transaction starts to be valid. */
 const SOON_SECONDS = 60n
 const SOON_LEDGERS = 12n
@@ -43,7 +33,7 @@ const SEQUENCE_ROOM = 2n ** 40n
 
 /** Every rule over one request. Pure: no network. */
 export function analyze(given: AnalyzeInput): Analysis {
-  const out: Analysis = { reasons: [], assetChanges: [], approvals: [], gaps: [], actions: [], success: true, failure: null }
+  const out: Analysis = { reasons: [], assetChanges: [], approvals: [], gaps: [], actions: [], success: true, failure: null, passedOn: new Map() }
   const ctx: Context = { ...given, signer: given.input.signer, out, unseen: new Set() }
   const { facts, input } = given
   const { tx } = input.envelope
@@ -86,8 +76,7 @@ export function analyze(given: AnalyzeInput): Analysis {
   partyRules(ctx)
   assetRules(ctx)
   tradeRules(ctx)
-  for (const owner of new Set([...facts.moves, ...facts.allowed].map((move) => move.owner))) flowRules(ctx, owner)
-  spreadRules(ctx)
+  flowRules(ctx)
   unseenRules(ctx)
   for (const { asset, owner, to, amount } of facts.moves.slice(0, TEXT_CAP)) out.assetChanges.push({ asset: clean(asset, 200), from: owner, to: to ?? '', amount: amount.toString() })
   return out
@@ -113,7 +102,7 @@ function requestRules({ input, facts, accounts, signatures, signer, out }: Conte
   }
   if (facts.part === 'none') {
     out.gaps.push({ kind: 'signer', subject: signer! })
-    const unread = facts.acting.filter((id) => !isContract(id) && accounts.get(id)?.kind !== 'ok')
+    const unread = facts.acting.filter((id) => !isContract(id) && accounts.get(id)?.kind !== 'ok' && !facts.cleared.has(id))
     out.reasons.push(unread.length > 0
       ? reason('stellar_signer_not_involved', 'warn', `The signer ${signer} is not named in the transaction, and Custos could not read whether it controls ${unread.slice(0, 3).join(', ')}${unread.length > 3 ? ' and others' : ''}.`,
         `Your account ${shortId(signer!)} is not named in this transaction. Custos could not read whether your key also controls ${unread.slice(0, 3).map(shortId).join(', ')}${unread.length > 3 ? ' and others' : ''}, so it judges everything in it. Do not sign it unless you know why you were asked.`)
@@ -266,7 +255,7 @@ function operationRules(ctx: Context, owner: string, op: Operation, canList: () 
         out.actions.push('takes back an open offer')
         return
       }
-      const trade = facts.trades.find((item) => item.kind === 'offer' && item.owner === owner && item.out[0]!.asset === op.selling && item.back[0]!.asset === op.buying && (item.out[0]!.amount === op.amount || item.back[0]!.amount === op.amount))
+      const trade = facts.tradeOf.get(op)
       const [give, get] = [names.amount(op.selling, trade?.out[0]!.amount ?? op.amount), names.amount(op.buying, trade?.back[0]!.amount ?? op.amount)]
       out.actions.push(`offers ${give} for ${get}`)
       if (canList()) {
@@ -306,11 +295,14 @@ function operationRules(ctx: Context, owner: string, op: Operation, canList: () 
     case 'create_claimable_balance':
       claimableRules(ctx, owner, op)
       return
-    case 'claim_claimable_balance':
-      out.actions.push('claims a balance that was put aside')
+    case 'claim_claimable_balance': {
+      const claim = ctx.claims.get(op.id)
+      const text = claim && names.amount(claim.asset, claim.amount)
+      out.actions.push(`claims ${text ?? 'a balance'} that was put aside`)
       out.gaps.push({ kind: 'token' })
-      out.reasons.push(reason('stellar_claim', 'info', `The transaction claims the balance ${op.id}.`, 'This claims something that was put aside for the account. Custos did not look up what it is. Scammers put worthless assets there to lead you to a site.'))
+      out.reasons.push(reason('stellar_claim', 'info', `The transaction claims the balance ${op.id}${claim ? `, with ${claim.amount} units of ${claim.asset}` : ''}.`, `This claims ${text ?? 'something'} that was put aside for the account. ${claim ? '' : 'Custos could not read what it is. '}Scammers put worthless assets there to lead you to a site.`))
       return
+    }
     case 'begin_sponsoring_future_reserves':
       out.actions.push(`pays the reserves of ${names.account(op.sponsored)}`)
       out.reasons.push(reason('stellar_sponsorship', 'warn', `${owner} holds back XLM for whatever ${op.sponsored} adds in this transaction.`, `This holds back 0.5 XLM of ${whose} for every entry that ${names.account(op.sponsored)} adds in this transaction, until it is removed. Only sign it if you mean to pay for that account.`))
@@ -492,21 +484,6 @@ function isForNothing({ values }: Context, trade: Trade): boolean {
   return trade.back.every((side) => side.amount <= (isKnownAsset(side.asset) ? NO_KNOWN_MINIMUM : NO_MINIMUM))
 }
 
-const unitsOf = (sides: Side[]): bigint => sides.reduce((total, { asset, amount }) => (isKnownAsset(asset) ? total + amount : total), 0n)
-
-/**
- * Whether what comes back can make up for nearly all of an asset. Only what Custos knows counts, against all that may leave: a
- * contract can make up assets of its own, and what a simulation gives back of the same asset can stay away later.
- */
-function isCovered({ covers }: Context, trade: Trade, asset: string): boolean {
-  const [value, back, left] = [covers.get(trade), unitsOf(trade.back), unitsOf(trade.allowed)]
-  if (back === 0n) return false
-  if (isKnownAsset(asset)) return value ? value.returnedPercent >= LOPSIDED_PERCENT : back * REAL_PART >= left
-  // What pays for the known assets does not pay for this one as well.
-  if (left > 0n) return value !== undefined && value.in - value.out >= 1
-  return back >= REAL_RETURN
-}
-
 /** Below half of the value coming back, or a minimum that is none. */
 function tradeRules(ctx: Context): void {
   const { facts, names, values, out } = ctx
@@ -539,73 +516,13 @@ function lopsided({ out }: Context, isFixed: boolean, value: ValueUsd): void {
   out.reasons.push(reason('value_mismatch', isFixed ? 'danger' : 'warn', text, `${text} ${isFixed ? 'The transaction itself allows that, so you can lose the difference. Do not sign it.' : 'A fair trade returns close to what you pay. Make sure you know what else you get for it.'}`))
 }
 
-const sum = (moves: Movement[]): bigint => moves.reduce((total, move) => total + move.amount, 0n)
-
-/** Share of each balance that leaves. */
-function flowRules(ctx: Context, owner: string): void {
-  const { facts, names, out } = ctx
-  const own = facts.moves.filter((move) => move.owner === owner)
-  const allowed = facts.allowed.filter((move) => move.owner === owner)
-  const trades = facts.trades.filter((trade) => trade.owner === owner && trade.to === owner)
-  for (const asset of new Set([...own, ...allowed].map((move) => move.asset))) {
-    // An issuer can make as much of its own asset as it likes.
-    if (issuerOf(asset) === owner) continue
-    const moves = own.filter((move) => move.asset === asset)
-    const balance = holdsOf(ctx, owner, asset)
-    const [sent, most] = [totalOf(moves, owner, asset), mostOf(facts, owner, asset)]
-    const related = trades.filter((trade) => trade.allowed.some((side) => side.asset === asset))
-    // Something that comes back only counts when Custos knows what it is.
-    const isFair = related.length > 0 && related.every((trade) => isCovered(ctx, trade, asset))
-    // A simulation can show funds coming back that the contract keeps later, so whatever may leave counts.
-    const isMore = most > sent
-    const unpaid = isMore ? (isFair ? 0n : most) : sum(moves.filter((move) => move.kind === 'sent' || (move.kind === 'trade' && !isFair)))
-    if (balance === undefined) {
-      out.gaps.push({ kind: 'balance', subject: asset })
-      if (unpaid > 0n && ctx.skipped.has(sourceOf(owner, asset))) ctx.unseen.add(sourceOf(owner, asset))
-      continue
-    }
-    const text = names.amount(asset, sent)
-    if (sent > balance && !trades.some((trade) => trade.back.some((side) => side.asset === asset))) {
-      fails(out, 'insufficient balance', 'insufficient_balance', `${sent} units of ${asset} leave, and ${owner} can spend ${balance}.`, `This needs ${text}, which is more than ${names.account(owner)} can spend. It would fail now, but a signed request can still go through later if more comes in.`)
-    }
-    if (most === 0n || balance < (asset === XLM ? XLM_DUST : 1n)) continue
-    const share = (amount: bigint) => (amount >= balance ? 100n : (amount * 100n) / balance)
-    const [percent, gone] = [share(most), share(unpaid)]
-    if (isMore && percent >= LARGE_PERCENT) {
-      const [facts, allows] = [`The request allows ${most} units of ${asset} (${percent}% of the balance) to leave ${owner}, and the simulation shows ${sent} of them gone at the end.`, `Your signature allows this to take ${names.amount(asset, most)}, ${percent}% of what ${names.holds(owner)}. Custos saw some or all of it come back when it tried the call, but the contract can keep it when it really runs.`]
-      out.reasons.push(gone >= DRAIN_PERCENT ? reason('balance_drain', 'danger', facts, `${allows} Do not sign it unless you mean to move nearly everything.`) : reason('large_outflow', 'warn', facts, `${allows} Make sure that is what you intend.`))
-      continue
-    }
-    const message = `${sent} units of ${asset} (${percent}% of the balance) leave ${owner}.`
-    const what = `${text}, ${percent}% of what ${names.holds(owner)}`
-    if (gone >= DRAIN_PERCENT) {
-      out.reasons.push(reason('balance_drain', 'danger', message, `This sends out ${what}. ${related.length > 0 ? 'Custos does not know that what comes back is worth it.' : 'That looks like a drain.'} Do not sign it unless you mean to move nearly everything.`))
-    } else if (percent >= LARGE_PERCENT) {
-      const kind = moves.every((move) => move.kind === 'pool') ? 'puts' : 'sends out'
-      out.reasons.push(reason('large_outflow', 'warn', message, `This ${kind} ${what}${kind === 'puts' ? ', into a liquidity pool' : related.length > 0 ? ', in exchange for something else' : ''}. Make sure that is what you intend.`))
-    }
-  }
-}
-
 /** What was past a limit and matters. Whoever builds a transaction can add enough to it to reach every limit. */
-function unseenRules({ unseen, out }: Context): void {
+function unseenRules({ unseen, facts, out }: Context): void {
   if (unseen.size === 0) return
   const ids = [...new Set([...unseen].map((key) => key.split('|').at(-1)!))]
   const list = (show: (id: string) => string) => `${ids.slice(0, 3).map(show).join(', ')}${ids.length > 3 ? ' and others' : ''}`
   out.reasons.push(reason('stellar_past_limit', 'danger', `The transaction involves more accounts, tokens or pools than Custos reads, and funds or rights depend on some that it did not read: ${list((id) => id)}.`,
-    `This involves so many accounts, tokens or pools that Custos could not read all of them. What it did not read sends out funds or gives rights away: ${list(shortId)}. A normal app never needs that many at once, and a scammer can use them to hide a theft. Do not sign it.`))
-}
-
-function spreadRules({ facts, names, out }: Context): void {
-  const outgoing = facts.moves.filter((move) => move.kind === 'sent' && move.to !== null)
-  const places = new Set(outgoing.map((move) => move.to!))
-  // Something small that comes back does not make a trade of a sweep.
-  const swept = [...facts.moves, ...facts.allowed].filter((move) => move.to !== null)
-  const [assets, takers] = [new Set(swept.map((move) => move.asset)), new Set(swept.map((move) => move.to!))]
-  if (assets.size >= SWEEP_AT && takers.size * 2 <= assets.size) {
-    const where = takers.size === 1 ? `one account, ${names.account([...takers][0]!)}` : `only ${takers.size} accounts`
-    out.reasons.push(reason('asset_sweep', 'danger', `${assets.size} different assets leave the account toward ${where}.`, `This moves ${assets.size} different assets to ${where}. That is what a wallet drainer does.`))
-  } else if (places.size >= MANY_RECIPIENTS) {
-    out.reasons.push(reason('stellar_many_recipients', 'warn', `The transaction pays ${places.size} different accounts.`, `This pays ${places.size} different accounts at once. Make sure you know every one of them.`))
-  }
+    `This involves so many accounts, tokens or pools that Custos could not read all of them. What it did not read sends out funds or gives rights away: ${list(shortId)}. A scammer can use a crowd to hide a theft. ${facts.part === 'unnamed'
+      ? 'Do not sign it like this. Check it again with your own account as signer, because then Custos only has to look at what concerns you.'
+      : facts.part === 'none' ? 'Do not sign it like this. Check it again, and name the account that really signs it as signer.' : 'Do not sign it like this. Ask the app for smaller transactions, and check each one.'}`))
 }
