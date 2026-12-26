@@ -10,7 +10,7 @@ On https://glama.ai/mcp/servers, choose **Add MCP Server** and enter:
 
 - **Repository URL:** https://github.com/Teazel-lab/custos
 - **Display name:** Custos
-- **Short description:** Pre-sign transaction checks for AI agents on EVM chains and Solana: safe, warn, or danger verdicts.
+- **Short description:** Pre-sign transaction checks for AI agents: EVM, Solana, Starknet, Sui, Tron, TON, NEAR, Stellar.
 
 The MCP server is in the `mcp/` subfolder (npm `custosprotocol-mcp`, start command `npx -y custosprotocol-mcp`). If the form or Glama's build asks for it, give that folder and command.
 
@@ -32,4 +32,4 @@ Glama also lists remote connectors. If you submit one, use:
 - **Name:** Custos
 - **URL:** https://api.custosprotocol.com/mcp
 - **Transport:** Streamable HTTP, no authentication
-- **Description:** Pre-sign transaction checks for AI agents on EVM chains and Solana: safe, warn, or danger verdicts.
+- **Description:** Pre-sign transaction checks for AI agents: EVM, Solana, Starknet, Sui, Tron, TON, NEAR, Stellar.
