@@ -1900,7 +1900,6 @@ describe('hosted MCP, Sui', () => {
     expect((await rpc('tools/call', { name: 'custos_check', arguments: { ...sendSui(STRANGER), from: SENDER } })).isError).toBe(true)
     for (const [name, args] of [
       ['custos_report', { address: SENDER, chainId: 'sui' }],
-      ['custos_list_approvals', { owner: SENDER, chainId: 'sui' }],
       ['custos_get_reputation', { address: SENDER, chainId: 'sui' }],
       ['custos_log_check', { chain: 'sui' }],
     ] as const) {

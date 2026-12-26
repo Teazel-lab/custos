@@ -360,3 +360,36 @@ describe('EVM chains that GoPlus does not cover', () => {
     }
   })
 })
+
+describe('hosted MCP', () => {
+  const tool = async (name: string, args: object) => {
+    const res = await handle(new Request('https://custos.test/mcp', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) }), envWith(kv))
+    return ((await res.json()) as { result: { isError?: boolean; structuredContent: Record<string, any>; content: { text: string }[] } }).result
+  }
+
+  it('lists access keys, allowances and signers by chain name', async () => {
+    setNodes({ near: [{ public_key: V.near.publicKey, access_key: { nonce: 1, permission: { FunctionCall: { allowance: '1', method_names: [], receiver_id: 'app.near' } } } }] })
+    const { isError, structuredContent } = await tool('custos_list_approvals', { chain: 'near', owner: 'alice.near' })
+    expect(isError).toBeUndefined()
+    expect(structuredContent).toMatchObject({ chain: 'near', approvals: [{ kind: 'access_key', revoke: { type: 'near_delete_key' } }], model: MODELS.near })
+  })
+
+  it('wants one of chain and chainId, and the address of that chain', async () => {
+    for (const [args, text] of [
+      [{ owner: 'alice.near' }, /chainId is required/], [{ owner: 'alice.near', chain: 'near', chainId: 56 }, /not both/], [{ owner: 'alice.near', chainId: 'near' }, /"chain": "near"/],
+      [{ owner: 'alice.near', chain: 'solana' }, /base58 Solana address/], [{ owner: 'x', chain: 'bitcoin' }, /chain must be/],
+    ] as const) {
+      const result = await tool('custos_list_approvals', args)
+      expect(result.isError).toBe(true)
+      expect(result.content[0]!.text).toMatch(text)
+    }
+  })
+
+  it('custos_check enforces a policy on another chain, and never records a spend', async () => {
+    kv.store.set('policy:near:alice.near', JSON.stringify({ policy: { maxValuePerTx: null, dailyCap: '1', allowlist: [], blocklist: ['bob.near'], denyUnlimitedApprovals: false }, hash: '0x1', owner: null, nonce: 1, updatedAt: 'x' }))
+    const { structuredContent } = await tool('custos_check', { chain: 'near', signerId: 'alice.near', transaction: JSON.stringify({ signerId: 'alice.near', receiverId: 'bob.near', actions: [{ type: 'Transfer', params: { deposit: '5' } }] }) })
+    expect(structuredContent.verdict).toBe('danger')
+    expect(structuredContent.reasons.map((item: { code: string }) => item.code)).toEqual(expect.arrayContaining(['POLICY_BLOCKLISTED', 'POLICY_DAILY_CAP']))
+    expect(structuredContent.policy).toMatchObject({ applied: true, spendRecorded: false })
+  })
+})

@@ -1530,7 +1530,7 @@ describe('EVM-only routes, telemetry and hosted MCP on NEAR', () => {
   })
 
   it('refuse NEAR on every other tool', async () => {
-    for (const name of ['custos_check_signature', 'custos_report', 'custos_list_approvals', 'custos_get_reputation', 'custos_status', 'custos_log_check']) {
+    for (const name of ['custos_check_signature', 'custos_report', 'custos_get_reputation', 'custos_status', 'custos_log_check']) {
       const result = await rpc(name, { chain: 'near', address: WALLET })
       expect(result.isError, name).toBe(true)
       expect(result.content[0]!.text, name).toMatch(/NEAR/)

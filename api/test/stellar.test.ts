@@ -2732,7 +2732,7 @@ describe('hosted MCP, Stellar', () => {
     const seed = await run('custos_check', body(SEED))
     expect(seed.isError).toBe(true)
     expect(seed.content[0]!.text).not.toContain(SEED)
-    for (const name of ['custos_check_signature', 'custos_report', 'custos_list_approvals', 'custos_get_reputation']) {
+    for (const name of ['custos_check_signature', 'custos_report', 'custos_get_reputation']) {
       const result = await run(name, { chain: 'stellar', address: WALLET })
       expect([name, result.isError]).toEqual([name, true])
       expect(result.content[0]!.text).toContain('not supported on Stellar yet')

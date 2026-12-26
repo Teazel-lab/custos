@@ -1210,7 +1210,7 @@ describe('EVM-only routes, telemetry and hosted MCP', () => {
 
   it('refuses Tron on every other tool', async () => {
     for (const [name, args] of [
-      ['custos_report', { address: WALLET, chainId: 'tron' }], ['custos_list_approvals', { owner: WALLET, chainId: 'tron' }], ['custos_get_reputation', { address: WALLET, chainId: 'tron' }],
+      ['custos_report', { address: WALLET, chainId: 'tron' }], ['custos_get_reputation', { address: WALLET, chainId: 'tron' }],
       ['custos_log_check', { chain: 'tron' }], ['custos_check_signature', { chain: 'tron' }],
     ] as const) {
       const result = await rpc('tools/call', { name, arguments: args })

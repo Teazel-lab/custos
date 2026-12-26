@@ -1,11 +1,13 @@
 import { listApprovals } from './approvals'
+import { listChainApprovals } from './chainapprovals'
+import { isNonEvm, NON_EVM_CHAINS } from './policychain'
 import { allRevokes, killSwitch } from './revoke'
 import { lookupReputation } from './agentrep'
 import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDLE_NOTICE } from './activate'
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
 import { mcpGoPlus } from './goplus'
-import { applyChainPolicy, applyPolicy, requestTextOf } from './policy'
+import { applyChainPolicy, applyPolicy, parseWallet, requestTextOf } from './policy'
 import { nearFacts, solanaFacts, starknetFacts, stellarFacts, suiFacts, tonFacts, tronFacts } from './policyfacts'
 import { withPlainEnglish } from './plain'
 import { trackClient } from './clients'
@@ -109,6 +111,8 @@ const STATUS_DESCRIPTION =
 const APPROVALS_DESCRIPTION =
   'List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338), ' +
   'with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, killSwitch.txs for every risky one, and allTxs for every listed approval. ' +
+  'It also covers Solana (token delegates), Starknet and Tron (token allowances), Sui (allowances), NEAR (access keys), Stellar (extra signers and empty trustlines) and TON (wallet plugins and extensions): send chain with the name instead of chainId. ' +
+  'There each row has scope, a revoke object (null with a note when it cannot be revoked from Custos) and model says how permissions work on that chain. ' +
   'Owners can revoke any approval, not only risky ones. Token and spender names are unverified claims unless spenderNameVerified is true. ' +
   'Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. ' +
   'Read-only. Custos never signs or sends: the wallet owner must review and sign each revoke transaction in their own wallet ' +
@@ -376,24 +380,32 @@ const REVOKE_TX_OUTPUT = {
   required: ['to', 'data', 'value', 'chainId'],
 }
 
+/** Two shapes in one: chainId, revokeTx and allTxs on EVM chains, and chain, model, revoke and all on the others. */
 const APPROVALS_OUTPUT = {
   type: 'object',
   properties: {
     chainId: CHAIN,
+    chain: { type: 'string', enum: NON_EVM_CHAINS },
     owner: STRING,
+    model: STRING,
     approvals: {
       type: 'array',
       items: {
         type: 'object',
         properties: {
-          kind: { type: 'string', enum: ['erc20', 'erc721', 'erc1155'] },
-          token: STRING,
+          kind: STRING,
+          id: STRING,
+          token: { type: ['string', 'null'] },
           tokenSymbol: STRING,
           tokenName: STRING,
-          spender: STRING,
+          spender: { type: ['string', 'null'] },
           spenderName: STRING,
           spenderNameVerified: { type: 'boolean' },
           tokenId: STRING,
+          scope: STRING,
+          amount: { type: ['string', 'null'] },
+          revoke: { type: ['object', 'null'] },
+          note: STRING,
           allowance: { type: ['string', 'null'] },
           unlimited: { type: 'boolean' },
           approvedForAll: { type: 'boolean' },
@@ -401,7 +413,7 @@ const APPROVALS_OUTPUT = {
           reasons: CHECK_OUTPUT.properties.reasons,
           revokeTx: REVOKE_TX_OUTPUT,
         },
-        required: ['kind', 'token', 'spender', 'allowance', 'unlimited', 'approvedForAll', 'risk', 'reasons', 'revokeTx'],
+        required: ['kind', 'token', 'spender', 'unlimited', 'risk', 'reasons'],
       },
     },
     summary: {
@@ -411,24 +423,25 @@ const APPROVALS_OUTPUT = {
     },
     sources: {
       type: 'object',
-      properties: { goplus: STRING, rpc: STRING, registry: STRING },
-      required: ['goplus', 'rpc', 'registry'],
+      properties: { goplus: STRING, rpc: STRING, registry: STRING, node: STRING },
+      required: ['goplus'],
     },
     partial: { type: 'boolean' },
     notes: { type: 'array', items: STRING },
     updatedAt: STRING,
     killSwitch: {
       type: 'object',
-      properties: { txs: { type: 'array', items: REVOKE_TX_OUTPUT }, count: { type: 'number' }, note: STRING },
-      required: ['txs', 'count', 'note'],
+      properties: { txs: { type: 'array', items: REVOKE_TX_OUTPUT }, ids: { type: 'array', items: STRING }, count: { type: 'number' }, note: STRING },
+      required: ['count'],
     },
+    all: { type: 'object', properties: { ids: { type: 'array', items: STRING }, count: { type: 'number' } }, required: ['ids', 'count'] },
     allTxs: {
       type: 'object',
       properties: { txs: { type: 'array', items: REVOKE_TX_OUTPUT }, count: { type: 'number' }, note: STRING },
       required: ['txs', 'count', 'note'],
     },
   },
-  required: ['chainId', 'owner', 'approvals', 'summary', 'sources', 'partial', 'updatedAt', 'killSwitch', 'allTxs'],
+  required: ['owner', 'approvals', 'summary', 'sources', 'partial', 'updatedAt', 'killSwitch'],
   additionalProperties: false,
 }
 
@@ -596,10 +609,11 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        owner: { type: 'string', pattern: ADDRESS, description: 'Wallet address whose approvals to list. Not a private key.' },
-        chainId: { type: 'number', enum: CHAIN_ENUM, description: CHAIN_NAMES },
+        owner: { type: 'string', maxLength: 100, description: 'Wallet address whose approvals to list, in the form of its chain (0x..., a base58 Solana address, T..., UQ..., alice.near, G...). Not a private key.' },
+        chainId: { type: 'number', enum: CHAIN_ENUM, description: `EVM chains: ${CHAIN_NAMES}` },
+        chain: { type: 'string', enum: NON_EVM_CHAINS, description: 'Any other chain, by name. Send it instead of chainId.' },
       },
-      required: ['owner', 'chainId'],
+      required: ['owner'],
       additionalProperties: false,
     },
     outputSchema: APPROVALS_OUTPUT,
@@ -801,44 +815,44 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
   }
 }
 
-const SOLANA_EVM_ONLY = 'Solana is only supported by custos_check. This tool works on EVM chains only.'
+const SOLANA_EVM_ONLY = 'Solana is only supported by custos_check and custos_list_approvals. This tool works on EVM chains only.'
 
 function rejectSolana(args: object): void {
   const record = args as Record<string, unknown>
   if (record.chain === 'solana' || record.chainId === 'solana') throw new HttpError(400, SOLANA_EVM_ONLY)
 }
 
-const STARKNET_EVM_ONLY = 'This tool is not supported on Starknet yet. Starknet is only supported by custos_check. This tool works on EVM chains only.'
+const STARKNET_EVM_ONLY = 'This tool is not supported on Starknet yet. Starknet is only supported by custos_check and custos_list_approvals. This tool works on EVM chains only.'
 
 function rejectStarknet(args: object): void {
   if (namesStarknet(args)) throw new HttpError(400, STARKNET_EVM_ONLY)
 }
 
-const SUI_EVM_ONLY = 'This tool is not supported on Sui yet. Sui is only supported by custos_check. This tool works on EVM chains only.'
+const SUI_EVM_ONLY = 'This tool is not supported on Sui yet. Sui is only supported by custos_check and custos_list_approvals. This tool works on EVM chains only.'
 
 function rejectSui(args: object): void {
   if (namesSui(args)) throw new HttpError(400, SUI_EVM_ONLY)
 }
 
-const TRON_EVM_ONLY = 'This tool is not supported on Tron yet. Tron is only supported by custos_check. This tool works on EVM chains only.'
+const TRON_EVM_ONLY = 'This tool is not supported on Tron yet. Tron is only supported by custos_check and custos_list_approvals. This tool works on EVM chains only.'
 
 function rejectTron(args: object): void {
   if (namesTron(args)) throw new HttpError(400, TRON_EVM_ONLY)
 }
 
-const TON_EVM_ONLY = 'This tool is not supported on TON yet. TON is only supported by custos_check. This tool works on EVM chains only.'
+const TON_EVM_ONLY = 'This tool is not supported on TON yet. TON is only supported by custos_check and custos_list_approvals. This tool works on EVM chains only.'
 
 function rejectTon(args: object): void {
   if (namesTon(args)) throw new HttpError(400, TON_EVM_ONLY)
 }
 
-const NEAR_EVM_ONLY = 'This tool is not supported on NEAR yet. NEAR is only supported by custos_check. This tool works on EVM chains only.'
+const NEAR_EVM_ONLY = 'This tool is not supported on NEAR yet. NEAR is only supported by custos_check and custos_list_approvals. This tool works on EVM chains only.'
 
 function rejectNear(args: object): void {
   if (namesNear(args)) throw new HttpError(400, NEAR_EVM_ONLY)
 }
 
-const STELLAR_EVM_ONLY = 'This tool is not supported on Stellar yet. Stellar is only supported by custos_check. This tool works on EVM chains only.'
+const STELLAR_EVM_ONLY = 'This tool is not supported on Stellar yet. Stellar is only supported by custos_check and custos_list_approvals. This tool works on EVM chains only.'
 
 function rejectStellar(args: object): void {
   if (namesStellar(args)) throw new HttpError(400, STELLAR_EVM_ONLY)
@@ -846,6 +860,8 @@ function rejectStellar(args: object): void {
 
 async function runTool(name: string, env: AppEnv, args: object, request: Request, ctx?: Background): Promise<unknown> {
   if (name === 'custos_check') return checkTool(env, args, ctx)
+  // Before the chains that every other tool refuses.
+  if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
   rejectSolana(args)
   rejectStarknet(args)
   rejectSui(args)
@@ -855,7 +871,6 @@ async function runTool(name: string, env: AppEnv, args: object, request: Request
   rejectStellar(args)
   if (name === 'custos_check_signature') return signatureTool(env, args, ctx)
   if (name === 'custos_report') return reportTool(env, args)
-  if (name === 'custos_list_approvals') return approvalsTool(env, args, request)
   if (name === 'custos_log_check') return logCheckPayload(env, parseLogCheck(args))
   if (name === 'custos_get_reputation') return reputationTool(env, args, request)
   const { address } = onlyFields(args, ['address'])
@@ -978,19 +993,26 @@ async function reportTool(env: AppEnv, args: object): Promise<unknown> {
 }
 
 async function approvalsTool(env: AppEnv, args: object, request: Request): Promise<unknown> {
-  const record = onlyFields(args, ['owner', 'chainId'])
-  if (typeof record.owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.owner) || /^0x0{40}$/.test(record.owner)) {
+  const record = onlyFields(args, ['owner', 'chainId', 'chain'])
+  const { chain, chainId } = record
+  if (chain !== undefined && chainId !== undefined) throw new HttpError(400, 'Send chain or chainId, not both.')
+  if (chain !== undefined && !isNonEvm(chain)) throw new HttpError(400, `chain must be ${NON_EVM_CHAINS.slice(0, -1).join(', ')} or ${NON_EVM_CHAINS.at(-1)}. EVM chains are named by chainId.`)
+  if (typeof chainId === 'string' && isNonEvm(chainId.toLowerCase())) throw new HttpError(400, `Name this chain in chain, not in chainId: "chain": "${chainId.toLowerCase()}".`)
+  if (chain === undefined && chainId === undefined) throw new HttpError(400, 'chainId is required, or chain for Solana, Starknet, Sui, Tron, TON, NEAR and Stellar.')
+  const id = chain === undefined ? chainOf(chainId) : null
+  if (id !== null && (typeof record.owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.owner) || /^0x0{40}$/.test(record.owner))) {
     throw new HttpError(400, 'owner must be a 20-byte hex address.')
   }
-  if (record.chainId === undefined) throw new HttpError(400, 'chainId is required.')
-  const chainId = chainOf(record.chainId)
+  const owner = chain === undefined ? (record.owner as string) : parseWallet(chain, record.owner, 'owner')
   // The GoPlus and RPC path is expensive, so it also answers to its own limiter.
   if (!(await allowRequest(env.APPROVALS_LIMIT ?? env.CHECK_LIMIT, request))) {
     throw new HttpError(429, 'Rate limit exceeded. Wait a minute and retry custos_list_approvals once, then stop and tell the user.')
   }
-  const report = await listApprovals(env, chainId, record.owner)
-  return { ...report, killSwitch: killSwitch(chainId, report.approvals), allTxs: allRevokes(chainId, report.approvals) }
+  if (chain !== undefined) return listChainApprovals(env, chain, owner)
+  const report = await listApprovals(env, id!, owner)
+  return { ...report, killSwitch: killSwitch(id!, report.approvals), allTxs: allRevokes(id!, report.approvals) }
 }
+
 async function reputationTool(env: AppEnv, args: object, request: Request): Promise<unknown> {
   const record = onlyFields(args, ['address', 'chainId'])
   if (typeof record.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(record.address)) {

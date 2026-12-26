@@ -269,12 +269,11 @@ describe("stdio tools", () => {
       try {
         for (const [name, args] of [
           ["custos_scan_token", { address: FROM, chainId: "solana" }],
-          ["custos_list_approvals", { owner: FROM, chainId: "solana" }],
           ["custos_report", { address: FROM, chainId: "solana" }],
         ] as const) {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
           expect(result.isError).toBe(true);
-          expect(result.content[0]?.text).toContain("Solana is only supported by custos_check. This tool works on EVM chains only.");
+          expect(result.content[0]?.text).toContain("Solana is only supported by custos_check, custos_list_approvals and custos_get_policy. This tool works on EVM chains only.");
         }
         expect(fetchMock).not.toHaveBeenCalled();
       } finally {
@@ -356,8 +355,6 @@ describe("stdio tools", () => {
       try {
         for (const [name, args] of [
           ["custos_scan_token", { address: FROM, chainId: "starknet" }],
-          ["custos_list_approvals", { owner: FROM, chainId: "starknet" }],
-          ["custos_get_policy", { address: FROM, chainId: "starknet" }],
           ["custos_get_reputation", { address: FROM, chainId: "starknet" }],
           ["custos_report", { address: FROM, chainId: "starknet" }],
         ] as const) {
@@ -487,7 +484,7 @@ describe("stdio tools", () => {
           expect(result.isError, JSON.stringify(args).slice(0, 100)).toBe(true);
         }
         for (const [name, args] of [
-          ["custos_scan_token", { address: FROM, chainId: "tron" }], ["custos_list_approvals", { owner: FROM, chainId: "tron" }], ["custos_get_policy", { address: FROM, chainId: "tron" }],
+          ["custos_scan_token", { address: FROM, chainId: "tron" }], 
           ["custos_get_reputation", { address: FROM, chainId: "tron" }], ["custos_report", { address: FROM, chainId: "tron" }],
         ] as const) {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
@@ -556,7 +553,7 @@ describe("stdio tools", () => {
           expect(result.content[0]?.text, transaction).toContain("does not accept a key or a seed");
         }
         for (const [name, args] of [
-          ["custos_scan_token", { address: FROM, chainId: "ton" }], ["custos_list_approvals", { owner: FROM, chainId: "ton" }], ["custos_get_policy", { address: FROM, chainId: "ton" }],
+          ["custos_scan_token", { address: FROM, chainId: "ton" }], 
           ["custos_get_reputation", { address: FROM, chainId: "ton" }], ["custos_report", { address: FROM, chainId: "ton" }],
         ] as const) {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
@@ -720,7 +717,7 @@ describe("stdio tools", () => {
           expect(result.content[0]?.text, transaction).toContain("does not accept a key or a seed");
         }
         for (const [name, args] of [
-          ["custos_scan_token", { address: FROM, chainId: "near" }], ["custos_list_approvals", { owner: FROM, chainId: "near" }], ["custos_get_policy", { address: FROM, chainId: "near" }],
+          ["custos_scan_token", { address: FROM, chainId: "near" }], 
           ["custos_get_reputation", { address: FROM, chainId: "near" }], ["custos_report", { address: FROM, chainId: "near" }],
         ] as const) {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
@@ -816,7 +813,7 @@ describe("stdio tools", () => {
         expect(signer.isError).toBe(true);
         expect(signer.content[0]?.text).not.toContain(SEED);
         for (const [name, args] of [
-          ["custos_scan_token", { address: FROM, chainId: "stellar" }], ["custos_list_approvals", { owner: FROM, chainId: "stellar" }], ["custos_get_policy", { address: FROM, chainId: "stellar" }],
+          ["custos_scan_token", { address: FROM, chainId: "stellar" }], 
           ["custos_get_reputation", { address: FROM, chainId: "stellar" }], ["custos_report", { address: FROM, chainId: "stellar" }],
         ] as const) {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
@@ -902,8 +899,6 @@ describe("stdio tools", () => {
       try {
         for (const [name, args] of [
           ["custos_scan_token", { address: FROM, chainId: "sui" }],
-          ["custos_list_approvals", { owner: FROM, chainId: "sui" }],
-          ["custos_get_policy", { address: FROM, chainId: "sui" }],
           ["custos_get_reputation", { address: FROM, chainId: "sui" }],
           ["custos_report", { address: FROM, chainId: "sui" }],
           ["custos_check_signature", { method: "personal_sign", message: "Hello", chainId: "sui" }],
@@ -1064,6 +1059,14 @@ describe("stdio tools", () => {
       expect(tool?.description).toContain("any approval, not only risky ones");
       const bad = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: "nope", chainId: 56 } }) as ToolResult;
       expect(bad.isError).toBe(true);
+      for (const [name, args, text] of [
+        ["custos_list_approvals", { owner: "alice.near", chainId: "near" }, /"chain": "near"/], ["custos_get_policy", { address: "alice.near", chainId: "near" }, /"chain": "near"/],
+        ["custos_list_approvals", { owner: FROM }, /not both/], ["custos_get_policy", { address: "alice.near", chain: "near", chainId: 56 }, /not both/],
+      ] as const) {
+        const refused = await session.client.callTool({ name, arguments: args }) as ToolResult;
+        expect(refused.isError).toBe(true);
+        expect(refused.content[0]?.text).toMatch(text);
+      }
       const unsupported = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 11 } }) as ToolResult;
       expect(unsupported.isError).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(1);

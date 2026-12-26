@@ -676,7 +676,6 @@ describe('hosted MCP, Starknet', () => {
     expect((await rpc('tools/call', { name: 'custos_check', arguments: { ...body(), account: ACCOUNT } })).isError).toBe(true)
     for (const [name, args] of [
       ['custos_report', { address: ACCOUNT, chainId: 'starknet' }],
-      ['custos_list_approvals', { owner: ACCOUNT, chainId: 'starknet' }],
       ['custos_get_reputation', { address: ACCOUNT, chainId: 'starknet' }],
       ['custos_log_check', { chain: 'starknet' }],
     ] as const) {

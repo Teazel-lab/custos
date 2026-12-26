@@ -139,7 +139,7 @@ describe('hosted MCP', () => {
     const listed = await handle(post('tools/list', {}), env())
     const tool = (await listed.json() as { result: { tools: { name: string; description: string; annotations: { readOnlyHint: boolean }; inputSchema: { required: string[] } }[] } }).result.tools.find((t) => t.name === 'custos_list_approvals')
     expect(tool?.annotations.readOnlyHint).toBe(true)
-    expect(tool?.inputSchema.required).toEqual(['owner', 'chainId'])
+    expect(tool?.inputSchema.required).toEqual(['owner'])
     expect(tool?.description).toContain('must review and sign each revoke transaction in their own wallet')
     const original = globalThis.fetch
     const spender = '0x00000000000000000000000000000000000000b1'

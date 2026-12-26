@@ -1433,7 +1433,7 @@ describe('EVM-only routes, telemetry and hosted MCP', () => {
 
   it('refuse TON on every other tool', async () => {
     for (const [name, args] of [
-      ['custos_report', { address: uq(WALLET), chainId: 'ton' }], ['custos_list_approvals', { owner: uq(WALLET), chainId: 'ton' }], ['custos_get_reputation', { address: uq(WALLET), chainId: 'ton' }],
+      ['custos_report', { address: uq(WALLET), chainId: 'ton' }], ['custos_get_reputation', { address: uq(WALLET), chainId: 'ton' }],
       ['custos_log_check', { chain: 'ton' }], ['custos_check_signature', { chain: 'ton' }],
     ] as const) {
       const result = await rpc('tools/call', { name, arguments: args })
