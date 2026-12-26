@@ -615,9 +615,9 @@ export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, cha
   if (policy.allowlist.length) {
     const outside = facts.targets.filter((target) => !target.isBuiltin && !listed(target, policy.allowlist))
     if (outside.length) add('POLICY_NOT_ALLOWLISTED', `Not on your allowlist: ${named(outside)}.`)
-    if (facts.opaque || facts.unread) add('POLICY_UNVERIFIED_CALLDATA', `Your policy has an allowlist, but Custos cannot decode everything in this ${name} transaction, so its recipients cannot be checked against it.`)
+    if (facts.opaque || facts.unread || facts.unseen) add('POLICY_UNVERIFIED_CALLDATA', `Your policy has an allowlist, but Custos cannot decode everything in this ${name} transaction, so its recipients cannot be checked against it.`)
   }
-  if (policy.blocklist.length && facts.unread) add('POLICY_UNVERIFIED_CALLDATA', `Your policy has a blocklist, but not every address in this ${name} transaction could be read, so it cannot be checked against it.`)
+  if (policy.blocklist.length && (facts.unread || facts.unseen)) add('POLICY_UNVERIFIED_CALLDATA', `Your policy has a blocklist, but not every address in this ${name} transaction could be read, so it cannot be checked against it.`)
   if (policy.maxValuePerTx !== null || policy.dailyCap !== null) {
     if (value === null) add('POLICY_UNVERIFIED_VALUE', `Your policy limits spending, but Custos could not read how much ${symbol} this transaction moves.`)
     else if (value === 'all') add(policy.maxValuePerTx !== null ? 'POLICY_MAX_VALUE' : 'POLICY_DAILY_CAP', `This sends the whole ${symbol} balance of the wallet, which no spending limit covers.`)

@@ -87,6 +87,8 @@ export interface StateInit {
   data: Cell | null
   /** Public libraries, a split depth or a tick tock flag. No wallet or token uses them. */
   unusual: boolean
+  /** All of it in one cell. */
+  root: Cell
 }
 
 export function readStateInit(cell: Cell): StateInit {
@@ -105,7 +107,8 @@ function stateInitIn(slice: Slice): StateInit {
   const code = slice.maybeNext()
   const data = slice.maybeNext()
   const library = slice.maybeNext()
-  return { id: from.until(slice.at, slice.ref).id, code, data, unusual: split || special || library !== null }
+  const root = from.until(slice.at, slice.ref)
+  return { id: root.id, root, code, data, unusual: split || special || library !== null }
 }
 
 export interface InternalMessage {

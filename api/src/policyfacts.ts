@@ -26,7 +26,8 @@ import type { SuiPolicyView } from './sui/check'
 import { bodyReader, type TonBody } from './ton/body'
 import { bitSearch, hexToBytes, type Cell } from './ton/cell'
 import type { TonPolicyView } from './ton/check'
-import type { ParsedTon } from './ton/parse'
+import type { ParsedTon, TonSend } from './ton/parse'
+import { tonToken } from './ton/tokens'
 import { evmHex } from './tron/address'
 import { collectFacts as collectTron } from './tron/analyze'
 import type { TronPolicyView } from './tron/check'
@@ -57,6 +58,8 @@ export interface PolicyFacts {
   opaque: boolean
   /** There is, or there can be, a party or an allowance that Custos could not read. A blocklist could name it. */
   unread: boolean
+  /** Only who is paid in the end is not known. Nobody can get a right over the wallet there, so an allowance is no question. */
+  unseen?: boolean
   /**
    * Whether an address stands in a part that Custos has in hand and that names no party by itself: the data of a call it does not
    * decode, or a payment between others in the simulation. Only a blocklist asks, because it says nothing about anybody else.
@@ -283,6 +286,19 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
 /** Bodies that do what they say and name everybody they concern. */
 const CLEAR: ReadonlySet<TonBody['kind']> = new Set(['empty', 'comment', 'encrypted', 'notice', 'jetton_transfer', 'jetton_burn', 'nft_transfer', 'ownership', 'highload_batch'])
 
+/**
+ * Nobody but the parties a message names can get anything of it: it pays a wallet or an address without code, or it moves a jetton
+ * Custos knows to one. Any other contract can pass on what it gets, whatever the message says, and only a simulation shows to whom.
+ */
+function isPassive(send: TonSend, body: TonBody, master: string | undefined, isStill: (address: string | null) => boolean): boolean {
+  if (!send.readable || send.init !== null || send.to === null && master === undefined) return false
+  if (body.kind === 'empty' || body.kind === 'comment' || body.kind === 'encrypted') return isStill(send.to)
+  if (body.kind !== 'jetton_transfer' && body.kind !== 'jetton_burn') return false
+  if (master === undefined || !tonToken(master) || body.custom || (body.response !== null && !isStill(body.response))) return false
+  // The receiver of a jetton only hears of it when GRAM is forwarded.
+  return body.kind === 'jetton_burn' || (CLEAR.has(body.forward.kind) && (body.forwardAmount === 0n || isStill(body.to)))
+}
+
 /** `view` is what the check asked the network. Without it no jetton that is only named by its jetton wallet counts as read. */
 export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | undefined): PolicyFacts {
   const own = input.sender
@@ -296,10 +312,18 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
   let [all, opaque, unread] = [false, isUnknown || input.deploy !== null, isUnknown || view?.unread === true || (view === undefined && input.deploy !== null)]
   // The GRAM in a message is known also when the token or the party in it is not.
   let isAmountUnread = input.unknownRequest || view?.unread === true
+  // Whoever builds the request can keep it from being simulated, and the called app can make the simulation too long to read.
+  if (view?.trace === 'partial') unread = true
+  const isStill = (address: string | null) => address === own || view?.passive?.includes(address ?? '') === true
+  // Without a simulation nobody knows whom a contract pays on. It cannot take a right: only the wallet itself gives one, in its request.
+  let unseen = false
   /** Bodies with something in them that Custos does not decode. The receiver of a swap can be in there. */
-  const dark: Cell[] = []
+  const dark: Cell[] = input.deploy === null ? [] : [input.deploy.root]
   for (const send of input.sends) {
     const body = read(send.body)
+    // The data of a new contract can name whoever it pays.
+    if (send.init !== null) dark.push(send.init.root)
+    if (view?.trace !== 'ok' && !isPassive(send, body, send.master ?? masters.get(send.to ?? ''), isStill)) unseen = true
     if (!send.readable) {
       unread = isAmountUnread = true
       continue
@@ -341,7 +365,7 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
   }
   const isInBody = bitSearch(dark)
   return {
-    value: all ? 'all' : isAmountUnread ? null : value, targets: targets.list, unlimited, opaque, unread,
+    value: all ? 'all' : isAmountUnread ? null : value, targets: targets.list, unlimited, opaque, unread, unseen,
     // The address is the workchain, a colon and the 32 bytes that a cell has.
     mentions: (address) => view?.named?.includes(address) === true || (!isNumberLike(address.slice(-64)) && isInBody(hexToBytes(address.slice(-64)))),
   }

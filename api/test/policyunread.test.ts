@@ -175,9 +175,12 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
     expect(await check({ maxValuePerTx: '5' }, G.connect([send]))).toEqual(['POLICY_MAX_VALUE'])
     // An item names its jetton, and a plain payment names everybody.
     const items = { valid_until: G.SOON, from: G.WALLET, items: [{ type: 'jetton', master: G.eq(G.MOON), destination: G.uq(G.FRIEND), amount: '5' }] }
-    expect(await check({ blocklist: [G.MOON] }, items)).toEqual([LISTED])
-    expect(await check({ blocklist: [G.STRANGER] }, items)).toEqual([])
-    expect(await check({ blocklist: [G.STRANGER], maxValuePerTx: String(G.ONE) }, G.connect([G.msg(G.FRIEND)]))).toEqual([])
+    // Without the jetton wallet it cannot be simulated, and nobody knows what an unknown jetton does with a transfer.
+    const unseen = world.jettons?.[G.jettonWallet(G.MOON)]?.names ? [] : [CALLDATA]
+    expect(await check({ blocklist: [G.MOON] }, items)).toEqual([LISTED, ...unseen])
+    expect(await check({ blocklist: [G.STRANGER] }, items)).toEqual(unseen)
+    // With no answer at all, nobody knows either whether the receiver is a wallet or an app that pays somebody else.
+    expect(await check({ blocklist: [G.STRANGER], maxValuePerTx: String(G.ONE) }, G.connect([G.msg(G.FRIEND)]))).toEqual(world.down ? [CALLDATA] : [])
   })
 
   it('finds a confirmed jetton in a transfer and in a burn', async () => {

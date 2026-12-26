@@ -5,7 +5,7 @@ import { findLookalikes, knownKey } from '../lookalike'
 import type { AppEnv, CheckResponse, Providers } from '../types'
 import { friendly, workchainOf } from './address'
 import { analyze, compareSends, type ExplainedReason, type GapKind, type JettonFact, type ReadSend, type Receiver } from './analyze'
-import { bodyReader } from './body'
+import { bodyReader, OP } from './body'
 import { toBase64, toBoc } from './cell'
 import type { ParsedTon, TonRequestType, TonSend } from './parse'
 import { clip, coverageExplanation, coverageMessage, Labels, summarize } from './plain'
@@ -36,7 +36,8 @@ export interface TonCoverage {
   tokenReputation: 'missing' | 'not_needed'
   /** `missing` as soon as anybody else receives funds, rights or a message. */
   addressReputation: 'missing' | 'not_needed'
-  simulation: 'ok' | 'unavailable' | 'wrong_chain' | 'not_possible'
+  /** `partial`: it ran, but it has more transactions than Custos reads, or something in it that Custos cannot read, so payments can be missing. */
+  simulation: 'ok' | 'partial' | 'unavailable' | 'wrong_chain' | 'not_possible'
   accountState: 'ok' | 'unavailable' | 'wrong_chain' | 'no_wallet'
   /** Tokens, addresses and contracts that could not be checked. */
   unchecked: string[]
@@ -86,6 +87,10 @@ export interface TonPolicyView {
   unread: boolean
   /** Whoever gets a message in the simulation, from anybody, and whoever such a message names. */
   named: string[]
+  /** `ok`: the simulation shows all of what happens. `partial`: a part of it was not read. `none`: it did not run, or not to the end. */
+  trace: 'ok' | 'partial' | 'none'
+  /** Receivers that do nothing with a message: wallets with code Custos knows, and addresses without code. */
+  passive: string[]
 }
 
 /** Findings that stand for a party nobody could name: a message the request hides, or code that decides who may move the funds. */
@@ -113,7 +118,8 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
       if (second.kind === 'ok') wallet = second
     }
   }
-  const hidden = trace?.kind === 'ok' && sender !== null ? compareSends(trace.value, sends, sender).hidden : []
+  const compared = trace?.kind === 'ok' && sender !== null ? compareSends(trace.value, sends, sender) : null
+  const hidden = compared?.hidden ?? []
   for (const message of hidden) {
     const body = message.body ?? null
     read.push({
@@ -170,7 +176,7 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
     coverage: {
       tokenReputation: gaps.has('token') ? 'missing' : 'not_needed',
       addressReputation: gaps.has('address') ? 'missing' : 'not_needed',
-      simulation: trace === null ? 'not_possible' : trace.kind,
+      simulation: trace === null ? 'not_possible' : trace.kind === 'ok' && trace.value.partial ? 'partial' : trace.kind,
       accountState: wallet === null ? 'no_wallet' : wallet.kind === 'ok' && wallet.value === null ? 'unavailable' : wallet.kind,
       unchecked,
       notes: [
@@ -187,8 +193,25 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
     unread: analysis.reasons.some((item) => UNNAMED.has(item.code)),
     named: trace?.kind !== 'ok' ? [] : [...new Set(trace.value.transactions.flatMap((item) => item.out).filter((message) => !message.bounced)
       .flatMap((message) => [message.to, ...targets({ read: readBody(message.body ?? null) })]).filter((item): item is string => item !== null))],
+    trace: trace?.kind !== 'ok' ? 'none' : trace.value.partial ? 'partial' : compared !== null && compared.missing.length === 0 && ranThrough(trace.value) ? 'ok' : 'none',
+    // Only what TON Center says about the code counts here.
+    passive: states?.kind !== 'ok' ? [] : named.filter((address) => { const account = states.value.get(address); return account !== undefined && (account.status !== 'active' || walletCode(account.codeHash) !== null) }),
   }
   return { result, policyView, isFinal }
+}
+
+/** The wallet took the request, and no contract refused a message. A contract can do that on purpose while it is simulated. */
+const ranThrough = ({ transactions }: Trace): boolean => transactions.some((item) => item.in === null && item.ok === true) && transactions.every((item) => item.ok !== false)
+
+/** A message between others that Custos cannot read: without a body, or a transfer whose fields do not fit. It can name anybody. */
+function hasUnread({ transactions }: Trace, sender: string | null): boolean {
+  const read = bodyReader()
+  return transactions.filter((item) => item.account !== sender).flatMap((item) => item.out).some((message) => {
+    if (message.bounced || message.to === null) return false
+    if (message.body === undefined) return true
+    const body = read(message.body)
+    return body.kind === 'unknown' && (body.op === OP.jettonTransfer || body.op === OP.nftTransfer)
+  })
 }
 
 /** Whoever the body of a message names. */
@@ -254,7 +277,8 @@ async function confirmJettons(on: Session, sender: string | null, sends: ReadSen
 /** Null when there is nothing Custos can hand to a simulation. */
 async function simulate(on: Session, tx: ParsedTon, sends: ReadSend[]): Promise<Answer<Trace> | null> {
   const input = emulateInput(tx, sends)
-  return input && emulate(on, input)
+  const trace = input && (await emulate(on, input))
+  return trace?.kind === 'ok' && hasUnread(trace.value, tx.sender) ? { ...trace, value: { ...trace.value, partial: true } } : trace
 }
 
 function emulateInput(tx: ParsedTon, sends: ReadSend[]): EmulateInput | null {
