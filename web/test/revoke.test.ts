@@ -138,7 +138,7 @@ describe('runRevokes', () => {
 describe('a revoke on a chain that is not an EVM one', () => {
   const owner = V.solana.address
   const revoke = { type: 'solana_revoke' as const, owner, source: V.solanaRevoke.source, program: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' }
-  const entry: ChainApproval = { id: 'delegate:x', kind: 'token_delegate', token: 'm', spender: 's', scope: '', amount: '1', unlimited: false, risk: 'low', reasons: [], revoke }
+  const entry: ChainApproval = { id: `delegate:${V.solanaRevoke.source}`, kind: 'token_delegate', token: 'm', spender: 's', scope: `1 from the token account ${V.solanaRevoke.source}`, amount: '1', unlimited: false, risk: 'low', reasons: [], revoke }
   const params = { blockhash: V.solanaRevoke.blockhash }
   const built = (over: Partial<BuiltRevokes> = {}): BuiltRevokes => ({ chain: 'solana', owner, params, revokes: [{ id: entry.id, revoke, tx: buildChainRevoke(revoke, params) }], note: '', ...over })
 

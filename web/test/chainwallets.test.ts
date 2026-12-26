@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import V from '../../api/test/fixtures/chain-vectors.json'
 import type { ChainRevokeTx } from '../../api/src/revokebuild'
 import { NON_EVM_CHAINS, normalizeChainAddress, type NonEvmChain } from '../../api/src/policychain'
-import { chainWallets, resetChainWalletsForTests, sameEnvelope, startChainDiscovery, subscribeChainWallets } from '../src/chainwallets'
+import { chainWallets, resetChainWalletsForTests, sameEnvelope, startChainDiscovery, subscribeChainWallets, walletRefusal } from '../src/chainwallets'
+import { runRevokes } from '../src/revoke'
+import { isUserRejection } from '../src/wallet'
 
 /** A window with events only. Each test puts the wallets of its chain in it, in the shape the real ones have. */
 class Page extends EventTarget {
@@ -35,6 +37,36 @@ function announce(wallet: object): void {
   startChainDiscovery()
   page.dispatchEvent(Object.assign(new Event('wallet-standard:register-wallet'), { detail: (api: { register: (item: object) => void }) => api.register(wallet) }))
 }
+
+/** Runs three revokes with this wallet and gives how each one ended. */
+async function bulk(chain: NonEvmChain, address: string, tx: ChainRevokeTx): Promise<{ stopped: boolean; ends: string[] }> {
+  const ends: string[] = []
+  const { stopped } = await runRevokes([1, 2, 3], () => only(chain).send!(address, tx), async () => 'unknown', (index, state) => { ends[index] = state.status })
+  return { stopped, ends }
+}
+const STOPPED = { stopped: true, ends: ['rejected', 'skipped', 'skipped'] }
+const WENT_ON = { stopped: false, ends: ['failed', 'failed', 'failed'] }
+
+describe('a prompt the user closes', () => {
+  it('is known by the code of the wallet or by its words', () => {
+    for (const [chain, err] of [
+      ['stellar', { code: -4, message: 'x' }], ['starknet', { code: 113, message: 'An error occurred (USER_REFUSED_OP)' }], ['solana', { code: 4001, message: 'x' }],
+      ['tron', 'Confirmation declined by user'], ['tron', new Error('Confirmation declined by user')], ['stellar', new Error('User declined access')],
+      ['starknet', new Error('User abort')], ['starknet', new Error('User rejected request')], ['near', new Error('User cancelled the action')],
+      ['sui', new Error('Rejected from user')], ['solana', new Error('User rejected the request.')], ['stellar', new Error('The user rejected this request.')],
+    ] as [NonEvmChain, unknown][]) expect(isUserRejection(walletRefusal(chain, err)), JSON.stringify(err)).toBe(true)
+  })
+
+  it('is not mixed up with a failure', () => {
+    for (const [chain, err] of [
+      ['stellar', { code: 113, message: 'x' }], ['starknet', { code: -4, message: 'x' }], ['starknet', { code: 114, message: 'Invalid payload' }], ['stellar', { code: -1, message: 'Internal error' }],
+      ['tron', new Error('Tron did not accept the transaction. Check that the wallet has TRX or energy for the fee.')], ['tron', 'BANDWITH_ERROR'],
+      ['stellar', new Error('Stellar did not accept the transaction (tx_failed, op_low_reserve).')], ['solana', new Error('The wallet account changed. Connect again.')],
+      ['near', new Error('Transaction was rejected by the network')], ['sui', undefined],
+    ] as [NonEvmChain, unknown][]) expect(isUserRejection(walletRefusal(chain, err)), JSON.stringify(err)).toBe(false)
+    expect(walletRefusal('tron', 'BANDWITH_ERROR')).toEqual(new Error('BANDWITH_ERROR'))
+  })
+})
 
 describe('discovery', () => {
   it('finds nothing in an empty browser, and asks nobody for anything', () => {
@@ -125,6 +157,15 @@ describe('Tron', () => {
     await expect(only('tron').send!(V.tronRevoke.spender, tx)).rejects.toThrow(/account changed/)
     expect(sendRawTransaction).not.toHaveBeenCalled()
   })
+
+  it('stops a bulk run when the prompt is closed, and goes on after another failure', async () => {
+    const sign = vi.fn(async (): Promise<object> => { throw 'Confirmation declined by user' })
+    install({ sign, sendRawTransaction: async () => ({ result: false }) })
+    expect(await bulk('tron', V.tron.address, tx)).toEqual(STOPPED)
+    expect(sign).toHaveBeenCalledOnce()
+    sign.mockImplementation(async () => ({ ...tx.transaction, signature: ['aa'] }))
+    expect(await bulk('tron', V.tron.address, tx)).toEqual(WENT_ON)
+  })
 })
 
 it('NEAR: asks for a NEP-413 signature with the nonce of the text, and deletes the key as the own account', async () => {
@@ -185,6 +226,21 @@ describe('Stellar with Freighter', () => {
     await expect(only('stellar').send!(V.stellar.address, tx)).rejects.toThrow(/tx_failed, op_low_reserve/)
   })
 
+  it('stops a bulk run when the prompt is closed, and goes on after another failure', async () => {
+    let [asked, apiError]: [number, unknown] = [0, { code: -4, message: 'The request was not signed.' }]
+    await freighter(({ type }) => {
+      if (type === 'REQUEST_CONNECTION_STATUS') return { isConnected: true }
+      asked += 1
+      return { apiError }
+    })
+    expect(await bulk('stellar', V.stellar.address, tx)).toEqual(STOPPED)
+    expect(asked).toBe(1)
+    apiError = 'User declined access'
+    expect(await bulk('stellar', V.stellar.address, tx)).toEqual(STOPPED)
+    apiError = { code: -1, message: 'Internal error' }
+    expect(await bulk('stellar', V.stellar.address, tx)).toEqual(WENT_ON)
+  })
+
   it('compares envelopes byte by byte up to the signatures', () => {
     expect(sameEnvelope(V.stellarRevoke.trust4, signed)).toBe(true)
     expect(sameEnvelope(V.stellarRevoke.trust4, V.stellarRevoke.trust4)).toBe(false)
@@ -212,6 +268,21 @@ describe('Starknet', () => {
     const calls = [{ contract_address: '0x1', entry_point: 'approve', calldata: ['0x2', '0x0', '0x0'] }]
     expect(await wallet.send!(account, { chain: 'starknet', calls })).toBe('0xabc')
     expect(request.mock.calls.at(-1)![0]).toEqual({ type: 'wallet_addInvokeTransaction', params: { calls } })
+  })
+
+  it('stops a bulk run when the prompt is closed, and goes on after another failure', async () => {
+    const request = install()
+    const answer = request.getMockImplementation()!
+    let err: object = { code: 113, message: 'An error occurred (USER_REFUSED_OP)' }
+    request.mockImplementation(async (call) => {
+      if (call.type === 'wallet_addInvokeTransaction') throw err
+      return answer(call)
+    })
+    const tx: ChainRevokeTx = { chain: 'starknet', calls: [] }
+    expect(await bulk('starknet', account, tx)).toEqual(STOPPED)
+    expect(request.mock.calls.filter(([call]) => call.type === 'wallet_addInvokeTransaction')).toHaveLength(1)
+    err = { code: 163, message: 'An error occurred (UNKNOWN_ERROR)' }
+    expect(await bulk('starknet', account, tx)).toEqual(WENT_ON)
   })
 
   it('stops on another network', async () => {

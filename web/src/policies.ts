@@ -402,6 +402,8 @@ export function renderPolicies(root: HTMLElement): () => void {
       children: [
         el('h2', { text: 'Wallet' }),
         allChainButtons(chain, (next) => {
+          // The same number is another amount in another unit: 0.1 BNB in wei would be 100,000,000 SOL in lamports.
+          if (nativeUnit(next).unit !== nativeUnit(chain).unit) max.value = cap.value = ''
           chain = next
           // An address of one chain says nothing on another, except between EVM chains.
           if (isNonEvm(next) || !isAddress(agentBox.value.trim())) for (const box of [agentBox, ownerBox, allow, block]) box.value = ''

@@ -1,6 +1,6 @@
 import type { ChainApproval, ChainApprovalsReport, BuiltRevokes } from '../../api/src/chainapprovals'
 import { NON_EVM, normalizeChainAddress, type NonEvmChain } from '../../api/src/policychain'
-import { buildChainRevoke, CHAIN_OF, type ChainRevokeTx } from '../../api/src/revokebuild'
+import { buildChainRevoke, CHAIN_OF, tronFeeLimit, type ChainRevoke, type ChainRevokeTx } from '../../api/src/revokebuild'
 import { buildChainRevokes, fetchChainApprovals } from './api'
 import { chainWallets, startChainDiscovery, subscribeChainWallets, type ChainWallet } from './chainwallets'
 import { el, field, input, shortAddress } from './dom'
@@ -35,13 +35,35 @@ const WORDS: Readonly<Record<ChainApproval['kind'], [button: string, label: stri
 
 export const kindLabel = (kind: ChainApproval['kind']): string => WORDS[kind][1]
 
-/** Network answers a wallet should never be asked to sign when they are absurd, whatever the API says. */
-const MAX_TRON_FEE = 100_000_000
+/** A wallet should never be asked to sign a fee that is absurd, whatever the API says. Tron has tronFeeLimit(). */
 const MAX_STELLAR_FEE = 10_000
 
 /**
- * The transaction for one row, built again here from the row the user sees. The API only adds what the network knows (a block
- * hash, a sequence number). When its transaction is not the same one, nothing goes to the wallet.
+ * Whether the action is the one the row describes to the user: the same kind of right, on the same token, for the same holder.
+ * SPL `Revoke` only names the token account, which the row shows in its scope, and 0x2::allowance::revoke only the cap and the
+ * allowance. Neither can do more than take a right away.
+ */
+export function isShownAction(row: ChainApproval, revoke: ChainRevoke): boolean {
+  const is = (kind: ChainApproval['kind'], token: string | null, spender: string | null) => row.kind === kind && row.token === token && row.spender === spender
+  switch (revoke.type) {
+    case 'solana_revoke': return row.kind === 'token_delegate' && row.id === `delegate:${revoke.source}` && row.scope.endsWith(` from the token account ${revoke.source}`)
+    case 'tron_approve_zero':
+    case 'starknet_approve_zero': return is('allowance', revoke.token, revoke.spender)
+    // The name of the entry point comes from the API as well, and any other one would be another call.
+    case 'starknet_remove_operator': return is('nft_operator', revoke.collection, revoke.operator) && ['setApprovalForAll', 'set_approval_for_all'].includes(revoke.entrypoint)
+    case 'near_delete_key': return is('access_key', null, revoke.publicKey)
+    case 'stellar_remove_trustline': return is('trustline', revoke.asset, revoke.asset.split(':')[1] ?? null)
+    case 'stellar_remove_signer': return is('signer', null, revoke.signer)
+    case 'sui_revoke_allowance': return row.kind === 'allowance' && row.id === `allowance:${revoke.cap}` && row.token === (/<(.+)>$/.exec(revoke.fundsType)?.[1] ?? revoke.fundsType)
+    case 'ton_remove_plugin':
+    case 'ton_remove_extension': return row.kind === (revoke.type === 'ton_remove_plugin' ? 'plugin' : 'extension') && row.token === null && normalizeChainAddress('ton', row.spender) === revoke.helper
+    default: return false
+  }
+}
+
+/**
+ * The transaction for one row, built again here. The action has to match what the row shows, and the API only adds what the
+ * network knows (a block hash, a sequence number). When its transaction is not the same one, nothing goes to the wallet.
  */
 export function agreedRevoke(row: ChainApproval, owner: string, built: BuiltRevokes): ChainRevokeTx {
   const refuse = (): never => {
@@ -51,8 +73,8 @@ export function agreedRevoke(row: ChainApproval, owner: string, built: BuiltRevo
   const [only] = built.revokes
   if (!revoke || !only || built.revokes.length !== 1 || only.id !== row.id) return refuse()
   const acts = 'owner' in revoke ? revoke.owner : 'account' in revoke ? revoke.account : 'source' in revoke ? revoke.source : revoke.wallet
-  if (acts !== owner || CHAIN_OF[revoke.type] !== built.chain) return refuse()
-  if ((built.params.feeLimit ?? 0) > MAX_TRON_FEE || (built.params.fee ?? 0) > MAX_STELLAR_FEE) return refuse()
+  if (acts !== owner || CHAIN_OF[revoke.type] !== built.chain || !isShownAction(row, revoke)) return refuse()
+  if ((built.params.feeLimit ?? 0) > (revoke.type === 'tron_approve_zero' ? tronFeeLimit(revoke.token) : 0) || (built.params.fee ?? 0) > MAX_STELLAR_FEE) return refuse()
   const own = buildChainRevoke(revoke, built.params)
   return JSON.stringify(own) === JSON.stringify(only.tx) ? own : refuse()
 }
@@ -234,7 +256,8 @@ export function mountChainRevoke(root: HTMLElement, chain: NonEvmChain): () => v
           void refresh(true).then((ok) => {
             if (!ok || !view) return
             const wanted = new Set(ask ? view.all.ids : view.killSwitch.ids)
-            const rows = view.approvals.filter((row) => wanted.has(row.id))
+            // A signer is only ever removed on its own, after its own question.
+            const rows = view.approvals.filter((row) => wanted.has(row.id) && row.kind !== 'signer')
             if (rows.length > 0 && (!ask || window.confirm(bulkMessage(rows.length)))) void revoke(rows)
           })
         })

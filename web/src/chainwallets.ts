@@ -95,8 +95,38 @@ export function resetChainWalletsForTests(): void {
   listeners.clear()
 }
 
+/** Codes for "the user said no" besides 4001: Freighter's own, and USER_REFUSED_OP of the Starknet wallet API. */
+const REFUSED: Partial<Record<NonEvmChain, number>> = { stellar: -4, starknet: 113 }
+/** Many wallets give only a text, such as "Confirmation declined by user" of TronLink. */
+const NO = '(?:reject|declin|cancel|abort|refus|denied|deny|dismiss|closed)'
+const REFUSED_TEXT = new RegExp(`\\buser(?:\\s+\\w+){0,2}\\s+${NO}|\\b${NO}\\w*(?:\\s+\\w+){0,2}\\s+(?:by|from)\\s+(?:the\\s+)?user\\b`, 'i')
+
+/**
+ * The error of a wallet, with the code 4001 when the user closed or refused the prompt. That code is what stops a bulk run.
+ * When in doubt a run stops: asking again after a no is worse than leaving some rows for later.
+ */
+export function walletRefusal(chain: NonEvmChain, err: unknown): unknown {
+  const code = isObj(err) ? (err.code as unknown) : undefined
+  const text = typeof err === 'string' ? err : isObj(err) && typeof err.message === 'string' ? err.message : ''
+  const isRefusal = code === 4001 || (code !== undefined && code === REFUSED[chain]) || REFUSED_TEXT.test(text.slice(0, 300))
+  return isRefusal ? Object.assign(new Error(text || 'The user closed the wallet prompt.'), { code: 4001 }) : typeof err === 'string' ? new Error(err) : err
+}
+
+function withRefusals(chain: NonEvmChain, wallet: ChainWallet): ChainWallet {
+  const told = <A extends unknown[], T>(ask: (...args: A) => Promise<T>) => async (...args: A): Promise<T> => {
+    try {
+      return await ask(...args)
+    } catch (err) {
+      throw walletRefusal(chain, err)
+    }
+  }
+  return { ...wallet, connect: told(wallet.connect), sign: told(wallet.sign), send: wallet.send && told(wallet.send) }
+}
+
 /** The wallets found in this browser for one chain. */
-export function chainWallets(chain: NonEvmChain): ChainWallet[] {
+export const chainWallets = (chain: NonEvmChain): ChainWallet[] => walletsOf(chain).map((wallet) => withRefusals(chain, wallet))
+
+function walletsOf(chain: NonEvmChain): ChainWallet[] {
   switch (chain) {
     case 'solana': return standard.filter((wallet) => supports(wallet, 'solana:mainnet', 'solana:signMessage')).map(solanaWallet)
     case 'sui': return standard.filter((wallet) => supports(wallet, 'sui:mainnet', 'sui:signPersonalMessage')).map(suiWallet)
@@ -231,7 +261,8 @@ function freighter(message: Obj, timeout?: number): Promise<Obj> {
     const listen = (event: MessageEvent) => {
       if (event.source !== win || event.data?.source !== 'FREIGHTER_EXTERNAL_MSG_RESPONSE' || (event.data.messagedId ?? event.data.messageId) !== id) return
       stop()
-      if (event.data.apiError) reject(new Error(String(event.data.apiError.message ?? event.data.apiError)))
+      const { apiError } = event.data as Obj
+      if (apiError) reject(Object.assign(new Error(String(apiError.message ?? apiError)), { code: apiError.code as unknown }))
       else resolve(event.data)
     }
     const timer = timeout === undefined ? undefined : setTimeout(() => {
