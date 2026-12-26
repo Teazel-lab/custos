@@ -357,7 +357,8 @@ function contractFacts(facts: Facts, sim: Simulated | null, { send, touch, meet 
     facts.moves = facts.moves.filter((move) => move.owner !== owner || move.asset !== asset)
     for (const move of seen) if (move.owner === owner && move.asset === asset) send(owner, asset, move.to, move.amount)
   }
-  const back = settle(facts.moves, came)
+  // What came in may have left again in the part that was not read, so then it makes up for nothing.
+  const back = settle(facts.moves, sim.truncated ? [] : came)
   facts.moves = facts.moves.filter((move) => move.amount > 0n)
   for (const [owner, sides] of back) {
     const out = facts.moves.filter((move) => move.owner === owner)

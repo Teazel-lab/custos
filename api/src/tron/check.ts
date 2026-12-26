@@ -34,7 +34,8 @@ export interface TronCoverage {
   /** GoPlus address security for whoever receives funds, rights or the call. */
   addressReputation: 'ok' | 'missing' | 'not_needed'
   /** `not_needed` for native contracts, whose effects are what the transaction says. */
-  simulation: 'ok' | 'reverted' | 'unavailable' | 'wrong_chain' | 'not_needed'
+  /** `partial`: it ran, but it has more events than Custos reads, or one it cannot read, so transfers and approvals can be missing. */
+  simulation: 'ok' | 'partial' | 'reverted' | 'unavailable' | 'wrong_chain' | 'not_needed'
   /** Whether the wallet's balance and permissions could be read. */
   accountState: 'ok' | 'unavailable' | 'wrong_chain'
   /** Tokens, addresses and contracts that could not be checked. */
@@ -148,7 +149,7 @@ async function judgeTron(env: AppEnv, input: ParsedTron, parent?: AbortSignal): 
     coverage: {
       tokenReputation: gaps.has('token') ? 'missing' : facts.tokens.length > 0 ? 'ok' : 'not_needed',
       addressReputation: gaps.has('address') ? 'missing' : lookups(facts).length > 0 ? 'ok' : 'not_needed',
-      simulation: !simulation ? 'not_needed' : simulation.kind !== 'ok' ? simulation.kind : simulation.value.kind,
+      simulation: simulationState(simulation),
       accountState: account.kind,
       unchecked,
       notes: [
@@ -159,6 +160,12 @@ async function judgeTron(env: AppEnv, input: ParsedTron, parent?: AbortSignal): 
   }
   const isFinal = account.kind === 'ok' && (simulation === null || simulation.kind === 'ok') && !failed && !gaps.has('state') && !gaps.has('balance')
   return { result, isFinal }
+}
+
+function simulationState(simulation: Answer<Simulation> | null): TronCoverage['simulation'] {
+  if (!simulation) return 'not_needed'
+  if (simulation.kind !== 'ok') return simulation.kind
+  return simulation.value.kind === 'ok' && simulation.value.effects.truncated ? 'partial' : simulation.value.kind
 }
 
 /** Reads every item. What could not be read is left out, and the rules treat it as a gap. */

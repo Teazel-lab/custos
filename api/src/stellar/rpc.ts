@@ -12,7 +12,7 @@ export const SOROBAN_RPCS: readonly string[] = ['https://mainnet.sorobanrpc.com'
 const CALL_MS = 4_000
 /** An account can hold 1,000 trustlines. */
 const MAX_ANSWER = 2_000_000
-/** Events of one simulation that count. The network allows far fewer. */
+/** Events of one simulation that are read. The network allows far fewer. More of them make the answer `truncated`. */
 const MAX_EVENTS = 500
 
 type Body = Record<string, unknown>
@@ -313,7 +313,7 @@ function eventFrom(raw: unknown): (() => ContractEvent) | null {
 
 export type Simulated =
   /** `auth` is what the call needs, as the network recorded it. */
-  | { ok: true; events: ContractEvent[]; auth: AuthEntry[]; /** Entries that could not be read. */ unreadAuth: number; ledger: number; needsRestore: boolean }
+  | { ok: true; events: ContractEvent[]; auth: AuthEntry[]; /** Entries that could not be read. */ unreadAuth: number; ledger: number; needsRestore: boolean; /** There are more events than Custos reads, so any transfer or approval can be missing. */ truncated: boolean }
   /** The text of the error can hold words the contract chose. */
   | { ok: false; error: string }
 
@@ -331,13 +331,14 @@ export const simulate = (on: Session, tx: StellarTx): Promise<Answer<Simulated>>
     const events = body.events ?? []
     const needed = object(result)!.auth ?? []
     if (!Array.isArray(events) || !Array.isArray(needed)) throw new Error('soroban simulation')
+    // The called contract chooses how many events it writes, so a long list is an answer of its own and not a failed node.
     const counted = events.flatMap((raw: unknown) => eventFrom(raw) ?? [])
-    if (counted.length > MAX_EVENTS) throw new Error('soroban simulation')
     const entries = needed.map((raw: unknown) => { const from = bytesOf(raw); return lenient(() => authEntry(from, decodeAsset), NestingError) })
     return {
       ok: true, ledger: count(body.latestLedger), needsRestore: object(body.restorePreamble) !== null,
       // The contract of a real asset only writes plain events, so one that cannot be read is not about one.
-      events: counted.flatMap((read) => lenient(read) ?? []), auth: entries.filter((entry) => entry !== null), unreadAuth: entries.filter((entry) => entry === null).length,
+      truncated: counted.length > MAX_EVENTS,
+      events: counted.slice(0, MAX_EVENTS).flatMap((read) => lenient(read) ?? []), auth: entries.filter((entry) => entry !== null), unreadAuth: entries.filter((entry) => entry === null).length,
     }
   })
 }

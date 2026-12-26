@@ -1088,7 +1088,7 @@ describe('Tron RPC', () => {
     const incomplete = async (name: string, node: Parameters<typeof install>[0]) => {
       install(node)
       const result = await check(body(tx))
-      expect(result, name).toMatchObject({ verdict: 'warn', complete: false, coverage: { simulation: 'ok' } })
+      expect(result, name).toMatchObject({ verdict: 'warn', complete: false, coverage: { simulation: 'partial' } })
       expect(result.coverage.notes.join(' '), name).toContain('not fully simulated')
     }
     const hidden = event(USDT, WALLET, STRANGER, 900n * ONE)

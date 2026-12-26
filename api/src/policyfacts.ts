@@ -19,7 +19,7 @@ import { bodyReader, type TonBody } from './ton/body'
 import type { ParsedTon } from './ton/parse'
 import { collectFacts as collectTron } from './tron/analyze'
 import type { ParsedTron } from './tron/parse'
-import { isUnlimited as isTronUnlimited, TRX } from './tron/tokens'
+import { isUnlimited as isTronUnlimited, tronToken, TRX } from './tron/tokens'
 
 /**
  * What an owner's policy looks at in one transaction, in one shape for every chain. Each reader combines what the
@@ -42,11 +42,13 @@ export interface PolicyFacts {
   unlimited: boolean
   /** Something in the transaction was not decoded, so an allowlist cannot vouch for where it goes. */
   opaque: boolean
-  /** A party or an allowance is known to be there, and Custos could not read which one. A blocklist could name it. */
+  /** There is, or there can be, a party or an allowance that Custos could not read. A blocklist could name it. */
   unread: boolean
 }
 
 type Seen = Pick<CheckResponse, 'simulation'>
+/** `partial`: the simulation ran, and Custos did not read all of it. The called contract can cause that, so what was not read counts against it. */
+type Simulated = Seen & { coverage: { simulation: string } }
 
 /** The checks list at most this many changes. A list that is this long can have been cut, so it does not count as the whole. */
 const LISTED = 20
@@ -83,7 +85,7 @@ export function solanaFacts(view: SolanaPolicyView | undefined): PolicyFacts {
   return { value: view.value === null ? null : BigInt(view.value), targets: view.targets, unlimited: view.unlimited, opaque: view.opaque, unread: view.unread }
 }
 
-export function starknetFacts(tx: StarknetTx, result: Seen & { coverage: { simulation: string } }): PolicyFacts {
+export function starknetFacts(tx: StarknetTx, result: Simulated): PolicyFacts {
   const own = tx.account
   const said = analyzeStarknet(tx, { kind: 'unavailable' })
   const targets = new Targets(own)
@@ -106,9 +108,11 @@ export function starknetFacts(tx: StarknetTx, result: Seen & { coverage: { simul
   const isCutTrace = result.coverage.simulation === 'partial'
   // A contract that is not a known token can do anything under the name `transfer`, and only a simulation shows what.
   const isBlind = opaque || tx.calls.some((call) => call.to !== own && !starknetToken(call.to))
+  // One that reverted, or that no node ran, shows as little. The contract can also fail in a simulation on purpose.
+  const isHidden = isCutTrace || (isBlind && !simulated)
   return {
-    value: isCutTrace || (isBlind && !simulated) ? null : most(stated, simulated ? netOut(result, SN_STRK, own) : 0n),
-    targets: targets.list, unlimited: approvals.some((item) => item.unlimited), opaque, unread: isCutTrace,
+    value: isHidden ? null : most(stated, simulated ? netOut(result, SN_STRK, own) : 0n),
+    targets: targets.list, unlimited: approvals.some((item) => item.unlimited), opaque, unread: isHidden,
   }
 }
 
@@ -146,7 +150,7 @@ export function suiFacts(input: ParsedSui, result: Seen & { coverage: { simulati
   }
 }
 
-export function tronFacts({ tx }: ParsedTron, result: Seen): PolicyFacts {
+export function tronFacts({ tx }: ParsedTron, result: Simulated): PolicyFacts {
   const { owner, decoded, unread, type } = tx.contract
   const said = collectTron(tx, null)
   const targets = new Targets(owner)
@@ -167,14 +171,18 @@ export function tronFacts({ tx }: ParsedTron, result: Seen): PolicyFacts {
   const stated = said.movements.reduce((sum, move) => (move.asset === TRX && move.from === owner && move.to !== owner ? sum + move.amount : sum), 0n)
   // Creating a contract, an exchange or a token can cost TRX in a field Custos does not read.
   const isRead = decoded && !unread && tx.mismatch === null && type !== 'CreateSmartContract'
+  // The called contract chooses how many events it writes, so a long list can hide any transfer or approval.
+  const isCutShort = result.coverage.simulation === 'partial'
+  // Only a simulation shows what a contract does that is not a known token, whatever name its function has.
+  const isBlind = said.call !== null && (!said.call.decoded || !tronToken(tx.contract.value.contract_address as string))
   return {
-    value: isRead ? stated : null,
+    value: isRead && !isCutShort ? stated : null,
     targets: targets.list,
     unlimited: approvals.some((item) => item.unlimited) || said.approvals.some((item) => item.operator || (item.amount !== null && isTronUnlimited(item.token, item.amount))) ||
       // Whoever gets a permission on the account can take everything, not only one token.
       (type === 'AccountPermissionUpdateContract' && said.parties.size > 0),
     opaque: !isRead || hasTrc10 || (said.call !== null && !said.call.decoded),
-    unread: !isRead || isCut(result) || said.call?.reasons.some((reason) => reason.code === 'permit_batch_unreadable') === true,
+    unread: !isRead || isCut(result) || isCutShort || (isBlind && result.coverage.simulation !== 'ok') || said.call?.reasons.some((reason) => reason.code === 'permit_batch_unreadable') === true,
   }
 }
 
@@ -257,7 +265,7 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
   }
 }
 
-export function stellarFacts(input: ParsedStellar, result: Seen & { source: string; reasons: { code: string }[]; coverage: { simulation: string } }): PolicyFacts {
+export function stellarFacts(input: ParsedStellar, result: Simulated & { source: string; reasons: { code: string }[] }): PolicyFacts {
   const own = input.signer ?? result.source
   const { tx } = input.envelope
   const said = collectStellar(input, new Map(), new Map(), null, BigInt(Math.floor(Date.now() / 1000)))
@@ -283,20 +291,26 @@ export function stellarFacts(input: ParsedStellar, result: Seen & { source: stri
   }
   const mine = (type: string) => tx.operations.some((op) => op.type === type && (op.source ?? tx.source).id === own)
   for (const op of tx.operations) if (op.type === 'invoke_host_function' && op.call.type === 'invoke') targets.add(op.call.contract)
-  const blind = said.creates.length > 0 || said.calls.some((call) => call.read.kind === 'unknown' || call.read.kind === 'upgrade' || call.read.kind === 'admin') || tx.operations.some((op) => op.type === 'invoke_host_function' && op.call.type === 'upload')
+  const isOpaqueCall = said.calls.some((call) => call.read.kind === 'unknown' || call.read.kind === 'upgrade' || call.read.kind === 'admin')
+  const blind = said.creates.length > 0 || isOpaqueCall || tx.operations.some((op) => op.type === 'invoke_host_function' && op.call.type === 'upload')
   const isLong = isCut(result) && tx.operations.some((op) => op.type === 'invoke_host_function')
+  // The called contract chooses how many events it writes, so a long list can hide any transfer or approval.
+  const isCutShort = result.coverage.simulation === 'partial'
   const simulated = result.coverage.simulation === 'ok' && !isLong
+  // The network runs the contract of a classic asset. Any other one can do anything under the name `transfer`, also with a right
+  // it was given before, and only a simulation shows what. Setting up the contract of an asset or uploading code moves nothing.
+  const isHidden = isCutShort || (!simulated && (isOpaqueCall || said.creates.some((item) => item.asset === null) || said.calls.some((call) => said.assetOf(call.contract) === call.contract)))
   const sum = (moves: { owner: string; asset: string; amount: bigint }[]) => moves.reduce((total, move) => (move.asset === XLM && move.owner === own ? total + move.amount : total), 0n)
   // The check read the accounts, so it also lists what leaves another account that the wallet has a key for.
   const seen = result.simulation.assetChanges.reduce((total, move) => (move.asset === XLM && move.to !== move.from && move.to !== own ? total + amountOf(move.amount) : total), 0n)
   // Which assets a pool holds is not in the transaction, so without the answer of the check its share of XLM is not known.
   const hasPool = mine('liquidity_pool_deposit') && !result.simulation.assetChanges.some((move) => move.from === own)
   return {
-    value: mine('account_merge') || result.reasons.some((item) => item.code === 'stellar_account_merge') ? 'all' : hasPool || (blind && !simulated) ? null : most(most(sum(said.moves), sum(said.allowed)), seen),
+    value: mine('account_merge') || result.reasons.some((item) => item.code === 'stellar_account_merge') ? 'all' : hasPool || isHidden || (blind && !simulated) ? null : most(most(sum(said.moves), sum(said.allowed)), seen),
     targets: targets.list,
     // A signer on the account can move everything in it.
     unlimited: said.approvals.some((item) => item.unlimited) || result.simulation.approvals.some((item) => item.unlimited) ||
       tx.operations.some((op) => op.type === 'set_options' && op.signer !== null && op.signer.weight > 0 && op.signer.key.id !== own),
-    opaque: blind || input.isTemplate || input.unknownFields.length > 0, unread: input.isTemplate || isLong,
+    opaque: blind || input.isTemplate || input.unknownFields.length > 0, unread: input.isTemplate || isLong || isHidden,
   }
 }

@@ -40,7 +40,8 @@ export interface StellarCoverage {
   /** `missing` as soon as anybody else receives funds, rights or a call. */
   addressReputation: 'missing' | 'not_needed'
   /** Only contract calls are simulated. Everything else is done by the network itself, exactly as it is written. */
-  simulation: 'ok' | 'failed' | 'unavailable' | 'wrong_chain' | 'not_needed'
+  /** `partial`: it ran, but it has more events than Custos reads, so transfers and approvals can be missing. */
+  simulation: 'ok' | 'partial' | 'failed' | 'unavailable' | 'wrong_chain' | 'not_needed'
   accountState: 'ok' | 'unavailable' | 'wrong_chain' | 'not_needed'
   /** Assets and accounts that could not be checked. */
   unchecked: string[]
@@ -177,7 +178,7 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
     operations: operationViews(input),
     ...memoView(tx.memo),
     simulation: {
-      mode: simulation === 'ok' || simulation === 'failed' ? 'simulate' : 'call',
+      mode: simulation === 'ok' || simulation === 'partial' || simulation === 'failed' ? 'simulate' : 'call',
       success: analysis.success && simulation !== 'unavailable' && simulation !== 'wrong_chain',
       revertReason: analysis.failure ?? (simulation === 'unavailable' || simulation === 'wrong_chain' ? 'simulation unavailable' : null),
       assetChanges: analysis.assetChanges,
@@ -204,7 +205,9 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
 function simulationState(hasCalls: boolean, sim: Answer<Simulated> | null): StellarCoverage['simulation'] {
   if (!hasCalls) return 'not_needed'
   if (sim === null) return 'failed'
-  return sim.kind === 'ok' ? (sim.value.ok ? 'ok' : 'failed') : sim.kind
+  if (sim.kind !== 'ok') return sim.kind
+  if (!sim.value.ok) return 'failed'
+  return sim.value.truncated ? 'partial' : 'ok'
 }
 
 function stateOf(answer: Answer<Account> | undefined, signer: string | null): StellarCoverage['accountState'] {

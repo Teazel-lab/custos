@@ -728,6 +728,28 @@ describe('what only one chain has', () => {
     }, 20_000)
   })
 
+  describe('Starknet: a call to an unknown contract without a simulation that shows what it does', () => {
+    const [APP, THIEF] = [`0x${'bad'.padStart(64, '0')}`, `0x${'7e1f'.padStart(64, '0')}`]
+    const body = (contract: string, entrypoint: string, calldata: string[]) => ({ chain: 'starknet', account: STARK, calls: [{ contract_address: contract, entrypoint, calldata }] })
+    const STATES: [string, Nodes][] = [['reverted', { starknetTrace: { revert_reason: 'nope' } }], ['unavailable', {}]]
+
+    it.each(STATES)('does not pass a blocklist alone when it is %s', async (state, node) => {
+      setNodes(node)
+      const strict = async (policy: Record<string, unknown>, sent: object) => {
+        store('starknet', policy)
+        const out = (await (await call('POST', '/check', sent)).json()) as CheckResponse & { coverage: { simulation: string } }
+        expect(out.coverage.simulation).toBe(state)
+        return { verdict: out.verdict, codes: out.reasons.map((item) => item.code).filter((code) => code.startsWith('POLICY_')) }
+      }
+      for (const sent of [body(APP, 'run', []), body(APP, 'transfer', ['0x5', '5', '0'])]) {
+        expect(await strict({ blocklist: [THIEF] }, sent)).toEqual({ verdict: 'danger', codes: ['POLICY_UNVERIFIED_CALLDATA'] })
+        expect(await strict({ denyUnlimitedApprovals: true }, sent)).toEqual({ verdict: 'danger', codes: ['POLICY_UNLIMITED_APPROVAL'] })
+      }
+      // A known token does what the call says, so an ordinary payment is no stricter than before.
+      for (const sent of [body(STRK, 'transfer', ['0x5', '5', '0']), body(USDC_SN, 'approve', ['0x5', '5', '0'])]) expect((await strict({ blocklist: [THIEF], denyUnlimitedApprovals: true, maxValuePerTx: '5' }, sent)).codes).toEqual([])
+    })
+  })
+
   it('Sui: a simulation gives the amount and the recipient', async () => {
     const { suiFacts } = await import('../src/policyfacts')
     const { parseSuiTx } = await import('../src/sui/parse')
