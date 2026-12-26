@@ -250,7 +250,7 @@ Signals run together under one deadline of about 10 seconds. A provider that tim
 
 **peaq.** peaq, an EVM L1 for the machine economy, is chain 3338 (`eth_chainId` `0xd0a`; public RPC `https://peaq-rpc.publicnode.com`, also `https://peaq.api.onfinality.io/public` and `https://quicknode.peaq.xyz`; explorer Subscan, `https://peaq.subscan.io`). PEAQ is the native gas token. Not the agung testnet (9990). GoPlus `supported_chains` (checked 17 Dec 2026) does not list 3338 for token security, address security or approvals, and Honeypot.is answers `Invalid chain`. Like on Elysium and HyperEVM, any token, approval spender or contract `to` in a peaq transaction is a coverage gap: the info reason `token_data_unavailable` is added, `complete` is false and a would-be `safe` becomes `warn`. Danger still means do not sign. No token addresses are on the known list yet. The only known spender is Uniswap Permit2 (`0x000000000022D473030F116dDEE9F6B43aC78BA3`, contract code checked on peaq). No registry. None of the public RPCs support `eth_simulateV1` or `debug_traceCall`, so the check uses `eth_call` and is never `safe` and complete. With a policy that has a blocklist or `denyUnlimitedApprovals`, a call that is not decoded, such as a swap, is then always `danger`: see [Chains that cannot simulate](#chains-that-cannot-simulate). Alchemy lists a `peaq-mainnet` network, but it is not enabled for the Custos Alchemy app, so enable it in the Alchemy dashboard before pointing `RPC_URL_3338` at it. `GET /token/3338/:address` is never `safe`, and `GET /approvals/3338/:owner` lists approvals from recent logs only and is `partial: true`.
 
-Results are cached in KV. Cache errors are ignored. The check cache is about 60 seconds, and it skips responses that include `provider_failed`. Code lookups are about 10 minutes, so an EIP-7702 delegation (`0xef0100`) is not treated as a contract for a day. The ScamSniffer list is stored in shards by the first address byte, and a failed download is remembered for about 5 minutes. Requests are limited to 60 per minute by the Workers Rate Limiting binding (`CHECK_LIMIT`). IPv6 clients share a key on the /64 prefix. The API is free and keyless. `authorize()` is the place a later plan check would read `Authorization`.
+Results are cached in KV. Cache errors are ignored. The check cache is about 60 seconds, and it skips responses that include `provider_failed`. Code lookups are about 10 minutes, so an EIP-7702 delegation (`0xef0100`) is not treated as a contract for a day. The ScamSniffer list is stored in shards by the first address byte, and a failed download is remembered for about 5 minutes. Requests are limited to 60 per minute by the Workers Rate Limiting binding (`CHECK_LIMIT`). IPv6 clients share a key on the /64 prefix. Billing is on: a check with an account API key in `Authorization` is metered, and a check without a key is still answered for now, unmetered, while `BILLING_ALLOW_KEYLESS` is on (see [Prepaid checks and plans](#prepaid-checks-and-plans)). `authorize()` rejects nothing. `api/src/billing` reads the API keys.
 
 Browser calls are allowed from `https://custosprotocol.com` and `https://www.custosprotocol.com`. `GET /reputation` and its badge are the exception: any origin may read them (see Agent reputation). `http://localhost`, `http://127.0.0.1`, and `http://[::1]` (any port) are allowed only when `ALLOW_DEV_ORIGINS=1`. Set that in `.dev.vars` for `wrangler dev`. Leave it unset in production.
 
@@ -1140,7 +1140,9 @@ The cron and the client list fit the Free limit at about 570 writes a day when n
 
 ### Prepaid checks and plans
 
-**Off by default.** While `BILLING_ENABLED` is unset, the API is free, keyless and unmetered, an `Authorization` header is ignored, and the routes and tools in this section do not exist. This holds for callers with a key too: nobody is metered while the flag is off.
+**Billing is on.** `api/wrangler.jsonc` sets `BILLING_ENABLED` to `"true"`, so the deployed API has accounts, payments and metering. It also sets `BILLING_ALLOW_KEYLESS` to `"true"`: during the transition to accounts, checks without an API key are still answered, free and unmetered.
+
+The flag decides all of it. In a deployment where `BILLING_ENABLED` is unset, the API is free, keyless and unmetered, an `Authorization` header is ignored, and the routes and tools in this section do not exist. This holds for callers with a key too: nobody is metered while the flag is off.
 
 With the flag on, each account gets 25 free checks per UTC calendar month. After those, a check costs $0.005 from a prepaid balance. An account can also pay for a plan: a 30-day pass with its own checks. Free checks that are not used do not carry over. Prepaid checks never expire. An account is identified by its API key only, never by IP address.
 
@@ -1237,15 +1239,17 @@ It is about prepaid checks only. A check that a plan paid for counts as a check.
 
 **Storage.** Accounts, balances, plans, payments and API key hashes are in D1 (`BILLING_DB`). KV is eventually consistent, so two checks could spend the same credit. In D1 each charge is one conditional `UPDATE`, and a payment is a primary key.
 
-**Turning it on.** `api/wrangler.jsonc` deploys as it is, without a D1 database, and billing stays off. The D1 binding is commented out because wrangler does not deploy a binding whose database does not exist.
+**How it is set up.** Billing is enabled in `api/wrangler.jsonc`: `d1_databases` binds `BILLING_DB` to the database `custos-billing`, and `vars` sets `X402_FACILITATOR_URL` (the Coinbase CDP facilitator), `BILLING_ALLOW_KEYLESS` and `BILLING_ENABLED`. The database exists with both migrations applied, and the secrets `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` are set on the Worker. So every `npx wrangler deploy` with this file deploys the API with billing on. For a new file in `api/migrations`, do step 3 before the deploy.
+
+To set it up again, for example in another Cloudflare account:
 
 1. `cd api && npx wrangler d1 create custos-billing`. Answer no if it offers to edit the config.
-2. In `api/wrangler.jsonc`, uncomment `d1_databases` and put the printed id in `database_id`.
+2. In `api/wrangler.jsonc`, put the printed id in `database_id` under `d1_databases`. Wrangler does not deploy a binding whose database does not exist.
 3. `npx wrangler d1 migrations apply custos-billing --remote`. This runs every file in `api/migrations` that the database does not have yet. `0002_subscriptions.sql` only adds columns and a table, so it also fits a database with accounts in it. Always apply it before deploying a Worker that needs it.
-4. `npx wrangler deploy`. Billing is still off.
-5. Read the procedure for unresolved deposits below. Then add `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and, last, `BILLING_ENABLED` to `vars` in `api/wrangler.jsonc`, and deploy again. A variable set only in the dashboard is lost on the next deploy.
+4. Set the facilitator credentials, as described next.
+5. Read the procedure for unresolved deposits below. Then check `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and `BILLING_ENABLED` in `vars` and run `npx wrangler deploy`. A variable set only in the dashboard is lost on the next deploy.
 
-**Facilitator credentials.** What the facilitator at `X402_FACILITATOR_URL` needs decides which secrets to set. Set them before `BILLING_ENABLED`.
+**Facilitator credentials.** What the facilitator at `X402_FACILITATOR_URL` needs decides which secrets to set. Set them before a deploy with `BILLING_ENABLED` on. The deployed Worker uses Coinbase CDP.
 
 - **Coinbase CDP.** Set `X402_FACILITATOR_URL` to `https://api.cdp.coinbase.com/platform/v2/x402`. In the Coinbase Developer Platform portal, create a Secret API Key. Ed25519 is recommended, and ECDSA (P-256) works too. Then run both commands in `api/`:
 
@@ -1260,9 +1264,9 @@ It is about prepaid checks only. A check that a plan paid for counts as a check.
 
 `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` must be set together, and they take precedence over `X402_FACILITATOR_TOKEN`. If only one of them is set, or the key is invalid, deposits and plans are closed: `POST /v1/deposit` and `POST /v1/subscribe` answer `503` `deposits_unavailable` and ask for no payment, nothing is sent to the facilitator, and the Worker logs `cdp_key_unusable`. Custos does not fall back to the static token or to a request without credentials. Custos cannot tell whether Coinbase still accepts a well formed key: with a revoked one, payments fail to verify with `502` `facilitator_unavailable`.
 
-Steps 2 and 5 make one api test fail on purpose: "leaves wrangler.jsonc deployable" in `api/test/billing.test.ts`. It keeps anyone from committing an active D1 binding or billing variable by accident. Update that test in the same change.
+One api test pins this config: "leaves wrangler.jsonc deployable" in `api/test/billing.test.ts`. It expects the exact D1 binding with its `database_id`, the exact list of names in `vars`, and the values of the three billing variables. So it fails when one of them changes, or when a secret is put in `vars`. When the change is intended, update that test in the same change.
 
-Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
+Keep `BILLING_ALLOW_KEYLESS` at `"true"` during the transition. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
 
 **Do not roll back to the Worker of PR #55 once a plan payment exists**, in any status. That Worker has deposits but no plans, and does not read `deposits.plan`:
 
@@ -1443,7 +1447,7 @@ When something is wrong, remove `BILLING_ENABLED` and deploy this version again,
 
    Never change `plan`, `plan_checks` or `plan_expires_at` with a statement of your own. Close and reopen a plan payment with step 5.
 
-For local work, uncomment the same block, run `npx wrangler d1 migrations apply custos-billing --local`, and put the variables in `api/.dev.vars`.
+For local work, the D1 binding and the variables come from `api/wrangler.jsonc`, so `npx wrangler dev` starts with billing on. Run `npx wrangler d1 migrations apply custos-billing --local` first: the local database is separate and starts empty. A value in `api/.dev.vars` overrides the one in `vars`, so `BILLING_ENABLED=false` there turns billing off locally. The facilitator is the real one: with CDP keys in `api/.dev.vars`, a local payment moves real USDC on Base.
 
 ### Setup
 
@@ -1505,9 +1509,9 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `GOPLUS_APP_SECRET` | No | GoPlus app secret. Used only when `GOPLUS_APP_KEY` is set as well. Never logged. |
 | `COINGECKO_API_KEY` | Recommended | Secret. CoinGecko Demo key for USD prices, sent only as the `x-cg-demo-api-key` header. If empty, the public API without a key is used. Never logged. |
 | `COINGECKO_PRO_API_KEY` | No | Secret. CoinGecko Pro key, sent only as the `x-cg-pro-api-key` header to `pro-api.coingecko.com`. Used instead of the Demo key. Never logged. |
-| `BILLING_ENABLED` | No | Worker var. `true` or `1` turns on accounts, payments, plans and metering (see Prepaid checks and plans). If empty, the API is free, keyless and unmetered. |
-| `BILLING_ALLOW_KEYLESS` | No | Worker var, used only with billing on. `true` or `1` still answers checks without an API key, unmetered. If empty, they get a `401`. |
-| `X402_FACILITATOR_URL` | For payments | Worker var. The https base URL of an x402 facilitator that settles USDC on Base mainnet. There is no default. If empty, `POST /v1/deposit` and `POST /v1/subscribe` answer `503` and ask for no payment. |
+| `BILLING_ENABLED` | No | Worker var. `true` or `1` turns on accounts, payments, plans and metering (see Prepaid checks and plans). Set to `true` in `api/wrangler.jsonc`, so billing is on in the deployed API. Only a deployment where it is empty is free, keyless and unmetered. |
+| `BILLING_ALLOW_KEYLESS` | No | Worker var, used only with billing on. `true` or `1` still answers checks without an API key, unmetered. Set to `true` in `api/wrangler.jsonc` during the transition to accounts. If empty, they get a `401`. |
+| `X402_FACILITATOR_URL` | For payments | Worker var. The https base URL of an x402 facilitator that settles USDC on Base mainnet. `api/wrangler.jsonc` sets the Coinbase CDP facilitator. The code has no default. If empty, `POST /v1/deposit` and `POST /v1/subscribe` answer `503` and ask for no payment. |
 | `X402_FACILITATOR_TOKEN` | No | Secret. A static bearer token for that facilitator. Not used when the two CDP secrets are set. Never logged. |
 | `CDP_API_KEY_ID` | For the Coinbase CDP facilitator | Secret. The id of a Coinbase Developer Platform Secret API Key. Must be set together with `CDP_API_KEY_SECRET`. Both take precedence over `X402_FACILITATOR_TOKEN`. With only one of them, or an invalid key, deposits and plans are closed (`503`) and nothing is sent to the facilitator. |
 | `CDP_API_KEY_SECRET` | For the Coinbase CDP facilitator | Secret. The secret of that key: base64 for Ed25519 (recommended), or a PEM for ECDSA P-256. Signs a JWT for each facilitator request and is never sent itself. Never logged. |
@@ -1645,11 +1649,11 @@ Tests: `cd hooks && npm test`.
 
 ## MCP
 
-`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is keyless and read-only, and only `tools/call` counts against its rate limit.
+`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is read-only, and only `tools/call` counts against its rate limit. It works without an API key for now. With one in the `Authorization` header, its two check tools are metered.
 
 `custos_check_signature` calls `POST /check-signature` (see Signature requests) before a message or typed data is signed. It is both in the package and hosted.
 
-`custos_balance` and `custos_deposit` read the check balance and return deposit instructions (see Prepaid checks and plans). `custos_plans` lists the plans, `custos_subscribe` returns the instructions to pay for one, and `custos_keys` lists the API keys of the account without showing them. None of them pays or signs. There is no tool that adds or revokes a key: a new key would pass through the model, so the owner does that with the routes above. The hosted server lists these tools only while billing is on, and reads the API key from the `Authorization` header. The package lists them only when `CUSTOS_API_KEY` is set, and sends that key with checks and these tools.
+`custos_balance` and `custos_deposit` read the check balance and return deposit instructions (see Prepaid checks and plans). `custos_plans` lists the plans, `custos_subscribe` returns the instructions to pay for one, and `custos_keys` lists the API keys of the account without showing them. None of them pays or signs. There is no tool that adds or revokes a key: a new key would pass through the model, so the owner does that with the routes above. The hosted server lists these tools because billing is on, and reads the API key from the `Authorization` header. The package lists them only when `CUSTOS_API_KEY` is set, and sends that key with checks and these tools.
 
 `custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 

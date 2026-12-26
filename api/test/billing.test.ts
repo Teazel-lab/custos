@@ -63,18 +63,20 @@ describe('billing constants and config', () => {
     expect([0, 5_000, 1_000_000, 1_500_000, 1_234_567].map(usd)).toEqual(['0.00', '0.005', '1.00', '1.50', '1.234567'])
   })
 
-  it('leaves wrangler.jsonc deployable: no D1 binding without a database, and the flag unset', () => {
+  it('leaves wrangler.jsonc deployable: billing on, with the real D1 database and the Coinbase CDP facilitator', () => {
     const raw = readFileSync('wrangler.jsonc', 'utf8')
     const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '')) as Json
-    expect(config.d1_databases).toBeUndefined()
+    expect(config.d1_databases).toEqual([
+      { binding: 'BILLING_DB', database_name: 'custos-billing', database_id: '7dbfef88-f1eb-40bd-825d-d2a7c2fc1dbe', migrations_dir: 'migrations' },
+    ])
     expect(raw).not.toContain('REPLACE_WITH')
-    expect(Object.keys(config.vars)).toEqual(['LLM_BASE_URL', 'LLM_MODEL'])
+    // The exact list also keeps secrets such as the CDP key out of the file.
+    expect(Object.keys(config.vars)).toEqual(['LLM_BASE_URL', 'LLM_MODEL', 'X402_FACILITATOR_URL', 'BILLING_ALLOW_KEYLESS', 'BILLING_ENABLED'])
+    expect(config.vars).toMatchObject({
+      X402_FACILITATOR_URL: 'https://api.cdp.coinbase.com/platform/v2/x402', BILLING_ALLOW_KEYLESS: 'true', BILLING_ENABLED: 'true',
+    })
     const ids = config.ratelimits.map((item: Json) => item.namespace_id)
     expect(new Set(ids).size).toBe(ids.length)
-    // The commented block must still be valid once the comment marks are removed.
-    const block = /^ {2}\/\/ ("d1_databases": \[[\s\S]*?^ {2}\/\/ \]),$/m.exec(raw)?.[1]
-    const parsed = JSON.parse(`{${block?.replace(/^ {2}\/\/ ?/gm, '')}}`) as Json
-    expect(parsed.d1_databases[0]).toMatchObject({ binding: 'BILLING_DB', migrations_dir: 'migrations' })
   })
 })
 
@@ -947,7 +949,7 @@ describe('deposit fails closed', () => {
 /** Runs the SQL of the README itself, so the written procedure cannot drift from the schema. */
 describe('the operator procedure for unresolved deposits', () => {
   const PAYMENT = `base:${PAYER}:0x${'ab'.repeat(32)}`
-  const section = readFileSync('../README.md', 'utf8').split('**Unresolved deposits (operator procedure).**')[1]!.split('For local work, uncomment')[0]!
+  const section = readFileSync('../README.md', 'utf8').split('**Unresolved deposits (operator procedure).**')[1]!.split('For local work, the D1 binding')[0]!
   const [list, unstick, credit, close, reopen, result, uneven, history] = [...section.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) => match[1]!)
   const split = (sql: string, tx = TX_HASH, payment = PAYMENT) =>
     sql.replaceAll('<payment_id>', payment).replaceAll('<tx>', tx).split(';').filter((part) => part.trim()).map((part) => db.prepare(part))

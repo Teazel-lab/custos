@@ -1042,7 +1042,7 @@ describe('plans with billing off', () => {
 /** Runs the SQL of the README itself, so the written procedure cannot drift from the schema or from the Worker. */
 describe('the operator procedure for unresolved plan payments', () => {
   const PAYMENT = `base:${PAYER}:0x${'ab'.repeat(32)}`
-  const section = readFileSync('../README.md', 'utf8').split('**Unresolved deposits (operator procedure).**')[1]!.split('For local work, uncomment')[0]!
+  const section = readFileSync('../README.md', 'utf8').split('**Unresolved deposits (operator procedure).**')[1]!.split('For local work, the D1 binding')[0]!
   const [list, , creditDeposit, close, reopen, , uneven, , credit, result, half] = [...section.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) => match[1]!)
   const split = (sql: string, payment = PAYMENT, tx = TX_HASH) =>
     sql.replaceAll('<payment_id>', payment).replaceAll('<tx>', tx).split(';').filter((part) => part.trim()).map((part) => db.prepare(part))

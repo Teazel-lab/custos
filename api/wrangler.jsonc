@@ -19,7 +19,10 @@
   // Traces stay off so outbound URLs that contain API keys are not recorded.
   "vars": {
     "LLM_BASE_URL": "https://api.openai.com/v1",
-    "LLM_MODEL": "gpt-4o-mini"
+    "LLM_MODEL": "gpt-4o-mini",
+    "X402_FACILITATOR_URL": "https://api.cdp.coinbase.com/platform/v2/x402",
+    "BILLING_ALLOW_KEYLESS": "true",
+    "BILLING_ENABLED": "true"
   },
   // Refreshes the stored GET /stats body.
   "triggers": {
@@ -32,31 +35,23 @@
       "id": "e571571f8c054693888c30ba0ec9a26c"
     }
   ],
-  // Billing: accounts, balances, plans and x402 payments (src/billing). OFF, and the D1 block below stays commented out,
-  // because wrangler refuses to deploy a binding whose database does not exist. Deploying this file as it is needs no
-  // D1 database and changes nothing for callers. To open billing (README, Prepaid checks and plans):
-  //   1. npx wrangler d1 create custos-billing        (answer no if it offers to edit this file)
-  //   2. Uncomment the block below and put the printed id in database_id.
-  //   3. npx wrangler d1 migrations apply custos-billing --remote
-  //   4. npx wrangler deploy                          (still off: the flag is unset)
-  //   5. Add these to "vars" above, then deploy again. BILLING_ENABLED comes last.
-  //        X402_FACILITATOR_URL   https base URL of an x402 facilitator that settles USDC on Base mainnet. Unset: no deposits and no plans.
-  //        BILLING_ALLOW_KEYLESS  "true" keeps checks without an API key free while callers move over. Unset: they get a 401.
-  //        BILLING_ENABLED        "true" turns accounts, payments and metering on. Unset: free, keyless, unmetered.
-  //      Optional secret: npx wrangler secret put X402_FACILITATOR_TOKEN (a static bearer token for that facilitator).
-  //      Optional secrets for the Coinbase CDP facilitator, X402_FACILITATOR_URL=https://api.cdp.coinbase.com/platform/v2/x402 :
-  //        npx wrangler secret put CDP_API_KEY_ID
-  //        npx wrangler secret put CDP_API_KEY_SECRET
-  //      Set both or neither. They replace X402_FACILITATOR_TOKEN. With only one, or an invalid key, there are no deposits and no plans.
+  // Billing: accounts, balances, plans and x402 payments (src/billing). ON, with the Coinbase CDP facilitator, which
+  // settles USDC on Base mainnet. See README, Prepaid checks and plans. The settings are in "vars" above:
+  //   X402_FACILITATOR_URL   the Coinbase CDP facilitator. Unset: no deposits and no plans.
+  //   BILLING_ALLOW_KEYLESS  "true" keeps checks without an API key free during the rollout. Unset: they get a 401.
+  //   BILLING_ENABLED        "true" turns accounts, payments and metering on. Unset: free, keyless, unmetered.
+  // The secrets CDP_API_KEY_ID and CDP_API_KEY_SECRET are already set on the Worker. Keep both: with only one, or an
+  // invalid key, there are no deposits and no plans.
+  // Apply new files in migrations before a deploy that needs them: npx wrangler d1 migrations apply custos-billing --remote
   // To turn billing off again, remove BILLING_ENABLED and deploy. Balances stay in D1.
-  // "d1_databases": [
-  //   {
-  //     "binding": "BILLING_DB",
-  //     "database_name": "custos-billing",
-  //     "database_id": "<id printed by step 1>",
-  //     "migrations_dir": "migrations"
-  //   }
-  // ],
+  "d1_databases": [
+    {
+      "binding": "BILLING_DB",
+      "database_name": "custos-billing",
+      "database_id": "7dbfef88-f1eb-40bd-825d-d2a7c2fc1dbe",
+      "migrations_dir": "migrations"
+    }
+  ],
   "ratelimits": [
     {
       "name": "CHECK_LIMIT",

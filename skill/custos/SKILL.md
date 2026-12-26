@@ -241,13 +241,13 @@ The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` 
 
 ## MCP
 
-The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The hosted connector has eight tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, and the read-only `custos_get_reputation`. The npm package has those and two more read-only tools: `custos_scan_token` and `custos_get_policy`. When checks are metered, both add `custos_balance`, `custos_deposit`, `custos_plans`, `custos_subscribe` and `custos_keys`; the npm package needs `CUSTOS_API_KEY` for them.
+The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The hosted connector has eight tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, and the read-only `custos_get_reputation`. The npm package has those and two more read-only tools: `custos_scan_token` and `custos_get_policy`. For accounts and payments, the hosted connector also has `custos_balance`, `custos_deposit`, `custos_plans`, `custos_subscribe` and `custos_keys`. The npm package adds them when `CUSTOS_API_KEY` is set.
 
 On chain `56`, `custos_check` may add `activationHint`. It is separate from the verdict. Follow the verdict table first, with or without the hint.
 
 ## Accounts, prepaid checks and plans
 
-Custos can meter checks per account. This is off by default. While it is off, checks are free, need no key, and the routes here answer 404. Never create an account, deposit or pay for a plan unless the owner asks, or a check fails with `api_key_required` or `checks_exhausted`.
+Billing is on. Custos meters checks per account, and each account gets 25 free checks per UTC month. Checks without an API key are still allowed for now, free and unmetered, during the transition to accounts. A check with an API key is metered. Never create an account, deposit or pay for a plan unless the owner asks, or a check fails with `api_key_required` or `checks_exhausted`.
 
 - **Account:** `POST https://api.custosprotocol.com/v1/accounts` returns `accountId` and `apiKey`. The key is shown once, so the owner must save it. Send it as `Authorization: Bearer <apiKey>`, or set `CUSTOS_API_KEY` for the helper and the npm package. It is not a wallet key. Never put a private key or seed phrase there.
 - **Price:** 25 free checks per UTC month, then $0.005 per check, or a plan. Transaction checks and signature checks cost the same and share one balance. Plan checks are used first, then free ones, then prepaid ones.

@@ -96,7 +96,7 @@ declare global {
     COINGECKO_API_KEY?: string
     /** Optional CoinGecko Pro key. Used instead of the Demo key, on the Pro host. */
     COINGECKO_PRO_API_KEY?: string
-    /** Optional D1 database for billing. Commented out in wrangler.jsonc until it is created. */
+    /** D1 database for billing, bound to `custos-billing` in wrangler.jsonc. Optional: without it, checks with an API key run unmetered and the account routes answer 503. */
     BILLING_DB?: D1Database
     /** `true` or `1` turns on accounts, deposits and metering. Unset: the API is free and unmetered. */
     BILLING_ENABLED?: string
