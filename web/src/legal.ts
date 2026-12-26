@@ -48,6 +48,23 @@ export const TERMS: LegalSection[] = [
     ],
   },
   {
+    title: 'Accounts, checks and payments',
+    blocks: [
+      'You can create a Custos API account and get an API key. The API key identifies your account. It is not a wallet key: it cannot sign a transaction or move funds. It is shown once and we cannot recover it. Keep it secret, because anyone who has it can use the checks of your account.',
+      'Checks made with an API key are counted like this:',
+      [
+        'Free checks: each account gets 25 free checks per UTC calendar month. Unused free checks do not carry over.',
+        'Prepaid checks: after the free checks, a check costs $0.005 from the prepaid balance of the account. The minimum deposit is $1, which buys 200 checks. Prepaid checks never expire.',
+        'Plans: a plan lasts 30 days. You pay for it once and it does not renew automatically. Starter is $29 for 6,000 checks with 1 API key. Team is $109 for 23,000 checks with up to 10 API keys and higher rate limits. Company is $229 for 47,000 checks with up to 50 API keys and the highest rate limits. Checks that are left when a plan ends are gone.',
+        'Order: while a plan is active, its checks are used first. When they run out, checks use the free checks and then the prepaid balance. When nothing is left, a check with an API key is refused and the transaction is unchecked.',
+      ],
+      'Checks without an API key are still allowed for now, free of charge, while we move to accounts. This can end later.',
+      'Deposits and plans are paid in USDC on Base mainnet through the x402 protocol. Payments go only to 0x46812349266F3D638871080CdF10e8502DC57d03. Pay only through the deposit and plan requests of the API: a plain transfer to that address is not credited to an account.',
+      'You sign the USDC transfer with your own wallet. A payment facilitator, Coinbase CDP (Coinbase Developer Platform), verifies it and settles it on Base. Custos never holds your wallet keys.',
+      'A prepaid balance is credit for checks. Settled on-chain USDC payments, unused prepaid balances and unused plan checks are not refundable, except where the law requires it.',
+    ],
+  },
+  {
     title: 'Spending policies',
     blocks: [
       'Owner-signed spending policies are a convenience, not a guarantee.',
@@ -100,7 +117,7 @@ export const PRIVACY: LegalSection[] = [
   {
     title: 'Summary',
     blocks: [
-      'Custos needs the transactions and addresses you ask it to check, and little else. It never collects private keys, seed phrases, pairing codes or login sessions. This page explains what is processed, why, and who else sees it. Custos Protocol is run by Harold, known as Teazel.',
+      'Custos needs the transactions and addresses you ask it to check, and little else. If you create an API account, it also needs the account and payment records described below. It never collects private keys, seed phrases, pairing codes or login sessions. This page explains what is processed, why, and who else sees it. Custos Protocol is run by Harold, known as Teazel.',
     ],
   },
   {
@@ -114,6 +131,21 @@ export const PRIVACY: LegalSection[] = [
         'Aggregate stats: total checks, counts per verdict and per chain, and truncated hashes of the "from" address with a count per wallet.',
         'Client names: the name a client reports about itself (for example, an MCP client) with usage counts. No addresses or IP addresses are stored with these.',
       ],
+    ],
+  },
+  {
+    title: 'Accounts and payments',
+    blocks: [
+      'If you create a Custos API account, Custos stores these records in its billing database (Cloudflare D1):',
+      [
+        'The account id, the time it was created, and SHA-256 hashes of its API keys. The keys themselves are never stored.',
+        'The names you give to extra API keys, and when those keys were added or revoked. Do not put personal information in a key name.',
+        'The free checks used in the month, the prepaid balance, and the plan with its remaining checks and end date.',
+        'A record of each deposit and plan payment: the payer wallet address, the payment nonce, the amount, the status, the transaction hash and the times.',
+        'The time of the last check and of the last balance reminder. An account with prepaid checks and no check for more than 30 days gets a reminder in its next balance or check answer.',
+      ],
+      'Custos stores no email address or other contact details for accounts. The billing records do not include the transactions you check. Checks without an API key create no billing records.',
+      'When you pay, the Coinbase CDP facilitator receives the signed payment data (payer wallet address, recipient, amount, validity times, nonce and signature) and a short description of what is bought, to verify the payment and settle it. Payments are public on the Base blockchain.',
     ],
   },
   {
@@ -141,12 +173,13 @@ export const PRIVACY: LegalSection[] = [
     title: 'Who else sees data',
     blocks: [
       [
-        'Cloudflare hosts the website and the API, and provides Cloudflare Web Analytics.',
+        'Cloudflare hosts the website and the API, including the billing database, and provides Cloudflare Web Analytics.',
         'GoPlus, Honeypot.is and public RPC providers receive the addresses, tokens and transactions being checked. The ScamSniffer list is downloaded from GitHub.',
         'The AI provider described above, when that feature is on.',
         'SPACE ID\'s Agent ID service (agentid.prd.space.id) receives activated wallet addresses when Custos looks up their Agent ID names.',
+        'Coinbase, through its CDP payment facilitator, receives the signed payment data when you pay for prepaid checks or a plan.',
       ],
-      'Activations, reports and logged checks on-chain are public and permanent, and anyone can read them.',
+      'Activations, reports, logged checks and USDC payments on-chain are public and permanent, and anyone can read them.',
     ],
   },
   {
@@ -161,7 +194,7 @@ export const PRIVACY: LegalSection[] = [
   {
     title: 'How long data is kept',
     blocks: [
-      'Cached check results expire within about a minute, and cached token scans within about 10 minutes. Stats, audit trails and policies are kept while the service runs, or until they are replaced or trimmed (audit trails keep up to the newest 100 checks per wallet). There is no fixed deletion schedule, but you can ask us about the off-chain data we hold or request that it be removed. On-chain data cannot be removed by anyone.',
+      'Cached check results expire within about a minute, and cached token scans within about 10 minutes. Stats, audit trails and policies are kept while the service runs, or until they are replaced or trimmed (audit trails keep up to the newest 100 checks per wallet). Account and payment records, including the hashes of revoked API keys, are also kept while the service runs. There is no fixed deletion schedule, but you can ask us about the off-chain data we hold or request that it be removed. On-chain data cannot be removed by anyone.',
     ],
   },
   {

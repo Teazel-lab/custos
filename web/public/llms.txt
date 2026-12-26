@@ -2,7 +2,9 @@
 
 > Custos is a pre-sign transaction check for AI agents on BNB Smart Chain (chain 56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), and peaq (3338), plus Solana mainnet, Starknet mainnet, Sui mainnet, Tron mainnet, TON mainnet, NEAR mainnet and Stellar mainnet (API and MCP only). An agent sends the exact transaction it is about to sign (chainId, from, to, data, value; on Solana chain "solana", the base64 transaction and the signer key; on Starknet chain "starknet", the account and its calls; on Sui chain "sui", the base64 transaction bytes and the sender; on Tron chain "tron" and the unsigned transaction; on TON chain "ton", the TON Connect request or a message and the wallet; on NEAR chain "near", the transaction or message to sign and signerId, the connected account; on Stellar chain "stellar", the transaction in base64 XDR and signer, the connected account) and gets a `safe`, `warn`, or `danger` verdict with reasons. Custos never signs, never broadcasts, and never accepts private keys or seed phrases. When money is involved, trust isn't optional.
 
-The API is free and keyless. Using the API, the MCP servers, or the npm package means you agree to the [Terms of Use](https://custosprotocol.com/terms) and the [Privacy Policy](https://custosprotocol.com/privacy). Every API response carries `Link: <https://custosprotocol.com/terms>; rel="terms-of-service"`.
+Billing is on. An API account (`POST /v1/accounts`) gets 25 free checks per UTC calendar month. After that, a check costs $0.005 from a prepaid balance, funded with USDC on Base mainnet through x402 (minimum $1, which buys 200 checks; prepaid checks never expire). Monthly plans last 30 days, are paid once the same way, and do not renew automatically: `starter` $29 for 6,000 checks and 1 API key, `team` $109 for 23,000 checks, up to 10 API keys and higher rate limits, `company` $229 for 47,000 checks, up to 50 API keys and the highest rate limits. Plan checks are used first, then free checks, then the prepaid balance. Checks without an API key are still allowed for now, free and unmetered, during the transition to accounts. Payments go only to `0x46812349266F3D638871080CdF10e8502DC57d03`, and never without the owner's explicit yes to the amount and the recipient. Send the API key as `Authorization: Bearer custos_...`. It is not a wallet key.
+
+Using the API, the MCP servers, or the npm package means you agree to the [Terms of Use](https://custosprotocol.com/terms) and the [Privacy Policy](https://custosprotocol.com/privacy). Every API response carries `Link: <https://custosprotocol.com/terms>; rel="terms-of-service"`.
 
 What Custos does:
 
@@ -36,7 +38,7 @@ MCP, local stdio (npm `custosprotocol-mcp`). Tools: `custos_check`, `custos_chec
 }
 ```
 
-MCP, hosted connector (Streamable HTTP, keyless, read-only): `https://api.custosprotocol.com/mcp`. Tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, `custos_get_reputation`. In Claude: Settings → Connectors → Add custom connector, and paste the URL. In ChatGPT: Settings → Apps & Connectors → Advanced settings → Developer mode, then Create a connector. Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp`, or in `.mcp.json`:
+MCP, hosted connector (Streamable HTTP, read-only, API key optional for now): `https://api.custosprotocol.com/mcp`. Tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, `custos_get_reputation`, and for accounts and payments `custos_balance`, `custos_deposit`, `custos_plans`, `custos_subscribe`, `custos_keys` (none of them pays or signs). In Claude: Settings → Connectors → Add custom connector, and paste the URL. In ChatGPT: Settings → Apps & Connectors → Advanced settings → Developer mode, then Create a connector. Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp`, or in `.mcp.json`:
 
 ```json
 {
@@ -67,6 +69,10 @@ Public API endpoints on `https://api.custosprotocol.com`:
 - `GET /v1/wallets/:address/checks`: audit trail of checks that named an activated wallet.
 - `GET /v1/wallets/:address/verdicts`: WARN and BLOCK targets recorded for an activated wallet.
 - `GET /v1/leaderboard?limit=`: wallets ranked by recorded WARN and BLOCK targets.
+- `POST /v1/accounts`: create an API account; the API key is shown once.
+- `GET /v1/account`: plan, free and prepaid checks left (API key needed).
+- `GET /v1/plans`: the plans with prices and rules.
+- `POST /v1/deposit` and `POST /v1/subscribe`: pay for prepaid checks or a plan with x402 (primary API key needed).
 - `GET /stats`: activity stats behind the dashboard.
 - `GET /health`: liveness, `{ "ok": true }`.
 - `POST /mcp`: the hosted MCP connector.

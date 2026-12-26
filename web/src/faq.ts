@@ -27,7 +27,7 @@ export const FAQ: readonly FaqEntry[] = [
   },
   {
     question: 'How much does Custos cost?',
-    answer: 'Checks are free: the API is free and keyless, and the scanner runs a free check. On-chain actions, such as activating protection or recording a check with logCheck, are transactions from your own wallet and cost the normal network gas, which you pay.',
+    answer: 'Each Custos API account gets 25 free checks per UTC calendar month. After that, a check costs $0.005 from a prepaid balance, which you fund with USDC on Base through x402. The minimum deposit is $1, which buys 200 checks, and prepaid checks never expire. There are also monthly plans, paid once for 30 days with no automatic renewal: Starter is $29 for 6,000 checks, Team is $109 for 23,000 checks and Company is $229 for 47,000 checks. Checks without an API key, such as those in the scanner, are still allowed for now, free of charge, during the transition to accounts. On-chain actions, such as activating protection or recording a check with logCheck, are transactions from your own wallet and cost the normal network gas, which you pay.',
   },
 ]
 
