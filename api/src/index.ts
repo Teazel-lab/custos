@@ -352,7 +352,7 @@ async function stellarCheck(env: AppEnv, ctx: Background | undefined, plan: stri
   const input = parseStellarTx(body)
   const cached = await cachedStellarCheck(env, input)
   if (!cached.hit) logStellarCheck('check', plan, cached.result)
-  const result = await withPolicy(env, 'stellar', input.signer ?? cached.result.source, () => stellarFacts(input, cached.result), cached.result, request, body)
+  const result = await withPolicy(env, 'stellar', input.signer ?? cached.result.source, () => stellarFacts(input, cached.result, cached.policyView), cached.result, request, body)
   trackStellarCheck(ctx, env.CACHE, input.signer ?? cached.result.source, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   return checkBody(result)

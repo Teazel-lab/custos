@@ -10,7 +10,8 @@ import { SN_STRK, starknetToken } from './starknet/tokens'
 import { collect as collectStellar } from './stellar/facts'
 import { contractOf, issuerOf, XLM } from './stellar/assets'
 import type { ParsedStellar } from './stellar/parse'
-import { addressOf } from './stellar/strkey'
+import type { StellarPolicyView } from './stellar/check'
+import { addressOf, encodeKey, keyBytes } from './stellar/strkey'
 import { SUI_TYPE } from './sui/address'
 import { collectFacts as collectSui, KNOWN_PACKAGES } from './sui/facts'
 import type { ParsedSui } from './sui/parse'
@@ -267,7 +268,8 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
   }
 }
 
-export function stellarFacts(input: ParsedStellar, result: Simulated & { source: string; reasons: { code: string }[] }): PolicyFacts {
+/** `view` is what the check saw, with nothing left out for length. Without it nothing of a contract call counts as read. */
+export function stellarFacts(input: ParsedStellar, result: Simulated & { source: string; reasons: { code: string }[] }, view: StellarPolicyView | undefined): PolicyFacts {
   const own = input.signer ?? result.source
   const { tx } = input.envelope
   const said = collectStellar(input, new Map(), new Map(), null, BigInt(Math.floor(Date.now() / 1000)))
@@ -278,41 +280,40 @@ export function stellarFacts(input: ParsedStellar, result: Simulated & { source:
     const issuer = issuerOf(asset)
     targets.add(issuer ?? asset, { label: asset, also: issuer === null ? [] : [contractOf(asset)] })
   }
-  for (const id of said.parties.keys()) targets.add(id)
-  for (const move of [...said.moves, ...said.allowed]) token(move.asset)
-  for (const approval of [...said.approvals, ...result.simulation.approvals]) {
-    if (approval.owner !== own && !said.isMine(approval.owner)) continue
-    targets.add(addressOf(approval.spender) ?? approval.spender)
-    token(approval.token)
-  }
-  for (const move of result.simulation.assetChanges) {
-    if (move.from !== own && !said.isMine(move.from)) continue
-    targets.add(addressOf(move.to))
-    // The name went through a filter for display, and a name that changed there is not an asset anyone can list.
-    if (move.asset !== XLM && (issuerOf(move.asset) === null || addressOf(issuerOf(move.asset)!) !== null)) token(move.asset)
-  }
+  for (const id of [...said.parties.keys(), ...(view?.parties ?? [])]) targets.add(addressOf(id) ?? id)
+  for (const asset of [...[...said.moves, ...said.allowed].map((move) => move.asset), ...said.approvals.map((item) => item.token), ...(view?.tokens ?? [])]) token(asset)
   const mine = (type: string) => tx.operations.some((op) => op.type === type && (op.source ?? tx.source).id === own)
-  for (const op of tx.operations) if (op.type === 'invoke_host_function' && op.call.type === 'invoke') targets.add(op.call.contract)
+  /** The key in a signer that also needs a certain text signed. Whoever holds it is a party like any other. */
+  let hasHiddenSigner = false
+  for (const op of tx.operations) {
+    if (op.type === 'invoke_host_function' && op.call.type === 'invoke') targets.add(op.call.contract)
+    if (op.type !== 'set_options' || op.signer === null || op.signer.weight === 0) continue
+    if (op.signer.key.type === 'payload') targets.add(encodeKey('G', keyBytes(op.signer.key.id).subarray(0, 32)))
+    // A hash stands for whoever knows what is behind it, or for a transaction nobody has seen.
+    else if (op.signer.key.type !== 'key') hasHiddenSigner = true
+  }
+  for (const call of said.calls) if (call.read.kind === 'mint') targets.add(call.read.to)
   const isOpaqueCall = said.calls.some((call) => call.read.kind === 'unknown' || call.read.kind === 'upgrade' || call.read.kind === 'admin')
   const blind = said.creates.length > 0 || isOpaqueCall || tx.operations.some((op) => op.type === 'invoke_host_function' && op.call.type === 'upload')
-  const isLong = isCut(result) && tx.operations.some((op) => op.type === 'invoke_host_function')
   // The called contract chooses how many events it writes, so a long list can hide any transfer or approval.
   const isCutShort = result.coverage.simulation === 'partial'
-  const simulated = result.coverage.simulation === 'ok' && !isLong
+  const simulated = result.coverage.simulation === 'ok' && view !== undefined
   // The network runs the contract of a classic asset. Any other one can do anything under the name `transfer`, also with a right
   // it was given before, and only a simulation shows what. Setting up the contract of an asset or uploading code moves nothing.
   const isHidden = isCutShort || (!simulated && (isOpaqueCall || said.creates.some((item) => item.asset === null) || said.calls.some((call) => said.assetOf(call.contract) === call.contract)))
   const sum = (moves: { owner: string; asset: string; amount: bigint }[]) => moves.reduce((total, move) => (move.asset === XLM && move.owner === own ? total + move.amount : total), 0n)
-  // The check read the accounts, so it also lists what leaves another account that the wallet has a key for.
-  const seen = result.simulation.assetChanges.reduce((total, move) => (move.asset === XLM && move.to !== move.from && move.to !== own ? total + amountOf(move.amount) : total), 0n)
-  // Which assets a pool holds is not in the transaction, so without the answer of the check its share of XLM is not known.
-  const hasPool = mine('liquidity_pool_deposit') && !result.simulation.assetChanges.some((move) => move.from === own)
+  // Which assets a pool holds is not in the transaction, and neither is what is in a balance that is claimed.
+  const isUnread = view === undefined ? mine('liquidity_pool_deposit') || mine('claim_claimable_balance') : view.unread
+  const isAmountUnread = view === undefined ? mine('liquidity_pool_deposit') : view.spent === null
+  const hasNamelessAdmin = said.calls.some((call) => call.read.kind === 'admin' && call.read.to === null)
   return {
-    value: mine('account_merge') || result.reasons.some((item) => item.code === 'stellar_account_merge') ? 'all' : hasPool || isHidden || (blind && !simulated) ? null : most(most(sum(said.moves), sum(said.allowed)), seen),
+    // The check read the accounts, so its amount also has what leaves another account that the wallet has a key for.
+    value: mine('account_merge') || result.reasons.some((item) => item.code === 'stellar_account_merge') ? 'all' : isAmountUnread || isHidden || (blind && !simulated) ? null : most(most(sum(said.moves), sum(said.allowed)), BigInt(view?.spent ?? '0')),
     targets: targets.list,
     // A signer on the account can move everything in it.
-    unlimited: said.approvals.some((item) => item.unlimited) || result.simulation.approvals.some((item) => item.unlimited) ||
+    unlimited: said.approvals.some((item) => item.unlimited) || view?.unlimited === true ||
       tx.operations.some((op) => op.type === 'set_options' && op.signer !== null && op.signer.weight > 0 && op.signer.key.id !== own),
-    opaque: blind || input.isTemplate || input.unknownFields.length > 0, unread: input.isTemplate || isLong || isHidden,
+    opaque: blind || input.isTemplate || input.unknownFields.length > 0,
+    unread: input.isTemplate || input.unknownFields.length > 0 || isHidden || isUnread || hasHiddenSigner || hasNamelessAdmin,
   }
 }

@@ -67,6 +67,13 @@ export interface Facts {
   approvals: Approval[]
   /** The classic asset behind a token contract, when Custos can tell. */
   assetOf: (contract: string) => string
+  /** The events name more assets than Custos works out, so a token contract can be a classic asset without `assetOf` saying so. */
+  isNamesCut: boolean
+  /**
+   * Whoever the events name as getting something of an account that is judged, and of which token, one by one. `moves` is net and
+   * leaves out what has no amount, such as an NFT, which must not hide anybody from a spending policy.
+   */
+  witnessed: { to: string; asset: string }[]
 }
 
 export const ownerOf = (input: ParsedStellar, op: Operation): string => (op.source ?? input.envelope.tx.source).id
@@ -102,15 +109,17 @@ const NAMED_CAP = 30
  * The contract of a classic asset ends its events with the name of the asset. Any contract can write such a name, so a name
  * only counts when the address of its contract, which follows from the name, is the one that wrote it.
  */
-function assetFinder(accounts: ReadonlyMap<string, Answer<Account>>, sim: Simulated | null): (contract: string) => string {
+function assetFinder(accounts: ReadonlyMap<string, Answer<Account>>, sim: Simulated | null): Pick<Facts, 'assetOf' | 'isNamesCut'> {
   const texts = sim?.ok ? sim.events.flatMap(({ topics }) => { const last = topics.at(-1); return last?.type === 'string' ? [last.text] : [] }) : []
-  const named = [...new Set(texts)].filter((text) => hasValidCode(text) && decodeKey(issuerOf(text) ?? '')?.kind === 'G' && text.split(':').length === 2).slice(0, NAMED_CAP)
+  const names = [...new Set(texts)].filter((text) => hasValidCode(text) && decodeKey(issuerOf(text) ?? '')?.kind === 'G' && text.split(':').length === 2)
+  const named = names.slice(0, NAMED_CAP)
   const held = [...accounts.values()].flatMap((answer) => (answer.kind === 'ok' ? [...answer.value.holdings.keys()].filter((key) => key.includes(':') && !key.startsWith('pool:')) : []))
   let byContract: Map<string, string> | null = null
-  return (contract) => {
+  const assetOf = (contract: string) => {
     byContract ??= new Map([...KNOWN_ASSETS, ...held.slice(0, HOLDING_CAP), ...named].map((key) => [contractOf(key), key]))
     return byContract.get(contract) ?? contract
   }
+  return { assetOf, isNamesCut: names.length > named.length }
 }
 
 /** A balance put aside only stays with the owner when nobody else can claim it and nothing keeps the owner from it. */
@@ -127,7 +136,7 @@ const amountIn = (data: ScVal): bigint | null => {
 
 export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answer<Account>>, pools: ReadonlyMap<string, [string, string]>, sim: Simulated | null, now: bigint, claims: ReadonlyMap<string, Claim> = new Map(), cleared: ReadonlySet<string> = new Set()): Facts {
   const { signer, envelope: { tx, feeBump } } = input
-  const assetOf = assetFinder(accounts, sim)
+  const { assetOf, isNamesCut } = assetFinder(accounts, sim)
   const calls: Calls = { calls: [], creates: [] }
   const delegated = new Set<string>()
   const acting = new Set([tx.source.id, ...tx.operations.flatMap((op) => op.source?.id ?? [])])
@@ -165,7 +174,7 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
   const isUnsure = (id: string): boolean => !isDone.has(id) && part !== 'unnamed' && part !== 'none' && id !== signer && !delegated.has(id) && isAccount(id) && acting.has(id) && accounts.get(id)?.kind !== 'ok' && !cleared.has(id)
   const isMine = (id: string): boolean => (part === 'unnamed' || part === 'none' ? acting.has(id) : isUnsure(id) || (part !== 'pays' && (id === signer || signsFor(id))))
 
-  const facts: Facts = { acting: [...acting], isMine, isUnsure, cleared, part, moves: [], allowed: [], trades: [], tradeOf: new Map(), parties: new Map(), assets: new Map(), ...calls, approvals: [], assetOf }
+  const facts: Facts = { acting: [...acting], isMine, isUnsure, cleared, part, moves: [], allowed: [], trades: [], tradeOf: new Map(), parties: new Map(), assets: new Map(), ...calls, approvals: [], assetOf, isNamesCut, witnessed: [] }
   const meet = (id: string, role: Role) => {
     if (id !== signer && !facts.parties.has(id)) facts.parties.set(id, role)
   }
@@ -339,6 +348,7 @@ function contractFacts(facts: Facts, sim: Simulated | null, { send, touch, meet 
     const [name, a, b] = topics
     if (name?.type !== 'symbol' || a?.type !== 'address') continue
     const [asset, amount, first, second] = [assetOf(contract), amountIn(data), a.id, b?.type === 'address' ? b.id : null]
+    if ((name.text === 'transfer' || name.text === 'approve' || name.text === 'approve_for_all') && second !== null && second !== first && isMine(first)) facts.witnessed.push({ to: second, asset })
     if (name.text === 'approve' && second !== null && isMine(first)) {
       const limit = data.type === 'vec' ? amountIn(data.items[0] ?? data) : amountIn(data)
       if (limit !== null && !facts.approvals.some((item) => item.token === asset && item.owner === first && item.spender === second && BigInt(item.amount ?? 0) >= limit)) allow(contract, first, second, limit)
