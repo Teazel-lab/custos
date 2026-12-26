@@ -168,6 +168,9 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
       expect(await check({ blocklist: [G.MOON] }, G.connect([body]))).toEqual([CALLDATA])
       expect(await check({ allowlist: [G.MOON, G.FRIEND, G.jettonWallet(G.MOON)] }, G.connect([body]))).toEqual([CALLDATA])
     }
+    // The GRAM that goes with it is known all the same.
+    expect(await check({ maxValuePerTx: String(G.ONE) }, G.connect([send]))).toEqual([])
+    expect(await check({ maxValuePerTx: '5' }, G.connect([send]))).toEqual(['POLICY_MAX_VALUE'])
     // An item names its jetton, and a plain payment names everybody.
     const items = { valid_until: G.SOON, from: G.WALLET, items: [{ type: 'jetton', master: G.eq(G.MOON), destination: G.uq(G.FRIEND), amount: '5' }] }
     expect(await check({ blocklist: [G.MOON] }, items)).toEqual([LISTED])

@@ -261,10 +261,12 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
   // A wallet can read something in a field that Custos does not know.
   const isUnknown = input.unknownRequest || input.unknownFields.length > 0
   let [all, opaque, unread] = [false, isUnknown || input.deploy !== null, isUnknown || view?.unread === true || (view === undefined && input.deploy !== null)]
+  // The GRAM in a message is known also when the token or the party in it is not.
+  let isAmountUnread = input.unknownRequest || view?.unread === true
   for (const send of input.sends) {
     const body = read(send.body)
     if (!send.readable) {
-      unread = true
+      unread = isAmountUnread = true
       continue
     }
     if (send.to !== own) {
@@ -287,7 +289,7 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
     if (body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') {
       targets.add(body.to)
       targets.add(body.response)
-      if (body.to === null) unread = true
+      if (body.to === null) unread = isAmountUnread = true
       if (!CLEAR.has(body.forward.kind) || body.custom) opaque = true
     } else if (body.kind === 'jetton_burn') targets.add(body.response)
     else if (body.kind === 'ownership') targets.add(body.to)
@@ -301,7 +303,7 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
     // Whoever wrote the new code decides who can move the funds.
     if (control.kind === 'set_code') unread = true
   }
-  return { value: all ? 'all' : unread ? null : value, targets: targets.list, unlimited, opaque, unread }
+  return { value: all ? 'all' : isAmountUnread ? null : value, targets: targets.list, unlimited, opaque, unread }
 }
 
 /** The call names somebody, by what its method is for, and Custos could not read who. */
