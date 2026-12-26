@@ -542,6 +542,47 @@ describe('what only one chain has', () => {
     expect(await codes(message('Log in to app'))).toEqual([])
   })
 
+  describe('NEAR: wrapping, unwrapping and sending in one request', () => {
+    const NEAR = 10n ** 24n
+    const act = (receiverId: string, methodName: string, args: object, deposit: bigint) => ({ signerId: 'alice.near', receiverId, actions: [{ type: 'FunctionCall', params: { methodName, args, gas: '30000000000000', deposit: n(deposit) } }] })
+    const wrap = (amount: bigint) => act('wrap.near', 'near_deposit', {}, amount)
+    const unwrap = (amount: bigint) => act('wrap.near', 'near_withdraw', { amount: n(amount) }, 1n)
+    const send = (amount: bigint) => act('wrap.near', 'ft_transfer', { receiver_id: 'stranger.near', amount: n(amount) }, 1n)
+    const pay = (amount: bigint) => ({ signerId: 'alice.near', receiverId: 'bob.near', actions: [{ type: 'Transfer', params: { deposit: n(amount) } }] })
+    const request = (...transaction: object[]) => ({ chain: 'near', signerId: 'alice.near', transaction })
+    const viaMcp = async (body: object) => ((await (await call('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: body } }, { accept: 'application/json, text/event-stream' })).json()) as { result: { structuredContent: CheckResponse } }).result.structuredContent
+    const viaApi = async (body: object) => (await (await call('POST', '/check', body)).json()) as CheckResponse
+    const found = (out: CheckResponse) => ({ verdict: out.verdict, codes: out.reasons.map((item) => item.code).filter((code) => code.startsWith('POLICY_')) })
+    beforeEach(() => setNodes(WALLETS.near.nodes))
+
+    it.each([['POST /check', viaApi], ['hosted custos_check', viaMcp]] as const)('an unwrap never takes anything off what is spent: %s', async (_name, ask) => {
+      const [deposit, out, back] = [wrap(1000n * NEAR), send(1000n * NEAR), unwrap(1000n * NEAR)]
+      for (const [policy, expected] of [
+        [{ maxValuePerTx: n(NEAR), dailyCap: n(NEAR) }, ['POLICY_MAX_VALUE', 'POLICY_DAILY_CAP']], [{ maxValuePerTx: n(NEAR) }, ['POLICY_MAX_VALUE']], [{ dailyCap: n(NEAR) }, ['POLICY_DAILY_CAP']],
+      ] as [Record<string, unknown>, string[]][]) {
+        for (const list of [[deposit, out], [deposit, out, back], [back, deposit, out], [deposit, back, out], [deposit, back], [deposit, out, unwrap(10n ** 30n)]]) {
+          store('near', policy)
+          expect(found(await ask(request(...list))), JSON.stringify([policy, list])).toEqual({ verdict: 'danger', codes: expected })
+        }
+      }
+    })
+
+    it('names the whole amount, and the actions of one transaction count the same way', async () => {
+      store('near', { maxValuePerTx: n(NEAR) })
+      const out = await viaApi(request(wrap(3n * NEAR), unwrap(2n * NEAR), pay(4n * NEAR)))
+      expect(out.reasons.find((item) => item.code === 'POLICY_MAX_VALUE')!.message).toContain(`Value ${7n * NEAR} yoctoNEAR`)
+      const one = { ...wrap(3n * NEAR), actions: [...wrap(3n * NEAR).actions, ...unwrap(3n * NEAR).actions] }
+      expect(found(await viaApi(request(one))).codes).toEqual(['POLICY_MAX_VALUE'])
+    })
+
+    it('ordinary requests are judged as before', async () => {
+      store('near', { maxValuePerTx: n(5n * NEAR), dailyCap: n(5n * NEAR) })
+      // Unwrapping alone, unwrapping to pay, wrapping within the limit, and wNEAR that was wrapped earlier.
+      for (const list of [[unwrap(1000n * NEAR)], [unwrap(5n * NEAR), pay(5n * NEAR)], [wrap(5n * NEAR), send(5n * NEAR)], [wrap(2n * NEAR), wrap(3n * NEAR)], [send(1000n * NEAR)]]) expect(await codes(request(...list)), JSON.stringify(list)).toEqual([])
+      expect(await codes(request(unwrap(6n * NEAR), pay(6n * NEAR)))).toEqual(['POLICY_MAX_VALUE', 'POLICY_DAILY_CAP'])
+    })
+  })
+
   it('TON: counts every message, and a send mode for the whole balance is no amount', async () => {
     store('ton', { maxValuePerTx: '5' })
     const to = `0:${'cd'.repeat(32)}`

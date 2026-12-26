@@ -53,6 +53,8 @@ export interface Facts {
   tokens: Set<string>
   /** Yocto NEAR that becomes wNEAR, by owner. Unwrapping counts the other way. */
   wrapped: Map<string | null, bigint>
+  /** The same without what is unwrapped. Each transaction of a request runs on its own, so an unwrap that fails gives nothing back. */
+  deposited: Map<string | null, bigint>
 }
 
 const OPERATOR_ANY = '*'
@@ -81,7 +83,7 @@ export function collect({ transactions, delegates, isClaimed }: ParsedNear): Fac
   units.push(...delegates.map((item) => delegateUnit(item.delegate, item.signature, null)))
   const out: Facts = {
     units, owners: [...new Set(units.flatMap((item) => (item.signer === null ? [] : [item.signer])))],
-    moves: [], approvals: [], parties: new Map(), tokens: new Set(), wrapped: new Map(),
+    moves: [], approvals: [], parties: new Map(), tokens: new Set(), wrapped: new Map(), deposited: new Map(),
   }
   for (const item of units) for (const step of item.steps) collectStep(item, step, isClaimed, out)
   return out
@@ -190,5 +192,6 @@ function collectStep({ signer, receiver }: Unit, { action, call }: Step, isClaim
     case 'unwrap':
       out.tokens.add(WNEAR)
       out.wrapped.set(signer, (out.wrapped.get(signer) ?? 0n) + (call!.kind === 'wrap' ? deposit : -call!.amount))
+      if (call!.kind === 'wrap') out.deposited.set(signer, (out.deposited.get(signer) ?? 0n) + deposit)
   }
 }

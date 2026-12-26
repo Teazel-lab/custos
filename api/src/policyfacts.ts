@@ -248,8 +248,8 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
   }
   for (const id of said.parties.keys()) targets.add(id)
   for (const token of said.tokens) targets.add(token)
-  let value = said.wrapped.get(own) ?? 0n
-  value = most(value, 0n)
+  // What is unwrapped is never taken off: the transactions of one request run on their own, and an unwrap can fail while the rest goes on.
+  let value = said.deposited.get(own) ?? 0n
   for (const move of said.moves) if (move.asset === NEAR && move.owner === own) value += move.amount
   return {
     value: all ? 'all' : value, targets: targets.list,
