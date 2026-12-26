@@ -165,7 +165,9 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
   ] as [string, G.World][])('does not pass a raw transfer or burn when %s', async (_state, world) => {
     G.install({ jettons: mine(G.MOON), ...world })
     for (const body of [send, G.msg(G.eq(G.jettonWallet(G.MOON)), G.ONE / 20n, G.burnBody(5n))]) {
-      expect(await check({ blocklist: [G.MOON] }, G.connect([body]))).toEqual([CALLDATA])
+      // The simulation can still show a burn reaching the jetton master. A transfer never names it.
+      expect(await check({ blocklist: [G.MOON] }, G.connect([body]))).toEqual([...(body === send || world.down ? [] : [LISTED]), CALLDATA])
+      expect(await check({ blocklist: [G.STRANGER] }, G.connect([body]))).toEqual([CALLDATA])
       expect(await check({ allowlist: [G.MOON, G.FRIEND, G.jettonWallet(G.MOON)] }, G.connect([body]))).toEqual([CALLDATA])
     }
     // The GRAM that goes with it is known all the same.
@@ -193,7 +195,9 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
       G.connect([G.msg(at, G.ONE / 20n, G.opBody(OP.jettonTransfer))]),
       G.connect([G.msg(at, G.ONE / 20n, G.opBody(0x642b7d07, (b) => b.address(G.STRANGER)))]),
       G.connect([G.msg(G.FRIEND)], { extra: { to: G.STRANGER } }),
-    ]) expect(await check({ blocklist: [G.STRANGER] }, request)).toEqual([CALLDATA])
+    ]) expect(await check({ blocklist: [G.person(0x999)] }, request)).toEqual([CALLDATA])
+    // An address in such a body is found all the same.
+    expect(await check({ blocklist: [G.STRANGER] }, G.connect([G.msg(at, G.ONE / 20n, G.opBody(0x642b7d07, (b) => b.address(G.STRANGER)))]))).toEqual([LISTED, CALLDATA])
   })
 
   it('finds whoever gets a message that only the simulation shows', async () => {
@@ -348,7 +352,9 @@ describe.each(WAYS)('NEAR: %s', (_name, ask) => {
     ['a deposit to NEAR Intents for somebody it cannot read', act(N.USDT, 'ft_transfer_call', { receiver_id: 'intents.near', amount: '5', msg: '{"to":"evil-drainer.near"}' })],
     ['a field it does not know', act(N.USDT, 'ft_transfer', { receiver_id: N.FRIEND, amount: '5' }, { beneficiary: N.STRANGER })],
   ])('does not vouch for %s', async (_what, transaction) => {
-    expect(await check(policy, transaction)).toEqual([CALLDATA])
+    expect(await check({ blocklist: ['nobody.near'] }, transaction)).toEqual([CALLDATA])
+    // Where the account stands in arguments that are not decoded, it is named as well.
+    expect(await check(policy, transaction)).toContain(CALLDATA)
     expect(await check({ denyUnlimitedApprovals: true }, transaction)).toEqual([UNLIMITED])
   })
 

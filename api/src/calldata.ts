@@ -24,6 +24,10 @@ const SAFE_TRANSFER_DATA = 'b88d4fde'
 const ZERO = '0x' + '0'.repeat(40)
 /** ERC-1155 safeTransferFrom(address,address,uint256,uint256,bytes). */
 const SAFE_TRANSFER_1155 = 'f242432a'
+/** ERC-1155 safeBatchTransferFrom(address,address,uint256[],uint256[],bytes). */
+const SAFE_BATCH_TRANSFER_1155 = '2eb2c2d6'
+/** decreaseAllowance and decreaseApproval(address,uint256), and lockdown((address,address)[]) on Permit2. They only take rights away. */
+const LOWERING = new Set(['a457c2d7', '66188463', 'cc53287f'])
 /** More rows than this are not all read, and the batch is then danger. */
 const PERMIT_BATCH_ROWS = 16
 
@@ -129,10 +133,28 @@ export function isDecodedCall(tx: Tx): boolean {
   const rule = CONTROL_RULES.get(selector)
   if (rule) return hasWords(tx.data, Math.max(rule.at, rule.flag ?? -1, rule.kind === 'credit' ? 1 : -1) + 1)
   if (selector === SAFE_TRANSFER_1155) return hasWords(tx.data, 4)
+  if (selector === SAFE_BATCH_TRANSFER_1155) return isBatchReadable(tx.data)
   if (HUB_CALLS.has(selector)) return tx.chainId === 56 && to === HUB_56
   if (REGISTRY_CALLS.has(selector)) return to === REGISTRIES[tx.chainId]
   if (WRAP_CALLS.has(selector)) return to === wrappedNative(tx.chainId)
   return false
+}
+
+/** Whoever such a call names loses something, so a blocklist has no reason to stop it. */
+export function onlyLowers(data: string): boolean {
+  return LOWERING.has(selectorOf(data))
+}
+
+/** The ids and the amounts of a batch are there, one for one. A token refuses anything else. */
+function isBatchReadable(data: string): boolean {
+  const args = strip0x(data).slice(8)
+  const count = (index: number): number | null => {
+    const offset = Number(wordAt(data, index) ?? -1n)
+    const length = Number.isSafeInteger(offset) ? Number(wordFrom(args, offset) ?? -1n) : -1
+    return length >= 0 && (offset + 32 + length * 32) * 2 <= args.length ? length : null
+  }
+  const ids = count(2)
+  return hasWords(data, 5) && ids !== null && ids === count(3)
 }
 
 function hasWords(data: string, count: number): boolean {
@@ -244,7 +266,7 @@ export function decodeCalldata(tx: Tx): DecodedCall {
     if (recipient && recipient !== ZERO) spenders.add(recipient)
   }
 
-  if (selector === SAFE_TRANSFER || selector === SAFE_TRANSFER_DATA || selector === SAFE_TRANSFER_1155) {
+  if (selector === SAFE_TRANSFER || selector === SAFE_TRANSFER_DATA || selector === SAFE_TRANSFER_1155 || selector === SAFE_BATCH_TRANSFER_1155) {
     const recipient = addressAt(tx.data, 1)
     if (isAddress(to)) tokens.add(to)
     if (recipient && recipient !== ZERO) spenders.add(recipient)

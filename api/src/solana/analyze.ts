@@ -1,6 +1,7 @@
 import type { Approval, AssetChange, Reason, ValueUsd } from '../types'
 import { decodeIx, innerInstructions, isDecodedProgram, isPlainTokenOut, isUndecoded, tokenFlow, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
 import type { Role } from '../lookalike'
+import { hexOf } from '../mentions'
 import { nonceAdvance, nonceReason } from './nonce'
 import { ATA_PROGRAM, isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
 import { shortKey, solText, tokenText } from './plain'
@@ -88,6 +89,8 @@ export interface SolanaPolicyView {
   unlimited: boolean
   opaque: boolean
   unread: boolean
+  /** The accounts and the data, in hex, of the instructions that Custos has no reading of. An NFT program can name a receiver only there. */
+  dark: { accounts: string[]; data: string[] }
 }
 
 interface Bal {
@@ -811,7 +814,13 @@ export function analyze(input: AnalyzeInput): Analysis {
       return mint === NATIVE_MINT || (mint === null && (funded.has(flow.from!) || flow.from === wrappedOwn))
     })
     const value = solSeen ? (solOut > stated ? solOut : stated) : opaque || leavesOwn ? null : funding
-    return { value: value?.toString() ?? null, targets, unlimited: approvalList.some((item) => item.unlimited), opaque, unread: hidden }
+    // The accounts of a Jupiter route are pools and mints on the way. Whoever gains something there is compared by the balances.
+    const routes = new Set(top.filter((ix) => ix.programId === JUPITER_V6_PROGRAM).map((ix) => ix.at))
+    const dark = ixs.filter((ix) => undecoded.includes(ix) || (!isDecodedProgram(ix.programId) && !knownProgram(ix.programId) && !routes.has(ix.at)))
+    return {
+      value: value?.toString() ?? null, targets, unlimited: approvalList.some((item) => item.unlimited), opaque, unread: hidden,
+      dark: { accounts: [...new Set(dark.flatMap((ix) => [ix.programId, ...ix.accounts]))].filter((account) => account !== signer), data: dark.flatMap((ix) => (ix.data === null ? [] : [hexOf(ix.data)])) },
+    }
   }
 
   /** The signer's own SOL coming home is no return, as in `solBack`. */

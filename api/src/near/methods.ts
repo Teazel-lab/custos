@@ -46,6 +46,58 @@ export function jsonArgs(args: Uint8Array): Args | null {
   }
 }
 
+/** JSON inside JSON, or in base64 inside it, goes no deeper than this in practice. */
+const MAX_NESTING = 5
+
+/**
+ * Every name and every text in the arguments, also inside JSON that is a text or base64 itself, as routers and DAOs take it.
+ * The arguments as a whole are one text more, with a character for each byte, because not every contract takes JSON.
+ */
+export function textsIn(bytes: Uint8Array): { text: string; isName: boolean }[] {
+  const out = [{ text: Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''), isName: false }]
+  const nested = (text: string, depth: number): boolean => {
+    if (depth > MAX_NESTING || !/^\s*[[{]/.test(text)) return false
+    try {
+      walk(JSON.parse(text), depth + 1)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const walk = (value: unknown, depth: number): void => {
+    if (typeof value === 'string') {
+      out.push({ text: value, isName: false })
+      if (nested(value, depth) || !/^[A-Za-z0-9+/]{8,}={0,2}$/.test(value)) return
+      try {
+        nested(atob(value), depth)
+      } catch {
+        // Not base64.
+      }
+    } else if (value && typeof value === 'object') {
+      for (const [name, item] of Object.entries(value)) {
+        if (!Array.isArray(value)) out.push({ text: name, isName: true })
+        walk(item, depth)
+      }
+    }
+  }
+  nested(utf8(bytes) ?? '', 0)
+  return out
+}
+
+/**
+ * Whether one of the texts has this account ID in it. An ID without a dot can be an ordinary word, so it has to be the whole of a
+ * value. Any other one may stand in a longer text, but not as a part of a longer ID.
+ */
+export function namesAccount(texts: { text: string; isName: boolean }[], account: string): boolean {
+  const isWord = !account.includes('.') && account.length < 32
+  const isPart = (char: string | undefined) => char !== undefined && /[a-z0-9._-]/.test(char)
+  return texts.some(({ text, isName }) => {
+    if (isWord) return !isName && text === account
+    for (let at = text.indexOf(account); at >= 0; at = text.indexOf(account, at + 1)) if (!isPart(text[at - 1]) && !isPart(text[at + account.length])) return true
+    return false
+  })
+}
+
 /** The SDK writes a u128 as a decimal string and refuses anything else. */
 const u128 = (value: unknown): bigint | null => (typeof value === 'string' && /^\d{1,39}$/.test(value) && BigInt(value) < 1n << 128n ? BigInt(value) : null)
 const id = (value: unknown): string | null => (isAccountId(value) ? value : null)

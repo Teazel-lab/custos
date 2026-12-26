@@ -84,6 +84,28 @@ export class Cell {
   }
 }
 
+/** Finds bytes at any bit of the cells and of everything below them, because in TON an address starts at any bit. */
+export function bitSearch(roots: readonly Cell[]): (wanted: Uint8Array) => boolean {
+  const bitsOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(2).padStart(8, '0')).join('')
+  let texts: string[] | null = null
+  const read = (): string[] => {
+    // A small input can point at one large cell many times.
+    const seen = new Set<Cell>()
+    const open = [...roots]
+    for (let cell = open.pop(); cell; cell = open.pop()) {
+      if (seen.has(cell)) continue
+      seen.add(cell)
+      open.push(...cell.refs)
+    }
+    return [...seen].map((cell) => bitsOf(cell.bytes).slice(0, cell.length))
+  }
+  return (wanted) => {
+    texts ??= read()
+    const bits = bitsOf(wanted)
+    return texts.some((text) => text.includes(bits))
+  }
+}
+
 function exoticType(bytes: Uint8Array, length: number): number {
   const type = length >= 8 ? bytes[0]! : 0
   return type >= PRUNED && type <= MERKLE_UPDATE ? type : fail('An exotic cell has an unknown type.')

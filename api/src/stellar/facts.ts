@@ -74,6 +74,8 @@ export interface Facts {
    * leaves out what has no amount, such as an NFT, which must not hide anybody from a spending policy.
    */
   witnessed: { to: string; asset: string }[]
+  /** Whoever the events name as getting something of anybody, or a contract of an account that is judged. */
+  receivers: Set<string>
 }
 
 export const ownerOf = (input: ParsedStellar, op: Operation): string => (op.source ?? input.envelope.tx.source).id
@@ -174,7 +176,7 @@ export function collect(input: ParsedStellar, accounts: ReadonlyMap<string, Answ
   const isUnsure = (id: string): boolean => !isDone.has(id) && part !== 'unnamed' && part !== 'none' && id !== signer && !delegated.has(id) && isAccount(id) && acting.has(id) && accounts.get(id)?.kind !== 'ok' && !cleared.has(id)
   const isMine = (id: string): boolean => (part === 'unnamed' || part === 'none' ? acting.has(id) : isUnsure(id) || (part !== 'pays' && (id === signer || signsFor(id))))
 
-  const facts: Facts = { acting: [...acting], isMine, isUnsure, cleared, part, moves: [], allowed: [], trades: [], tradeOf: new Map(), parties: new Map(), assets: new Map(), ...calls, approvals: [], assetOf, isNamesCut, witnessed: [] }
+  const facts: Facts = { acting: [...acting], isMine, isUnsure, cleared, part, moves: [], allowed: [], trades: [], tradeOf: new Map(), parties: new Map(), assets: new Map(), ...calls, approvals: [], assetOf, isNamesCut, witnessed: [], receivers: new Set() }
   const meet = (id: string, role: Role) => {
     if (id !== signer && !facts.parties.has(id)) facts.parties.set(id, role)
   }
@@ -353,6 +355,10 @@ function contractFacts(facts: Facts, sim: Simulated | null, { send, touch, meet 
       const limit = data.type === 'vec' ? amountIn(data.items[0] ?? data) : amountIn(data)
       if (limit !== null && !facts.approvals.some((item) => item.token === asset && item.owner === first && item.spender === second && BigInt(item.amount ?? 0) >= limit)) allow(contract, first, second, limit)
     }
+    // An app can pass on what it takes. A mint names the receiver last, after the admin when that one is named too.
+    if (name.text === 'transfer' && second !== null) facts.receivers.add(second)
+    if (name.text === 'mint') facts.receivers.add(second ?? first)
+    if (name.text === 'set_admin' && data.type === 'address' && isMine(first)) facts.receivers.add(data.id)
     if (amount === null) continue
     if (name.text === 'transfer' && second !== null && first !== second) {
       if (isMine(first)) seen.push({ owner: first, asset, to: second, amount, kind: 'sent' })

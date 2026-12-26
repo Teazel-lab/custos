@@ -899,7 +899,7 @@ async function starknetCheckTool(env: AppEnv, args: object, ctx?: Background): P
   const tx = parseStarknetTx(args)
   const cached = await cachedStarknetCheck(env, tx)
   if (!cached.hit) logStarknetCheck('mcp', 'free', cached.result)
-  const result = await applyChainPolicy(env, 'starknet', tx.account, () => starknetFacts(tx, cached.result), cached.result, requestTextOf(args))
+  const result = await applyChainPolicy(env, 'starknet', tx.account, () => starknetFacts(tx, cached.result, cached.policyView), cached.result, requestTextOf(args))
   trackStarknetCheck(ctx, env.CACHE, tx.account, result.verdict)
   return checkView(result)
 }
@@ -917,7 +917,7 @@ async function tronCheckTool(env: AppEnv, args: object, ctx?: Background): Promi
   const input = parseTronTx(args)
   const cached = await cachedTronCheck(mcpGoPlus(env), input)
   if (!cached.hit) logTronCheck('mcp', 'free', cached.result)
-  const result = await applyChainPolicy(env, 'tron', cached.result.owner, () => tronFacts(input, cached.result), cached.result, requestTextOf(args))
+  const result = await applyChainPolicy(env, 'tron', cached.result.owner, () => tronFacts(input, cached.result, cached.policyView), cached.result, requestTextOf(args))
   trackTronCheck(ctx, env.CACHE, cached.result.owner, result.verdict)
   return checkView(result)
 }

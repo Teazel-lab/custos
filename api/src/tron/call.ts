@@ -45,7 +45,7 @@ export interface TronCall {
 }
 
 const NAMES: ReadonlyMap<string, string> = new Map([
-  ['a9059cbb', 'transfer'], ['23b872dd', 'transferFrom'], ['42842e0e', 'safeTransferFrom'], ['b88d4fde', 'safeTransferFrom'], ['f242432a', 'safeTransferFrom'],
+  ['a9059cbb', 'transfer'], ['23b872dd', 'transferFrom'], ['42842e0e', 'safeTransferFrom'], ['b88d4fde', 'safeTransferFrom'], ['f242432a', 'safeTransferFrom'], ['2eb2c2d6', 'safeBatchTransferFrom'],
   ['095ea7b3', 'approve'], ['39509351', 'increaseAllowance'], ['d73dd623', 'increaseApproval'], ['a457c2d7', 'decreaseAllowance'], ['66188463', 'decreaseApproval'],
   ['a22cb465', 'setApprovalForAll'], ['d505accf', 'permit'], ['8fcbaf0c', 'permit'], ['87517c45', 'Permit2 approve'], ['2b67b570', 'Permit2 permit'], ['2a2d80d1', 'Permit2 permit'],
   ['d0e30db0', 'deposit'], ['2e1a7d4d', 'withdraw'],
@@ -114,5 +114,7 @@ function transfers(owner: string, contract: string, selector: string, data: stri
   if (selector === '23b872dd') return [{ asset: contract, from: tron(first), to: tron(second), amount: wordAt(data, 2) as bigint }]
   if (selector === '42842e0e' || selector === 'b88d4fde') return [{ asset: contract, from: tron(first), to: tron(second), amount: 1n, nft: true }]
   if (selector === 'f242432a') return [{ asset: contract, from: tron(first), to: tron(second), amount: wordAt(data, 3) as bigint, nft: true }]
+  // The event of a batch is read the same way, whatever is in it.
+  if (selector === '2eb2c2d6') return [{ asset: contract, from: tron(first), to: tron(second), amount: 1n, nft: true }]
   return []
 }

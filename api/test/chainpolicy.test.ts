@@ -891,7 +891,7 @@ describe('what only one chain has', () => {
   it('Solana: the wallet behind a token account counts, by either name', async () => {
     const { applyChainPolicy } = await import('../src/policy')
     const { solanaFacts } = await import('../src/policyfacts')
-    const view = { value: '5', targets: [{ label: 'x', ids: [V.solanaTx.theirs, V.solanaTx.friend] }], unlimited: false, opaque: false, unread: false }
+    const view = { value: '5', targets: [{ label: 'x', ids: [V.solanaTx.theirs, V.solanaTx.friend] }], unlimited: false, opaque: false, unread: false, dark: { accounts: [], data: [] } }
     const result = { verdict: 'safe', score: 100, complete: true, reasons: [], explanation: '', summary: 'It sends. No risk signals were found.', simulation: { approvals: [], assetChanges: [] } } as unknown as CheckResponse
     const run = async (policy: Record<string, unknown>) => {
       store('solana', policy)

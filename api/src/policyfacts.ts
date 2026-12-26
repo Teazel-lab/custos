@@ -1,11 +1,16 @@
 import type { CheckResponse } from './types'
+import { hexOf, isNumberLike, isWrittenIn } from './mentions'
+import { RIGHTS } from './messages'
 import { collect as collectNear } from './near/facts'
 import { intentsOf } from './near/message'
-import { readInstruction, type NearCall } from './near/methods'
+import { namesAccount, readInstruction, textsIn, type NearCall } from './near/methods'
 import type { ParsedNear } from './near/parse'
 import { INTENTS, NEAR } from './near/tokens'
 import type { SolanaPolicyView } from './solana/analyze'
+import { base58Decode } from './solana/bytes'
 import { analyze as analyzeStarknet } from './starknet/analyze'
+import type { StarknetPolicyView } from './starknet/check'
+import { feltHex } from './starknet/felt'
 import type { StarknetTx } from './starknet/parse'
 import { SN_STRK, starknetToken } from './starknet/tokens'
 import { collect as collectStellar } from './stellar/facts'
@@ -19,9 +24,12 @@ import { pureAddress, pureAddresses, type SuiArgument, type SuiTransactionData }
 import type { ParsedSui } from './sui/parse'
 import type { SuiPolicyView } from './sui/check'
 import { bodyReader, type TonBody } from './ton/body'
+import { bitSearch, hexToBytes, type Cell } from './ton/cell'
 import type { TonPolicyView } from './ton/check'
 import type { ParsedTon } from './ton/parse'
+import { evmHex } from './tron/address'
 import { collectFacts as collectTron } from './tron/analyze'
+import type { TronPolicyView } from './tron/check'
 import { TRON_NOT_SIMULATED } from './tron/plain'
 import type { ParsedTron } from './tron/parse'
 import { isUnlimited as isTronUnlimited, tronToken, TRX } from './tron/tokens'
@@ -49,6 +57,11 @@ export interface PolicyFacts {
   opaque: boolean
   /** There is, or there can be, a party or an allowance that Custos could not read. A blocklist could name it. */
   unread: boolean
+  /**
+   * Whether an address stands in a part that Custos has in hand and that names no party by itself: the data of a call it does not
+   * decode, or a payment between others in the simulation. Only a blocklist asks, because it says nothing about anybody else.
+   */
+  mentions: (address: string) => boolean
 }
 
 type Seen = Pick<CheckResponse, 'simulation'>
@@ -91,11 +104,16 @@ class Targets {
 
 /** The check resolves lookup tables and token account owners, so its own view is used. Without one nothing counts as read. */
 export function solanaFacts(view: SolanaPolicyView | undefined): PolicyFacts {
-  if (!view) return { value: null, targets: [], unlimited: false, opaque: true, unread: true }
-  return { value: view.value === null ? null : BigInt(view.value), targets: view.targets, unlimited: view.unlimited, opaque: view.opaque, unread: view.unread }
+  if (!view?.dark) return { value: null, targets: [], unlimited: false, opaque: true, unread: true, mentions: () => false }
+  const { accounts, data } = view.dark
+  return {
+    value: view.value === null ? null : BigInt(view.value), targets: view.targets, unlimited: view.unlimited, opaque: view.opaque, unread: view.unread,
+    mentions: (address) => accounts.includes(address) || data.some((hex) => isWrittenIn(hex, hexOf(base58Decode(address)!))),
+  }
 }
 
-export function starknetFacts(tx: StarknetTx, result: Simulated): PolicyFacts {
+/** `view` is what the check saw in the events. Without it nothing in the simulation counts as read. */
+export function starknetFacts(tx: StarknetTx, result: Simulated, view: StarknetPolicyView | undefined): PolicyFacts {
   const own = tx.account
   const said = analyzeStarknet(tx, { kind: 'unavailable' })
   const targets = new Targets(own)
@@ -123,10 +141,13 @@ export function starknetFacts(tx: StarknetTx, result: Simulated): PolicyFacts {
   // A contract that is not a known token can do anything under the name `transfer`, and only a simulation shows what.
   const isBlind = opaque || tx.calls.some((call) => call.to !== own && !starknetToken(call.to))
   // One that reverted, or that no node ran, shows as little. The contract can also fail in a simulation on purpose.
-  const isHidden = isCutTrace || (isBlind && !simulated)
+  const isHidden = isCutTrace || (isBlind && (!simulated || view === undefined))
+  const isDark = (call: StarknetTx['calls'][number]) => call.to === own || analyzeStarknet({ ...tx, calls: [call] }, { kind: 'unavailable' }).gaps.some((gap) => gap.kind === 'contract')
+  const written = new Set(tx.calls.filter(isDark).flatMap((call) => call.calldata.map((felt) => feltHex(BigInt(felt)))))
   return {
     value: isHidden ? null : most(stated, simulated ? netOut(result, SN_STRK, own) : 0n),
     targets: targets.list, unlimited: approvals.some((item) => item.unlimited), opaque, unread: isHidden || isOwnCall,
+    mentions: (address) => (written.has(address) && !isNumberLike(address)) || view?.named.includes(address) === true,
   }
 }
 
@@ -141,6 +162,13 @@ function isTyped(tx: SuiTransactionData, argument: SuiArgument, steps = tx.comma
   if (!source || steps <= 0) return false
   if (source.kind === 'split') return isTyped(tx, source.coin, steps - 1)
   return source.kind === 'publish' || (source.kind === 'moveCall' && KNOWN_PACKAGES.has(source.package))
+}
+
+/** The plain values behind an argument, in hex. A list can be put together one command earlier. */
+function inputsOf(tx: SuiTransactionData, argument: SuiArgument): string[] {
+  const read = (item: SuiArgument): string[] => { const input = item.kind === 'input' ? tx.inputs[item.index] : undefined; return input?.kind === 'pure' ? [hexOf(input.bytes)] : [] }
+  const source = argument.kind === 'result' ? tx.commands[argument.index] : undefined
+  return source?.kind === 'makeVec' ? source.elements.flatMap(read) : read(argument)
 }
 
 /** `view` is what the check saw, with nothing left out for length. Without it there is no amount, and nothing counts as read. */
@@ -187,6 +215,8 @@ export function suiFacts(input: ParsedSui, result: Simulated, view: SuiPolicyVie
     for (const type of said.coinTypes) token(type)
     for (const call of said.calls) if (KNOWN_PACKAGES.has(call.package)) call.typeArguments.forEach(token)
   }
+  // An app gets its receivers as plain arguments. Those of a framework call were read above.
+  const plain = data.commands.flatMap((command) => (command.kind !== 'moveCall' || KNOWN_PACKAGES.has(command.package) ? [] : command.arguments.flatMap((argument) => inputsOf(data, argument))))
   const isBlind = !ran && (said.packages.length > 0 || (said.sendsTo.length > 0 && data.commands.some((command) => command.kind === 'transfer' && !command.objects.every((object) => isTyped(data, object)))))
   return {
     // A coin object is only an id in the bytes. What is in it shows in the simulation alone.
@@ -195,6 +225,7 @@ export function suiFacts(input: ParsedSui, result: Simulated, view: SuiPolicyVie
     opaque: !simulated || said.packages.length > 0 || said.publishes || said.upgrades.length > 0,
     unread: isCut(result) || isBlind || result.coverage.simulation === 'partial' || view === undefined || view.isUnread || said.sendsTo.includes(null) || named.includes(null) ||
       said.allowances.some((item) => item.spender === null || item.coinType === null) || result.simulation.assetChanges.some((move) => move.from === own && move.to === 'unknown' && said.packages.length === 0),
+    mentions: (address) => plain.some((hex) => isWrittenIn(hex, address)),
   }
 }
 
@@ -204,7 +235,8 @@ const NAMED_IN: Partial<Record<string, string>> = {
   AccountCreateContract: 'account_address', TriggerSmartContract: 'contract_address',
 }
 
-export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { code: string; message: string }[] }): PolicyFacts {
+/** `view` is what the check saw in the events. Without it nothing in the simulation counts as read. */
+export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { code: string; message: string }[] }, view: TronPolicyView | undefined): PolicyFacts {
   const { owner, decoded, unread, type } = tx.contract
   const said = collectTron(tx, null)
   const targets = new Targets(owner)
@@ -215,8 +247,8 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
     targets.add(approval.spender)
     targets.add(approval.token)
   }
-  // An event can also hand over a contract of the wallet. Only the finding says to whom.
-  for (const { code, message } of result.reasons) if (code === 'ownership_transfer') for (const address of message.match(/\bT[1-9A-HJ-NP-Za-km-z]{33}\b/g) ?? []) targets.add(address)
+  // An event can also hand over a contract of the wallet, or a right on one. Only the finding says to whom.
+  for (const { code, message } of result.reasons) if (RIGHTS.has(code)) for (const address of message.match(/\bT[1-9A-HJ-NP-Za-km-z]{33}\b/g) ?? []) targets.add(address)
   let hasTrc10 = false
   for (const move of result.simulation.assetChanges) {
     if (move.from !== owner) continue
@@ -243,7 +275,8 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
       // Whoever gets a permission on the account can take everything, not only one token.
       (type === 'AccountPermissionUpdateContract' && said.parties.size > 0),
     opaque: !isRead || hasTrc10 || (said.call !== null && !said.call.decoded),
-    unread: !isRead || isCut(result) || isCutShort || isNameless || (isBlind && (isPatchy || result.coverage.simulation !== 'ok')) || said.call?.reasons.some((reason) => reason.code === 'permit_batch_unreadable') === true,
+    unread: !isRead || isCut(result) || isCutShort || isNameless || (isBlind && (isPatchy || view === undefined || result.coverage.simulation !== 'ok')) || said.call?.reasons.some((reason) => reason.code === 'permit_batch_unreadable') === true,
+    mentions: (address) => view?.named.includes(address) === true || (said.call !== null && !said.call.decoded && isWrittenIn(tx.contract.value.data as string, evmHex(address))),
   }
 }
 
@@ -263,6 +296,8 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
   let [all, opaque, unread] = [false, isUnknown || input.deploy !== null, isUnknown || view?.unread === true || (view === undefined && input.deploy !== null)]
   // The GRAM in a message is known also when the token or the party in it is not.
   let isAmountUnread = input.unknownRequest || view?.unread === true
+  /** Bodies with something in them that Custos does not decode. The receiver of a swap can be in there. */
+  const dark: Cell[] = []
   for (const send of input.sends) {
     const body = read(send.body)
     if (!send.readable) {
@@ -274,6 +309,7 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
       if (send.mode !== null && (send.mode & 128) !== 0) all = true
     }
     if (send.extra.length > 0 || send.init !== null || !CLEAR.has(body.kind)) opaque = true
+    if (send.body !== null && (!CLEAR.has(body.kind) || ('forward' in body && !CLEAR.has(body.forward.kind)) || ('custom' in body && body.custom))) dark.push(send.body)
     if (send.to === null && send.master === undefined) unread = true
     if (body.kind === 'jetton_transfer' || body.kind === 'jetton_burn') {
       // The contract that gets the message is the wallet's own jetton wallet, which nobody knows by its address. Custos asks the
@@ -303,7 +339,12 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
     // Whoever wrote the new code decides who can move the funds.
     if (control.kind === 'set_code') unread = true
   }
-  return { value: all ? 'all' : isAmountUnread ? null : value, targets: targets.list, unlimited, opaque, unread }
+  const isInBody = bitSearch(dark)
+  return {
+    value: all ? 'all' : isAmountUnread ? null : value, targets: targets.list, unlimited, opaque, unread,
+    // The address is the workchain, a colon and the 32 bytes that a cell has.
+    mentions: (address) => view?.named?.includes(address) === true || (!isNumberLike(address.slice(-64)) && isInBody(hexToBytes(address.slice(-64)))),
+  }
 }
 
 /** The call names somebody, by what its method is for, and Custos could not read who. */
@@ -322,12 +363,14 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
     // A plain login text moves nothing. An order for NEAR Intents moves tokens Custos only partly lists.
     const isOrder = intentsOf(input.message.message) !== null
     for (const move of result.simulation.assetChanges) if (move.from === own) targets.add(move.to)
-    return { value: isOrder ? null : 0n, targets: targets.list, unlimited: result.simulation.approvals.some((item) => item.unlimited), opaque: isOrder, unread: isOrder }
+    return { value: isOrder ? null : 0n, targets: targets.list, unlimited: result.simulation.approvals.some((item) => item.unlimited), opaque: isOrder, unread: isOrder, mentions: () => false }
   }
   const said = collectNear(input)
   // A wallet can read something in a field that Custos does not know.
   const isUnknown = input.unknownFields.length > 0
   let [all, opaque, unread] = [false, isUnknown, isUnknown]
+  /** What stands in the arguments of the calls that Custos does not decode in full. */
+  const texts: ReturnType<typeof textsIn> = []
   for (const unit of said.units) {
     if (unit.signer !== own && unit.signer !== null) continue
     targets.add(unit.receiver)
@@ -335,7 +378,12 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
       if (action.type === 'DeleteAccount') all = true
       if (action.type === 'DeployContract' || action.type === 'DeployGlobalContract' || action.type === 'UseGlobalContract' || action.type === 'UniversalStateInit' || action.type === 'DeterministicStateInit') opaque = true
       if (action.type === 'AddKey' && action.permission.call === null) opaque = true
-      if (call && (call.kind === 'unknown' || call.kind === 'swap' || call.kind === 'admin' || ('msg' in call && call.msg !== null && call.msg !== ''))) opaque = true
+      if (call && (call.kind === 'unknown' || call.kind === 'swap' || call.kind === 'admin' || ('msg' in call && call.msg !== null && call.msg !== ''))) {
+        opaque = true
+        if (action.type === 'FunctionCall') texts.push(...textsIn(action.args))
+      }
+      // Whoever the storage is paid for can take that NEAR out again.
+      if (call?.kind === 'storage_deposit') targets.add(call.account)
       if (call && isPartyUnread(call)) unread = true
     }
   }
@@ -347,6 +395,7 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
   return {
     value: all ? 'all' : value, targets: targets.list,
     unlimited: said.approvals.some((item) => item.unlimited && (item.owner === own || item.owner === '')), opaque, unread,
+    mentions: (address) => namesAccount(texts, address),
   }
 }
 
@@ -397,5 +446,6 @@ export function stellarFacts(input: ParsedStellar, result: Simulated & { source:
       tx.operations.some((op) => op.type === 'set_options' && op.signer !== null && op.signer.weight > 0 && op.signer.key.id !== own),
     opaque: blind || input.isTemplate || input.unknownFields.length > 0,
     unread: input.isTemplate || input.unknownFields.length > 0 || isHidden || isUnread || hasHiddenSigner || hasNamelessAdmin,
+    mentions: (address) => view !== undefined && (view.named.includes(address) || view.data.some((hex) => isWrittenIn(hex, hexOf(keyBytes(address))))),
   }
 }

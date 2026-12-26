@@ -84,6 +84,8 @@ export interface TonPolicyView {
   parties: string[]
   /** The wallet does something, or hands rights to somebody, that the request does not name. */
   unread: boolean
+  /** Whoever gets a message in the simulation, from anybody, and whoever such a message names. */
+  named: string[]
 }
 
 /** Findings that stand for a party nobody could name: a message the request hides, or code that decides who may move the funds. */
@@ -183,12 +185,14 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
     masters: [...jettons].flatMap(([address, fact]): [string, string][] => (fact.kind === 'verified' && fact.master !== null ? [[address, fact.master]] : [])),
     parties: read.filter((send) => send.hidden).flatMap((send) => [send.to, ...targets(send)]).filter((item): item is string => item !== null),
     unread: analysis.reasons.some((item) => UNNAMED.has(item.code)),
+    named: trace?.kind !== 'ok' ? [] : [...new Set(trace.value.transactions.flatMap((item) => item.out).filter((message) => !message.bounced)
+      .flatMap((message) => [message.to, ...targets({ read: readBody(message.body ?? null) })]).filter((item): item is string => item !== null))],
   }
   return { result, policyView, isFinal }
 }
 
 /** Whoever the body of a message names. */
-function targets(send: ReadSend): (string | null)[] {
+function targets(send: Pick<ReadSend, 'read'>): (string | null)[] {
   const body = send.read
   if (body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') return [body.to, body.response]
   if (body.kind === 'jetton_burn') return [body.response]

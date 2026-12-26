@@ -11,6 +11,7 @@ import { balanceKey, isOnContract, type ExplainedReason } from './context'
 import { accountsOf, actors, collect, ownerOf, type Facts, type Side, type Trade } from './facts'
 import { stellarLookalikes } from './lookalike'
 import type { ParsedStellar, StellarRequestType } from './parse'
+import type { ScVal } from './scval'
 import { clean, clip, coverageExplanation, coverageMessage, Names, summarize, type GapKind } from './plain'
 import { readAccount, readBalance, readClaim, readControlled, readLabel, readLedger, readOffer, readPool, session, simulate, type Account, type Answer, type Session, type Simulated } from './rpc'
 import { addressOf, isContract, keyBytes } from './strkey'
@@ -98,6 +99,21 @@ export interface StellarPolicyView {
   unlimited: boolean
   /** Something that can name a party or a token could not be read. */
   unread: boolean
+  /** Whoever gets something in the simulation, and every address in the arguments of a call that Custos does not decode. */
+  named: string[]
+  /** The bytes in those arguments, in hex. */
+  data: string[]
+}
+
+/** Every address, and all bytes, in the arguments of a call. */
+function mentionsIn(values: ScVal[], named: Set<string>, data: Set<string>): void {
+  for (const value of values) {
+    if (value.type === 'address') named.add(addressOf(value.id) ?? value.id)
+    else if (value.type === 'string') named.add(value.text)
+    else if (value.type === 'bytes') data.add(value.hex)
+    else if (value.type === 'vec') mentionsIn(value.items, named, data)
+    else if (value.type === 'map') mentionsIn(value.entries.flat(), named, data)
+  }
 }
 
 /** No list is cut here. Whatever a cap or a failed read left out sets `unread`, because the called contract can cause that. */
@@ -107,6 +123,8 @@ function policyViewOf(input: ParsedStellar, facts: Facts, approvals: Approval[],
   const tokens = [...new Set([...moves.map((move) => move.asset), ...facts.approvals.map((item) => item.token), ...facts.witnessed.map((item) => item.asset)])]
   const operations = input.envelope.tx.operations.filter((op) => facts.isMine(ownerOf(input, op)))
   const isAmountUnread = (sim?.kind === 'ok' && sim.value.ok && sim.value.unreadAuth > 0) || operations.some((op) => op.type === 'liquidity_pool_deposit' && !pools.has(op.pool))
+  const [named, data] = [new Set([...facts.receivers].map((id) => addressOf(id) ?? id)), new Set<string>()]
+  for (const { read, args } of facts.calls) if (read.kind === 'unknown' || read.kind === 'upgrade' || read.kind === 'admin') mentionsIn(args, named, data)
   const isClaimUnread = operations.some((op) => op.type === 'claim_claimable_balance' && claims.get(op.id)?.kind !== 'ok')
   return {
     parties: [...new Set([...facts.parties.keys(), ...moves.flatMap((move) => move.to ?? []), ...facts.approvals.map((item) => item.spender), ...facts.witnessed.map((item) => item.to)])],
@@ -114,6 +132,8 @@ function policyViewOf(input: ParsedStellar, facts: Facts, approvals: Approval[],
     spent: isAmountUnread ? null : facts.moves.reduce((sum, move) => (move.asset === XLM && move.to !== move.owner && move.to !== own ? sum + move.amount : sum), 0n).toString(),
     unlimited: approvals.some((item) => item.unlimited),
     unread: isAmountUnread || isClaimUnread || (facts.isNamesCut && tokens.some((token) => token !== XLM && issuerOf(token) === null)),
+    named: [...named],
+    data: [...data],
   }
 }
 

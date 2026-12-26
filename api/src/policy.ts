@@ -2,10 +2,11 @@ import { isAddress, MAX_UINT } from './abi'
 import { secretField } from './auth'
 import { cachePut } from './cache'
 import { verifyChainSignature } from './chainsign'
-import { decodeCalldata, isDecodedCall, isKnownCalldata, permitBatchUnreadable } from './calldata'
+import { decodeCalldata, isDecodedCall, isKnownCalldata, onlyLowers, permitBatchUnreadable } from './calldata'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
-import { WALLET_SENTENCE } from './messages'
+import { isWrittenIn } from './mentions'
+import { RIGHTS, WALLET_SENTENCE } from './messages'
 import { CHAIN_ERROR, isChainId } from './chains'
 import { formatUnits } from './plain'
 import { isNonEvm, isZeroAddress, NON_EVM, NON_EVM_CHAINS, normalizeChainAddress, type NonEvmChain } from './policychain'
@@ -433,8 +434,8 @@ async function chainSpendAuthorized(env: AppEnv, chain: NonEvmChain, header: str
 
 const policyReason = (code: string, severity: 'warn' | 'danger', message: string): Reason => ({ code, severity, message })
 
-/** Findings that name, in the text, who gets a right of the wallet other than an allowance. */
-const RIGHTS: ReadonlySet<string> = new Set(['ownership_transfer', 'operator_authorized', 'role_granted', 'vote_delegation', 'credit_delegation'])
+/** Data for the own address. A wallet with code runs it, as a smart account does with a batch of calls. */
+const isOwnCall = (tx: Tx): boolean => tx.to.toLowerCase() === tx.from.toLowerCase() && tx.data.replace(/^0x/i, '').length > 0
 
 /**
  * A call that is not decoded can do anything, and only a simulation that ran to the end shows what. The called contract can fail in
@@ -442,7 +443,7 @@ const RIGHTS: ReadonlySet<string> = new Set(['ownership_transfer', 'operator_aut
  * authorization in the request gives it other code, the simulation did not show it either.
  */
 function isUnseenCall(tx: Tx, { simulation, reasons }: CheckResponse, stated: number): boolean {
-  const isSelf = tx.to.toLowerCase() === tx.from.toLowerCase() && tx.data.replace(/^0x/i, '').length > 0
+  const isSelf = isOwnCall(tx)
   if (isDecodedCall(tx) && !isSelf) return false
   if (simulation.mode === 'call' || !simulation.success || (tx.authorizations?.length ?? 0) > 0) return true
   const showsNothing = simulation.approvals.length <= stated && simulation.assetChanges.every((change) => change.from === change.to)
@@ -466,11 +467,14 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   const tokens = unique([...decoded.tokens, ...result.simulation.approvals.map((a) => a.token)])
   const touched = unique([...targets, ...tokens])
 
-  // Whoever the simulation shows with something of the wallet, or with a right it had. An allowlist refuses a call that is not
-  // decoded anyway, and for one that is, a fee that a token takes on its own must not count as another recipient.
+  // Whoever the simulation shows with something of the wallet, or with a right it had, and whoever gets something from anybody
+  // else in it, because an app can pass on what it takes. An allowlist refuses a call that is not decoded anyway, and for one
+  // that is, a fee that a token takes on its own must not count as another recipient.
   const seen = unique([
-    ...result.simulation.assetChanges.filter((change) => change.from.toLowerCase() === tx.from.toLowerCase()).flatMap((change) => [change.to, change.asset]),
+    ...result.simulation.assetChanges.flatMap((change) => (change.from.toLowerCase() === tx.from.toLowerCase() ? [change.to, change.asset] : [change.to])),
     ...result.reasons.filter((reason) => RIGHTS.has(reason.code)).flatMap((reason) => reason.message.match(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) ?? []),
+    // Nothing says what an address in the data of an unknown call is for, but it is there.
+    ...((!isDecodedCall(tx) || isOwnCall(tx)) && !onlyLowers(tx.data) ? policy.blocklist.filter((address) => isWrittenIn(tx.data, address)) : []),
   ]).filter((address) => address !== tx.from.toLowerCase())
   const blocked = unique([...touched, ...seen]).filter((address) => policy.blocklist.includes(address))
   if (blocked.length) reasons.push(policyReason('POLICY_BLOCKLISTED', 'danger', `Blocked by your policy: ${blocked.join(', ')}.`))
@@ -590,6 +594,9 @@ export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, cha
   const add = (code: string, message: string) => reasons.push(policyReason(code, 'danger', message))
   const listed = (target: PolicyTarget, list: string[]) => target.ids.some((id) => list.includes(id))
   const blocked = facts.targets.filter((target) => listed(target, policy.blocklist))
+  for (const address of policy.blocklist) {
+    if (address !== agent && !blocked.some((target) => target.ids.includes(address)) && facts.mentions(address)) blocked.push({ label: address, ids: [address] })
+  }
   if (blocked.length) add('POLICY_BLOCKLISTED', `On your policy blocklist: ${named(blocked)}.`)
   if (policy.allowlist.length) {
     const outside = facts.targets.filter((target) => !target.isBuiltin && !listed(target, policy.allowlist))
@@ -619,7 +626,7 @@ function safely(read: () => PolicyFacts): PolicyFacts {
   try {
     return read()
   } catch {
-    return { value: null, targets: [], unlimited: false, opaque: true, unread: true }
+    return { value: null, targets: [], unlimited: false, opaque: true, unread: true, mentions: () => false }
   }
 }
 

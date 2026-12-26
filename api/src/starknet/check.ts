@@ -44,6 +44,16 @@ const PROVIDERS: Providers = { goplus: 'skipped', honeypot: 'skipped', scamSniff
  * address reputation source, so any unknown token or counterparty makes the result incomplete and never `safe`.
  */
 export async function runStarknetCheck(env: AppEnv, tx: StarknetTx, parent?: AbortSignal): Promise<StarknetCheckResponse> {
+  return (await judgeStarknet(env, tx, parent)).result
+}
+
+/** What a spending policy looks at besides the result. */
+export interface StarknetPolicyView {
+  /** Whoever the simulation shows with a token of anybody, or with a right over a contract of the account. */
+  named: string[]
+}
+
+async function judgeStarknet(env: AppEnv, tx: StarknetTx, parent?: AbortSignal): Promise<{ result: StarknetCheckResponse; policyView: StarknetPolicyView }> {
   const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
   const outcome: SimulationOutcome = await simulateInvoke(env, tx, deadline).catch(() => ({ kind: 'unavailable' as const }))
   const [balances, value] = await Promise.all([balancesBefore(tx, outcome, deadline), valueOf(env, tx, outcome, deadline)])
@@ -67,7 +77,7 @@ export async function runStarknetCheck(env: AppEnv, tx: StarknetTx, parent?: Abo
   ]
   const actions = analysis.actions.length > 0 ? analysis.actions : ['This sends a Starknet transaction']
   const action = actions.length > 2 ? `${actions.slice(0, 2).join('; ')}; and ${actions.length - 2} more call${actions.length - 2 === 1 ? '' : 's'}` : actions.join('; ')
-  return {
+  const result: StarknetCheckResponse = {
     chain: 'starknet',
     account: tx.account,
     verdict,
@@ -94,6 +104,7 @@ export async function runStarknetCheck(env: AppEnv, tx: StarknetTx, parent?: Abo
     },
     ...(value ? { valueUsd: value } : {}),
   }
+  return { result, policyView: { named: analysis.named } }
 }
 
 /** What leaves against what comes back in USD, or null when it cannot be known. */
@@ -133,6 +144,8 @@ function simulationState(kind: SimulationOutcome['kind'], analysis: { simulated:
 
 export interface CachedStarknetCheck {
   result: StarknetCheckResponse
+  /** Kept next to the result in the cache, and never sent to the caller. */
+  policyView?: StarknetPolicyView
   hit: boolean
 }
 
@@ -142,16 +155,17 @@ export async function cachedStarknetCheck(env: AppEnv, tx: StarknetTx): Promise<
   const cached = await cacheGet(env.CACHE, key)
   if (cached !== null) {
     try {
-      return { result: JSON.parse(cached) as StarknetCheckResponse, hit: true }
+      const { policyView, ...result } = JSON.parse(cached) as StarknetCheckResponse & { policyView?: StarknetPolicyView }
+      return { result, hit: true, ...(policyView ? { policyView } : {}) }
     } catch {
       // A corrupt entry is a miss.
     }
   }
-  const result = await runStarknetCheck(env, tx)
+  const { result, policyView } = await judgeStarknet(env, tx)
   if (result.coverage.simulation !== 'unavailable' && result.coverage.simulation !== 'wrong_chain') {
-    await cachePut(env.CACHE, key, JSON.stringify(result), CHECK_TTL)
+    await cachePut(env.CACHE, key, JSON.stringify({ ...result, policyView }), CHECK_TTL)
   }
-  return { result, hit: false }
+  return { result, policyView, hit: false }
 }
 
 export async function starknetRequestHash(tx: StarknetTx): Promise<string> {

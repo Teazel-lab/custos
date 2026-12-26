@@ -1,6 +1,6 @@
 import { dataWord, decodeRevertData, decodeWords, padAddress, toAddress } from '../abi'
 import { cappedJson } from '../capped'
-import { ownershipTransfer } from '../messages'
+import { operatorAuthorized, ownershipTransfer, roleGranted, voteDelegation } from '../messages'
 import { sanitizeRevert } from '../rpc'
 import type { AppEnv, Reason } from '../types'
 import { addressFromEvm, BLACK_HOLE, evmHex, hexBytes, tronAddress } from './address'
@@ -23,6 +23,13 @@ const TRANSFER_BATCH = '4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c05
 const PERMIT2_APPROVAL = 'da9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b'
 const PERMIT2_PERMIT = 'c6a377bfc4eb120024a8ac08eef205be16b817020812c73223e81d1bdb9708ec'
 const OWNERSHIP = new Set(['8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6457e0', '38d16b8cac22d99fc7c124b9cd0de2d3fa1faef420bfe791d8c362d765e22700'])
+
+/** The other rights the EVM check reads: AdminChanged, RoleGranted, DelegateChanged, SetAuthorization and OperatorSet. */
+const ADMIN_CHANGED = '7e644d79422f17c01e4894b5f4f588d331ebfa28653d42ae832dc59e38c9798f'
+const ROLE_GRANTED = '2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d'
+const DELEGATE_CHANGED = '3134e8a2e6d97e929a7e54011ea5485d7d196dd5f0ba4d4ef95803e8e3fc257f'
+const SET_AUTHORIZATION = 'd5e969f01efe921d3f766bdebad25f0a05e3f237311f56482bf132d0326309c0'
+const OPERATOR_SET = 'ceb576d9f15e4e200fdb5096d64d5dfd667e16def20c1eefd14256d8e3faa267'
 
 /** Whether a URL is mainnet, for the life of the isolate. Only a definite answer is kept. */
 const chainCache = new Map<string, boolean>()
@@ -179,7 +186,11 @@ export interface Effects {
   truncated: boolean
   /** Every transfer and approval the events report, also between others, as effectKey(). Some nodes leave events out. */
   seen: ReadonlySet<string>
+  /** Whoever gets a token or TRX from anybody. An app can pass on what it takes. */
+  receivers: ReadonlySet<string>
 }
+
+type Reading = Effects & { seen: Set<string>; receivers: Set<string> }
 
 /** Names a transfer (from, to) or an approval (owner, spender), to find the event a call must cause. */
 export const effectKey = (kind: 'transfer' | 'approval' | 'operator', token: string, a: string, b: string): string => [kind, token, a, b].join('|')
@@ -237,8 +248,7 @@ const anyAddress = (raw: unknown) => tronAddress(raw) ?? addressFromEvm(bareHex(
  * Whatever cannot be read may concern the wallet too, so it sets `truncated`, which makes the check incomplete.
  */
 function effectsOf(body: Body, owner: string): Effects {
-  const seen = new Set<string>()
-  const out: Effects = { movements: [], approvals: [], reasons: [], truncated: false, seen }
+  const out: Reading = { movements: [], approvals: [], reasons: [], truncated: false, seen: new Set(), receivers: new Set() }
   const all = (raw: unknown): unknown[] => {
     if (Array.isArray(raw)) {
       if (raw.length > MAX_EVENTS) out.truncated = true
@@ -247,13 +257,13 @@ function effectsOf(body: Body, owner: string): Effects {
     if (raw !== undefined && raw !== null) out.truncated = true
     return []
   }
-  for (const log of all(body.logs)) if (!readEvent(object(log) ?? {}, owner, out, seen)) out.truncated = true
+  for (const log of all(body.logs)) if (!readEvent(object(log) ?? {}, owner, out)) out.truncated = true
   for (const call of all(body.internal_transactions)) if (!readInternal(object(call) ?? {}, owner, out)) out.truncated = true
   return out
 }
 
 /** One call between contracts. False when it cannot be read. */
-function readInternal(call: Body, owner: string, out: Effects): boolean {
+function readInternal(call: Body, owner: string, out: Reading): boolean {
   if (call.rejected === true) return true
   const [from, to] = [anyAddress(call.caller_address), anyAddress(call.transferTo_address)]
   if (!from || !to || !Array.isArray(call.callValueInfo) || (call.rejected !== undefined && call.rejected !== false)) return false
@@ -266,7 +276,9 @@ function readInternal(call: Body, owner: string, out: Effects): boolean {
       clear = false
       continue
     }
-    if (callValue === 0 || from === to || (from !== owner && to !== owner)) continue
+    if (callValue === 0 || from === to) continue
+    out.receivers.add(to)
+    if (from !== owner && to !== owner) continue
     out.movements.push({ asset: tokenId === '' ? 'TRX' : `trc10:${String(tokenId).slice(0, 20)}`, from, to, amount: BigInt(callValue) })
   }
   return clear
@@ -274,7 +286,8 @@ function readInternal(call: Body, owner: string, out: Effects): boolean {
 
 /** How many words each event Custos reads has at least, topics after the first and data together. */
 const EVENT_WORDS: ReadonlyMap<string, number> = new Map([
-  [TRANSFER, 3], [TRANSFER_SINGLE, 5], [TRANSFER_BATCH, 3], [APPROVAL, 3], [APPROVAL_FOR_ALL, 3], [PERMIT2_APPROVAL, 4], [PERMIT2_PERMIT, 4], ...[...OWNERSHIP].map((topic) => [topic, 2] as const),
+  [TRANSFER, 3], [TRANSFER_SINGLE, 5], [TRANSFER_BATCH, 3], [APPROVAL, 3], [APPROVAL_FOR_ALL, 3], [PERMIT2_APPROVAL, 4], [PERMIT2_PERMIT, 4],
+  [ADMIN_CHANGED, 2], [ROLE_GRANTED, 3], [DELEGATE_CHANGED, 3], [SET_AUTHORIZATION, 4], [OPERATOR_SET, 3], ...[...OWNERSHIP].map((topic) => [topic, 2] as const),
 ])
 
 /** Everything java-tron puts in a log. */
@@ -284,7 +297,7 @@ const LOG_FIELDS = new Set(['address', 'topics', 'data'])
  * One event log. False when it cannot be read, or not in full: a field Custos does not know can hold the topics or the amount.
  * A log without topics is valid, and none of the events Custos knows.
  */
-function readEvent(log: Body, owner: string, out: Effects, seen: Set<string>): boolean {
+function readEvent(log: Body, owner: string, out: Reading): boolean {
   const token = anyAddress(log.address)
   const topics = Array.isArray(log.topics) ? log.topics.map(bareHex) : []
   const data = bareHex(log.data)
@@ -298,13 +311,20 @@ function readEvent(log: Body, owner: string, out: Effects, seen: Set<string>): b
   if (words.length < (EVENT_WORDS.get(kind) ?? 0)) return false
   const at = (index: number) => party(words[index]!)
   const move = (from: number, to: number, amount: bigint, nft: boolean) => {
-    seen.add(effectKey('transfer', token, at(from), at(to)))
+    out.seen.add(effectKey('transfer', token, at(from), at(to)))
+    out.receivers.add(at(to))
     if (at(from) === owner || at(to) === owner) out.movements.push({ asset: token, from: at(from), to: at(to), amount, ...(nft ? { nft } : {}) })
   }
   const allow = (asset: string, spender: number, amount: bigint | null) => {
-    seen.add(effectKey(amount === null ? 'operator' : 'approval', asset, at(0), at(spender)))
+    out.seen.add(effectKey(amount === null ? 'operator' : 'approval', asset, at(0), at(spender)))
     // Nobody can use a right of the zero address. NFTs report one when an earlier approval ends.
     if (at(0) === owner && at(spender) !== BLACK_HOLE) out.approvals.push({ token: asset, owner, spender: at(spender), amount, operator: amount === null })
+  }
+  /** A right of the wallet that goes to somebody else. */
+  const giveAway = (to: number, say: (target: string, to: string) => Reason) => {
+    if (at(to) === owner) return
+    const reason = say(evmHex(token), toAddress(words[to]!))
+    out.reasons.push({ ...reason, message: tronText(reason.message) })
   }
   if (kind === TRANSFER) move(0, 1, topics.length === 4 ? 1n : words[2]!, topics.length === 4)
   else if (kind === TRANSFER_SINGLE) move(1, 2, words[4]!, true)
@@ -312,10 +332,11 @@ function readEvent(log: Body, owner: string, out: Effects, seen: Set<string>): b
   else if (kind === APPROVAL) allow(token, 1, topics.length === 4 ? 1n : words[2]!)
   else if (kind === APPROVAL_FOR_ALL && words[2] !== 0n) allow(token, 1, null)
   else if (kind === PERMIT2_APPROVAL || kind === PERMIT2_PERMIT) allow(at(1), 2, words[3]!)
-  else if (OWNERSHIP.has(kind) && at(0) === owner && at(1) !== owner) {
-    const reason = ownershipTransfer(evmHex(token), toAddress(words[1]!))
-    out.reasons.push({ ...reason, message: tronText(reason.message) })
-  }
+  else if ((OWNERSHIP.has(kind) || kind === ADMIN_CHANGED) && at(0) === owner) giveAway(1, ownershipTransfer)
+  else if (kind === ROLE_GRANTED && at(2) === owner) giveAway(1, (target, to) => roleGranted(target, words[0]!, to))
+  else if (kind === DELEGATE_CHANGED && at(0) === owner && at(2) !== BLACK_HOLE) giveAway(2, voteDelegation)
+  else if (kind === SET_AUTHORIZATION && at(1) === owner && words[3] !== 0n) giveAway(2, operatorAuthorized)
+  else if (kind === OPERATOR_SET && at(0) === owner && words[2] !== 0n) giveAway(1, operatorAuthorized)
   return clear
 }
 

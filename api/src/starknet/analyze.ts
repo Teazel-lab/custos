@@ -25,6 +25,14 @@ const APPROVE_ALL = new Set(['set_approval_for_all', 'setApprovalForAll'])
 const TRANSFER_KEY = selectorFromName('Transfer')
 const APPROVAL_KEY = selectorFromName('Approval')
 const APPROVAL_FOR_ALL_KEY = selectorFromName('ApprovalForAll')
+/** ERC-1155: operator, from and to, then an id and a value, or a list of each. */
+const TRANSFER_SINGLE_KEY = selectorFromName('TransferSingle')
+const TRANSFER_BATCH_KEY = selectorFromName('TransferBatch')
+/** The old owner, then the new one. */
+const OWNERSHIP_KEYS = new Set([selectorFromName('OwnershipTransferred'), selectorFromName('OwnershipTransferStarted')])
+/** The role, who gets it, and who gives it. */
+const ROLE_KEYS = new Set([selectorFromName('RoleGranted'), selectorFromName('RoleGrantedWithDelay')])
+const EVENT_KEYS = new Set([TRANSFER_KEY, APPROVAL_KEY, APPROVAL_FOR_ALL_KEY, TRANSFER_SINGLE_KEY, TRANSFER_BATCH_KEY, ...OWNERSHIP_KEYS, ...ROLE_KEYS])
 /** Same thresholds as the Solana check: this share of a balance leaving is a drain, or a large outflow. */
 const DRAIN_PERCENT = 90n
 const LARGE_PERCENT = 50n
@@ -55,6 +63,8 @@ export interface Analysis {
   truncated: boolean
   success: boolean
   revertReason: string | null
+  /** Whoever the events name as getting a token from anybody, or a right over a contract from the account. For a spending policy. */
+  named: string[]
 }
 
 interface Movement {
@@ -62,7 +72,7 @@ interface Movement {
   from: string
   to: string
   amount: bigint
-  /** An ERC-721 transfer event: `amount` is then 1. */
+  /** Moved by an ERC-721 event (`amount` is then 1) or an ERC-1155 one (then it is how many items). */
   nft?: boolean
 }
 
@@ -131,7 +141,7 @@ function netFlows(account: string, movements: Movement[]): Map<string, bigint> {
  * or null when a price is missing: then every rule is as if there were none.
  */
 export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: ReadonlyMap<string, bigint> = new Map(), value: ValueUsd | null = null): Analysis {
-  const out: Analysis = { reasons: [], approvals: [], assetChanges: [], gaps: [], actions: [], simulated: false, truncated: false, success: false, revertReason: null }
+  const out: Analysis = { reasons: [], approvals: [], assetChanges: [], gaps: [], actions: [], simulated: false, truncated: false, success: false, revertReason: null, named: [] }
   const decodedApprovals = new Map<string, bigint>()
   const decodedTransfers = new Map<string, bigint>()
   const decodedMovements: Movement[] = []
@@ -150,6 +160,7 @@ export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: Re
     } else {
       out.success = true
       const walk = walkTrace(execute, tx.account)
+      out.named = [...walk.named]
       const direct = new Set(tx.calls.filter((call) => call.to === tx.account).map((call) => call.selector))
       for (const selector of walk.selfCalls) {
         const name = entrypointOf(selector)
@@ -445,11 +456,13 @@ interface Walk {
   movements: Movement[]
   nestedRevert: boolean
   truncated: boolean
+  /** See Analysis. */
+  named: Set<string>
 }
 
 /** Every Transfer and approval event in the invocation tree. Events take their emitter from the invocation. */
 export function walkTrace(root: Record<string, unknown>, account?: string): Walk {
-  const walk: Walk = { approvals: [], selfCalls: [], movements: [], nestedRevert: false, truncated: false }
+  const walk: Walk = { approvals: [], selfCalls: [], movements: [], nestedRevert: false, truncated: false, named: new Set() }
   let nodes = 0
   const visit = (node: unknown, depth: number, undone: boolean): void => {
     if (!node || typeof node !== 'object') return
@@ -465,7 +478,7 @@ export function walkTrace(root: Record<string, unknown>, account?: string): Walk
     if (depth > 0 && emitter !== null && caller === emitter && selector !== null && feltHex(emitter) === account) walk.selfCalls.push(feltHex(selector))
     // What a reverted call did was rolled back, so its events are not effects (and must not offset an outflow).
     if (!undone && emitter !== null && Array.isArray(invocation.events)) {
-      for (const event of invocation.events) readEvent(feltHex(emitter), event, walk)
+      for (const event of invocation.events) readEvent(feltHex(emitter), event, walk, account)
     }
     if (Array.isArray(invocation.calls)) for (const child of invocation.calls) visit(child, depth + 1, undone)
   }
@@ -473,17 +486,32 @@ export function walkTrace(root: Record<string, unknown>, account?: string): Walk
   return walk
 }
 
-function readEvent(emitter: string, raw: unknown, walk: Walk): void {
+function readEvent(emitter: string, raw: unknown, walk: Walk, account?: string): void {
   if (!raw || typeof raw !== 'object') return
   const event = raw as Record<string, unknown>
   if (!Array.isArray(event.keys) || !Array.isArray(event.data)) return
-  const keys = event.keys.map(rpcFelt)
+  let keys = event.keys.map(rpcFelt)
   const data = event.data.map(rpcFelt)
   if (keys.some((k) => k === null) || data.some((d) => d === null)) return
-  const key = keys[0] === undefined || keys[0] === null ? null : feltHex(keys[0])
+  const isKnown = (at: number) => keys[at] !== undefined && EVENT_KEYS.has(feltHex(keys[at]!))
+  // A contract that does not flatten the events of a component writes the name of the component first.
+  if (!isKnown(0) && isKnown(1)) keys = keys.slice(1)
+  if (!isKnown(0)) return
+  const key = feltHex(keys[0]!)
+  const words = [...keys.slice(1), ...data] as bigint[]
+  const move = (from: number, to: number, amount: bigint) => walk.movements.push({ token: emitter, from: feltHex(words[from]!), to: feltHex(words[to]!), amount, nft: true })
+  // Before the layout is looked at any closer: who gets something counts even when the rest does not parse.
+  const receiver = key === TRANSFER_KEY ? words[1] : key === TRANSFER_SINGLE_KEY || key === TRANSFER_BATCH_KEY ? words[2]
+    : OWNERSHIP_KEYS.has(key) && words[0] !== undefined && feltHex(words[0]) === account ? words[1]
+      : ROLE_KEYS.has(key) && words[2] !== undefined && feltHex(words[2]) === account ? words[1] : undefined
+  if (receiver !== undefined) walk.named.add(feltHex(receiver))
+  if (key === TRANSFER_SINGLE_KEY || key === TRANSFER_BATCH_KEY) {
+    if (words.length >= 3) move(1, 2, (key === TRANSFER_SINGLE_KEY ? u256(words[5], words[6]) : batchTotal(words)) ?? 1n)
+    return
+  }
   if (key === APPROVAL_FOR_ALL_KEY) {
-    const [owner, spender, approved] = [...keys.slice(1), ...data] as bigint[]
-    if (keys.length + data.length === 4 && approved === 1n) walk.approvals.push({ token: emitter, owner: feltHex(owner!), spender: feltHex(spender!), amount: 1n, all: true })
+    const [owner, spender, approved] = words
+    if (words.length === 3 && approved === 1n) walk.approvals.push({ token: emitter, owner: feltHex(owner!), spender: feltHex(spender!), amount: 1n, all: true })
     return
   }
   if (key !== TRANSFER_KEY && key !== APPROVAL_KEY) return
@@ -505,4 +533,18 @@ function readEvent(emitter: string, raw: unknown, walk: Walk): void {
   const b = feltHex(parts[1]!)
   if (key === TRANSFER_KEY) walk.movements.push({ token: emitter, from: a, to: b, amount })
   else walk.approvals.push({ token: emitter, owner: a, spender: b, amount })
+}
+
+/** How many items a TransferBatch moves: operator, from, to, a list of ids, a list of values. Null when it does not parse. */
+function batchTotal(words: bigint[]): bigint | null {
+  const ids = Number(words[3] ?? -1n)
+  const at = 4 + ids * 2
+  if (ids < 0 || words[at] !== BigInt(ids) || words.length !== at + 1 + ids * 2) return null
+  let sum = 0n
+  for (let i = at + 1; i < words.length; i += 2) {
+    const value = u256(words[i], words[i + 1])
+    if (value === null) return null
+    sum += value
+  }
+  return sum
 }

@@ -65,7 +65,7 @@ export async function runTronCheck(env: AppEnv, input: ParsedTron, parent?: Abor
 }
 
 /** `isFinal` is false when a source was down, so the same check may say more in a moment. */
-async function judgeTron(env: AppEnv, input: ParsedTron, parent?: AbortSignal): Promise<{ result: TronCheckResponse; isFinal: boolean }> {
+async function judgeTron(env: AppEnv, input: ParsedTron, parent?: AbortSignal): Promise<{ result: TronCheckResponse; policyView: TronPolicyView; isFinal: boolean }> {
   const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
   const { tx } = input
   const { owner, type, value } = tx.contract
@@ -159,7 +159,14 @@ async function judgeTron(env: AppEnv, input: ParsedTron, parent?: AbortSignal): 
     },
   }
   const isFinal = account.kind === 'ok' && (simulation === null || simulation.kind === 'ok') && !failed && !gaps.has('state') && !gaps.has('balance')
-  return { result, isFinal }
+  const effects = simulation?.kind === 'ok' && simulation.value.kind === 'ok' ? simulation.value.effects : null
+  return { result, policyView: { named: [...(effects?.receivers ?? [])] }, isFinal }
+}
+
+/** What a spending policy looks at besides the result. */
+export interface TronPolicyView {
+  /** Whoever the simulation shows with a token or TRX of anybody. */
+  named: string[]
 }
 
 function simulationState(simulation: Answer<Simulation> | null): TronCoverage['simulation'] {
@@ -197,6 +204,8 @@ function ordered(reasons: ExplainedReason[]): ExplainedReason[] {
 
 export interface CachedTronCheck {
   result: TronCheckResponse
+  /** Kept next to the result in the cache, and never sent to the caller. */
+  policyView?: TronPolicyView
   hit: boolean
 }
 
@@ -206,14 +215,15 @@ export async function cachedTronCheck(env: AppEnv, input: ParsedTron): Promise<C
   const cached = await cacheGet(env.CACHE, key)
   if (cached !== null) {
     try {
-      return { result: JSON.parse(cached) as TronCheckResponse, hit: true }
+      const { policyView, ...result } = JSON.parse(cached) as TronCheckResponse & { policyView?: TronPolicyView }
+      return { result, hit: true, ...(policyView ? { policyView } : {}) }
     } catch {
       // A corrupt entry is a miss.
     }
   }
-  const { result, isFinal } = await judgeTron(env, input)
-  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify(result), CHECK_TTL)
-  return { result, hit: false }
+  const { result, policyView, isFinal } = await judgeTron(env, input)
+  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify({ ...result, policyView }), CHECK_TTL)
+  return { result, policyView, hit: false }
 }
 
 /** Covers everything the rules read: the decoded contract, the signed bytes, how they compare, and the known addresses. */

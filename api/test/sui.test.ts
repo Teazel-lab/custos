@@ -991,6 +991,22 @@ describe('Sui stake', () => {
       expect(await both({ blocklist: [EVIL] }, call)).toEqual([LISTED])
     })
 
+    it('finds a listed address among the plain arguments of an app', async () => {
+      install({ balances })
+      const [listed, friend] = [`0x${'ab'.repeat(32)}`, `0x${'cd'.repeat(32)}`]
+      const to = (address: string) => body([owned('0x11'), pure(hex(address))], [move(`${APP}::m::send_to`, [], [input(0), input(1)])])
+      const many = (address: string) => body([pure(hex(friend)), pure(hex(address))], [[5, 0, ...vec([input(0), input(1)])], move(`${APP}::m::send_to_all`, [], [result(0)])])
+      const packed = (address: string) => body([pure([2, ...hex(friend), ...hex(address)])], [move(`${APP}::m::send_to_all`, [], [input(0)])])
+      for (const build of [to, many, packed]) {
+        expect(await both({ blocklist: [listed] }, build(listed))).toEqual([LISTED])
+        expect(await both({ blocklist: [listed] }, build(friend))).toEqual([])
+      }
+      // An app has to be the one that gets it: taking an alias away names somebody too.
+      expect(await both({ blocklist: [listed] }, body([shared('0x77'), pure(hex(listed))], [move('0x2::address_alias::remove', [], [input(0), input(1)])]))).toEqual([])
+      // An id this small could be a number.
+      expect(await both({ blocklist: [EVIL] }, to(EVIL))).toEqual([])
+    })
+
     it('does not vouch for an allowance that an app made, or for an address that cannot be read', async () => {
       const made = (name: string) => change(`${TWO}::allowance::${name}<${TWO}::balance::Balance<${SUI_TYPE}>>`, null, name === 'Allowance' ? SHARED : by(SENDER))
       install({ balances, objects: [made('Allowance'), made('AllowanceCap')] })
