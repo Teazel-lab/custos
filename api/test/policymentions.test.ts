@@ -441,6 +441,43 @@ describe.each(WAYS)('Stellar: %s', (_name, ask) => {
     expect(await judged(ask, on(listed), run([]))).toEqual([])
   })
 
+  /** A payment of the wallet inside a transaction of somebody else. */
+  const inside = S.b64(S.envelope(S.tx([S.by(S.WALLET, S.op.pay(S.STRANGER, 5n * S.ONE))], { source: S.FRIEND })))
+  const plain = S.b64(S.envelope(S.tx([S.op.pay(S.STRANGER, 5n * S.ONE)])))
+  const UNKNOWN = 'POLICY_WALLET_UNKNOWN'
+
+  it('says so when the caller does not say who signs, and another wallet can be the one', async () => {
+    S.install({})
+    const policy = { ...listed, maxValuePerTx: '1' }
+    expect(await judged(ask, on(policy), S.body(inside))).toEqual([LISTED, MAX_VALUE])
+    const open = await ask(on(policy), { chain: 'stellar', transaction: inside })
+    expect(policyCodes(open)).toEqual([UNKNOWN])
+    expect(open).toMatchObject({ verdict: 'warn', policy: { applied: false } })
+    const text = open.reasons.find((item) => item.code === UNKNOWN)!
+    expect(text.severity).toBe('warn')
+    expect(text.message).toContain(S.FRIEND)
+    expect(text.message).toContain('Send signer with the check.')
+    // The policy of the source holds all the same, so nothing gets weaker.
+    const held = await ask(on(policy, S.FRIEND), { chain: 'stellar', transaction: inside })
+    expect(held).toMatchObject({ verdict: 'danger', policy: { applied: true } })
+    expect(policyCodes(held)).toEqual([UNKNOWN, LISTED, MAX_VALUE])
+  })
+
+  it('also when somebody else has a key for the source, when its keys were not read, and when only the request names the signer', async () => {
+    const unnamed = { chain: 'stellar', transaction: plain }
+    S.install({ accounts: { [S.WALLET]: { signers: [[S.WALLET, 1], [S.FRIEND, 1]] } } })
+    expect(policyCodes(await ask(on(listed), unnamed))).toEqual([UNKNOWN, LISTED])
+    S.install({ down: ['accounts/'] })
+    expect(policyCodes(await ask(on(listed), unnamed))).toEqual([UNKNOWN, LISTED])
+    S.install({})
+    expect(policyCodes(await ask(on(listed), { chain: 'stellar', transaction: `web+stellar:tx?xdr=${encodeURIComponent(plain)}&pubkey=${S.WALLET}` }))).toEqual([UNKNOWN, LISTED])
+  })
+
+  it('does not when the transaction is one account only, which is then the wallet', async () => {
+    S.install({})
+    expect(await judged(ask, on(listed), { chain: 'stellar', transaction: plain })).toEqual([LISTED])
+    expect(await judged(ask, on({ blocklist: [S.SPONSOR] }), { chain: 'stellar', transaction: plain })).toEqual([])
+  })
 })
 
 // ---- TON

@@ -579,7 +579,8 @@ const named = (targets: PolicyTarget[]): string => `${targets.slice(0, NAMED).ma
 /**
  * The same rules on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. `facts` comes from policyfacts.ts, and
  * `requestText` is the transaction as the caller sent it. Whatever could not be read counts against the transaction, as
- * call data that cannot be decoded does on EVM chains. `isClaimed`: only the request says who `agent` is, and not the caller.
+ * call data that cannot be decoded does on EVM chains. `isClaimed`: only the request says who `agent` is, and not the caller, so
+ * another wallet may be the one that signs.
  */
 export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, chain: NonEvmChain, agent: string | null, read: () => PolicyFacts, result: T, requestText: string, spendAuth?: string | null, isClaimed = false): Promise<T> {
   if (agent === null) {
@@ -592,7 +593,9 @@ export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, cha
   // The policy of the named wallet holds as always. Whoever built the request chose that name, so the policy of the wallet that really
   // signs may be another one, and nobody looked it up.
   const doubt = isClaimed && !movesNothing(facts)
-    ? [policyReason('POLICY_WALLET_UNKNOWN', 'warn', `Only the request itself says that ${agent} signs this, and a wallet can ignore that. So the policy of the wallet that really signs may not have been looked up. Send signerId with the check.`)]
+    ? [policyReason('POLICY_WALLET_UNKNOWN', 'warn', chain === 'stellar'
+      ? `The caller did not say which account signs this, so Custos looked up the policy of ${agent}, the source of the transaction. The policy of the wallet that really signs may not have been looked up. Send signer with the check.`
+      : `Only the request itself says that ${agent} signs this, and a wallet can ignore that. So the policy of the wallet that really signs may not have been looked up. Send signerId with the check.`)]
     : []
   if ('answer' in loaded) return withPolicyText(result, doubt.length > 0 ? upgrade(loaded.answer, doubt, loaded.answer.policy ?? { applied: false }) : loaded.answer)
   const { policy, hash } = loaded

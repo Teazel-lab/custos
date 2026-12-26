@@ -103,6 +103,8 @@ export interface StellarPolicyView {
   named: string[]
   /** The bytes in those arguments, in hex. */
   data: string[]
+  /** The caller named no signer, and the transaction can belong to another wallet than its source. */
+  isSignerOpen: boolean
 }
 
 /** Every address, and all bytes, in the arguments of a call. */
@@ -116,8 +118,17 @@ function mentionsIn(values: ScVal[], named: Set<string>, data: Set<string>): voi
   }
 }
 
+/** With one account in it, a transaction is that account's own, unless somebody else has a key for it too. */
+function isSignerOpen(input: ParsedStellar, facts: Facts, accounts: ReadonlyMap<string, Answer<Account>>): boolean {
+  if (input.signer !== null) return false
+  const { tx: { source }, feeBump } = input.envelope
+  const account = accounts.get(source.id)
+  const isShared = account?.kind !== 'ok' || account.value.signers.some((item) => item.weight > 0 && item.key !== source.id)
+  return input.claimed !== null || input.isTemplate || facts.acting.length > 1 || (feeBump !== null && feeBump.source.id !== source.id) || isShared
+}
+
 /** No list is cut here. Whatever a cap or a failed read left out sets `unread`, because the called contract can cause that. */
-function policyViewOf(input: ParsedStellar, facts: Facts, approvals: Approval[], sim: Answer<Simulated> | null, pools: ReadonlyMap<string, unknown>, claims: ReadonlyMap<string, Answer<unknown>>): StellarPolicyView {
+function policyViewOf(input: ParsedStellar, facts: Facts, approvals: Approval[], sim: Answer<Simulated> | null, pools: ReadonlyMap<string, unknown>, claims: ReadonlyMap<string, Answer<unknown>>, accounts: ReadonlyMap<string, Answer<Account>>): StellarPolicyView {
   const own = input.signer ?? input.envelope.tx.source.id
   const moves = [...facts.moves, ...facts.allowed]
   const tokens = [...new Set([...moves.map((move) => move.asset), ...facts.approvals.map((item) => item.token), ...facts.witnessed.map((item) => item.asset)])]
@@ -134,6 +145,7 @@ function policyViewOf(input: ParsedStellar, facts: Facts, approvals: Approval[],
     unread: isAmountUnread || isClaimUnread || (facts.isNamesCut && tokens.some((token) => token !== XLM && issuerOf(token) === null)),
     named: [...named],
     data: [...data],
+    isSignerOpen: isSignerOpen(input, facts, accounts),
   }
 }
 
@@ -249,7 +261,7 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
     },
   }
   const down = control?.kind === 'unavailable' || control?.kind === 'wrong_chain' || [actorStates, partyStates, poolStates, claimStates, offerStates, balances, labels].some((answers: ReadonlyMap<string, Answer<unknown>>) => [...answers.values()].some((answer) => answer.kind !== 'ok'))
-  return { result, policyView: policyViewOf(input, facts, analysis.approvals, sim, pools, claimStates), isFinal: !down && ledger?.kind !== 'unavailable' && ledger?.kind !== 'wrong_chain' && (sim === null || sim.kind === 'ok') && !gaps.has('price') }
+  return { result, policyView: policyViewOf(input, facts, analysis.approvals, sim, pools, claimStates, actorStates), isFinal: !down && ledger?.kind !== 'unavailable' && ledger?.kind !== 'wrong_chain' && (sim === null || sim.kind === 'ok') && !gaps.has('price') }
 }
 
 function simulationState(hasCalls: boolean, sim: Answer<Simulated> | null): StellarCoverage['simulation'] {
