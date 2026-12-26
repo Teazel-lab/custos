@@ -10,6 +10,7 @@ import { chainSpendAuthMessage, normalizePolicy, policyHash, policyMessage } fro
 import { isZeroAddress, NON_EVM, NON_EVM_CHAINS, normalizeChainAddress, type NonEvmChain } from '../src/policychain'
 import { nearNonce, signingRequest } from '../src/signing'
 import { messageHash } from '../src/starknet/typed'
+import { associatedAccount } from '../src/solana/ata'
 import { base58Decode, base58Encode, isPubkey, writeCompactU16 } from '../src/solana/bytes'
 import { ATA_PROGRAM, NATIVE_MINT, SYSTEM_PROGRAM, TOKEN_PROGRAM } from '../src/solana/programs'
 import { selectorFromName } from '../src/starknet/felt'
@@ -674,6 +675,38 @@ describe('what only one chain has', () => {
       expect(await codes(tx(pay(EVIL, SOL + 1n)))).toEqual(['POLICY_MAX_VALUE', 'POLICY_DAILY_CAP'])
     })
 
+    describe('wrapped SOL from an earlier transaction, sent by a Transfer that does not name its mint', () => {
+      const mine = associatedAccount(V.solana.address, NATIVE_MINT)!
+      const keys = [V.solana.address, mine, THEIRS, TOKEN_PROGRAM]
+      const plain = {
+        chain: 'solana', signer: V.solana.address,
+        transaction: b64(Uint8Array.from([1, ...new Array<number>(64).fill(0), 1, 0, 1, keys.length, ...keys.flatMap((item) => [...base58Decode(item)!]), ...new Array<number>(32).fill(9), 1, 3, 3, 1, 2, 0, 9, 3, ...u64(1000n * SOL)])),
+      }
+
+      it('finds the associated account that the SDK finds', () => {
+        expect(associatedAccount(V.solana.address, V.solanaTx.mint)).toBe(V.solanaTx.mine)
+        expect(associatedAccount(V.solanaTx.friend, V.solanaTx.mint)).toBe(V.solanaTx.theirs)
+        expect(associatedAccount('nonsense!', NATIVE_MINT)).toBeNull()
+      })
+
+      it.each(WAYS)('has no amount when it leaves the own associated account and %s', async (_name, state) => {
+        for (const policy of [{ maxValuePerTx: n(SOL) }, { dailyCap: n(SOL) }]) {
+          setNodes(state)
+          store('solana', policy)
+          const result = await check(plain)
+          expect(result.verdict).toBe('danger')
+          expect(result.reasons.map((item) => item.code).filter((code) => code.startsWith('POLICY_'))).toEqual(['POLICY_UNVERIFIED_VALUE'])
+        }
+      })
+
+      it('is no spending when the simulation ran, as before', async () => {
+        const balances = [10 ** 10, 1, 1, 1]
+        setNodes({ solanaSim: { preBalances: balances, postBalances: [10 ** 10 - 5000, 1, 1, 1], preTokenBalances: [], postTokenBalances: [] } })
+        store('solana', { maxValuePerTx: n(SOL) })
+        expect(await codes(plain)).toEqual([])
+      })
+    })
+
     it('a simulation that ran still gives the amount', async () => {
       const [before, after] = [2000n * SOL, 1000n * SOL - 5000n]
       const rest = new Array<number>(KEYS.length - 1).fill(1)
@@ -760,6 +793,10 @@ describe('what only one chain has', () => {
     expect(facts([change])).toMatchObject({ value: 1_000_000_000n, opaque: false, unread: false, unlimited: false })
     expect(facts([change]).targets.map((item) => [item.label, item.isBuiltin ?? false])).toEqual([[V.suiTx.friend, false], [SUI, true]])
     expect(facts([change], 'unavailable').value).toBeNull()
+    // Staked SUI is an object, so only the check itself knows how much of it leaves.
+    expect(facts([change], 'ok', '3000000000').value).toBe(3_000_000_000n)
+    expect(facts([change], 'ok', null).value).toBeNull()
+    expect(facts([change], 'partial')).toMatchObject({ value: null, unread: true, opaque: true })
     // Twenty lines is where the check stops listing, so there may be more.
     expect(facts(new Array(20).fill(change))).toMatchObject({ value: null, unread: true })
   })

@@ -9,6 +9,7 @@ import { isLopsidedFor, lopsidedText, valueMismatch, valueSentence, type Flow, t
 import type { PolicyTarget } from '../policyfacts'
 import type { RpcAccount, SimulationValue } from './rpc'
 import type { ParsedTransaction } from './tx'
+import { associatedAccount } from './ata'
 
 /** An approval of at least this many base units is "unlimited" (half the u64 range, like the EVM 2^128 rule). */
 const UNLIMITED_AT = 1n << 63n
@@ -782,11 +783,13 @@ export function analyze(input: AnalyzeInput): Analysis {
     const opaque = unknown.length > 0 || programs.has(JUPITER_V6_PROGRAM) || undecoded.length > 0 || top.length < tx.instructions.length || gaps.includes('inner_unavailable')
     // Without the balances of a simulation, nothing says how much SOL sits in the signer's own accounts. So there is no amount
     // when one of them is emptied to somebody else or pays out wrapped SOL. A plain token transfer does not name its mint. It is
-    // taken for wrapped SOL only when this transaction put SOL into the account, so that an ordinary payment still has an amount.
+    // taken for wrapped SOL only when it comes from the signer's associated wrapped SOL account, whose address follows from the
+    // wallet, or when this transaction put SOL into the account. So an ordinary token payment still has an amount.
     // Whatever else went into the own accounts may have left again by other ways, so it counts, as it does in a simulation.
+    const wrappedOwn = solSeen ? null : associatedAccount(signer, NATIVE_MINT)
     const leavesOwn = emptiesOwn || tokenOuts.some((flow) => {
       const mint = flow.mint ?? mintOf(flow.from!) ?? (flow.to === null ? null : mintOf(flow.to))
-      return mint === NATIVE_MINT || (mint === null && funded.has(flow.from!))
+      return mint === NATIVE_MINT || (mint === null && (funded.has(flow.from!) || flow.from === wrappedOwn))
     })
     const value = solSeen ? (solOut > stated ? solOut : stated) : opaque || leavesOwn ? null : funding
     return { value: value?.toString() ?? null, targets, unlimited: approvalList.some((item) => item.unlimited), opaque, unread: hidden }
