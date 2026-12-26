@@ -7,7 +7,7 @@ import type { AppEnv, CheckResponse, Providers, ValueUsd } from '../types'
 import { compareValue, isComparable } from '../value'
 import { SUI_TYPE, USDC_TYPE } from './address'
 import { analyze, capChanges, gasAtStake, valueFlows, type Analysis, type ExplainedReason, type GapKind } from './analyze'
-import { collectFacts, outflows, suiSpent, type Facts } from './facts'
+import { collectFacts, leavingFor, outflows, suiSpent, type Facts } from './facts'
 import type { ParsedSui, SuiTx } from './parse'
 import { clip, coverageExplanation, coverageMessage, summarize } from './plain'
 import { loadSuiTokens, type SuiTokenRead } from './reputation'
@@ -72,7 +72,7 @@ async function judgeSui(env: AppEnv, input: ParsedSui, parent?: AbortSignal): Pr
   const analysis = analyze({ tx, outcome, facts, tokens, balances, value })
   const isWhole = outcome.kind !== 'unavailable' && outcome.kind !== 'wrong_chain' && !(outcome.kind === 'ok' && outcome.effects.truncated)
   const isFinal = isWhole && tokens.failed.size === 0 && !analysis.gaps.some((gap) => gap.kind === 'balance')
-  return { result: respond(tx.sender, outcome, facts, tokens, analysis, value), policyView: { spent: suiSpent(facts)?.toString() ?? null }, isFinal }
+  return { result: respond(tx.sender, outcome, facts, tokens, analysis, value), policyView: { spent: suiSpent(facts)?.toString() ?? null, ...leavingFor(facts) }, isFinal }
 }
 
 /**
@@ -152,6 +152,12 @@ function respond(sender: string, outcome: SuiOutcome, facts: Facts, tokens: SuiT
 export interface SuiPolicyView {
   /** MIST that leave the wallet as coins or as stake. Null: not known. */
   spent: string | null
+  /** Everybody the simulation shows with something they did not have before. */
+  parties: string[]
+  /** Types of the coins and objects that leave. */
+  types: string[]
+  /** The simulation shows rights or objects that go to somebody it does not name. */
+  isUnread: boolean
 }
 
 export interface CachedSuiCheck {

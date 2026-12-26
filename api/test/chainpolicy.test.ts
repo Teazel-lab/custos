@@ -480,8 +480,8 @@ describe.each(NON_EVM_CHAINS)('POST /check with a policy on %s', (chain) => {
   it('refuses rights without a limit when the policy says so', async () => {
     store({ denyUnlimitedApprovals: true })
     const { codes } = await check(approve)
-    // Sui and TON have their own cases below.
-    if (chain === 'sui' || chain === 'ton') expect(codes).toEqual([])
+    // TON has its own cases. On Sui this is an app that no simulation showed, which can also make an allowance.
+    if (chain === 'ton') expect(codes).toEqual([])
     else expect(codes).toContain('POLICY_UNLIMITED_APPROVAL')
     store({ allowlist: approveIds })
     expect((await check(approve)).codes).not.toContain('POLICY_NOT_ALLOWLISTED')
@@ -788,7 +788,7 @@ describe('what only one chain has', () => {
     const { parseSuiTx } = await import('../src/sui/parse')
     const input = parseSuiTx({ chain: 'sui', sender: V.suiEd25519.address, transaction: V.suiTx.transfer })
     const SUI = `0x${'2'.padStart(64, '0')}::sui::SUI`
-    const facts = (assetChanges: unknown[], simulation = 'ok', spent: string | null = '0') => suiFacts(input, { simulation: { assetChanges, approvals: [] }, coverage: { simulation } } as never, { spent })
+    const facts = (assetChanges: unknown[], simulation = 'ok', spent: string | null = '0') => suiFacts(input, { simulation: { assetChanges, approvals: [] }, coverage: { simulation } } as never, { spent, parties: [], types: [], isUnread: false })
     const change = { asset: SUI, from: V.suiEd25519.address, to: V.suiTx.friend, amount: '1000000000' }
     expect(facts([change])).toMatchObject({ value: 1_000_000_000n, opaque: false, unread: false, unlimited: false })
     expect(facts([change]).targets.map((item) => [item.label, item.isBuiltin ?? false])).toEqual([[V.suiTx.friend, false], [SUI, true]])

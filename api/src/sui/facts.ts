@@ -445,6 +445,22 @@ export function suiSpent(facts: Facts): bigint | null {
   return isUnknown ? null : outflow(facts, SUI_TYPE)
 }
 
+/**
+ * Everybody who ends up with something, and every type that leaves, for a spending policy. The changes the check lists are matched
+ * by amount and cut for length, so an app that pays others first could keep somebody out of them.
+ */
+export function leavingFor(facts: Facts): { parties: string[]; types: string[]; isUnread: boolean } {
+  const gone = facts.leaving.filter((item) => item.how !== 'open' && item.how !== 'destroyed' && item.how !== 'converted')
+  const made = (name: string) => (facts.effects?.success ? facts.effects.objects : []).filter((change) => change.created && change.after?.type?.startsWith(`${SUI_FRAMEWORK}::allowance::${name}<`)).length
+  const asked = facts.calls.filter((call) => call.package === SUI_FRAMEWORK && call.module === 'allowance' && (call.function === 'new' || call.function === 'propose_for_app')).length
+  return {
+    parties: [...new Set([...facts.gains.map((gain) => gain.owner), ...facts.recipients, ...[...gone, ...facts.packed].flatMap((item) => item.to ?? [])])],
+    types: [...new Set([...outflows(facts).map(([type]) => type), ...gone.map((item) => item.type), ...facts.packed.map((item) => item.coinType)])],
+    // An app made an allowance, and nothing says who may use it. Or something went into a container that Custos could not follow.
+    isUnread: Math.max(made('Allowance'), made('AllowanceCap')) > asked || (facts.packages.length === 0 && gone.some((item) => item.how === 'stored')),
+  }
+}
+
 /** Every coin the sender loses, out of the wallet balance or out of something else they control. */
 export function outflows(facts: Facts): [type: string, amount: bigint][] {
   const types = new Set([...facts.flows.keys(), SUI_TYPE, ...facts.gains.map((gain) => gain.coinType)])

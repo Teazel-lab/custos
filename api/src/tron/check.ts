@@ -6,7 +6,7 @@ import { providerReason } from '../messages'
 import type { AppEnv, CheckResponse, Providers, ProviderState } from '../types'
 import { analyze, collectFacts, lookups, netFlows, type ExplainedReason, type GapKind } from './analyze'
 import type { ParsedTron } from './parse'
-import { clip, coverageExplanation, coverageMessage, summarize } from './plain'
+import { clip, coverageExplanation, coverageMessage, summarize, TRON_NOT_SIMULATED } from './plain'
 import { loadTronAddresses, loadTronTokens, type TronRead } from './reputation'
 import { readAccount, readBalance, readDecimals, readSupply, simulateTrigger, type Answer, type Simulation } from './rpc'
 import { isUnlimited, tronToken, TRX } from './tokens'
@@ -154,7 +154,7 @@ async function judgeTron(env: AppEnv, input: ParsedTron, parent?: AbortSignal): 
       unchecked,
       notes: [
         'GoPlus checks TRC-20 tokens and addresses on Tron. Honeypot.is, ScamSniffer and the Custos registry do not cover Tron, and nothing covers TRC-10 tokens.',
-        ...(gaps.has('simulation') ? ['The transaction was not fully simulated on Tron mainnet.'] : []),
+        ...(gaps.has('simulation') ? [TRON_NOT_SIMULATED] : []),
       ],
     },
   }

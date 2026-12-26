@@ -930,7 +930,7 @@ describe('Sui stake', () => {
     expect(codes(await check(payload), 'danger')).toEqual(['balance_drain'])
   })
 
-  describe('with a spending limit in SUI', () => {
+  describe('with a policy', () => {
     const policyOf = async (policy: Record<string, unknown>, sent: object, kv = new Kv()) => {
       const normal = normalizePolicy(policy, 'sui')
       kv.store.set(`policy:sui:${SENDER}`, JSON.stringify({ policy: normal, hash: policyHash(normal), owner: null, nonce: 1, updatedAt: 'x' }))
@@ -939,6 +939,69 @@ describe('Sui stake', () => {
       return { verdict: out.verdict, codes: codes(out).filter((code) => code.startsWith('POLICY_')), text: out.reasons.map((item) => item.message).join(' ') }
     }
     const balances = { [SUI_TYPE]: 100_000n * SUI }
+    const [EVIL, EVIL_PACKAGE] = [pad('0xe111'), pad('0x70ce1')]
+    const call = body([owned('0x11')], [move(`${APP}::m::f`, [], [input(0)])])
+    const viaMcp = async (policy: Record<string, unknown>, sent: object) => {
+      const [kv, normal] = [new Kv(), normalizePolicy(policy, 'sui')]
+      kv.store.set(`policy:sui:${SENDER}`, JSON.stringify({ policy: normal, hash: policyHash(normal), owner: null, nonce: 1, updatedAt: 'x' }))
+      const request = post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: sent } }, '/mcp')
+      request.headers.set('accept', 'application/json, text/event-stream')
+      const out = ((await (await handle(request, env(kv))).json()) as { result: { structuredContent: SuiCheckResponse } }).result.structuredContent
+      return { verdict: out.verdict, codes: codes(out).filter((code) => code.startsWith('POLICY_')) }
+    }
+    /** The same answer from POST /check and from the hosted tool. */
+    const both = async (policy: Record<string, unknown>, sent: object) => {
+      const { verdict, codes: found } = await policyOf(policy, sent)
+      expect(await viaMcp(policy, sent)).toEqual({ verdict, codes: found })
+      if (found.length > 0) expect(verdict).toBe('danger')
+      return found
+    }
+    const [LISTED, CALLDATA, UNLIMITED] = ['POLICY_BLOCKLISTED', 'POLICY_UNVERIFIED_CALLDATA', 'POLICY_UNLIMITED_APPROVAL']
+
+    it.each([['is missing', { down: true }], ['fails', { status: 'FAILURE', error: 'MoveAbort' }]] as [string, Node][])('does not pass an object nobody named, or an app, when the simulation %s', async (_state, node) => {
+      install(node)
+      // An object is only an id in the bytes, so it can be a coin of the listed package.
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, sendObject(STRANGER, '0x11'))).toEqual([CALLDATA])
+      expect(await both({ blocklist: [STRANGER] }, sendObject(STRANGER, '0x11'))).toEqual([LISTED, CALLDATA])
+      const halved = body([pure(hex(STRANGER)), pure(le(5n, 8)), owned('0x11')], [split(input(2), [input(1)]), transfer([nested(0, 0)], input(0))])
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, halved)).toEqual([CALLDATA])
+      expect(await both({ blocklist: [EVIL] }, call)).toEqual([CALLDATA])
+      expect(await both({ denyUnlimitedApprovals: true }, call)).toEqual([UNLIMITED])
+      // What the commands name is compared, and SUI from the gas coin is SUI.
+      expect(await both({ blocklist: [EVIL], denyUnlimitedApprovals: true }, sendSui(STRANGER))).toEqual([])
+      const typed = body([pure(hex(STRANGER)), owned('0x11')], [move('0x2::transfer::public_transfer', [`${TWO}::coin::Coin<${COIN}>`], [input(1), input(0)])])
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, typed)).toEqual([LISTED])
+      expect(await both({ blocklist: [EVIL] }, typed)).toEqual([])
+      const funds = body([pure(hex(STRANGER)), withdrawal(COIN, 5n)], [transfer([input(1)], input(0))])
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, funds)).toEqual([LISTED])
+    })
+
+    it('goes by a simulation that ran, for objects, coins and everybody an app pays', async () => {
+      install({ balances, objects: [change(`${EVIL_PACKAGE}::art::Art`, by(SENDER), by(STRANGER))] })
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, sendObject(STRANGER, '0x11'))).toEqual([LISTED])
+      expect(await both({ blocklist: [EVIL] }, sendObject(STRANGER, '0x11'))).toEqual([])
+      // Wrapped in something of another package.
+      install({ balances, objects: [change(`${APP}::box::Box<${EVIL_PACKAGE}::art::Art>`, by(SENDER), by(STRANGER))] })
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, sendObject(STRANGER, '0x11'))).toEqual([LISTED])
+      // The app pays somebody else as much from its own funds, so the changes by amount never get to the listed one.
+      install({ balances, balanceChanges: [flow(SENDER, -SUI - GAS), flow(STRANGER, SUI), flow(EVIL, SUI)] })
+      expect(await both({ blocklist: [EVIL] }, call)).toEqual([LISTED])
+      // An object the app took, for an address that no command names.
+      install({ balances, objects: [change(NFT, inside(pad('0x55')), by(EVIL))] })
+      expect(await both({ blocklist: [EVIL] }, call)).toEqual([LISTED])
+    })
+
+    it('does not vouch for an allowance that an app made, or for an address that cannot be read', async () => {
+      const made = (name: string) => change(`${TWO}::allowance::${name}<${TWO}::balance::Balance<${SUI_TYPE}>>`, null, name === 'Allowance' ? SHARED : by(SENDER))
+      install({ balances, objects: [made('Allowance'), made('AllowanceCap')] })
+      expect(await both({ blocklist: [EVIL] }, call)).toEqual([CALLDATA])
+      expect(await both({ denyUnlimitedApprovals: true }, call)).toEqual([UNLIMITED])
+      install({ balances })
+      expect(await both({ blocklist: [EVIL], denyUnlimitedApprovals: true }, call)).toEqual([])
+      const alias = (to: Bytes) => body([shared('0x77'), pure(to)], [move('0x2::address_alias::add', [], [input(0), input(1)])])
+      expect(await both({ blocklist: [EVIL] }, alias(hex(EVIL)))).toEqual([LISTED])
+      expect(await both({ blocklist: [EVIL] }, alias([1, 2]))).toEqual([CALLDATA])
+    })
 
     it('counts staked SUI that is given away', async () => {
       for (const [objects, balanceChanges, spent] of [

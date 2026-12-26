@@ -752,6 +752,7 @@ export function analyze(input: AnalyzeInput): Analysis {
 
   function policyView(): SolanaPolicyView {
     const targets: PolicyTarget[] = []
+    const programs = new Set(top.map((ix) => ix.programId))
     const has = (address: string) => targets.some((target) => target.ids.includes(address))
     const put = (address: string, also: (string | null | undefined)[] = [], isBuiltin = false) => {
       const ids = [...new Set([address, ...also])].filter((id): id is string => !!id)
@@ -759,8 +760,21 @@ export function analyze(input: AnalyzeInput): Analysis {
       if (ids.includes(signer) || ids.every(has)) return
       targets.push({ label: ids.length > 1 ? `${ids[1]} (${address})` : address, ids, ...(isBuiltin ? { isBuiltin: true as const } : {}) })
     }
-    let hidden = accounts.includes(undefined)
+    const opaque = unknown.length > 0 || programs.has(JUPITER_V6_PROGRAM) || undecoded.length > 0 || top.length < tx.instructions.length || gaps.includes('inner_unavailable')
+    const opened = openedMints(ixs)
+    const mintFor = (...of: (string | null)[]) => of.map((account) => (account === null ? null : mintOf(account) || opened.get(account))).find((mint) => mint) ?? null
+    /** The node said who owns every token account in the transaction, before and after. */
+    const hasOwners = sim !== null && sim.err === null && Array.isArray(sim.preTokenBalances) && Array.isArray(sim.postTokenBalances)
+    const isForeign = (ix: Ix) => { const flow = tokenFlow(ix); return !!flow?.from && flow.amount > 0n && !usesKey(ix, signer) && holderOf(flow.from) === null }
+    const sawAll = sim !== null && sim.err === null && !gaps.includes('inner_unavailable') && (hasOwners || !ixs.some(isForeign))
+    // A party can be in what a program does while no simulation shows it, in an instruction of a program Custos reads that it has
+    // no reading of, or behind a new account. The last two are not in what a simulation shows either.
+    let hidden = accounts.includes(undefined) || (opaque && !sawAll) || undecoded.some((ix) => isDecodedProgram(ix.programId)) || gaps.includes('new_account_control')
     for (const flow of tokenOuts) {
+      // A plain Transfer does not name its mint, so that is only known from the state of the accounts.
+      const mint = flow.mint ?? mintFor(flow.from, flow.to)
+      if (mint === null) hidden = true
+      else put(mint, [], mint === NATIVE_MINT)
       if (!flow.to) continue
       const holder = holderOf(flow.to) ?? wallets.get(flow.to)?.[0] ?? null
       if (holder === null) hidden = true
@@ -771,16 +785,21 @@ export function analyze(input: AnalyzeInput): Analysis {
     let funding = 0n
     for (const [account, { lamports }] of funded) {
       const holder = holderOf(account) ?? wallets.get(account)?.[0] ?? null
+      // It can be the token account of somebody on a list. Only its state says so, and that was not read.
+      if (holder === null && account !== signer && !hasOwners && !preBy.has(account) && !postBy.has(account) && !input.late?.has(account)) hidden = true
       if (account !== signer) funding += lamports
       if (holder !== signer && account !== signer) stated += lamports
       put(account, [holder])
     }
-    for (const approval of approvalList) put(approval.spender)
+    for (const { source, delegate, mint: named } of approvals.values()) {
+      const mint = named ?? mintFor(source)
+      if (mint === null) hidden = true
+      else put(mint, [], mint === NATIVE_MINT)
+      put(delegate)
+    }
     for (const address of sensitive) if (!has(address)) put(address)
-    const programs = new Set(top.map((ix) => ix.programId))
     for (const program of programs) put(program, [], program !== JUPITER_V6_PROGRAM && knownProgram(program) !== undefined)
-    for (const mint of [...sentMints, ...approvals.values(), ...tokenOuts].map((item) => (typeof item === 'string' ? item : item.mint))) if (mint) put(mint, [], mint === NATIVE_MINT)
-    const opaque = unknown.length > 0 || programs.has(JUPITER_V6_PROGRAM) || undecoded.length > 0 || top.length < tx.instructions.length || gaps.includes('inner_unavailable')
+    for (const mint of sentMints) put(mint)
     // Without the balances of a simulation, nothing says how much SOL sits in the signer's own accounts. So there is no amount
     // when one of them is emptied to somebody else or pays out wrapped SOL. A plain token transfer does not name its mint. It is
     // taken for wrapped SOL only when it comes from the signer's associated wrapped SOL account, whose address follows from the
@@ -849,6 +868,20 @@ function openedFor(top: Ix[]): Map<string, string[]> {
     const [, account, wallet] = accounts
     if (programId !== ATA_PROGRAM || (data?.[0] ?? 0) > 1 || !account || !wallet) continue
     out.set(account, [...(out.get(account) ?? []), wallet])
+  }
+  return out
+}
+
+/** The mint of each token account that is opened here, which no balance shows when it is closed again before the end. */
+function openedMints(ixs: Ix[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const { programId, accounts, data, parsed } of ixs) {
+    const isAta = programId === ATA_PROGRAM
+    if (!isAta && !isTokenProgram(programId)) continue
+    const [account, mint] = parsed
+      ? /^(?:create|createIdempotent|initializeAccount[23]?)$/.test(parsed.type) ? [str(parsed.info.account), str(parsed.info.mint)] : []
+      : isAta ? ((data?.[0] ?? 0) <= 1 ? [accounts[1], accounts[3]] : []) : [1, 16, 18].includes(data?.[0] ?? -1) ? [accounts[0], accounts[1]] : []
+    if (account && mint) out.set(account, mint)
   }
   return out
 }

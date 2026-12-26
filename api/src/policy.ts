@@ -2,7 +2,7 @@ import { isAddress, MAX_UINT } from './abi'
 import { secretField } from './auth'
 import { cachePut } from './cache'
 import { verifyChainSignature } from './chainsign'
-import { decodeCalldata, isKnownCalldata, permitBatchUnreadable } from './calldata'
+import { decodeCalldata, isDecodedCall, isKnownCalldata, permitBatchUnreadable } from './calldata'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
 import { WALLET_SENTENCE } from './messages'
@@ -425,6 +425,22 @@ async function chainSpendAuthorized(env: AppEnv, chain: NonEvmChain, header: str
 
 const policyReason = (code: string, severity: 'warn' | 'danger', message: string): Reason => ({ code, severity, message })
 
+/** Findings that name, in the text, who gets a right of the wallet other than an allowance. */
+const RIGHTS: ReadonlySet<string> = new Set(['ownership_transfer', 'operator_authorized', 'role_granted', 'vote_delegation', 'credit_delegation'])
+
+/**
+ * A call that is not decoded can do anything, and only a simulation that ran to the end shows what. The called contract can fail in
+ * one on purpose. Data for the own address runs whatever code the wallet has or gets, so when the wallet had none, or an
+ * authorization in the request gives it other code, the simulation did not show it either.
+ */
+function isUnseenCall(tx: Tx, { simulation, reasons }: CheckResponse, stated: number): boolean {
+  const isSelf = tx.to.toLowerCase() === tx.from.toLowerCase() && tx.data.replace(/^0x/i, '').length > 0
+  if (isDecodedCall(tx) && !isSelf) return false
+  if (simulation.mode === 'call' || !simulation.success || (tx.authorizations?.length ?? 0) > 0) return true
+  const showsNothing = simulation.approvals.length <= stated && simulation.assetChanges.every((change) => change.from === change.to)
+  return isSelf && showsNothing && reasons.some((reason) => reason.code === 'unknown_calldata')
+}
+
 /**
  * Adds the owner's policy violations to a finished check. The verdict only moves up.
  * A policy that cannot be read adds a warning and never fails the check.
@@ -442,16 +458,22 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   const tokens = unique([...decoded.tokens, ...result.simulation.approvals.map((a) => a.token)])
   const touched = unique([...targets, ...tokens])
 
-  const blocked = touched.filter((address) => policy.blocklist.includes(address))
+  // Whoever the simulation shows with something of the wallet, or with a right it had. An allowlist refuses a call that is not
+  // decoded anyway, and for one that is, a fee that a token takes on its own must not count as another recipient.
+  const seen = unique([
+    ...result.simulation.assetChanges.filter((change) => change.from.toLowerCase() === tx.from.toLowerCase()).flatMap((change) => [change.to, change.asset]),
+    ...result.reasons.filter((reason) => RIGHTS.has(reason.code)).flatMap((reason) => reason.message.match(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) ?? []),
+  ]).filter((address) => address !== tx.from.toLowerCase())
+  const blocked = unique([...touched, ...seen]).filter((address) => policy.blocklist.includes(address))
   if (blocked.length) reasons.push(policyReason('POLICY_BLOCKLISTED', 'danger', `Blocked by your policy: ${blocked.join(', ')}.`))
   if (policy.allowlist.length) {
     const outside = touched.filter((address) => !policy.allowlist.includes(address))
     if (outside.length) reasons.push(policyReason('POLICY_NOT_ALLOWLISTED', 'danger', `Not on your allowlist: ${outside.join(', ')}.`))
   }
   // A batch of allowances that was not fully read can hide a blocked spender, a blocked token, or an unlimited amount.
-  const hidden = permitBatchUnreadable(tx.data)
+  const hidden = permitBatchUnreadable(tx.data) || isUnseenCall(tx, result, decoded.approvals.length)
   if (policy.blocklist.length && hidden) {
-    reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has a blocklist, but not every allowance in this call data could be read, so its addresses cannot be checked against it.'))
+    reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has a blocklist, but not everything this call does could be read, so its addresses cannot be checked against it.'))
   }
   if (policy.allowlist.length && !isKnownCalldata(tx.data)) {
     reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has an allowlist, but this call data cannot be decoded, so its recipients cannot be checked against it.'))
@@ -462,7 +484,7 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   if (policy.denyUnlimitedApprovals && [...decoded.approvals, ...result.simulation.approvals].some((a) => a.unlimited)) {
     reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals.'))
   } else if (policy.denyUnlimitedApprovals && hidden) {
-    reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals, and not every allowance in this call data could be read.'))
+    reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals, and not everything this call does could be read.'))
   }
   return enforceCap(env, { chain: tx.chainId, agent: tx.from, value: tx.value, policy, hash, requestHashFull, now }, result, reasons, async () => spendAuthorized(spendAuth, tx.from, requestHashFull, now))
 }
