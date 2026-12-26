@@ -1,5 +1,5 @@
 import type { CheckResponse } from './types'
-import { hexOf, isNumberLike, isWrittenIn } from './mentions'
+import { hexOf, isNumberLike, searchIn } from './mentions'
 import { RIGHTS } from './messages'
 import { collect as collectNear } from './near/facts'
 import { intentsOf } from './near/message'
@@ -109,9 +109,10 @@ class Targets {
 export function solanaFacts(view: SolanaPolicyView | undefined): PolicyFacts {
   if (!view?.dark) return { value: null, targets: [], unlimited: false, opaque: true, unread: true, mentions: () => false }
   const { accounts, data } = view.dark
+  const isInData = searchIn(data)
   return {
     value: view.value === null ? null : BigInt(view.value), targets: view.targets, unlimited: view.unlimited, opaque: view.opaque, unread: view.unread,
-    mentions: (address) => accounts.includes(address) || data.some((hex) => isWrittenIn(hex, hexOf(base58Decode(address)!))),
+    mentions: (address) => accounts.includes(address) || isInData(hexOf(base58Decode(address)!), address),
   }
 }
 
@@ -219,7 +220,7 @@ export function suiFacts(input: ParsedSui, result: Simulated, view: SuiPolicyVie
     for (const call of said.calls) if (KNOWN_PACKAGES.has(call.package)) call.typeArguments.forEach(token)
   }
   // An app gets its receivers as plain arguments. Those of a framework call were read above.
-  const plain = data.commands.flatMap((command) => (command.kind !== 'moveCall' || KNOWN_PACKAGES.has(command.package) ? [] : command.arguments.flatMap((argument) => inputsOf(data, argument))))
+  const isInPlain = searchIn(data.commands.flatMap((command) => (command.kind !== 'moveCall' || KNOWN_PACKAGES.has(command.package) ? [] : command.arguments.flatMap((argument) => inputsOf(data, argument)))))
   const isBlind = !ran && (said.packages.length > 0 || (said.sendsTo.length > 0 && data.commands.some((command) => command.kind === 'transfer' && !command.objects.every((object) => isTyped(data, object)))))
   return {
     // A coin object is only an id in the bytes. What is in it shows in the simulation alone.
@@ -228,7 +229,7 @@ export function suiFacts(input: ParsedSui, result: Simulated, view: SuiPolicyVie
     opaque: !simulated || said.packages.length > 0 || said.publishes || said.upgrades.length > 0,
     unread: isCut(result) || isBlind || result.coverage.simulation === 'partial' || view === undefined || view.isUnread || said.sendsTo.includes(null) || named.includes(null) ||
       said.allowances.some((item) => item.spender === null || item.coinType === null) || result.simulation.assetChanges.some((move) => move.from === own && move.to === 'unknown' && said.packages.length === 0),
-    mentions: (address) => plain.some((hex) => isWrittenIn(hex, address)),
+    mentions: (address) => isInPlain(address),
   }
 }
 
@@ -245,8 +246,8 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
   const targets = new Targets(owner)
   for (const address of said.parties.keys()) targets.add(address)
   for (const token of said.tokens) targets.add(token)
-  const approvals = result.simulation.approvals.filter((item) => item.owner === owner)
   for (const proxy of said.call?.proxies ?? []) targets.add(proxy)
+  const approvals = result.simulation.approvals.filter((item) => item.owner === owner)
   for (const approval of approvals) {
     targets.add(approval.spender)
     targets.add(approval.token)
@@ -271,6 +272,7 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
   const field = NAMED_IN[type]
   const isNameless = field !== undefined && tx.contract.value[field] === null
   // Only a simulation shows what a contract does that is not a known token, whatever name its function has.
+  const isInCall = searchIn(said.call === null ? [] : [said.call.rest])
   const isBlind = said.call !== null && (!said.call.decoded || said.call.carries || !tronToken(tx.contract.value.contract_address as string))
   return {
     value: isRead && !isCutShort ? stated : null,
@@ -280,7 +282,7 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
       (type === 'AccountPermissionUpdateContract' && said.parties.size > 0),
     opaque: !isRead || hasTrc10 || (said.call !== null && (!said.call.decoded || said.call.carries)),
     unread: !isRead || isCut(result) || isCutShort || isNameless || (isBlind && (isPatchy || view === undefined || result.coverage.simulation !== 'ok')) || said.call?.reasons.some((reason) => reason.code === 'permit_batch_unreadable') === true,
-    mentions: (address) => view?.named.includes(address) === true || (said.call !== null && isWrittenIn(said.call.rest, evmHex(address))),
+    mentions: (address) => view?.named.includes(address) === true || isInCall(evmHex(address), address),
   }
 }
 
@@ -432,6 +434,9 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
   }
 }
 
+/** The characters of a Stellar address that only its key decides. They are the same in the form with an id (M... and W...), which goes to the same account. */
+const KEY_PART = [1, 52] as const
+
 /** `view` is what the check saw, with nothing left out for length. Without it nothing of a contract call counts as read. */
 export function stellarFacts(input: ParsedStellar, result: Simulated & { source: string; reasons: { code: string }[] }, view: StellarPolicyView | undefined): PolicyFacts {
   const own = input.signer ?? result.source
@@ -469,6 +474,7 @@ export function stellarFacts(input: ParsedStellar, result: Simulated & { source:
   // Which assets a pool holds is not in the transaction, and neither is what is in a balance that is claimed.
   const isUnread = view === undefined ? mine('liquidity_pool_deposit') || mine('claim_claimable_balance') : view.unread
   const isAmountUnread = view === undefined ? mine('liquidity_pool_deposit') : view.spent === null
+  const isInArguments = searchIn(view?.data ?? [])
   const hasNamelessAdmin = said.calls.some((call) => call.read.kind === 'admin' && call.read.to === null)
   return {
     // The check read the accounts, so its amount also has what leaves another account that the wallet has a key for.
@@ -479,6 +485,6 @@ export function stellarFacts(input: ParsedStellar, result: Simulated & { source:
       tx.operations.some((op) => op.type === 'set_options' && op.signer !== null && op.signer.weight > 0 && op.signer.key.id !== own),
     opaque: blind || input.isTemplate || input.unknownFields.length > 0,
     unread: input.isTemplate || input.unknownFields.length > 0 || isHidden || isUnread || hasHiddenSigner || hasNamelessAdmin,
-    mentions: (address) => view !== undefined && (view.named.includes(address) || view.data.some((hex) => isWrittenIn(hex, hexOf(keyBytes(address))))),
+    mentions: (address) => view !== undefined && (view.named.includes(address) || isInArguments(hexOf(keyBytes(address)), address.slice(...KEY_PART))),
   }
 }

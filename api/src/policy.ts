@@ -6,7 +6,7 @@ import { carriesData, decodeCalldata, isDecodedCall, isKnownCalldata, permitBatc
 import type { EvmPolicyView } from './check'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
-import { isWrittenIn } from './mentions'
+import { searchIn } from './mentions'
 import { RIGHTS, WALLET_SENTENCE } from './messages'
 import { ARC_USDC, CHAIN_ERROR, isChainId } from './chains'
 import { formatUnits } from './plain'
@@ -473,12 +473,12 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   // Whoever the simulation shows with something of the wallet, or with a right it had, and whoever gets something from anybody
   // else in it, because an app can pass on what it takes. An allowlist refuses a call that is not decoded anyway, and for one
   // that is, a fee that a token takes on its own must not count as another recipient.
-  const rest = unreadPart(tx)
+  const isInRest = searchIn([unreadPart(tx)])
   const seen = unique([
     ...result.simulation.assetChanges.flatMap((change) => (change.from.toLowerCase() === tx.from.toLowerCase() ? [change.to, change.asset] : [change.to])),
     ...result.reasons.filter((reason) => RIGHTS.has(reason.code)).flatMap((reason) => reason.message.match(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) ?? []),
     // Nothing says what an address in the data of an unknown call is for, or in the bytes that a known one passes on, but it is there.
-    ...policy.blocklist.filter((address) => isWrittenIn(rest, address)),
+    ...policy.blocklist.filter((address) => isInRest(address)),
   ]).filter((address) => address !== tx.from.toLowerCase())
   const blocked = unique([...touched, ...seen]).filter((address) => policy.blocklist.includes(address))
   if (blocked.length) reasons.push(policyReason('POLICY_BLOCKLISTED', 'danger', `Blocked by your policy: ${blocked.join(', ')}.`))

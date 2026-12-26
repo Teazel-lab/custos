@@ -101,18 +101,17 @@ export interface StellarPolicyView {
   unread: boolean
   /** Whoever gets something in the simulation, and every address in the arguments of a constructor, or of a call that Custos does not decode. */
   named: string[]
-  /** The bytes in those arguments, in hex. */
+  /** The bytes and the texts in those arguments, in hex. */
   data: string[]
   /** The caller named no signer, and the transaction can belong to another wallet than its source. */
   isSignerOpen: boolean
 }
 
-/** Every address, and all bytes, in the arguments of a call. */
+/** Every address, and all bytes and texts, in the arguments of a call. */
 function mentionsIn(values: ScVal[], named: Set<string>, data: Set<string>): void {
   for (const value of values) {
     if (value.type === 'address') named.add(addressOf(value.id) ?? value.id)
-    else if (value.type === 'string') named.add(value.text)
-    else if (value.type === 'bytes') data.add(value.hex)
+    else if (value.type === 'string' || value.type === 'bytes') data.add(value.hex)
     else if (value.type === 'vec') mentionsIn(value.items, named, data)
     else if (value.type === 'map') mentionsIn(value.entries.flat(), named, data)
   }
