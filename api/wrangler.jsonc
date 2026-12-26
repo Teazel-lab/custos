@@ -44,6 +44,10 @@
   //        BILLING_ALLOW_KEYLESS  "true" keeps checks without an API key free while callers move over. Unset: they get a 401.
   //        BILLING_ENABLED        "true" turns accounts, payments and metering on. Unset: free, keyless, unmetered.
   //      Optional secret: npx wrangler secret put X402_FACILITATOR_TOKEN (a static bearer token for that facilitator).
+  //      Optional secrets for the Coinbase CDP facilitator, X402_FACILITATOR_URL=https://api.cdp.coinbase.com/platform/v2/x402 :
+  //        npx wrangler secret put CDP_API_KEY_ID
+  //        npx wrangler secret put CDP_API_KEY_SECRET
+  //      Set both or neither. They replace X402_FACILITATOR_TOKEN. With only one, or an invalid key, there are no deposits and no plans.
   // To turn billing off again, remove BILLING_ENABLED and deploy. Balances stay in D1.
   // "d1_databases": [
   //   {

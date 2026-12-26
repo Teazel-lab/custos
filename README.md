@@ -1245,6 +1245,21 @@ It is about prepaid checks only. A check that a plan paid for counts as a check.
 4. `npx wrangler deploy`. Billing is still off.
 5. Read the procedure for unresolved deposits below. Then add `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and, last, `BILLING_ENABLED` to `vars` in `api/wrangler.jsonc`, and deploy again. A variable set only in the dashboard is lost on the next deploy.
 
+**Facilitator credentials.** What the facilitator at `X402_FACILITATOR_URL` needs decides which secrets to set. Set them before `BILLING_ENABLED`.
+
+- **Coinbase CDP.** Set `X402_FACILITATOR_URL` to `https://api.cdp.coinbase.com/platform/v2/x402`. In the Coinbase Developer Platform portal, create a Secret API Key. Ed25519 is recommended, and ECDSA (P-256) works too. Then run both commands in `api/`:
+
+  ```bash
+  npx wrangler secret put CDP_API_KEY_ID
+  npx wrangler secret put CDP_API_KEY_SECRET
+  ```
+
+  The id is a UUID or `organizations/<uuid>/apiKeys/<uuid>`. The secret is the base64 text of an Ed25519 key, or the whole PEM of an ECDSA key (line breaks stored as `\n` are fine). Custos signs a new JWT for every verify and settle request. It is valid for 2 minutes and only for that method, host and path. The key itself never leaves the Worker.
+- **A facilitator with a static token.** Run `npx wrangler secret put X402_FACILITATOR_TOKEN`.
+- **A facilitator without credentials.** Set none of the three.
+
+`CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` must be set together, and they take precedence over `X402_FACILITATOR_TOKEN`. If only one of them is set, or the key is invalid, deposits and plans are closed: `POST /v1/deposit` and `POST /v1/subscribe` answer `503` `deposits_unavailable` and ask for no payment, nothing is sent to the facilitator, and the Worker logs `cdp_key_unusable`. Custos does not fall back to the static token or to a request without credentials. Custos cannot tell whether Coinbase still accepts a well formed key: with a revoked one, payments fail to verify with `502` `facilitator_unavailable`.
+
 Steps 2 and 5 make one api test fail on purpose: "leaves wrangler.jsonc deployable" in `api/test/billing.test.ts`. It keeps anyone from committing an active D1 binding or billing variable by accident. Update that test in the same change.
 
 Start with `BILLING_ALLOW_KEYLESS` `"true"`. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
@@ -1493,7 +1508,9 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `BILLING_ENABLED` | No | Worker var. `true` or `1` turns on accounts, payments, plans and metering (see Prepaid checks and plans). If empty, the API is free, keyless and unmetered. |
 | `BILLING_ALLOW_KEYLESS` | No | Worker var, used only with billing on. `true` or `1` still answers checks without an API key, unmetered. If empty, they get a `401`. |
 | `X402_FACILITATOR_URL` | For payments | Worker var. The https base URL of an x402 facilitator that settles USDC on Base mainnet. There is no default. If empty, `POST /v1/deposit` and `POST /v1/subscribe` answer `503` and ask for no payment. |
-| `X402_FACILITATOR_TOKEN` | No | Secret. A static bearer token for that facilitator. Never logged. |
+| `X402_FACILITATOR_TOKEN` | No | Secret. A static bearer token for that facilitator. Not used when the two CDP secrets are set. Never logged. |
+| `CDP_API_KEY_ID` | For the Coinbase CDP facilitator | Secret. The id of a Coinbase Developer Platform Secret API Key. Must be set together with `CDP_API_KEY_SECRET`. Both take precedence over `X402_FACILITATOR_TOKEN`. With only one of them, or an invalid key, deposits and plans are closed (`503`) and nothing is sent to the facilitator. |
+| `CDP_API_KEY_SECRET` | For the Coinbase CDP facilitator | Secret. The secret of that key: base64 for Ed25519 (recommended), or a PEM for ECDSA P-256. Signs a JWT for each facilitator request and is never sent itself. Never logged. |
 
 The `CACHE` binding in `api/wrangler.jsonc` already points at the existing production KV namespace `CUSTOS_CACHE` (id `e571571f8c054693888c30ba0ec9a26c`). Only create a new one for a fresh account, then replace that id:
 

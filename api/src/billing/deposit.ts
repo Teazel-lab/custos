@@ -7,7 +7,7 @@ import {
   claimDeposit, closeDeposit, creditDeposit, creditPlan, findAccount, findDeposit, STALE_SETTLING_MS, type Account, type BillingDb, type Deposit,
 } from './store'
 import {
-  AmountRejected, carriesPayment, checkTimes, facilitatorUrl, paymentRequired, PaymentRejected, readPayment, receiptHeader, settlePayment, verifyPayment,
+  AmountRejected, carriesPayment, checkTimes, facilitatorReady, paymentRequired, PaymentRejected, readPayment, receiptHeader, settlePayment, verifyPayment,
   type Payment, type Resource,
 } from './x402'
 
@@ -24,7 +24,7 @@ export interface Order {
   ask: string
   /** The refusal of a payment that is not `amount`. */
   mismatch: string
-  /** The refusal while no facilitator is set. */
+  /** The refusal while no facilitator is set, or its CDP keys cannot be used. */
   closed: string
   /** Throws the 409 that takes the place of payment terms, when nobody should sign a payment for this now. */
   requireOpen(why?: Why): Promise<void>
@@ -58,7 +58,7 @@ export async function pay(request: Request, env: AppEnv, db: BillingDb, account:
   const amount = order.amount ?? MIN_DEPOSIT_MICROS
   if (!carriesPayment(request)) await order.requireOpen()
   // Nobody should be asked to sign a payment that cannot be settled.
-  if (!facilitatorUrl(env)) {
+  if (!(await facilitatorReady(env))) {
     throw new BillingError(503, 'deposits_unavailable', carriesPayment(request)
       ? `${order.closed} right now. If this payment was sent before, it may have gone through, so its state is unknown. ${SEND_AGAIN}`
       : `${order.closed} yet. Do not send any payment.`)
