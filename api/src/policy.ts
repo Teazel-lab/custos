@@ -8,12 +8,13 @@ import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
 import { isWrittenIn } from './mentions'
 import { RIGHTS, WALLET_SENTENCE } from './messages'
-import { CHAIN_ERROR, isChainId } from './chains'
+import { ARC_USDC, CHAIN_ERROR, isChainId } from './chains'
 import { formatUnits } from './plain'
 import { isNonEvm, isZeroAddress, NON_EVM, NON_EVM_CHAINS, normalizeChainAddress, type NonEvmChain } from './policychain'
 import type { PolicyFacts, PolicyTarget } from './policyfacts'
 import { recoverAddress } from './secp'
 import { signingRequest } from './signing'
+import { arcStated } from './simulate'
 import type { AppEnv, ChainId, ChainKey, CheckResponse, KvStore, Reason, Tx, Verdict } from './types'
 
 /**
@@ -496,14 +497,20 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   }
   // An ordinary wallet sends the value of the transaction and no more. A smart account also sends what its batch says, which only a
   // simulation shows. The value is part of that, so the larger of the two counts and not the sum.
-  const sent = BigInt(view?.sent ?? '0')
-  const value = sent > tx.value ? sent : tx.value
+  // On Arc the coin is USDC, and a transfer on its ERC-20 address sends the same coin.
+  const [sent, stated] = [BigInt(view?.sent ?? '0'), tx.value + arcStated(tx)]
+  const value = sent > stated ? sent : stated
   if (policy.maxValuePerTx !== null && value > BigInt(policy.maxValuePerTx)) {
     reasons.push(policyReason('POLICY_MAX_VALUE', 'danger', value === tx.value
       ? `Value ${value} wei is above your per-transaction limit of ${policy.maxValuePerTx} wei.`
+      : value === stated ? `This sends ${value} wei of the native coin through its token address, which is above your per-transaction limit of ${policy.maxValuePerTx} wei.`
       : `The simulation shows ${value} wei leaving the wallet, which is above your per-transaction limit of ${policy.maxValuePerTx} wei.`))
   }
-  if ((policy.maxValuePerTx !== null || policy.dailyCap !== null) && isOwnCall(tx) && (unseen || view === undefined)) {
+  const hasLimit = policy.maxValuePerTx !== null || policy.dailyCap !== null
+  if (hasLimit && tx.chainId === 5042 && tx.to.toLowerCase() === ARC_USDC && !isDecodedCall(tx) && unseen) {
+    reasons.push(policyReason('POLICY_UNVERIFIED_VALUE', 'danger', 'Your policy limits spending, but this calls the USDC contract, which moves the native coin of Arc, and nothing shows how much it sends.'))
+  }
+  if (hasLimit && isOwnCall(tx) && (unseen || view === undefined)) {
     reasons.push(policyReason('POLICY_UNVERIFIED_VALUE', 'danger', 'Your policy limits spending, but this runs calls from your own address and no simulation shows how much they send.'))
   }
   if (policy.denyUnlimitedApprovals && [...decoded.approvals, ...result.simulation.approvals].some((a) => a.unlimited)) {

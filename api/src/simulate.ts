@@ -1,5 +1,5 @@
-import { dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, strip0x, topicAddress } from './abi'
-import { nativeSymbol } from './chains'
+import { addressAt, dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, selectorOf, strip0x, topicAddress, wordAt } from './abi'
+import { ARC_USDC, ARC_USDC_SYSTEM, nativeSymbol } from './chains'
 import { isDecodedCall, type DecodedCall } from './calldata'
 import {
   APPROVAL,
@@ -315,8 +315,30 @@ async function resultFromAcc(
     undecoded: undecoded || unrun,
     ...(acc.inexact ? { inexact: true } : {}),
     mixed: acc.mixed,
-    sent: acc.sent,
+    sent: tx.chainId === 5042 ? arcSent(tx, acc) : acc.sent,
   }
+}
+
+/** The ERC-20 side of Arc's USDC counts in 6 decimals, and the coin itself in 18. */
+const ARC_SCALE = 10n ** 12n
+
+/**
+ * On Arc the native coin is USDC, which also leaves through its ERC-20 address. The system event repeats both kinds of payment, so
+ * it is compared with their sum and not added to it. A node that leaves one of the three out never makes the amount smaller.
+ */
+function arcSent({ from }: Tx, { sent, assets }: Acc): bigint {
+  const user = from.toLowerCase()
+  const out = (asset: string) => assets.reduce((sum, move) => (move.asset === asset && move.from === user && move.to !== user ? sum + BigInt(move.amount) : sum), 0n)
+  const [paid, logged] = [sent + out(ARC_USDC) * ARC_SCALE, out(ARC_USDC_SYSTEM)]
+  return paid > logged ? paid : logged
+}
+
+/** What a call to the ERC-20 address of Arc's USDC says leaves the wallet, in wei of the native coin. Zero for any other call. */
+export function arcStated(tx: Tx): bigint {
+  if (tx.chainId !== 5042 || tx.to.toLowerCase() !== ARC_USDC) return 0n
+  const [from, selector] = [tx.from.toLowerCase(), selectorOf(tx.data)]
+  const at = selector === 'a9059cbb' ? 0 : selector === '23b872dd' && addressAt(tx.data, 0) === from ? 1 : null
+  return at === null || addressAt(tx.data, at) === from ? 0n : (wordAt(tx.data, at + 1) ?? 0n) * ARC_SCALE
 }
 
 /**
