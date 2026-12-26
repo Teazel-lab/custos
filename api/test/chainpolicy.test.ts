@@ -621,6 +621,33 @@ describe('what only one chain has', () => {
     expect(named.reasons.map((item) => item.code)).toContain('POLICY_MAX_VALUE')
   })
 
+  describe('NEAR: JSON that names a signer the caller did not', () => {
+    const viaApi = async (body: object) => (await (await call('POST', '/check', body)).json()) as CheckResponse
+    const viaMcp = async (body: object) => ((await (await call('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: body } }, { accept: 'application/json, text/event-stream' })).json()) as { result: { structuredContent: CheckResponse } }).result.structuredContent
+    const pay = (signerId: string, more: object = {}) => ({ chain: 'near', transaction: { signerId, receiverId: 'bob.near', actions: [{ type: 'Transfer', params: { deposit: '3' } }] }, ...more })
+    const found = (out: CheckResponse) => out.reasons.map((item) => item.code).filter((code) => code.startsWith('POLICY_'))
+
+    it.each([['POST /check', viaApi], ['hosted custos_check', viaMcp]] as const)('says that the policy may be that of somebody else: %s', async (_name, ask) => {
+      store('near', { maxValuePerTx: '1' })
+      const other = await ask(pay('evil.near'))
+      expect(found(other)).toEqual(['POLICY_WALLET_UNKNOWN'])
+      expect(other.verdict).not.toBe('safe')
+      expect(other.policy).toEqual({ applied: false })
+      expect(other.reasons.find((item) => item.code === 'POLICY_WALLET_UNKNOWN')).toMatchObject({ severity: 'warn', message: expect.stringContaining('evil.near') })
+      // The policy of the wallet that is named still holds, so the verdict never gets weaker.
+      const own = await ask(pay('alice.near'))
+      expect(own.verdict).toBe('danger')
+      expect(own.policy).toMatchObject({ applied: true })
+      expect(found(own)).toEqual(['POLICY_WALLET_UNKNOWN', 'POLICY_MAX_VALUE'])
+      // The caller names it, so there is no doubt.
+      expect(found(await ask(pay('alice.near', { signerId: 'alice.near' })))).toEqual(['POLICY_MAX_VALUE'])
+      kv.store.set('policy:near:alice.near', 'not json{')
+      expect(found(await ask(pay('alice.near')))).toEqual(['POLICY_UNAVAILABLE', 'POLICY_WALLET_UNKNOWN'])
+      // A text to log in moves nothing.
+      expect(found(await ask({ chain: 'near', transaction: { accountId: 'evil.near', message: 'Log in to app', recipient: 'app.near', nonce: b64(new Uint8Array(32)) } }))).toEqual([])
+    })
+  })
+
   it('NEAR: a login text without a signer needs no policy', async () => {
     const out = (await (await call('POST', '/check', { chain: 'near', transaction: { message: 'Log in to app', recipient: 'app.near', nonce: b64(new Uint8Array(32)) } })).json()) as CheckResponse
     expect(out.reasons.map((item) => item.code)).not.toContain('POLICY_WALLET_UNKNOWN')

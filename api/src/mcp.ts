@@ -935,7 +935,7 @@ async function nearCheckTool(env: AppEnv, args: object, ctx?: Background): Promi
   const input = parseNearTx(args)
   const cached = await cachedNearCheck(env, input)
   if (!cached.hit) logNearCheck('mcp', 'free', cached.result)
-  const result = await applyChainPolicy(env, 'near', input.signer, () => nearFacts(input, cached.result), cached.result, requestTextOf(args))
+  const result = await applyChainPolicy(env, 'near', input.signer, () => nearFacts(input, cached.result), cached.result, requestTextOf(args), null, input.isClaimed)
   trackNearCheck(ctx, env.CACHE, input.signer, result.verdict)
   // "your own account" in the text means this one, so the caller has to see which it is.
   return { ...checkView(result), signer: result.signer }

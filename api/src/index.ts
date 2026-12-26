@@ -249,8 +249,8 @@ async function answerCheck(request: Request, env: AppEnv, plan: string, ctx?: Ba
 }
 
 /** Adds the owner's policy to a finished check on a chain that is not an EVM one, read fresh each time as for EVM chains. */
-function withPolicy<T extends CheckResponse>(env: AppEnv, chain: NonEvmChain, agent: string | null, facts: () => PolicyFacts, result: T, request: Request, body: unknown): Promise<T> {
-  return applyChainPolicy(env, chain, agent, facts, result, requestTextOf(body), request.headers.get(SPEND_AUTH_HEADER))
+function withPolicy<T extends CheckResponse>(env: AppEnv, chain: NonEvmChain, agent: string | null, facts: () => PolicyFacts, result: T, request: Request, body: unknown, isClaimed = false): Promise<T> {
+  return applyChainPolicy(env, chain, agent, facts, result, requestTextOf(body), request.headers.get(SPEND_AUTH_HEADER), isClaimed)
 }
 
 const checkBody = (result: CheckResponse): Response => new Response(JSON.stringify(result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
@@ -341,7 +341,7 @@ async function nearCheck(env: AppEnv, ctx: Background | undefined, plan: string,
   const input = parseNearTx(body)
   const cached = await cachedNearCheck(env, input)
   if (!cached.hit) logNearCheck('check', plan, cached.result)
-  const result = await withPolicy(env, 'near', input.signer, () => nearFacts(input, cached.result), cached.result, request, body)
+  const result = await withPolicy(env, 'near', input.signer, () => nearFacts(input, cached.result), cached.result, request, body, input.isClaimed)
   trackNearCheck(ctx, env.CACHE, input.signer, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   return checkBody(result)

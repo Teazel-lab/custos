@@ -564,26 +564,29 @@ const named = (targets: PolicyTarget[]): string => `${targets.slice(0, NAMED).ma
 /**
  * The same rules on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. `facts` comes from policyfacts.ts, and
  * `requestText` is the transaction as the caller sent it. Whatever could not be read counts against the transaction, as
- * call data that cannot be decoded does on EVM chains.
+ * call data that cannot be decoded does on EVM chains. `isClaimed`: only the request says who `agent` is, and not the caller.
  */
-export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, chain: NonEvmChain, agent: string | null, read: () => PolicyFacts, result: T, requestText: string, spendAuth?: string | null): Promise<T> {
+export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, chain: NonEvmChain, agent: string | null, read: () => PolicyFacts, result: T, requestText: string, spendAuth?: string | null, isClaimed = false): Promise<T> {
   if (agent === null) {
-    const { value, targets, unlimited, opaque, unread } = safely(read)
-    // A text to log in moves nothing, so no policy could say anything about it.
-    if (value === 0n && targets.length === 0 && !unlimited && !opaque && !unread) return result
+    if (movesNothing(safely(read))) return result
     const field = chain === 'near' ? 'signerId' : chain === 'ton' ? 'wallet' : 'signer'
     return withPolicyText(result, upgrade(result, [policyReason('POLICY_WALLET_UNKNOWN', 'warn', `The request does not say which wallet signs this, so no policy could be looked up and none was enforced. Send ${field} with the check.`)], { applied: false }))
   }
   const loaded = await loadPolicy(env, chain, agent, result)
-  if ('answer' in loaded) return withPolicyText(result, loaded.answer)
-  const { policy, hash } = loaded
   const facts = safely(read)
+  // The policy of the named wallet holds as always. Whoever built the request chose that name, so the policy of the wallet that really
+  // signs may be another one, and nobody looked it up.
+  const doubt = isClaimed && !movesNothing(facts)
+    ? [policyReason('POLICY_WALLET_UNKNOWN', 'warn', `Only the request itself says that ${agent} signs this, and a wallet can ignore that. So the policy of the wallet that really signs may not have been looked up. Send signerId with the check.`)]
+    : []
+  if ('answer' in loaded) return withPolicyText(result, doubt.length > 0 ? upgrade(loaded.answer, doubt, loaded.answer.policy ?? { applied: false }) : loaded.answer)
+  const { policy, hash } = loaded
   const { value } = facts
   const { unit, symbol, decimals, name } = NON_EVM[chain]
   const amount = (raw: bigint | string) => `${raw} ${unit} (${formatUnits(BigInt(raw), decimals)} ${symbol})`
 
   const now = Math.floor(Date.now() / 1000)
-  const reasons: Reason[] = []
+  const reasons: Reason[] = [...doubt]
   const add = (code: string, message: string) => reasons.push(policyReason(code, 'danger', message))
   const listed = (target: PolicyTarget, list: string[]) => target.ids.some((id) => list.includes(id))
   const blocked = facts.targets.filter((target) => listed(target, policy.blocklist))
@@ -607,6 +610,9 @@ export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, cha
   const enforced = await enforceCap(env, { chain, agent, value: spent, policy, hash, requestHashFull, now }, result, reasons, () => chainSpendAuthorized(env, chain, spendAuth, agent, requestHashFull, now))
   return withPolicyText(result, { ...enforced, policy: { ...enforced.policy!, ...(policy.dailyCap !== null ? { requestHash: requestHashFull } : {}) } })
 }
+
+/** A text to log in, for example. No policy could say anything about it. */
+const movesNothing = ({ value, targets, unlimited, opaque, unread }: PolicyFacts): boolean => value === 0n && targets.length === 0 && !unlimited && !opaque && !unread
 
 /** A transaction the check could read and the policy reader could not is one nobody can vouch for. It never skips the policy. */
 function safely(read: () => PolicyFacts): PolicyFacts {
