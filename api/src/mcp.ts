@@ -962,7 +962,7 @@ async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<u
   const tx = parseTx(args)
   const cached = await cachedCheck(mcpGoPlus(env), tx)
   // Same enforcement as POST /check. The hosted connector cannot sign, so it never adds to a daily cap.
-  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx))
+  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), null, cached.policyView)
   const hit = cached.hit
   if (!hit) logCheck('mcp', 'free', tx, result)
   trackCheck(ctx, env.CACHE, tx, result.verdict)

@@ -3,6 +3,7 @@ import { secretField } from './auth'
 import { cachePut } from './cache'
 import { verifyChainSignature } from './chainsign'
 import { decodeCalldata, isDecodedCall, isKnownCalldata, onlyLowers, permitBatchUnreadable } from './calldata'
+import type { EvmPolicyView } from './check'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
 import { isWrittenIn } from './mentions'
@@ -453,9 +454,9 @@ function isUnseenCall(tx: Tx, { simulation, reasons }: CheckResponse, stated: nu
 /**
  * Adds the owner's policy violations to a finished check. The verdict only moves up.
  * A policy that cannot be read adds a warning and never fails the check.
- * Returns the same object when the agent has no policy.
+ * Returns the same object when the agent has no policy. Without `view` nobody added up what a simulation shows leaving the wallet.
  */
-export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, requestHashFull: string, spendAuth?: string | null): Promise<CheckResponse> {
+export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, requestHashFull: string, spendAuth?: string | null, view?: EvmPolicyView): Promise<CheckResponse> {
   const loaded = await loadPolicy(env, tx.chainId, tx.from, result)
   if ('answer' in loaded) return loaded.answer
   const { policy, hash } = loaded
@@ -483,22 +484,32 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
     if (outside.length) reasons.push(policyReason('POLICY_NOT_ALLOWLISTED', 'danger', `Not on your allowlist: ${outside.join(', ')}.`))
   }
   // A batch of allowances that was not fully read can hide a blocked spender, a blocked token, or an unlimited amount.
-  const hidden = permitBatchUnreadable(tx.data) || isUnseenCall(tx, result, decoded.approvals.length)
+  const unseen = isUnseenCall(tx, result, decoded.approvals.length)
+  const hidden = permitBatchUnreadable(tx.data) || unseen
   if (policy.blocklist.length && hidden) {
     reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has a blocklist, but not everything this call does could be read, so its addresses cannot be checked against it.'))
   }
   if (policy.allowlist.length && !isKnownCalldata(tx.data)) {
     reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has an allowlist, but this call data cannot be decoded, so its recipients cannot be checked against it.'))
   }
-  if (policy.maxValuePerTx !== null && tx.value > BigInt(policy.maxValuePerTx)) {
-    reasons.push(policyReason('POLICY_MAX_VALUE', 'danger', `Value ${tx.value} wei is above your per-transaction limit of ${policy.maxValuePerTx} wei.`))
+  // An ordinary wallet sends the value of the transaction and no more. A smart account also sends what its batch says, which only a
+  // simulation shows. The value is part of that, so the larger of the two counts and not the sum.
+  const sent = BigInt(view?.sent ?? '0')
+  const value = sent > tx.value ? sent : tx.value
+  if (policy.maxValuePerTx !== null && value > BigInt(policy.maxValuePerTx)) {
+    reasons.push(policyReason('POLICY_MAX_VALUE', 'danger', value === tx.value
+      ? `Value ${value} wei is above your per-transaction limit of ${policy.maxValuePerTx} wei.`
+      : `The simulation shows ${value} wei leaving the wallet, which is above your per-transaction limit of ${policy.maxValuePerTx} wei.`))
+  }
+  if ((policy.maxValuePerTx !== null || policy.dailyCap !== null) && isOwnCall(tx) && (unseen || view === undefined)) {
+    reasons.push(policyReason('POLICY_UNVERIFIED_VALUE', 'danger', 'Your policy limits spending, but this runs calls from your own address and no simulation shows how much they send.'))
   }
   if (policy.denyUnlimitedApprovals && [...decoded.approvals, ...result.simulation.approvals].some((a) => a.unlimited)) {
     reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals.'))
   } else if (policy.denyUnlimitedApprovals && hidden) {
     reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals, and not everything this call does could be read.'))
   }
-  return enforceCap(env, { chain: tx.chainId, agent: tx.from, value: tx.value, policy, hash, requestHashFull, now }, result, reasons, async () => spendAuthorized(spendAuth, tx.from, requestHashFull, now))
+  return enforceCap(env, { chain: tx.chainId, agent: tx.from, value, policy, hash, requestHashFull, now }, result, reasons, async () => spendAuthorized(spendAuth, tx.from, requestHashFull, now))
 }
 
 /** The policy of a wallet, or the answer when there is none to enforce. */

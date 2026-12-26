@@ -237,7 +237,7 @@ async function answerCheck(request: Request, env: AppEnv, plan: string, ctx?: Ba
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
   // The cache holds the threat check only. The owner's policy is read fresh, so a change applies at once.
-  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), request.headers.get(SPEND_AUTH_HEADER))
+  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), request.headers.get(SPEND_AUTH_HEADER), cached.policyView)
   // Plain-English text is added after the policy, so policy reasons get it too. It never changes the verdict.
   const encoded = JSON.stringify(withPlainEnglish(tx, result))
   if (!cached.hit) logCheck('check', plan, tx, result)

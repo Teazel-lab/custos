@@ -61,7 +61,7 @@ async function judged(ask: Ask, env: AppEnv, body: object): Promise<string[]> {
   expect({ verdict: again.verdict, codes: policyCodes(again) }).toEqual({ verdict: out.verdict, codes })
   return codes
 }
-const [LISTED, CALLDATA, OUTSIDE, UNLIMITED] = ['POLICY_BLOCKLISTED', 'POLICY_UNVERIFIED_CALLDATA', 'POLICY_NOT_ALLOWLISTED', 'POLICY_UNLIMITED_APPROVAL']
+const [LISTED, CALLDATA, VALUE, MAX_VALUE, CAP, OUTSIDE, UNLIMITED] = ['POLICY_BLOCKLISTED', 'POLICY_UNVERIFIED_CALLDATA', 'POLICY_UNVERIFIED_VALUE', 'POLICY_MAX_VALUE', 'POLICY_DAILY_CAP', 'POLICY_NOT_ALLOWLISTED', 'POLICY_UNLIMITED_APPROVAL']
 
 // ---- EVM
 
@@ -171,6 +171,49 @@ describe.each(WAYS)('EVM: %s', (_name, ask) => {
     expect(await check([moved(WALLET, FRIEND), moved(TOKEN, EVIL)], { allowlist: [TOKEN, FRIEND] }, transfer)).toEqual([])
   })
 
+  it('counts the native coin that a smart account batch sends', async () => {
+    const ETH = 10n ** 18n
+    const own = { to: WALLET, data: '0x34fcd5be' }
+    const sends = [moved(WALLET, FRIEND, NATIVE_LOG, 600n * ETH), moved(WALLET, APP, NATIVE_LOG, 400n * ETH), moved(APP, WALLET, NATIVE_LOG, ETH), moved(WALLET, WALLET, NATIVE_LOG, ETH)]
+    expect(await check(sends, { maxValuePerTx: '1' }, own)).toEqual([MAX_VALUE])
+    expect(await check(sends, { dailyCap: '1' }, own)).toEqual([CAP])
+    expect(await check(sends, { maxValuePerTx: String(1000n * ETH - 1n) }, own)).toEqual([MAX_VALUE])
+    expect(await check(sends, { maxValuePerTx: String(1000n * ETH), dailyCap: String(1000n * ETH) }, own)).toEqual([])
+    // The simulation lists the value of the transaction as well, and it counts once.
+    const paid = { value: String(ETH) }
+    expect(await check([moved(WALLET, APP, NATIVE_LOG, ETH)], { maxValuePerTx: String(ETH), dailyCap: String(ETH) }, paid)).toEqual([])
+    // Never less than the transaction says.
+    expect(await check([], { maxValuePerTx: String(ETH - 1n) }, paid)).toEqual([MAX_VALUE])
+  })
+
+  it('says so when nothing shows how much a batch sends', async () => {
+    const own = { to: WALLET, data: '0x34fcd5be' }
+    for (const state of ['reverted', 'missing', []] as State[]) expect(await check(state, { maxValuePerTx: '1' }, own)).toEqual([VALUE])
+    expect(await check([moved(WALLET, FRIEND)], { dailyCap: '1' }, { ...own, authorizationList: [{ address: APP, chainId: 8453, nonce: 0 }] })).toEqual([VALUE])
+    // Any other call sends its value and no more, and a payment to oneself runs nothing.
+    for (const state of ['reverted', 'missing', []] as State[]) {
+      expect(await check(state, { maxValuePerTx: '1' })).toEqual([])
+      expect(await check(state, { maxValuePerTx: '1' }, { to: WALLET, data: '0x' })).toEqual([])
+    }
+  })
+
+  it('adds up a trace without what is repeated or was rolled back', async () => {
+    const eth = (n: number) => `0x${(BigInt(n) * 10n ** 18n).toString(16)}`
+    const trace = {
+      type: 'CALL', from: WALLET, to: WALLET, value: eth(3), calls: [{
+        type: 'DELEGATECALL', from: WALLET, to: APP, value: eth(3), calls: [
+          { type: 'CALL', from: WALLET, to: FRIEND, value: eth(2) },
+          { type: 'CALL', from: WALLET, to: APP, value: eth(9), error: 'execution reverted', calls: [{ type: 'CALL', from: WALLET, to: FRIEND, value: eth(9) }] },
+        ],
+      }],
+    }
+    const run = (limit: number) => {
+      installEvm('missing', trace)
+      return judged(ask, evmEnv({ maxValuePerTx: String(BigInt(limit) * 10n ** 18n) }, { TRACE_RPC_URL_8453: 'https://trace.test' }), evmBody({ to: WALLET, data: '0x34fcd5be', value: eth(1) }))
+    }
+    expect(await run(2)).toEqual([])
+    expect(await run(1)).toEqual([MAX_VALUE])
+  })
 })
 
 it('EVM: a batch gets the verdict that one item gets, and without a policy nothing else changed', async () => {

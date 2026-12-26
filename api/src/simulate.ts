@@ -89,6 +89,8 @@ export interface SimulationResult {
   inexact?: boolean
   /** Rows of `assetChanges` that stand for more than one kind of item, so a price of the contract says nothing about them. */
   mixed?: ReadonlySet<AssetChange>
+  /** Native coin that leaves the wallet, in wei, also what a smart account sends on its own. Nothing that comes back is taken off. */
+  sent?: bigint
 }
 
 export function callModeReasons(tx: Tx): Reason[] {
@@ -313,6 +315,7 @@ async function resultFromAcc(
     undecoded: undecoded || unrun,
     ...(acc.inexact ? { inexact: true } : {}),
     mixed: acc.mixed,
+    sent: acc.sent,
   }
 }
 
@@ -374,6 +377,7 @@ interface Acc {
   /** A part of the trace was rolled back, or repeats the value of the call around it (a delegatecall). */
   inexact: boolean
   mixed: Set<AssetChange>
+  sent: bigint
 }
 
 function emptyAcc(): Acc {
@@ -389,17 +393,19 @@ function emptyAcc(): Acc {
     controls: [],
     inexact: false,
     mixed: new Set(),
+    sent: 0n,
   }
 }
 
 function walk(frame: TraceFrame, user: string, native: string): Acc {
   const acc = emptyAcc()
-  visit(frame, acc, true, user, native)
+  visit(frame, acc, true, user, native, false)
   return acc
 }
 
-function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: string): void {
+function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: string, undone: boolean): void {
   if (frame.error || frame.revertReason) {
+    undone = true
     if (top) {
       acc.reverted = true
       if (!acc.revertReason) acc.revertReason = frame.revertReason || frame.error || 'execution reverted'
@@ -412,7 +418,10 @@ function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: 
     try {
       const amount = BigInt(frame.value)
       if (amount > 0n) {
-        if (frame.type === 'DELEGATECALL' || frame.type === 'CALLCODE') acc.inexact ||= frame.from.toLowerCase() === user
+        const isBorrowed = frame.type === 'DELEGATECALL' || frame.type === 'CALLCODE'
+        if (isBorrowed) acc.inexact ||= frame.from.toLowerCase() === user
+        // A borrowed call only repeats the value of the one around it, and a failed one gave it back.
+        else if (!undone && frame.from.toLowerCase() === user && frame.to.toLowerCase() !== user) acc.sent += amount
         acc.assets.push({
           asset: native,
           from: frame.from.toLowerCase(),
@@ -425,7 +434,7 @@ function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: 
     }
   }
   for (const log of frame.logs ?? []) readLog(log, acc, user, native)
-  for (const call of frame.calls ?? []) visit(call, acc, false, user, native)
+  for (const call of frame.calls ?? []) visit(call, acc, false, user, native, undone)
 }
 
 /** Adds what an event says about the sender. An unknown or malformed event adds nothing. */
@@ -462,6 +471,7 @@ function readLog(log: TraceLog, acc: Acc, user: string, nativeName: string): voi
       to,
       amount: amount.toString(),
     })
+    if (native && from === user && to !== user) acc.sent += amount
     if (!native && from === user) acc.tokens.add(token)
     // A bought or claimed token can be a honeypot whatever route it came through, so it is checked too. NFTs are not.
     else if (!native && to === user && topics.length < 4 && amount > 0n) acc.received.add(token)
