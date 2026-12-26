@@ -94,7 +94,7 @@ Read `verdict`, `complete`, `reasons`, and `providers` from the JSON response. `
 
 ### Solana, Starknet, Sui, Tron, TON, NEAR and Stellar
 
-These seven are not EVM, so the body is different. Send it to the same `POST /check`, or pass the same fields to `custos_check`. Do not add `chainId`, `from`, `to`, `data`, or `value`. Solana, Tron, TON, NEAR and Stellar also take the optional `recentAddresses` above. Starknet and Sui do not. `scripts/check.mjs` and every other Custos tool are EVM only.
+These seven are not EVM, so the body is different. Send it to the same `POST /check`, or pass the same fields to `custos_check`. Do not add `chainId`, `from`, `to`, `data`, or `value`. Solana, Tron, TON, NEAR and Stellar also take the optional `recentAddresses` above. Starknet and Sui do not. `scripts/check.mjs` is EVM only, and so is every other Custos tool but `custos_list_approvals` and `custos_get_policy`, which take `chain` with one of these names instead of `chainId`.
 
 Solana mainnet: `transaction` is the base64 serialized transaction (legacy or v0, signed or unsigned) and `signer` is the base58 public key that signs it.
 

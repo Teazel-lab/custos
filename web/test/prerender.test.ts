@@ -70,6 +70,8 @@ describe('prerendered noscript content', () => {
     const sources = readdirSync(join(root, 'src'))
       .filter((f) => f.endsWith('.ts') && f !== 'prerender.ts')
       .map((f) => readFileSync(join(root, 'src', f), 'utf8').replace(/\\'/g, "'"))
+    // What can be revoked on each chain comes from the API's own description of it.
+    sources.push(readFileSync(join(root, '..', 'api', 'src', 'policychain.ts'), 'utf8'))
     const corpus = [...sources, ...Object.values(snippets as Record<string, unknown>).filter((v): v is string => typeof v === 'string')].join('\n')
     const all = [...Object.values(ROUTE_CONTENT).flatMap(strings), ...SITE_LINKS.map(([, label]) => label)]
     for (const s of all) {

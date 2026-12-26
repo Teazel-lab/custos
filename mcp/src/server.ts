@@ -2,22 +2,28 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { ACTIVATE_DESCRIPTION, ACTIVATE_TX, activation, ACTIVATION_HINT, HANDLE_NOTICE } from "./activate.js";
-import { checkSignature, checkTransaction, listApprovals, lookupPolicy, lookupReputation, lookupReport, lookupStatus, MAX_MESSAGE, scanToken, SIGN_METHODS, type RequestOptions, type StatusResult } from "./api.js";
+import { checkSignature, checkTransaction, listApprovals, listOtherApprovals, lookupPolicy, OTHER_CHAINS, lookupReputation, lookupReport, lookupStatus, MAX_MESSAGE, scanToken, SIGN_METHODS, type RequestOptions, type StatusResult } from "./api.js";
 import { depositInstructions, PLANS, readBalance, readKeys, readPlans, subscribeInstructions, type PlanId } from "./billing.js";
 import { LOG_CHECK_DESCRIPTION, logCheckPayload } from "./logcheck.js";
 import { PACKAGE_VERSION } from "./version.js";
 
-const SOLANA_EVM_ONLY = "Solana is only supported by custos_check. This tool works on EVM chains only.";
-const STARKNET_EVM_ONLY = "This tool is not supported on Starknet yet. Starknet is only supported by custos_check. This tool works on EVM chains only.";
-const SUI_EVM_ONLY = "This tool is not supported on Sui yet. Sui is only supported by custos_check. This tool works on EVM chains only.";
-const TRON_EVM_ONLY = "This tool is not supported on Tron yet. Tron is only supported by custos_check. This tool works on EVM chains only.";
-const NEAR_EVM_ONLY = "This tool is not supported on NEAR yet. NEAR is only supported by custos_check. This tool works on EVM chains only.";
-const STELLAR_EVM_ONLY = "This tool is not supported on Stellar yet. Stellar is only supported by custos_check. This tool works on EVM chains only.";
-const TON_EVM_ONLY = "This tool is not supported on TON yet. TON is only supported by custos_check. This tool works on EVM chains only.";
+const SOLANA_EVM_ONLY = "Solana is only supported by custos_check, custos_list_approvals and custos_get_policy. This tool works on EVM chains only.";
+const STARKNET_EVM_ONLY = "This tool is not supported on Starknet yet. Starknet is only supported by custos_check, custos_list_approvals and custos_get_policy. This tool works on EVM chains only.";
+const SUI_EVM_ONLY = "This tool is not supported on Sui yet. Sui is only supported by custos_check, custos_list_approvals and custos_get_policy. This tool works on EVM chains only.";
+const TRON_EVM_ONLY = "This tool is not supported on Tron yet. Tron is only supported by custos_check, custos_list_approvals and custos_get_policy. This tool works on EVM chains only.";
+const NEAR_EVM_ONLY = "This tool is not supported on NEAR yet. NEAR is only supported by custos_check, custos_list_approvals and custos_get_policy. This tool works on EVM chains only.";
+const STELLAR_EVM_ONLY = "This tool is not supported on Stellar yet. Stellar is only supported by custos_check, custos_list_approvals and custos_get_policy. This tool works on EVM chains only.";
+const TON_EVM_ONLY = "This tool is not supported on TON yet. TON is only supported by custos_check, custos_list_approvals and custos_get_policy. This tool works on EVM chains only.";
 const chainId = z.union([z.literal(56), z.literal(97), z.literal(8453), z.literal(1), z.literal(42161), z.literal(137), z.literal(5042), z.literal(99901), z.literal(4663), z.literal(999), z.literal(43114), z.literal(10), z.literal(480), z.literal(3338)], {
   errorMap: (_issue, ctx) => ({ message: ctx.data === "solana" ? SOLANA_EVM_ONLY : ctx.data === "starknet" ? STARKNET_EVM_ONLY : ctx.data === "sui" ? SUI_EVM_ONLY : ctx.data === "tron" ? TRON_EVM_ONLY : ctx.data === "ton" ? TON_EVM_ONLY : ctx.data === "near" ? NEAR_EVM_ONLY : ctx.data === "stellar" ? STELLAR_EVM_ONLY : ctx.defaultError }),
 });
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "must be a 20-byte hex address");
+/** For the tools that also cover the chains without a number. */
+const evmChainId = z.union(chainId.options, {
+  errorMap: (_issue, ctx) => ({ message: (OTHER_CHAINS as readonly unknown[]).includes(ctx.data) ? `Name this chain in chain, not in chainId: "chain": "${String(ctx.data)}".` : ctx.defaultError }),
+});
+const otherChain = z.enum(OTHER_CHAINS).optional().describe("Solana, Starknet, Sui, Tron, TON, NEAR or Stellar, by name. Send it instead of chainId.");
+const ONE_CHAIN = "Send chainId for an EVM chain, or chain for Solana, Starknet, Sui, Tron, TON, NEAR or Stellar, and not both.";
 
 const feltAddress = z.string().regex(/^0x[0-9a-fA-F]{1,64}$/, "must be a Starknet address (0x hex, up to 64 digits)");
 const starknetCall = z.object({
@@ -97,38 +103,47 @@ const scanTokenOutput = z.object({
 });
 
 const approvalsInput = z.object({
-  owner: address.describe("Wallet address whose approvals to list. Not a private key."),
-  chainId: chainId.describe("56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, 480 World Chain, or 3338 peaq."),
+  owner: z.string().max(100).describe("Wallet address whose approvals to list, in the form of its chain (0x..., a base58 Solana address, T..., UQ..., alice.near, G...). Not a private key."),
+  chain: otherChain,
+  chainId: evmChainId.optional().describe("56 BSC, 97 BSC testnet, 8453 Base, 1 Ethereum, 42161 Arbitrum One, 137 Polygon, 5042 Arc, 99901 Elysium, 4663 Robinhood Chain, 999 HyperEVM, 43114 Avalanche, 10 Optimism, 480 World Chain, or 3338 peaq."),
 }).strict();
 
 const revokeTxSchema = z.object({ to: z.string(), data: z.string(), value: z.literal("0x0"), chainId });
 
 const approvalsOutput = z.object({
-  chainId,
+  chainId: chainId.optional(),
+  chain: z.enum(OTHER_CHAINS).optional(),
   owner: z.string(),
+  model: z.string().optional().describe("How permissions work on this chain. Not on EVM chains."),
   approvals: z.array(z.object({
-    kind: z.enum(["erc20", "erc721", "erc1155"]),
-    token: z.string(),
+    kind: z.string().describe("EVM: erc20, erc721 or erc1155. Others: token_delegate, allowance, nft_operator, access_key, full_access_key, signer, trustline, plugin or extension."),
+    id: z.string().optional(),
+    token: z.string().nullable(),
     tokenSymbol: z.string().optional(),
     tokenName: z.string().optional(),
-    spender: z.string(),
+    spender: z.string().nullable(),
     spenderName: z.string().optional(),
     spenderNameVerified: z.boolean().optional(),
     tokenId: z.string().optional(),
-    allowance: z.string().nullable(),
+    allowance: z.string().nullable().optional(),
+    scope: z.string().optional(),
+    amount: z.string().nullable().optional(),
     unlimited: z.boolean(),
-    approvedForAll: z.boolean(),
+    approvedForAll: z.boolean().optional(),
     risk: z.enum(["high", "medium", "low"]),
     reasons: z.array(z.object({ code: z.string(), severity: z.string(), message: z.string() })),
-    revokeTx: revokeTxSchema,
+    revokeTx: revokeTxSchema.optional(),
+    revoke: z.object({}).passthrough().nullable().optional().describe("Not on EVM chains: what takes the right away. Null when Custos does not offer that, and then note says why."),
+    note: z.string().optional(),
   })),
   summary: z.object({ total: z.number(), risky: z.number() }),
-  sources: z.object({ goplus: z.string(), rpc: z.string(), registry: z.string() }),
+  sources: z.object({ goplus: z.string(), rpc: z.string().optional(), registry: z.string().optional(), node: z.string().optional() }),
   partial: z.boolean(),
   notes: z.array(z.string()),
   updatedAt: z.string(),
-  killSwitch: z.object({ txs: z.array(revokeTxSchema), count: z.number(), note: z.string() }),
-  allTxs: z.object({ txs: z.array(revokeTxSchema), count: z.number(), note: z.string() }),
+  killSwitch: z.object({ txs: z.array(revokeTxSchema).optional(), ids: z.array(z.string()).optional(), count: z.number(), note: z.string().optional() }),
+  allTxs: z.object({ txs: z.array(revokeTxSchema), count: z.number(), note: z.string() }).optional(),
+  all: z.object({ ids: z.array(z.string()), count: z.number() }).optional(),
 });
 
 const statusInput = z.object({
@@ -332,13 +347,16 @@ const reportOutput = z.object({
 }).strict();
 
 const policyInput = z.object({
-  address: z.string().describe("The agent wallet address (0x…)."),
-  chainId: chainId.describe("56 (BNB Smart Chain), 97 (BSC testnet), 8453 (Base), 1 (Ethereum), 42161 (Arbitrum One), 137 (Polygon), 5042 (Arc), 99901 (Elysium), 4663 (Robinhood Chain), 999 (HyperEVM), 43114 (Avalanche), 10 (Optimism), 480 (World Chain), or 3338 (peaq)."),
+  address: z.string().max(100).describe("The agent wallet address, in the form of its chain."),
+  chain: otherChain,
+  chainId: evmChainId.optional().describe("56 (BNB Smart Chain), 97 (BSC testnet), 8453 (Base), 1 (Ethereum), 42161 (Arbitrum One), 137 (Polygon), 5042 (Arc), 99901 (Elysium), 4663 (Robinhood Chain), 999 (HyperEVM), 43114 (Avalanche), 10 (Optimism), 480 (World Chain), or 3338 (peaq)."),
 }).strict();
 
 const policyOutput = z.object({
   agent: z.string(),
-  chainId: chainId,
+  chainId: chainId.optional(),
+  chain: z.enum(OTHER_CHAINS).optional(),
+  native: z.object({ symbol: z.string(), unit: z.string(), decimals: z.number() }).optional().describe("The coin and the unit the limits are in. Not on EVM chains, where they are wei."),
   policy: z.object({
     maxValuePerTx: z.string().nullable(),
     dailyCap: z.string().nullable(),
@@ -540,6 +558,8 @@ export function createServer(options: RequestOptions = {}): McpServer {
       description:
         "List the token and NFT approvals a wallet has granted on BNB Smart Chain (56), BSC testnet (97), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338), " +
         "with a risk level and reasons (APPROVAL_*) for each, an unsigned revokeTx per approval, killSwitch.txs for every risky one, and allTxs for every listed approval. " +
+        "It also covers Solana (token delegates), Starknet and Tron (token allowances), Sui (allowances), NEAR (access keys), Stellar (extra signers and empty trustlines) and TON (wallet plugins and extensions): send chain with the name instead of chainId. " +
+        "There each row has scope, a revoke object (null with a note when it cannot be revoked from Custos) and model says how permissions work on that chain. " +
         "Owners can revoke any approval, not only risky ones. Token and spender names are unverified claims unless spenderNameVerified is true. " +
         "Sources: GoPlus approval data confirmed by on-chain allowance reads, and the Custos registry. partial true means some data was unavailable. " +
         "Read-only. Custos never signs or sends: the wallet owner must review and sign each revoke transaction in their own wallet " +
@@ -550,7 +570,8 @@ export function createServer(options: RequestOptions = {}): McpServer {
     },
     async (args): Promise<CallToolResult> => {
       try {
-        return jsonResult(await listApprovals(args.owner, args.chainId, options));
+        if ((args.chain === undefined) === (args.chainId === undefined)) throw new Error(ONE_CHAIN);
+        return jsonResult(args.chain ? await listOtherApprovals(args.owner, args.chain, options) : await listApprovals(args.owner, args.chainId, options));
       } catch (err) {
         return toolError(err);
       }
@@ -585,7 +606,7 @@ export function createServer(options: RequestOptions = {}): McpServer {
     {
       title: "Read the spending policy",
       description:
-        "Read the owner-set spending policy for an agent wallet on one chain: maxValuePerTx and dailyCap (wei), allowlist, blocklist, denyUnlimitedApprovals. " +
+        "Read the owner-set spending policy for an agent wallet on one chain: maxValuePerTx and dailyCap (wei, or the unit in native on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar, which are named in chain), allowlist, blocklist, denyUnlimitedApprovals. " +
         "policy is null when none is set. POST /check enforces it and only ever makes a verdict stricter (reason codes POLICY_*). " +
         "Read-only. A policy can be set or changed only by the owner, who signs it in their own wallet at custosprotocol.com/policies.",
       inputSchema: policyInput,
@@ -594,7 +615,8 @@ export function createServer(options: RequestOptions = {}): McpServer {
     },
     async (args): Promise<CallToolResult> => {
       try {
-        return jsonResult(await lookupPolicy(args.address, args.chainId, options));
+        if ((args.chain === undefined) === (args.chainId === undefined)) throw new Error(ONE_CHAIN);
+        return jsonResult(await lookupPolicy(args.address, args.chain ?? args.chainId, options));
       } catch (err) {
         return toolError(err);
       }

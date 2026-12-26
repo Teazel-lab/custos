@@ -133,6 +133,13 @@ export function readBody(cell: Cell | null, level = 0): TonBody {
   return { kind: 'unknown', op, name }
 }
 
+/** Whoever the body of a message names. What it carries on to somebody else is a body of its own. */
+export function partiesOf(body: TonBody): (string | null)[] {
+  if (body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') return [body.to, body.response]
+  if (body.kind === 'jetton_burn') return [body.response]
+  return body.kind === 'ownership' ? [body.to] : []
+}
+
 /** `readBody` that reads equal cells once. A small input can point many messages at one large body. */
 export function bodyReader(): (cell: Cell | null) => TonBody {
   const seen = new Map<string, TonBody>()

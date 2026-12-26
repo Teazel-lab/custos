@@ -39,6 +39,9 @@ export function partyLabel(address: string, owner: string): string {
   return spender ? `${spender} (${shortTron(address)})` : shortTron(address)
 }
 
+/** The note of a check whose simulation did not show all that it should. Policies go by it, so it is written once. */
+export const TRON_NOT_SIMULATED = 'The transaction was not fully simulated on Tron mainnet.'
+
 const MISSING: readonly [kind: string, message: string, explanation: string][] = [
   ['bytes', 'the bytes that would be signed (raw_data_hex), or a part of them that Custos can read', 'Custos could not compare or read every byte that would be signed. Send the whole transaction, with raw_data_hex.'],
   ['state', 'the state of the wallet or of a spender on Tron mainnet', 'No Tron node answered for the wallet or for a spender, so balances and existing permissions were not seen.'],

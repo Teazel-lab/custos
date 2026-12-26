@@ -61,6 +61,7 @@ export function callRules(ctx: Context, owner: string, op: Invoke, canList: () =
 function simulationRules({ sim, out }: Context): void {
   if (sim?.kind === 'ok' && sim.value.ok) {
     if (sim.value.needsRestore) fails(out, 'archived data has to be restored first', 'stellar_restore_needed', 'The call needs contract data that is archived and has to be restored first.', 'The contract was not used for a long time, and its data has to be brought back first, so this would fail now.')
+    if (sim.value.truncated) out.gaps.push({ kind: 'simulation' })
     return
   }
   out.gaps.push({ kind: 'simulation' })

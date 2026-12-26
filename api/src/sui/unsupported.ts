@@ -3,9 +3,9 @@ import { SUI } from './parse'
 
 /** The 400 every EVM-only route gives for Sui. */
 export const SUI_UNSUPPORTED =
-  'This is not supported on Sui yet. On Sui, Custos covers transaction checks only: POST /check (or custos_check) with chain "sui", transaction and sender.'
+  'This is not supported on Sui yet. On Sui, Custos covers transaction checks, spending policies and revoke: POST /check (or custos_check) with chain "sui", transaction and sender, the /policy routes and the /approvals routes.'
 
-const EVM_ROUTE = /^\/(?:token|approvals|reputation|policy|report|status|log-check)(?:\/|$)/
+const EVM_ROUTE = /^\/(?:token|reputation|report|status|log-check)(?:\/|$)/
 const NAMED = /\/sui(?:\/|$)/i
 
 /** True for a chain-keyed EVM route asked about Sui: /token/sui/..., /approvals/sui/..., ?chainId=sui. */

@@ -119,6 +119,9 @@ export function valueToContract(to: string): Reason {
   }
 }
 
+/** Findings that name, in the text, who gets a right of the wallet other than an allowance. */
+export const RIGHTS: ReadonlySet<string> = new Set(['ownership_transfer', 'operator_authorized', 'role_granted', 'vote_delegation', 'credit_delegation'])
+
 /* ---- control of a contract or an account. Built from the call or the simulated event with the same text, so `dedupe` keeps one. ---- */
 
 const ZERO = '0x' + '0'.repeat(40)

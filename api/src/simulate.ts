@@ -1,5 +1,5 @@
-import { dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, strip0x, topicAddress } from './abi'
-import { nativeSymbol } from './chains'
+import { addressAt, dataWord, decodeRevertData, decodeWords, isAddress, isUnlimitedAmount, selectorOf, strip0x, topicAddress, wordAt } from './abi'
+import { ARC_USDC, ARC_USDC_SYSTEM, nativeSymbol } from './chains'
 import { isDecodedCall, type DecodedCall } from './calldata'
 import {
   APPROVAL,
@@ -33,6 +33,10 @@ const APPROVAL_TOPIC = '0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200a
 const APPROVAL_FOR_ALL_TOPIC = '0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31'
 /** ERC-1155 TransferSingle(address operator, address from, address to, uint256 id, uint256 value). */
 const TRANSFER_SINGLE_TOPIC = '0xc3d58168c5ae7397731d063d5bbf3d657854427343f4c083240f7aacaa2d0f62'
+/** ERC-1155 TransferBatch(address operator, address from, address to, uint256[] ids, uint256[] values). */
+const TRANSFER_BATCH_TOPIC = '0x4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c0526c8f7fb'
+/** ERC-6909 Transfer(address caller, address sender, address receiver, uint256 id, uint256 amount). The caller is not indexed. */
+const TRANSFER_6909_TOPIC = '0x1b3d7edb2e9c0b0e7c525b20aaaef0f5940d2ed71663c7d39266ecafac728859'
 /** Permit2 Approval(address owner, address token, address spender, uint160 amount, uint48 expiration). */
 const PERMIT2_APPROVAL_TOPIC = '0xda9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b'
 /** Permit2 Permit(address owner, address token, address spender, uint160 amount, uint48 expiration, uint48 nonce). */
@@ -83,6 +87,10 @@ export interface SimulationResult {
   undecoded?: boolean
   /** `assetChanges` lists movements that did not happen that way, so they must not be added up. */
   inexact?: boolean
+  /** Rows of `assetChanges` that stand for more than one kind of item, so a price of the contract says nothing about them. */
+  mixed?: ReadonlySet<AssetChange>
+  /** Native coin that leaves the wallet, in wei, also what a smart account sends on its own. Nothing that comes back is taken off. */
+  sent?: bigint
 }
 
 export function callModeReasons(tx: Tx): Reason[] {
@@ -306,7 +314,31 @@ async function resultFromAcc(
     spenders: [...acc.spenders],
     undecoded: undecoded || unrun,
     ...(acc.inexact ? { inexact: true } : {}),
+    mixed: acc.mixed,
+    sent: tx.chainId === 5042 ? arcSent(tx, acc) : acc.sent,
   }
+}
+
+/** The ERC-20 side of Arc's USDC counts in 6 decimals, and the coin itself in 18. */
+const ARC_SCALE = 10n ** 12n
+
+/**
+ * On Arc the native coin is USDC, which also leaves through its ERC-20 address. The system event repeats both kinds of payment, so
+ * it is compared with their sum and not added to it. A node that leaves one of the three out never makes the amount smaller.
+ */
+function arcSent({ from }: Tx, { sent, assets }: Acc): bigint {
+  const user = from.toLowerCase()
+  const out = (asset: string) => assets.reduce((sum, move) => (move.asset === asset && move.from === user && move.to !== user ? sum + BigInt(move.amount) : sum), 0n)
+  const [paid, logged] = [sent + out(ARC_USDC) * ARC_SCALE, out(ARC_USDC_SYSTEM)]
+  return paid > logged ? paid : logged
+}
+
+/** What a call to the ERC-20 address of Arc's USDC says leaves the wallet, in wei of the native coin. Zero for any other call. */
+export function arcStated(tx: Tx): bigint {
+  if (tx.chainId !== 5042 || tx.to.toLowerCase() !== ARC_USDC) return 0n
+  const [from, selector] = [tx.from.toLowerCase(), selectorOf(tx.data)]
+  const at = selector === 'a9059cbb' ? 0 : selector === '23b872dd' && addressAt(tx.data, 0) === from ? 1 : null
+  return at === null || addressAt(tx.data, at) === from ? 0n : (wordAt(tx.data, at + 1) ?? 0n) * ARC_SCALE
 }
 
 /**
@@ -366,6 +398,8 @@ interface Acc {
   controls: Reason[]
   /** A part of the trace was rolled back, or repeats the value of the call around it (a delegatecall). */
   inexact: boolean
+  mixed: Set<AssetChange>
+  sent: bigint
 }
 
 function emptyAcc(): Acc {
@@ -380,17 +414,20 @@ function emptyAcc(): Acc {
     spenders: new Set(),
     controls: [],
     inexact: false,
+    mixed: new Set(),
+    sent: 0n,
   }
 }
 
 function walk(frame: TraceFrame, user: string, native: string): Acc {
   const acc = emptyAcc()
-  visit(frame, acc, true, user, native)
+  visit(frame, acc, true, user, native, false)
   return acc
 }
 
-function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: string): void {
+function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: string, undone: boolean): void {
   if (frame.error || frame.revertReason) {
+    undone = true
     if (top) {
       acc.reverted = true
       if (!acc.revertReason) acc.revertReason = frame.revertReason || frame.error || 'execution reverted'
@@ -403,7 +440,10 @@ function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: 
     try {
       const amount = BigInt(frame.value)
       if (amount > 0n) {
-        if (frame.type === 'DELEGATECALL' || frame.type === 'CALLCODE') acc.inexact ||= frame.from.toLowerCase() === user
+        const isBorrowed = frame.type === 'DELEGATECALL' || frame.type === 'CALLCODE'
+        if (isBorrowed) acc.inexact ||= frame.from.toLowerCase() === user
+        // A borrowed call only repeats the value of the one around it, and a failed one gave it back.
+        else if (!undone && frame.from.toLowerCase() === user && frame.to.toLowerCase() !== user) acc.sent += amount
         acc.assets.push({
           asset: native,
           from: frame.from.toLowerCase(),
@@ -416,7 +456,7 @@ function visit(frame: TraceFrame, acc: Acc, top: boolean, user: string, native: 
     }
   }
   for (const log of frame.logs ?? []) readLog(log, acc, user, native)
-  for (const call of frame.calls ?? []) visit(call, acc, false, user, native)
+  for (const call of frame.calls ?? []) visit(call, acc, false, user, native, undone)
 }
 
 /** Adds what an event says about the sender. An unknown or malformed event adds nothing. */
@@ -453,6 +493,7 @@ function readLog(log: TraceLog, acc: Acc, user: string, nativeName: string): voi
       to,
       amount: amount.toString(),
     })
+    if (native && from === user && to !== user) acc.sent += amount
     if (!native && from === user) acc.tokens.add(token)
     // A bought or claimed token can be a honeypot whatever route it came through, so it is checked too. NFTs are not.
     else if (!native && to === user && topics.length < 4 && amount > 0n) acc.received.add(token)
@@ -465,6 +506,21 @@ function readLog(log: TraceLog, acc: Acc, user: string, nativeName: string): voi
     const from = party(2)
     const to = party(3)
     acc.assets.push({ asset: token, from, to, amount: amount.toString() })
+    if (from === user && to !== user) {
+      acc.tokens.add(token)
+      acc.spenders.add(to)
+    }
+    return
+  }
+  if (kind === TRANSFER_BATCH_TOPIC || kind === TRANSFER_6909_TOPIC) {
+    if (topics.length < 4) return
+    const isBatch = kind === TRANSFER_BATCH_TOPIC
+    const [from, to] = isBatch ? [party(2), party(3)] : [party(1), party(2)]
+    // Who gets something counts even when the amounts do not parse.
+    const amount = isBatch ? batchTotal(log.data ?? '') : decodeWords(log.data ?? '')[1]
+    const change: AssetChange = { asset: token, from, to, amount: (amount ?? 1n).toString() }
+    acc.assets.push(change)
+    acc.mixed.add(change)
     if (from === user && to !== user) {
       acc.tokens.add(token)
       acc.spenders.add(to)
@@ -521,6 +577,15 @@ function readLog(log: TraceLog, acc: Acc, user: string, nativeName: string): voi
     if (party(2) === user && party(3) !== user && allowed !== 0n) giveAway(party(3), operatorAuthorized(token, party(3)))
     return
   }
+}
+
+/** How many items a TransferBatch moves, of all ids together. Null when the list of values cannot be read. */
+function batchTotal(data: string): bigint | null {
+  const words = decodeWords(data)
+  const at = Number(words[1] ?? -1n) / 32
+  const length = Number.isSafeInteger(at) ? Number(words[at] ?? -1n) : -1
+  if (length < 0 || at + 1 + length > words.length) return null
+  return words.slice(at + 1, at + 1 + length).reduce((sum, value) => sum + value, 0n)
 }
 
 function pushApproval(acc: Acc, user: string, approval: Approval): void {

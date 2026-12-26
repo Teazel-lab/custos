@@ -1,9 +1,10 @@
 import { dataWord, decodeRevertData, decodeWords, padAddress, toAddress } from '../abi'
-import { ownershipTransfer } from '../messages'
+import { cappedJson } from '../capped'
+import { operatorAuthorized, ownershipTransfer, roleGranted, voteDelegation } from '../messages'
 import { sanitizeRevert } from '../rpc'
 import type { AppEnv, Reason } from '../types'
 import { addressFromEvm, BLACK_HOLE, evmHex, hexBytes, tronAddress } from './address'
-import { tronText, type Movement, type TronApproval } from './call'
+import { readCall, tronText, type Movement, type TronApproval } from './call'
 import type { Values } from './tx'
 
 /** Public mainnet full nodes, in order. Both serve the HTTP API of java-tron. */
@@ -11,7 +12,7 @@ export const TRON_PUBLIC_RPCS: readonly string[] = ['https://api.trongrid.io', '
 /** The chain id of Tron mainnet is the last four bytes of its genesis block id. Nile ends in cd8690dc, Shasta in 94a9059e. */
 export const TRON_MAINNET_SUFFIX = '2b6653dc'
 
-const PATHS = new Set(['getblockbynum', 'getaccount', 'triggerconstantcontract'])
+const PATHS = new Set(['getblockbynum', 'getaccount', 'triggerconstantcontract', 'getnowblock'])
 const CALL_MS = 4_000
 const MAX_EVENTS = 500
 const TRANSFER = 'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
@@ -22,6 +23,13 @@ const TRANSFER_BATCH = '4a39dc06d4c0dbc64b70af90fd698a233a518aa5d07e595d983b8c05
 const PERMIT2_APPROVAL = 'da9fa7c1b00402c17d0161b249b1ab8bbec047c5a52207b9c112deffd817036b'
 const PERMIT2_PERMIT = 'c6a377bfc4eb120024a8ac08eef205be16b817020812c73223e81d1bdb9708ec'
 const OWNERSHIP = new Set(['8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6457e0', '38d16b8cac22d99fc7c124b9cd0de2d3fa1faef420bfe791d8c362d765e22700'])
+
+/** The other rights the EVM check reads: AdminChanged, RoleGranted, DelegateChanged, SetAuthorization and OperatorSet. */
+const ADMIN_CHANGED = '7e644d79422f17c01e4894b5f4f588d331ebfa28653d42ae832dc59e38c9798f'
+const ROLE_GRANTED = '2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d'
+const DELEGATE_CHANGED = '3134e8a2e6d97e929a7e54011ea5485d7d196dd5f0ba4d4ef95803e8e3fc257f'
+const SET_AUTHORIZATION = 'd5e969f01efe921d3f766bdebad25f0a05e3f237311f56482bf132d0326309c0'
+const OPERATOR_SET = 'ceb576d9f15e4e200fdb5096d64d5dfd667e16def20c1eefd14256d8e3faa267'
 
 /** Whether a URL is mainnet, for the life of the isolate. Only a definite answer is kept. */
 const chainCache = new Map<string, boolean>()
@@ -178,7 +186,11 @@ export interface Effects {
   truncated: boolean
   /** Every transfer and approval the events report, also between others, as effectKey(). Some nodes leave events out. */
   seen: ReadonlySet<string>
+  /** Whoever gets a token or TRX from anybody. An app can pass on what it takes. */
+  receivers: ReadonlySet<string>
 }
+
+type Reading = Effects & { seen: Set<string>; receivers: Set<string> }
 
 /** Names a transfer (from, to) or an approval (owner, spender), to find the event a call must cause. */
 export const effectKey = (kind: 'transfer' | 'approval' | 'operator', token: string, a: string, b: string): string => [kind, token, a, b].join('|')
@@ -236,8 +248,7 @@ const anyAddress = (raw: unknown) => tronAddress(raw) ?? addressFromEvm(bareHex(
  * Whatever cannot be read may concern the wallet too, so it sets `truncated`, which makes the check incomplete.
  */
 function effectsOf(body: Body, owner: string): Effects {
-  const seen = new Set<string>()
-  const out: Effects = { movements: [], approvals: [], reasons: [], truncated: false, seen }
+  const out: Reading = { movements: [], approvals: [], reasons: [], truncated: false, seen: new Set(), receivers: new Set() }
   const all = (raw: unknown): unknown[] => {
     if (Array.isArray(raw)) {
       if (raw.length > MAX_EVENTS) out.truncated = true
@@ -246,13 +257,13 @@ function effectsOf(body: Body, owner: string): Effects {
     if (raw !== undefined && raw !== null) out.truncated = true
     return []
   }
-  for (const log of all(body.logs)) if (!readEvent(object(log) ?? {}, owner, out, seen)) out.truncated = true
+  for (const log of all(body.logs)) if (!readEvent(object(log) ?? {}, owner, out)) out.truncated = true
   for (const call of all(body.internal_transactions)) if (!readInternal(object(call) ?? {}, owner, out)) out.truncated = true
   return out
 }
 
 /** One call between contracts. False when it cannot be read. */
-function readInternal(call: Body, owner: string, out: Effects): boolean {
+function readInternal(call: Body, owner: string, out: Reading): boolean {
   if (call.rejected === true) return true
   const [from, to] = [anyAddress(call.caller_address), anyAddress(call.transferTo_address)]
   if (!from || !to || !Array.isArray(call.callValueInfo) || (call.rejected !== undefined && call.rejected !== false)) return false
@@ -265,7 +276,9 @@ function readInternal(call: Body, owner: string, out: Effects): boolean {
       clear = false
       continue
     }
-    if (callValue === 0 || from === to || (from !== owner && to !== owner)) continue
+    if (callValue === 0 || from === to) continue
+    out.receivers.add(to)
+    if (from !== owner && to !== owner) continue
     out.movements.push({ asset: tokenId === '' ? 'TRX' : `trc10:${String(tokenId).slice(0, 20)}`, from, to, amount: BigInt(callValue) })
   }
   return clear
@@ -273,7 +286,8 @@ function readInternal(call: Body, owner: string, out: Effects): boolean {
 
 /** How many words each event Custos reads has at least, topics after the first and data together. */
 const EVENT_WORDS: ReadonlyMap<string, number> = new Map([
-  [TRANSFER, 3], [TRANSFER_SINGLE, 5], [TRANSFER_BATCH, 3], [APPROVAL, 3], [APPROVAL_FOR_ALL, 3], [PERMIT2_APPROVAL, 4], [PERMIT2_PERMIT, 4], ...[...OWNERSHIP].map((topic) => [topic, 2] as const),
+  [TRANSFER, 3], [TRANSFER_SINGLE, 5], [TRANSFER_BATCH, 3], [APPROVAL, 3], [APPROVAL_FOR_ALL, 3], [PERMIT2_APPROVAL, 4], [PERMIT2_PERMIT, 4],
+  [ADMIN_CHANGED, 2], [ROLE_GRANTED, 3], [DELEGATE_CHANGED, 3], [SET_AUTHORIZATION, 4], [OPERATOR_SET, 3], ...[...OWNERSHIP].map((topic) => [topic, 2] as const),
 ])
 
 /** Everything java-tron puts in a log. */
@@ -283,7 +297,7 @@ const LOG_FIELDS = new Set(['address', 'topics', 'data'])
  * One event log. False when it cannot be read, or not in full: a field Custos does not know can hold the topics or the amount.
  * A log without topics is valid, and none of the events Custos knows.
  */
-function readEvent(log: Body, owner: string, out: Effects, seen: Set<string>): boolean {
+function readEvent(log: Body, owner: string, out: Reading): boolean {
   const token = anyAddress(log.address)
   const topics = Array.isArray(log.topics) ? log.topics.map(bareHex) : []
   const data = bareHex(log.data)
@@ -297,13 +311,20 @@ function readEvent(log: Body, owner: string, out: Effects, seen: Set<string>): b
   if (words.length < (EVENT_WORDS.get(kind) ?? 0)) return false
   const at = (index: number) => party(words[index]!)
   const move = (from: number, to: number, amount: bigint, nft: boolean) => {
-    seen.add(effectKey('transfer', token, at(from), at(to)))
+    out.seen.add(effectKey('transfer', token, at(from), at(to)))
+    out.receivers.add(at(to))
     if (at(from) === owner || at(to) === owner) out.movements.push({ asset: token, from: at(from), to: at(to), amount, ...(nft ? { nft } : {}) })
   }
   const allow = (asset: string, spender: number, amount: bigint | null) => {
-    seen.add(effectKey(amount === null ? 'operator' : 'approval', asset, at(0), at(spender)))
+    out.seen.add(effectKey(amount === null ? 'operator' : 'approval', asset, at(0), at(spender)))
     // Nobody can use a right of the zero address. NFTs report one when an earlier approval ends.
     if (at(0) === owner && at(spender) !== BLACK_HOLE) out.approvals.push({ token: asset, owner, spender: at(spender), amount, operator: amount === null })
+  }
+  /** A right of the wallet that goes to somebody else. */
+  const giveAway = (to: number, say: (target: string, to: string) => Reason) => {
+    if (at(to) === owner) return
+    const reason = say(evmHex(token), toAddress(words[to]!))
+    out.reasons.push({ ...reason, message: tronText(reason.message) })
   }
   if (kind === TRANSFER) move(0, 1, topics.length === 4 ? 1n : words[2]!, topics.length === 4)
   else if (kind === TRANSFER_SINGLE) move(1, 2, words[4]!, true)
@@ -311,10 +332,11 @@ function readEvent(log: Body, owner: string, out: Effects, seen: Set<string>): b
   else if (kind === APPROVAL) allow(token, 1, topics.length === 4 ? 1n : words[2]!)
   else if (kind === APPROVAL_FOR_ALL && words[2] !== 0n) allow(token, 1, null)
   else if (kind === PERMIT2_APPROVAL || kind === PERMIT2_PERMIT) allow(at(1), 2, words[3]!)
-  else if (OWNERSHIP.has(kind) && at(0) === owner && at(1) !== owner) {
-    const reason = ownershipTransfer(evmHex(token), toAddress(words[1]!))
-    out.reasons.push({ ...reason, message: tronText(reason.message) })
-  }
+  else if ((OWNERSHIP.has(kind) || kind === ADMIN_CHANGED) && at(0) === owner) giveAway(1, ownershipTransfer)
+  else if (kind === ROLE_GRANTED && at(2) === owner) giveAway(1, (target, to) => roleGranted(target, words[0]!, to))
+  else if (kind === DELEGATE_CHANGED && at(0) === owner && at(2) !== BLACK_HOLE) giveAway(2, voteDelegation)
+  else if (kind === SET_AUTHORIZATION && at(1) === owner && words[3] !== 0n) giveAway(2, operatorAuthorized)
+  else if (kind === OPERATOR_SET && at(0) === owner && words[2] !== 0n) giveAway(1, operatorAuthorized)
   return clear
 }
 
@@ -345,4 +367,85 @@ export async function readDecimals(env: AppEnv, url: string, token: string, owne
 export async function readSupply(env: AppEnv, url: string, token: string, owner: string, signal?: AbortSignal): Promise<bigint | null> {
   const [decimals, supply] = await Promise.all([readDecimals(env, url, token, owner, signal), view(env, url, owner, token, '18160ddd', signal)])
   return decimals !== null && supply !== null && supply > 0n ? supply : null
+}
+
+/** Whether the spender may still take tokens, as the token itself says. Null when it cannot be read. */
+export function readAllowance(env: AppEnv, url: string, token: string, owner: string, spender: string, signal?: AbortSignal): Promise<bigint | null> {
+  return view(env, url, owner, token, `dd62ed3e${padAddress(evmHex(owner))}${padAddress(evmHex(spender))}`, signal)
+}
+
+export interface BlockRef {
+  /** Bytes 6 and 7 of the block number. */
+  bytes: string
+  /** Bytes 8 to 15 of the block id. */
+  hash: string
+  timestamp: number
+}
+
+/** The newest block, which a transaction refers to so that it is only valid on this chain and for a short time. */
+export function readBlockRef(env: AppEnv, signal?: AbortSignal): Promise<Answer<BlockRef>> {
+  return firstAnswer(env, signal, async (url) => {
+    const block = await post(env, url, 'getnowblock', {}, signal)
+    const header = object(object(block.block_header)?.raw_data)
+    if (typeof block.blockID !== 'string' || !/^[0-9a-f]{64}$/.test(block.blockID) || typeof header?.timestamp !== 'number') throw new Error('tron block')
+    return { bytes: block.blockID.slice(12, 16), hash: block.blockID.slice(16, 32), timestamp: header.timestamp }
+  })
+}
+
+/** Lists the approvals of a wallet. Fixed host, no key. */
+export const TRONSCAN = 'https://apilist.tronscanapi.com'
+export const TRONGRID = 'https://api.trongrid.io'
+const MAX_LIST_ANSWER = 3_000_000
+/** Entries of one page, the most each service gives. */
+const SCAN_PAGE = 50
+const GRID_PAGE = 200
+
+export interface ApprovalPair {
+  token: string
+  spender: string
+  /** Chosen by whoever made the token. */
+  symbol: string | null
+}
+
+/**
+ * Tokens and spenders the wallet has approved, from TronScan. When that does not answer, from the last 200 transactions the
+ * wallet sent, on TronGrid. Both only name candidates: the caller asks each token for the allowance itself.
+ */
+export async function readApprovalPairs(env: AppEnv, owner: string, signal?: AbortSignal): Promise<{ from: 'tronscan' | 'trongrid'; pairs: ApprovalPair[]; isWhole: boolean } | null> {
+  const get = async (url: string): Promise<Body> => {
+    const timeout = AbortSignal.timeout(CALL_MS * 2)
+    const response = await fetch(url, { headers: headersFor(env, url), redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+    if (!response.ok) throw new Error(`tron http ${response.status}`)
+    const body = object(await cappedJson(response, MAX_LIST_ANSWER))
+    if (!body || !Array.isArray(body.data)) throw new Error('tron list')
+    return body
+  }
+  const pairs = new Map<string, ApprovalPair>()
+  const put = (token: string | null, spender: string | null, symbol: string | null) => {
+    if (token && spender && spender !== BLACK_HOLE) pairs.set(`${token}|${spender}`, { token, spender, symbol })
+  }
+  try {
+    const body = await get(`${TRONSCAN}/api/account/approve/list?address=${owner}&start=0&limit=${SCAN_PAGE}&type=token`)
+    for (const raw of body.data as unknown[]) {
+      const row = object(raw)
+      const symbol = object(row?.tokenInfo)?.tokenAbbr
+      put(tronAddress(row?.contract_address), tronAddress(row?.to_address), typeof symbol === 'string' ? symbol : null)
+    }
+    return { from: 'tronscan', pairs: [...pairs.values()], isWhole: typeof body.total === 'number' && body.total <= (body.data as unknown[]).length }
+  } catch {
+    if (signal?.aborted) return null
+  }
+  try {
+    const body = await get(`${TRONGRID}/v1/accounts/${owner}/transactions?only_from=true&only_confirmed=true&search_internal=false&limit=${GRID_PAGE}`)
+    for (const raw of body.data as unknown[]) {
+      const contracts = object(object(raw)?.raw_data)?.contract
+      const value = object(object(object(Array.isArray(contracts) ? contracts[0] : null)?.parameter)?.value)
+      const [token, data] = [tronAddress(value?.contract_address), bareHex(value?.data)]
+      if (!token || !/^(?:[0-9a-f]{2})+$/.test(data)) continue
+      for (const approval of readCall(owner, token, data).approvals) if (!approval.operator) put(token, approval.spender, null)
+    }
+    return { from: 'trongrid', pairs: [...pairs.values()], isWhole: false }
+  } catch {
+    return null
+  }
 }

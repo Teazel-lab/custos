@@ -3,9 +3,9 @@ import { NEAR_CHAIN } from './parse'
 
 /** The 400 every EVM-only route gives for NEAR. */
 export const NEAR_UNSUPPORTED =
-  'This is not supported on NEAR yet. On NEAR, Custos covers transaction and message checks only: POST /check (or custos_check) with chain "near" and transaction.'
+  'This is not supported on NEAR yet. On NEAR, Custos covers transaction and message checks, spending policies and revoke: POST /check (or custos_check) with chain "near" and transaction, the /policy routes and the /approvals routes.'
 
-const EVM_ROUTE = /^\/(?:token|approvals|reputation|policy|report|status|log-check)(?:\/|$)/
+const EVM_ROUTE = /^\/(?:token|reputation|report|status|log-check)(?:\/|$)/
 const NAMED = /\/near(?:\/|$)/i
 
 /** True for a chain-keyed EVM route asked about NEAR: /token/near/..., /approvals/near/..., ?chainId=near. */

@@ -3,9 +3,9 @@ import { STELLAR_CHAIN } from './parse'
 
 /** The 400 every EVM-only route gives for Stellar. */
 export const STELLAR_UNSUPPORTED =
-  'This is not supported on Stellar yet. On Stellar, Custos covers transaction checks only: POST /check (or custos_check) with chain "stellar", transaction and signer.'
+  'This is not supported on Stellar yet. On Stellar, Custos covers transaction checks, spending policies and revoke: POST /check (or custos_check) with chain "stellar", transaction and signer, the /policy routes and the /approvals routes.'
 
-const EVM_ROUTE = /^\/(?:token|approvals|reputation|policy|report|status|log-check)(?:\/|$)/
+const EVM_ROUTE = /^\/(?:token|reputation|report|status|log-check)(?:\/|$)/
 const NAMED = /\/stellar(?:\/|$)/i
 
 /** True for a chain-keyed EVM route asked about Stellar: /token/stellar/..., /approvals/stellar/..., ?chainId=stellar. */

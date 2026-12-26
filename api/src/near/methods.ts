@@ -46,6 +46,106 @@ export function jsonArgs(args: Uint8Array): Args | null {
   }
 }
 
+export interface Texts {
+  /** `isBytes`: these are bytes and no plain text, so the length of a name can stand in front of it. */
+  list: { text: string; isName: boolean; isBytes?: true }[]
+  /** There was more than Custos reads, so a name can be missing. */
+  isCut: boolean
+}
+
+/** Characters read in one call, over all layers. Each layer of base64 or hex is shorter than the one around it, so no ordinary call comes near. */
+const MAX_TEXT = 1 << 20
+
+/** What a text can stand for: the bytes in base64, with either alphabet, and the ones in hex. */
+function bytesIn(text: string): Uint8Array[] {
+  const out: Uint8Array[] = []
+  if (/^(?:0x)?(?:[0-9a-f]{2}){2,}$/i.test(text)) out.push(Uint8Array.from(text.replace(/^0x/i, '').match(/../g)!, (pair) => parseInt(pair, 16)))
+  if (/^[A-Za-z0-9+/_-]{3,}={0,2}$/.test(text)) {
+    try {
+      out.push(Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (char) => char.charCodeAt(0)))
+    } catch {
+      // Not base64.
+    }
+  }
+  return out
+}
+
+const isByte = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < 256
+
+/**
+ * Every name and every text in the arguments, also inside JSON that is a text, base64, hex or a list of bytes itself, as routers and
+ * DAOs take it, at any depth. Bytes are one text more, with a character for each, because not every contract takes JSON.
+ */
+export function textsIn(args: Uint8Array): Texts {
+  const list: Texts['list'] = []
+  let left = MAX_TEXT
+  // A list and not a function that calls itself: whoever writes the arguments chooses how deep they go.
+  const open: unknown[] = [args]
+  const parse = (text: string) => {
+    if (!/^\s*[[{"]/.test(text)) return
+    try {
+      open.push(JSON.parse(text))
+    } catch {
+      // Not JSON.
+    }
+  }
+  for (let value = open.pop(); value !== undefined; value = open.pop()) {
+    if (value instanceof Uint8Array) {
+      left -= value.length
+      if (left < 0) return { list, isCut: true }
+      const text = Array.from(value, (byte) => String.fromCharCode(byte)).join('')
+      // JSON has none of these, and in it a character in front of a name is never its length.
+      list.push({ text, isName: false, ...(/[\0-\x08\x0e-\x1f]/.test(text) ? { isBytes: true as const } : {}) })
+      parse(utf8(value) ?? '')
+    } else if (typeof value === 'string') {
+      left -= value.length
+      if (left < 0) return { list, isCut: true }
+      list.push({ text: value, isName: false })
+      parse(value)
+      for (const bytes of bytesIn(value)) open.push(bytes)
+    } else if (Array.isArray(value)) {
+      if (value.length > 1 && value.every(isByte)) open.push(Uint8Array.from(value))
+      else for (const item of value) open.push(item)
+    } else if (value && typeof value === 'object') {
+      for (const [name, item] of Object.entries(value)) {
+        list.push({ text: name, isName: true })
+        open.push(item)
+      }
+    }
+  }
+  return { list, isCut: false }
+}
+
+/** The widest length that a format writes in front of a text, less the byte that is not zero. */
+const LENGTH_ZEROS = 7
+
+/** How many zeros follow the length of the name in the bytes in front of it, as Borsh writes 4 bytes with the lowest first. Null when it is not there. */
+function zerosOfLength(text: string, at: number, length: number): number | null {
+  let zeros = 0
+  while (zeros < LENGTH_ZEROS && text.charCodeAt(at - 1 - zeros) === 0) zeros++
+  return text.charCodeAt(at - 1 - zeros) === length ? zeros : null
+}
+
+/**
+ * Whether one of the texts has this account ID in it. An ID without a dot can be an ordinary word, so it has to be the whole of a
+ * value. Any other one may stand in a longer text, but not as a part of a longer ID. In bytes the length in front says where a name
+ * ends, whatever comes after it.
+ */
+export function namesAccount(texts: Texts['list'], account: string): boolean {
+  const isWord = !account.includes('.') && account.length < 32
+  const isPart = (char: string | undefined) => char !== undefined && /[a-z0-9._-]/.test(char)
+  return texts.some(({ text, isName, isBytes }) => {
+    if (isWord && !isBytes) return !isName && text === account
+    if (isWord && text === account) return true
+    for (let at = text.indexOf(account); at >= 0; at = text.indexOf(account, at + 1)) {
+      const zeros = isBytes ? zerosOfLength(text, at, account.length) : null
+      // A word needs the whole length of Borsh, because one byte in front of it can be anything.
+      if (isWord ? zeros === 3 : zeros !== null || (!isPart(text[at - 1]) && !isPart(text[at + account.length]))) return true
+    }
+    return false
+  })
+}
+
 /** The SDK writes a u128 as a decimal string and refuses anything else. */
 const u128 = (value: unknown): bigint | null => (typeof value === 'string' && /^\d{1,39}$/.test(value) && BigInt(value) < 1n << 128n ? BigInt(value) : null)
 const id = (value: unknown): string | null => (isAccountId(value) ? value : null)

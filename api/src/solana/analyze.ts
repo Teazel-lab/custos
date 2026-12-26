@@ -1,13 +1,16 @@
 import type { Approval, AssetChange, Reason, ValueUsd } from '../types'
 import { decodeIx, innerInstructions, isDecodedProgram, isPlainTokenOut, isUndecoded, tokenFlow, topLevel, usesKey, type ControlledKind, type Ix, type Op } from './instructions'
 import type { Role } from '../lookalike'
+import { hexOf } from '../mentions'
 import { nonceAdvance, nonceReason } from './nonce'
 import { ATA_PROGRAM, isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_MINT, STAKE_PROGRAM, SYSTEM_PROGRAM, VOTE_PROGRAM } from './programs'
 import { shortKey, solText, tokenText } from './plain'
 import { callFlows, paymentFor, takenBy, type Payment } from './swap'
 import { isLopsidedFor, lopsidedText, valueMismatch, valueSentence, type Flow, type Flows } from '../value'
+import type { PolicyTarget } from '../policyfacts'
 import type { RpcAccount, SimulationValue } from './rpc'
 import type { ParsedTransaction } from './tx'
+import { associatedAccount } from './ata'
 
 /** An approval of at least this many base units is "unlimited" (half the u64 range, like the EVM 2^128 rule). */
 const UNLIMITED_AT = 1n << 63n
@@ -72,8 +75,22 @@ export interface Analysis {
   unread: string[]
   /** Why the analysis could not see everything. Any entry makes the check incomplete. */
   gaps: string[]
+  /** What the owner's spending policy looks at (policy.ts). */
+  policy: SolanaPolicyView
   /** Net change of the signer's assets, for the USD comparison. SOL and wSOL are one asset, "SOL". Null when balances were not seen. */
   flows: Flows | null
+}
+
+/** The part of the analysis a spending policy needs, in a form that can be stored with the cached check. */
+export interface SolanaPolicyView {
+  /** Lamports that leave the wallet, without the fee. Null when neither the message nor a simulation says. */
+  value: string | null
+  targets: PolicyTarget[]
+  unlimited: boolean
+  opaque: boolean
+  unread: boolean
+  /** The accounts and the data, in hex, of the instructions that Custos has no reading of. An NFT program can name a receiver only there. */
+  dark: { accounts: string[]; data: string[] }
 }
 
 interface Bal {
@@ -198,6 +215,8 @@ export function analyze(input: AnalyzeInput): Analysis {
   // ---- danger and warn from instructions
   const approvals = new Map<string, Pending>()
   const sensitive: string[] = []
+  /** The SOL in an account of the signer goes straight to somebody else. Only a simulation says how much that is. */
+  let emptiesOwn = false
   const flagAddress = (list: string[], address: string | null | undefined) => {
     if (!address || address === signer || knownProgram(address) || list.includes(address)) return
     list.push(address)
@@ -215,6 +234,7 @@ export function analyze(input: AnalyzeInput): Analysis {
       const owner = ownerBefore(op.account)
       const handedOver = ops.some((other) => other.kind === 'setAuthority' && other.target === op.account)
       if (owner !== null && owner !== signer && owner === op.destination && !handedOver) continue
+      emptiesOwn = true
       add(`close:${op.account}`, {
         code: 'close_account_to_other',
         severity: 'danger',
@@ -251,6 +271,7 @@ export function analyze(input: AnalyzeInput): Analysis {
       flagAddress(sensitive, op.newAuthority)
     } else if (op.kind === 'withdraw') {
       if (!heldBy(op.authority, signer) || op.destination === signer) continue
+      emptiesOwn = true
       add(`withdraw:${op.account}`, {
         code: 'withdraw_to_other',
         severity: 'danger',
@@ -729,7 +750,78 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
 
   if (sim && sim.err === null && solSeen === false && signerIndex === undefined) gaps.push('balances_unavailable')
-  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, counterparties, unread, gaps: [...new Set(gaps)], flows: solSeen && !gaps.includes('balances_unavailable') ? netFlows() : null }
+  const policy = policyView()
+  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, counterparties, policy, unread, gaps: [...new Set(gaps)], flows: solSeen && !gaps.includes('balances_unavailable') ? netFlows() : null }
+
+  function policyView(): SolanaPolicyView {
+    const targets: PolicyTarget[] = []
+    const programs = new Set(top.map((ix) => ix.programId))
+    const has = (address: string) => targets.some((target) => target.ids.includes(address))
+    const put = (address: string, also: (string | null | undefined)[] = [], isBuiltin = false) => {
+      const ids = [...new Set([address, ...also])].filter((id): id is string => !!id)
+      // Everything that is the signer's own from start to end is no party.
+      if (ids.includes(signer) || ids.every(has)) return
+      targets.push({ label: ids.length > 1 ? `${ids[1]} (${address})` : address, ids, ...(isBuiltin ? { isBuiltin: true as const } : {}) })
+    }
+    const opaque = unknown.length > 0 || programs.has(JUPITER_V6_PROGRAM) || undecoded.length > 0 || top.length < tx.instructions.length || gaps.includes('inner_unavailable')
+    const opened = openedMints(ixs)
+    const mintFor = (...of: (string | null)[]) => of.map((account) => (account === null ? null : mintOf(account) || opened.get(account))).find((mint) => mint) ?? null
+    /** The node said who owns every token account in the transaction, before and after. */
+    const hasOwners = sim !== null && sim.err === null && Array.isArray(sim.preTokenBalances) && Array.isArray(sim.postTokenBalances)
+    const isForeign = (ix: Ix) => { const flow = tokenFlow(ix); return !!flow?.from && flow.amount > 0n && !usesKey(ix, signer) && holderOf(flow.from) === null }
+    const sawAll = sim !== null && sim.err === null && !gaps.includes('inner_unavailable') && (hasOwners || !ixs.some(isForeign))
+    // A party can be in what a program does while no simulation shows it, in an instruction of a program Custos reads that it has
+    // no reading of, or behind a new account. The last two are not in what a simulation shows either.
+    let hidden = accounts.includes(undefined) || (opaque && !sawAll) || undecoded.some((ix) => isDecodedProgram(ix.programId)) || gaps.includes('new_account_control')
+    for (const flow of tokenOuts) {
+      // A plain Transfer does not name its mint, so that is only known from the state of the accounts.
+      const mint = flow.mint ?? mintFor(flow.from, flow.to)
+      if (mint === null) hidden = true
+      else put(mint, [], mint === NATIVE_MINT)
+      if (!flow.to) continue
+      const holder = holderOf(flow.to) ?? wallets.get(flow.to)?.[0] ?? null
+      if (holder === null) hidden = true
+      put(flow.to, [holder])
+    }
+    let stated = 0n
+    /** With what goes into the signer's own accounts, such as SOL that is wrapped. */
+    let funding = 0n
+    for (const [account, { lamports }] of funded) {
+      const holder = holderOf(account) ?? wallets.get(account)?.[0] ?? null
+      // It can be the token account of somebody on a list. Only its state says so, and that was not read.
+      if (holder === null && account !== signer && !hasOwners && !preBy.has(account) && !postBy.has(account) && !input.late?.has(account)) hidden = true
+      if (account !== signer) funding += lamports
+      if (holder !== signer && account !== signer) stated += lamports
+      put(account, [holder])
+    }
+    for (const { source, delegate, mint: named } of approvals.values()) {
+      const mint = named ?? mintFor(source)
+      if (mint === null) hidden = true
+      else put(mint, [], mint === NATIVE_MINT)
+      put(delegate)
+    }
+    for (const address of sensitive) if (!has(address)) put(address)
+    for (const program of programs) put(program, [], program !== JUPITER_V6_PROGRAM && knownProgram(program) !== undefined)
+    for (const mint of sentMints) put(mint)
+    // Without the balances of a simulation, nothing says how much SOL sits in the signer's own accounts. So there is no amount
+    // when one of them is emptied to somebody else or pays out wrapped SOL. A plain token transfer does not name its mint. It is
+    // taken for wrapped SOL only when it comes from the signer's associated wrapped SOL account, whose address follows from the
+    // wallet, or when this transaction put SOL into the account. So an ordinary token payment still has an amount.
+    // Whatever else went into the own accounts may have left again by other ways, so it counts, as it does in a simulation.
+    const wrappedOwn = solSeen ? null : associatedAccount(signer, NATIVE_MINT)
+    const leavesOwn = emptiesOwn || tokenOuts.some((flow) => {
+      const mint = flow.mint ?? mintOf(flow.from!) ?? (flow.to === null ? null : mintOf(flow.to))
+      return mint === NATIVE_MINT || (mint === null && (funded.has(flow.from!) || flow.from === wrappedOwn))
+    })
+    const value = solSeen ? (solOut > stated ? solOut : stated) : opaque || leavesOwn ? null : funding
+    // The accounts of a Jupiter route are pools and mints on the way. Whoever gains something there is compared by the balances.
+    const routes = new Set(top.filter((ix) => ix.programId === JUPITER_V6_PROGRAM).map((ix) => ix.at))
+    const dark = ixs.filter((ix) => undecoded.includes(ix) || (!isDecodedProgram(ix.programId) && !knownProgram(ix.programId) && !routes.has(ix.at)))
+    return {
+      value: value?.toString() ?? null, targets, unlimited: approvalList.some((item) => item.unlimited), opaque, unread: hidden,
+      dark: { accounts: [...new Set(dark.flatMap((ix) => [ix.programId, ...ix.accounts]))].filter((account) => account !== signer), data: dark.flatMap((ix) => (ix.data === null ? [] : [hexOf(ix.data)])) },
+    }
+  }
 
   /** The signer's own SOL coming home is no return, as in `solBack`. */
   function netFlows(): Flows {
@@ -785,6 +877,20 @@ function openedFor(top: Ix[]): Map<string, string[]> {
     const [, account, wallet] = accounts
     if (programId !== ATA_PROGRAM || (data?.[0] ?? 0) > 1 || !account || !wallet) continue
     out.set(account, [...(out.get(account) ?? []), wallet])
+  }
+  return out
+}
+
+/** The mint of each token account that is opened here, which no balance shows when it is closed again before the end. */
+function openedMints(ixs: Ix[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const { programId, accounts, data, parsed } of ixs) {
+    const isAta = programId === ATA_PROGRAM
+    if (!isAta && !isTokenProgram(programId)) continue
+    const [account, mint] = parsed
+      ? /^(?:create|createIdempotent|initializeAccount[23]?)$/.test(parsed.type) ? [str(parsed.info.account), str(parsed.info.mint)] : []
+      : isAta ? ((data?.[0] ?? 0) <= 1 ? [accounts[1], accounts[3]] : []) : [1, 16, 18].includes(data?.[0] ?? -1) ? [accounts[0], accounts[1]] : []
+    if (account && mint) out.set(account, mint)
   }
   return out
 }

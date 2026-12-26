@@ -434,6 +434,33 @@ export function pulled(facts: Facts, type: string): bigint {
   return rest > 0n ? rest : 0n
 }
 
+/**
+ * SUI that leaves the wallet as coins or as stake, in MIST, for a spending limit. Null when some of it has no amount: a
+ * FungibleStakedSui counts shares of a pool, a StakedSui inside a container is not listed with its principal, and an object that
+ * was not read can be either of them.
+ */
+export function suiSpent(facts: Facts): bigint | null {
+  if (!facts.effects?.success || facts.effects.truncated) return null
+  const isUnknown = facts.leaving.some((item) => item.how !== 'open' && (item.type === FUNGIBLE_STAKED_SUI || (item.type === STAKED_SUI && item.principal === 0n)))
+  return isUnknown ? null : outflow(facts, SUI_TYPE)
+}
+
+/**
+ * Everybody who ends up with something, and every type that leaves, for a spending policy. The changes the check lists are matched
+ * by amount and cut for length, so an app that pays others first could keep somebody out of them.
+ */
+export function leavingFor(facts: Facts): { parties: string[]; types: string[]; isUnread: boolean } {
+  const gone = facts.leaving.filter((item) => item.how !== 'open' && item.how !== 'destroyed' && item.how !== 'converted')
+  const made = (name: string) => (facts.effects?.success ? facts.effects.objects : []).filter((change) => change.created && change.after?.type?.startsWith(`${SUI_FRAMEWORK}::allowance::${name}<`)).length
+  const asked = facts.calls.filter((call) => call.package === SUI_FRAMEWORK && call.module === 'allowance' && (call.function === 'new' || call.function === 'propose_for_app')).length
+  return {
+    parties: [...new Set([...facts.gains.map((gain) => gain.owner), ...facts.recipients, ...[...gone, ...facts.packed].flatMap((item) => item.to ?? [])])],
+    types: [...new Set([...outflows(facts).map(([type]) => type), ...gone.map((item) => item.type), ...facts.packed.map((item) => item.coinType)])],
+    // An app made an allowance, and nothing says who may use it. Or something went into a container that Custos could not follow.
+    isUnread: Math.max(made('Allowance'), made('AllowanceCap')) > asked || (facts.packages.length === 0 && gone.some((item) => item.how === 'stored')),
+  }
+}
+
 /** Every coin the sender loses, out of the wallet balance or out of something else they control. */
 export function outflows(facts: Facts): [type: string, amount: bigint][] {
   const types = new Set([...facts.flows.keys(), SUI_TYPE, ...facts.gains.map((gain) => gain.coinType)])

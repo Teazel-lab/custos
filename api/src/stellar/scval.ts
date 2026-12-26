@@ -7,7 +7,9 @@ export type ScVal =
   | { type: 'address'; id: string }
   /** Every number, also a time. */
   | { type: 'u32' | 'i32' | 'u64' | 'i64' | 'u128' | 'i128' | 'u256' | 'i256'; value: bigint }
-  | { type: 'symbol' | 'string'; text: string }
+  | { type: 'symbol'; text: string }
+  /** `text` has a mark for whatever is not UTF-8, and `hex` is what stands there. */
+  | { type: 'string'; text: string; hex: string }
   | { type: 'bytes'; hex: string }
   | { type: 'vec'; items: ScVal[] }
   | { type: 'map'; entries: [ScVal, ScVal][] }
@@ -81,7 +83,10 @@ export function scVal(from: Reader): ScVal {
       case 'u256': return { type, value: parts(from, 4, false) }
       case 'i256': return { type, value: parts(from, 4, true) }
       case 'bytes': return { type, hex: toHex(from.opaque(ANY)) }
-      case 'string': return { type, text: looseText(from.opaque(ANY)) }
+      case 'string': {
+        const bytes = from.opaque(ANY)
+        return { type, text: looseText(bytes), hex: toHex(bytes) }
+      }
       case 'symbol': return { type, text: symbol(from) }
       case 'vec': return { type, items: from.optional(() => from.list(ANY, () => scVal(from))) ?? [] }
       case 'map': return { type, entries: from.optional(() => entries(from)) ?? [] }
@@ -118,10 +123,10 @@ function executable(from: Reader): Executable {
   return { type, owner }
 }
 
-/** What a contract is asked to do, or a contract that is made. `asset` is the key of a Stellar asset that gets its contract. */
+/** What a contract is asked to do, or a contract that is made. `asset` is the key of a Stellar asset that gets its contract, and `args` go to the constructor. */
 export type HostCall =
   | { type: 'invoke'; contract: string; fn: string; args: ScVal[] }
-  | { type: 'create'; code: Executable; asset: string | null }
+  | { type: 'create'; code: Executable; asset: string | null; args: ScVal[] }
 
 export function invokeArgs(from: Reader): HostCall {
   const contract = scAddress(from)
@@ -138,8 +143,7 @@ export function createArgs(from: Reader, hasArguments: boolean, asset: (from: Re
     from.fixed(32)
   }
   const code = executable(from)
-  if (hasArguments) from.list(ANY, () => scVal(from))
-  return { type: 'create', code, asset: key }
+  return { type: 'create', code, asset: key, args: hasArguments ? from.list(ANY, () => scVal(from)) : [] }
 }
 
 /** One call and everything it may call for the account that signs it. */

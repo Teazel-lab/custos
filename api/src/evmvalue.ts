@@ -68,7 +68,9 @@ function evmFlows(tx: Tx, sim: SimulationResult): Flows | null {
   if (mode === 'call' || !success || sim.inexact || tx.to.toLowerCase() === user) return null
   const native = nativeSymbol(tx.chainId)
   const net = new Map<string, bigint>()
-  for (const { asset, from, to, amount } of assetChanges) {
+  for (const change of assetChanges) {
+    if (sim.mixed?.has(change)) continue
+    const { asset, from, to, amount } = change
     const sign = (to.toLowerCase() === user ? 1n : 0n) - (from.toLowerCase() === user ? 1n : 0n)
     if (sign === 0n) continue
     const key = asset === native ? native : asset.toLowerCase()

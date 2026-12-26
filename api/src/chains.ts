@@ -29,7 +29,7 @@ export interface ChainProfile {
   addressReputation: boolean
   /**
    * GoPlus token_approval_security, nft721_approval_security and nft1155_approval_security cover this chain.
-   * Where they do not (97, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq), approvals come from recent logs only.
+   * Where they do not (97, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq), approvals come from the bounded fallbacks of approvallogs.ts.
    */
   approvalReputation: boolean
   /** Honeypot.is IsHoneypot covers this chain. Where it does not, GoPlus alone covers tokens. */
@@ -70,6 +70,8 @@ export const POLYGON_WETH = '0x7ceb23fd6bc0add59e62ac25578270cff1b9f619'
 export const POLYGON_WPOL = '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270'
 /** Circle Arc mainnet. USDC is the native gas token (18 decimals natively); this ERC-20 interface uses 6. */
 export const ARC_USDC = '0x3600000000000000000000000000000000000000'
+/** The system emitter of Arc. It logs every movement of USDC once, with 18 decimals, whichever way it was sent. An ERC-20 transfer logs its own event as well. */
+export const ARC_USDC_SYSTEM = '0xfffffffffffffffffffffffffffffffffffffffe'
 export const ARC_EURC = '0xbef5f6d51cb62b58e6a8f77868681825c6fe21c1'
 export const ARC_CIRBTC = '0x171a4217b86a807a64eb94757db6849fb4bdbaa0'
 export const ARC_WETH = '0x128cc466b61f542da60c70e3aa11c10e19b84edb'
@@ -290,7 +292,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     native: { name: 'AVAX', symbol: 'AVAX' },
     publicRpc: 'https://api.avax.network/ext/bc/C/rpc',
     // GoPlus supported_chains (checked 17 Dec 2026) lists 43114 for token_security and address_security. Its
-    // token_approval_security and NFT approval feeds do not, so approvals come from recent logs only.
+    // token_approval_security and NFT approval feeds do not, so approvals come from the bounded fallbacks of approvallogs.ts.
     // Honeypot.is answers "Invalid chain".
     tokenReputation: true,
     addressReputation: true,

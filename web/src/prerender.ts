@@ -8,6 +8,7 @@
  * routes.ts); test/prerender.test.ts checks that against the sources, so nothing here is new copy. The block has no
  * scripts, no inline styles and no event handlers, so it needs nothing from the CSP.
  */
+import { MODELS, NON_EVM_CHAINS } from '../../api/src/policychain'
 import { GITHUB_URL } from './config'
 import { FAQ, faqJsonLd } from './faq'
 import { escapeHtml, replaceOnce, rewriteHead } from './headhtml'
@@ -169,11 +170,12 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
   ],
   '/policies': [
     h1('Policies'),
-    p('Set spending limits for an agent wallet. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy with personal_sign in your own wallet. Custos never asks for a key, a seed phrase, or a pairing code, and signing sends nothing on-chain.'),
+    p('Set spending limits for an agent wallet. It works on every EVM chain Custos covers and on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy as a message in your own wallet (personal_sign on EVM chains). Custos never asks for a key, a seed phrase, or a pairing code, and signing sends nothing on-chain.'),
   ],
   '/revoke': [
     h1('Revoke approvals'),
-    p('See which tokens and collections a wallet has approved, which approvals look risky, and revoke them. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data, on-chain reads, and the Custos registry, and is a guide, not a guarantee.'),
+    p('See which tokens and collections a wallet has approved, which approvals look risky, and revoke them, on every EVM chain Custos covers and on the other chains that have permissions to take away. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data where there is any, on-chain reads, and the Custos registry, and is a guide, not a guarantee.'),
+    { ul: NON_EVM_CHAINS.map((chain) => [MODELS[chain]]) },
   ],
   '/docs': [
     p('Copy and use'),

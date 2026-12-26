@@ -1,6 +1,10 @@
 import { getAddress, type Address } from 'viem'
+import type { NonEvmChain } from '../../api/src/policychain'
 
 export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663 | 999 | 43114 | 10 | 480 | 3338
+
+/** A chain of the policy and revoke pages: the number of an EVM chain, or the name of another one. */
+export type AnyChain = ChainId | NonEvmChain
 
 /** Every chain the API accepts, in display order. Only 56 and 97 have Custos contracts. */
 export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338]

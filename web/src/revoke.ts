@@ -1,19 +1,16 @@
 import { encodeFunctionData, getAddress, isAddress, parseAbi, type Address } from 'viem'
+import { isNonEvm } from '../../api/src/policychain'
 import { fetchApprovals, type ApprovalRow, type ApprovalsView } from './api'
+import { mountChainRevoke } from './chainrevoke'
 import { CHAINS, type ChainId } from './config'
 import { el, field, input, shortAddress } from './dom'
 import { createGateScope, hasAcceptedTerms, subscribeTerms } from './terms'
-import { connectButton } from './pages'
+import { allChainButtons, connectButton } from './pages'
 import {
   browserWallet, discoveredProviders, isUserRejection, sendTransaction, subscribeDiscovery, subscribeWallet, switchNetwork,
   walletError, walletState, type Eip1193Provider,
 } from './wallet'
 
-/**
- * Chains the revoke page covers. BSC testnet, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq have no GoPlus approval data (GoPlus does not list them for approval security), so they are left out of the page
- * (the API still serves them from recent logs only).
- */
-const REVOKE_CHAINS = [56, 8453, 1, 42161, 137] as const
 const abi = parseAbi(['function approve(address spender, uint256 amount)', 'function setApprovalForAll(address operator, bool approved)'])
 const ZERO_ADDRESS: Address = '0x0000000000000000000000000000000000000000'
 const RECEIPT_POLL_MS = 2_500
@@ -80,14 +77,21 @@ export function riskTone(risk: ApprovalRow['risk']): string {
 /**
  * Sends the revokes one at a time. `send` asks the wallet, so the user confirms each in their own wallet.
  * A rejection in the wallet stops the run and skips the rest. Any other failure is shown and the run goes on.
+ * `isOver` is asked before each one: once the page moved on, nobody can see what the next prompt is for.
  */
 export async function runRevokes<T>(
   items: T[],
   send: (item: T) => Promise<string>,
   wait: (hash: string) => Promise<'confirmed' | 'reverted' | 'unknown'>,
   onState: (index: number, state: RevokeState) => void,
+  isOver: () => boolean = () => false,
 ): Promise<{ stopped: boolean }> {
+  const skipFrom = (first: number) => {
+    for (let rest = first; rest < items.length; rest++) onState(rest, { status: 'skipped' })
+    return { stopped: true }
+  }
   for (let index = 0; index < items.length; index++) {
+    if (isOver()) return skipFrom(index)
     const item = items[index] as T
     onState(index, { status: 'waiting' })
     let hash: string
@@ -96,8 +100,7 @@ export async function runRevokes<T>(
     } catch (err) {
       if (isUserRejection(err)) {
         onState(index, { status: 'rejected' })
-        for (let rest = index + 1; rest < items.length; rest++) onState(rest, { status: 'skipped' })
-        return { stopped: true }
+        return skipFrom(index + 1)
       }
       onState(index, { status: 'failed', message: walletError(err) })
       continue
@@ -120,26 +123,6 @@ export async function waitForReceipt(provider: Eip1193Provider, hash: string): P
     }
   }
   return 'unknown'
-}
-
-/** One button per REVOKE_CHAINS entry. The shared chainButtons also offers the testnet, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq, which GoPlus approval security does not cover. */
-function networkButtons(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
-  const group = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Network' } })
-  const buttons = REVOKE_CHAINS.map((chainId) => {
-    const button = el('button', {
-      class: chainId === initial ? 'button chain-choice' : 'button ghost chain-choice',
-      text: CHAINS[chainId].short,
-      attrs: { type: 'button' },
-    })
-    button.addEventListener('click', () => {
-      for (const other of buttons) other.className = 'button ghost chain-choice'
-      button.className = 'button chain-choice'
-      onPick(chainId)
-    })
-    return button
-  })
-  group.append(...buttons)
-  return group
 }
 
 /** Which element shows a name: bold only for a verified name, a muted span for any claim, nothing without a name. */
@@ -168,6 +151,8 @@ export function renderRevoke(root: HTMLElement): () => void {
   let view: ApprovalsView | null = null
   let busy = false
   let requestId = 0
+  /** Goes up when another chain is picked and when the page is left, so a run that belongs to an earlier one can stop. */
+  let viewId = 0
   const connectSlot = el('div', { class: 'row' })
   const connectError = el('p', { class: 'error' })
   const ownerBox = input({ placeholder: '0x… wallet to inspect (defaults to the connected wallet)' })
@@ -252,6 +237,8 @@ export function renderRevoke(root: HTMLElement): () => void {
     const session = walletState()
     if (!hasAcceptedTerms() || busy || !view || !session.provider || !session.account || !connectedIsOwner()) return
     const { provider, account } = session
+    const started = viewId
+    const isOver = () => started !== viewId
     busy = true
     for (const item of items) states.delete(rowKey(item))
     draw()
@@ -264,16 +251,19 @@ export function renderRevoke(root: HTMLElement): () => void {
         (hash) => waitForReceipt(provider, hash),
         (index, state) => {
           const item = items[index]
-          if (item) states.set(rowKey(item), state)
+          if (!item || isOver()) return
+          states.set(rowKey(item), state)
           draw()
         },
+        isOver,
       )
     } catch (err) {
-      say(walletError(err), true)
+      if (!isOver()) say(walletError(err), true)
     } finally {
       busy = false
       draw()
     }
+    if (isOver()) return
     // The server cache is bypassed so the list shows the chain as it is now.
     await refreshKeepingStates()
   }
@@ -407,6 +397,9 @@ export function renderRevoke(root: HTMLElement): () => void {
     results.append(el('section', { class: 'panel stack', children: [...head, el('div', { class: 'table-scroll', children: [table] })] }))
   }
 
+  const evm = el('div', { class: 'stack', children: [connectSlot, connectError, field('Wallet to inspect', ownerBox, 'Any address can be read. Revoke buttons appear only for the wallet you connected.'), el('div', { class: 'row', children: [load] }), message] })
+  const other = el('div', { class: 'stack' })
+  let closeOther: () => void = () => undefined
   load.addEventListener('click', () => void refresh(false))
   ownerBox.addEventListener('keydown', (event) => { if (event.key === 'Enter') void refresh(false) })
 
@@ -415,27 +408,30 @@ export function renderRevoke(root: HTMLElement): () => void {
       class: 'page-head',
       children: [
         el('h1', { text: 'Revoke approvals' }),
-        el('p', { text: 'See which tokens and collections a wallet has approved, which approvals look risky, and revoke them. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data, on-chain reads, and the Custos registry, and is a guide, not a guarantee.' }),
+        el('p', { text: REVOKE_INTRO }),
       ],
     }),
     el('section', {
       class: 'panel stack',
       children: [
         el('h2', { text: 'Wallet' }),
-        connectSlot,
-        connectError,
-        field('Wallet to inspect', ownerBox, 'Any address can be read. Revoke buttons appear only for the wallet you connected.'),
-        networkButtons(chain, (next) => {
-          chain = next
+        allChainButtons(chain, (next) => {
           requestId += 1
+          viewId += 1
           load.disabled = false
           say('')
           view = null
           states.clear()
           results.replaceChildren()
+          closeOther()
+          closeOther = () => undefined
+          evm.hidden = isNonEvm(next)
+          // Wallets, addresses and permissions work in another way there, so those chains have a part of their own.
+          if (isNonEvm(next)) closeOther = mountChainRevoke(other, next)
+          else chain = next
         }),
-        el('div', { class: 'row', children: [load] }),
-        message,
+        evm,
+        other,
       ],
     }),
     results,
@@ -447,7 +443,13 @@ export function renderRevoke(root: HTMLElement): () => void {
     draw()
   })]
   return () => {
+    viewId += 1
     for (const stop of stops) stop()
     connectGates.dispose()
+    closeOther()
   }
 }
+
+/** Also in prerender.ts, for readers without JavaScript. */
+export const REVOKE_INTRO =
+  'See which tokens and collections a wallet has approved, which approvals look risky, and revoke them, on every EVM chain Custos covers and on the other chains that have permissions to take away. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data where there is any, on-chain reads, and the Custos registry, and is a guide, not a guarantee.'

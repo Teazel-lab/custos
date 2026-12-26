@@ -222,7 +222,13 @@ export interface CheckResponse {
   summary?: string
   checkedAt: string
   /** Present only when the agent has an owner-set spending policy, or it could not be read. */
-  policy?: { applied: boolean; hash?: string; spendRecorded?: boolean }
+  policy?: {
+    applied: boolean
+    hash?: string
+    spendRecorded?: boolean
+    /** Not on EVM chains: what the agent signs to have this check counted against its daily cap. */
+    requestHash?: string
+  }
   /** Token scans run for the tokens in this transaction (at most 2), when the calldata touches a token. */
   tokenReports?: TokenReportSummary[]
   /** Present only when the caller sent known addresses and a target looks like one of them (lookalike.ts). */

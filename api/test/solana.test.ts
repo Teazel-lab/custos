@@ -2038,7 +2038,6 @@ describe('hosted MCP', () => {
 
   it('refuses chain solana on EVM-only tools', async () => {
     const calls: [string, Record<string, unknown>][] = [
-      ['custos_list_approvals', { owner: SIGNER, chainId: 'solana' }],
       ['custos_get_reputation', { address: SIGNER, chain: 'solana' }],
       ['custos_report', { address: SIGNER, chainId: 'solana' }],
       ['custos_log_check', { chain: 'solana' }],
@@ -2047,7 +2046,7 @@ describe('hosted MCP', () => {
       const response = await rpc('tools/call', { name, arguments: args })
       const result = (await response.json()) as { result: { isError: boolean; content: { text: string }[] } }
       expect(result.result.isError).toBe(true)
-      expect(result.result.content[0]?.text).toBe('Solana is only supported by custos_check. This tool works on EVM chains only.')
+      expect(result.result.content[0]?.text).toBe('Solana is only supported by custos_check and custos_list_approvals. This tool works on EVM chains only.')
     }
   })
 })

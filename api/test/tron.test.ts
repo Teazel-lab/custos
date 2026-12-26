@@ -1088,7 +1088,7 @@ describe('Tron RPC', () => {
     const incomplete = async (name: string, node: Parameters<typeof install>[0]) => {
       install(node)
       const result = await check(body(tx))
-      expect(result, name).toMatchObject({ verdict: 'warn', complete: false, coverage: { simulation: 'ok' } })
+      expect(result, name).toMatchObject({ verdict: 'warn', complete: false, coverage: { simulation: 'partial' } })
       expect(result.coverage.notes.join(' '), name).toContain('not fully simulated')
     }
     const hidden = event(USDT, WALLET, STRANGER, 900n * ONE)
@@ -1172,8 +1172,8 @@ describe('EVM-only routes, telemetry and hosted MCP', () => {
   it('refuse Tron with a plain 400', async () => {
     const get = (path: string) => new Request(`https://api.test${path}`)
     for (const request of [
-      get(`/token/tron/${USDT}`), get(`/approvals/tron/${WALLET}`), get(`/reputation/tron/${WALLET}`), get(`/policy/tron/${WALLET}`), get(`/report/${WALLET}?chainId=tron`),
-      post({ chainId: 'tron', owner: WALLET, items: 'all' }, '/approvals/revoke'), post({ chain: 'tron' }, '/log-check'), post({ chainId: 'tron' }, '/policy/message'),
+      get(`/token/tron/${USDT}`), get(`/reputation/tron/${WALLET}`), get(`/report/${WALLET}?chainId=tron`),
+      post({ chain: 'tron' }, '/log-check'),
       post({ chain: 'tron', method: 'personal_sign', message: 'hi' }, '/check-signature'),
     ]) {
       const response = await handle(request, env())
@@ -1210,7 +1210,7 @@ describe('EVM-only routes, telemetry and hosted MCP', () => {
 
   it('refuses Tron on every other tool', async () => {
     for (const [name, args] of [
-      ['custos_report', { address: WALLET, chainId: 'tron' }], ['custos_list_approvals', { owner: WALLET, chainId: 'tron' }], ['custos_get_reputation', { address: WALLET, chainId: 'tron' }],
+      ['custos_report', { address: WALLET, chainId: 'tron' }], ['custos_get_reputation', { address: WALLET, chainId: 'tron' }],
       ['custos_log_check', { chain: 'tron' }], ['custos_check_signature', { chain: 'tron' }],
     ] as const) {
       const result = await rpc('tools/call', { name, arguments: args })

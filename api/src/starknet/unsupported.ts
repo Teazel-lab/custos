@@ -3,9 +3,9 @@ import { STARKNET } from './parse'
 
 /** The 400 every EVM-only route and MCP tool gives for Starknet. */
 export const STARKNET_UNSUPPORTED =
-  'This is not supported on Starknet yet. On Starknet, Custos covers transaction checks only: POST /check (or custos_check) with chain "starknet", account and calls.'
+  'This is not supported on Starknet yet. On Starknet, Custos covers transaction checks, spending policies and revoke: POST /check (or custos_check) with chain "starknet", account and calls, the /policy routes and the /approvals routes.'
 
-const EVM_ROUTE = /^\/(?:token|approvals|reputation|policy|report|status|log-check)(?:\/|$)/
+const EVM_ROUTE = /^\/(?:token|reputation|report|status|log-check)(?:\/|$)/
 const NAMED = /\/starknet(?:\/|$)/i
 
 /** True for a chain-keyed EVM route asked about Starknet: /token/starknet/..., /approvals/starknet/..., ?chainId=starknet. */

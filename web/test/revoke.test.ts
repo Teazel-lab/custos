@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import type { BuiltRevokes, ChainApproval } from '../../api/src/chainapprovals'
+import { NON_EVM_CHAINS } from '../../api/src/policychain'
+import { buildChainRevoke } from '../../api/src/revokebuild'
+import V from '../../api/test/fixtures/chain-vectors.json'
+import { agreedRevoke, bulkMessage, kindLabel } from '../src/chainrevoke'
 import type { ApprovalRow, ApprovalsView } from '../src/api'
 import { allowanceLabel, allRows, confirmThenRun, nameLine, nameTag, revokeAllMessage, revokeCalldata, riskyRows, riskTone, runRevokes, type RevokeState } from '../src/revoke'
 
@@ -127,5 +132,48 @@ describe('runRevokes', () => {
     expect(log.some(([index, status]) => index === 0 && status === 'failed')).toBe(true)
     expect(log.some(([index, status]) => index === 2 && status === 'sent')).toBe(true)
     expect(log.some(([, status]) => status === 'confirmed')).toBe(false)
+  })
+})
+
+describe('a revoke on a chain that is not an EVM one', () => {
+  const owner = V.solana.address
+  const revoke = { type: 'solana_revoke' as const, owner, source: V.solanaRevoke.source, program: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' }
+  const entry: ChainApproval = { id: `delegate:${V.solanaRevoke.source}`, kind: 'token_delegate', token: 'm', spender: 's', scope: `1 from the token account ${V.solanaRevoke.source}`, amount: '1', unlimited: false, risk: 'low', reasons: [], revoke }
+  const params = { blockhash: V.solanaRevoke.blockhash }
+  const built = (over: Partial<BuiltRevokes> = {}): BuiltRevokes => ({ chain: 'solana', owner, params, revokes: [{ id: entry.id, revoke, tx: buildChainRevoke(revoke, params) }], note: '', ...over })
+
+  it('is built from the row and only accepted when the API built the same one', () => {
+    expect(agreedRevoke(entry, owner, built())).toEqual({ chain: 'solana', transaction: V.solanaRevoke.transaction })
+    const other = { ...revoke, source: V.solanaTx.theirs }
+    for (const wrong of [
+      built({ revokes: [{ id: entry.id, revoke, tx: buildChainRevoke(other, params) }] }), built({ revokes: [{ id: 'delegate:y', revoke, tx: buildChainRevoke(revoke, params) }] }),
+      built({ revokes: [] }), built({ params: { blockhash: V.solana.address } }), built({ chain: 'tron' }), built({ params: { ...params, feeLimit: 100_000_001 } }), built({ params: { ...params, fee: 10_001 } }),
+    ]) expect(() => agreedRevoke(entry, owner, wrong)).toThrow(/different transaction/)
+    // A row that acts for somebody else, or that cannot be revoked.
+    expect(() => agreedRevoke(entry, V.solanaTx.friend, built())).toThrow(/different transaction/)
+    expect(() => agreedRevoke({ ...entry, revoke: null }, owner, built())).toThrow(/different transaction/)
+  })
+
+  it('has words for every kind, and says what a bulk run does', () => {
+    for (const kind of ['token_delegate', 'allowance', 'nft_operator', 'access_key', 'full_access_key', 'signer', 'trustline', 'plugin', 'extension'] as const) expect(kindLabel(kind)).toBeTruthy()
+    expect(bulkMessage(3)).toMatch(/3 separate transactions/)
+    expect(bulkMessage(1)).toMatch(/1 separate transaction,/)
+  })
+})
+
+describe('the copy on both pages', () => {
+  it('names every chain, uses no dashes, and never says that Custos stops a transaction', async () => {
+    const { noscriptHtml } = await import('../src/prerender')
+    const [policies, revoke] = [noscriptHtml('/policies'), noscriptHtml('/revoke')]
+    for (const name of ['Solana', 'Starknet', 'Sui', 'Tron', 'TON', 'NEAR', 'Stellar']) {
+      expect(policies).toContain(name)
+      expect(revoke).toContain(name)
+    }
+    expect(NON_EVM_CHAINS).toHaveLength(7)
+    const { MODELS } = await import('../../api/src/policychain')
+    for (const text of Object.values(MODELS)) {
+      expect(text).not.toMatch(/[\u2013\u2014]| - /)
+      expect(text).not.toMatch(/Custos block/i)
+    }
   })
 })

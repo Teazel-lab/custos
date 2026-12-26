@@ -1,5 +1,6 @@
+import { AnswerTooLarge, cappedJson } from '../capped'
 import type { AppEnv } from '../types'
-import { rpcFelt, selectorFromName, shortHex, u256 } from './felt'
+import { feltHex, rpcFelt, selectorFromName, shortHex, u256 } from './felt'
 import type { StarknetTx } from './parse'
 
 /** starknet_chainId of mainnet: "SN_MAIN" as a short string. */
@@ -16,9 +17,11 @@ export const STARKNET_PUBLIC_RPCS: readonly string[] = [
   'https://starknet-rpc.publicnode.com',
 ]
 
-const ALLOWED = new Set(['starknet_chainId', 'starknet_getNonce', 'starknet_simulateTransactions', 'starknet_call'])
+const ALLOWED = new Set(['starknet_chainId', 'starknet_getNonce', 'starknet_simulateTransactions', 'starknet_call', 'starknet_getEvents', 'starknet_blockNumber'])
 const CALL_MS = 4_000
 const SIMULATE_MS = 6_000
+/** Bytes of one answer. The trace of a large multicall is the biggest of them. */
+const MAX_ANSWER = 8_000_000
 /** Errors the Starknet JSON-RPC spec defines. */
 const CONTRACT_NOT_FOUND = 20
 const TRANSACTION_EXECUTION_ERROR = 41
@@ -60,7 +63,7 @@ export async function starknetRpc(url: string, method: string, params: unknown, 
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   if (!response.ok) throw new Error(`starknet rpc http ${response.status}`)
-  const body = (await response.json()) as { result?: unknown; error?: { code?: number; message?: string; data?: unknown } }
+  const body = (await cappedJson(response, MAX_ANSWER)) as { result?: unknown; error?: { code?: number; message?: string; data?: unknown } }
   if (body.error) throw new StarknetRpcError(body.error.message ?? 'rpc error', body.error.code, body.error.data)
   return body.result
 }
@@ -119,6 +122,8 @@ export function invokeV3(tx: StarknetTx, nonce: string): Record<string, unknown>
 export type SimulationOutcome =
   /** `trace` is the node's transaction_trace, untrusted. */
   | { kind: 'ok'; trace: unknown; url: string }
+  /** It ran, but the trace is larger than Custos reads. The called contracts decide how large it gets. */
+  | { kind: 'too_large' }
   /** The node refused to execute the transaction (TRANSACTION_EXECUTION_ERROR): it would fail. */
   | { kind: 'rejected'; reason: string }
   | { kind: 'not_deployed' }
@@ -164,6 +169,7 @@ export async function simulateInvoke(env: AppEnv, tx: StarknetTx, signal?: Abort
       if (!first || typeof first !== 'object' || !first.transaction_trace) continue
       return { kind: 'ok', trace: first.transaction_trace, url }
     } catch (err) {
+      if (err instanceof AnswerTooLarge) return { kind: 'too_large' }
       if (err instanceof StarknetRpcError && err.code === TRANSACTION_EXECUTION_ERROR) {
         const reason = executionError(err.data)
         // A nonce that moved between the two calls (or a node behind its peers) says nothing about the transaction.
@@ -230,3 +236,144 @@ function flatten(value: unknown, depth: number): string {
   return ''
 }
 
+
+/** "VALID" as a short string, and 1: the two answers accounts give for a signature that is right. */
+const VALID = new Set([0x56414c4944n, 1n])
+const MAX_SIGNATURE = 64
+
+/**
+ * Asks the account contract itself whether `signature` is its own signature of `hash` (SNIP-6 is_valid_signature), because
+ * on Starknet only the account knows its keys. Null when no node verified as mainnet gave an answer.
+ */
+export async function isValidSignature(env: AppEnv, account: string, hash: string, signature: readonly bigint[], signal?: AbortSignal): Promise<'valid' | 'invalid' | 'not_deployed' | null> {
+  if (signature.length === 0 || signature.length > MAX_SIGNATURE) return 'invalid'
+  for (const url of starknetRpcs(env)) {
+    if ((await chainOf(url, signal).catch(() => 'down' as const)) !== 'mainnet') continue
+    let refused = false
+    for (const name of ['is_valid_signature', 'isValidSignature']) {
+      try {
+        const request = {
+          contract_address: shortHex(BigInt(account)), entry_point_selector: shortHex(BigInt(selectorFromName(name))),
+          calldata: [hash, ...[BigInt(signature.length), ...signature].map(shortHex)],
+        }
+        const result = await starknetRpc(url, 'starknet_call', [request, 'latest'], signal)
+        const answer = Array.isArray(result) && result.length === 1 ? rpcFelt(result[0]) : null
+        return answer !== null && VALID.has(answer) ? 'valid' : 'invalid'
+      } catch (err) {
+        if (!(err instanceof StarknetRpcError) || err.code === undefined) break
+        if (err.code === CONTRACT_NOT_FOUND) return 'not_deployed'
+        // The account reverts for a wrong signature, or has no function of this name. Any other code is a problem of the node.
+        if (err.code !== 40 && err.code !== 21) break
+        refused = true
+      }
+    }
+    if (refused) return 'invalid'
+  }
+  return null
+}
+
+/** One JSON-RPC batch of view calls. A call the contract refuses is null. A node that takes no batches throws. */
+async function callBatch(url: string, calls: { to: string; entrypoint: string; calldata: string[] }[], signal?: AbortSignal): Promise<(bigint[] | null)[]> {
+  if (calls.length === 0) return []
+  const timeout = AbortSignal.timeout(SIMULATE_MS)
+  const response = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    body: JSON.stringify(calls.map((call, id) => ({
+      jsonrpc: '2.0', id, method: 'starknet_call',
+      params: [{ contract_address: shortHex(BigInt(call.to)), entry_point_selector: shortHex(BigInt(selectorFromName(call.entrypoint))), calldata: call.calldata.map((felt) => shortHex(BigInt(felt))) }, 'latest'],
+    }))),
+  })
+  if (!response.ok) throw new Error(`starknet rpc http ${response.status}`)
+  const body = await cappedJson(response, MAX_ANSWER)
+  if (!Array.isArray(body) || body.length !== calls.length) throw new Error('starknet batch')
+  const out: (bigint[] | null)[] = calls.map(() => null)
+  for (const item of body as { id?: unknown; result?: unknown; error?: { code?: unknown } }[]) {
+    if (typeof item?.id !== 'number' || !(item.id in out)) throw new Error('starknet batch')
+    if (item.error) {
+      if (item.error.code !== 40 && item.error.code !== 21 && item.error.code !== CONTRACT_NOT_FOUND) throw new Error('starknet batch')
+      continue
+    }
+    const felts = Array.isArray(item.result) ? item.result.map(rpcFelt) : []
+    out[item.id] = felts.some((felt) => felt === null) ? null : (felts as bigint[])
+  }
+  return out
+}
+
+const APPROVAL_EVENT = selectorFromName('Approval')
+const OPERATOR_EVENT = selectorFromName('ApprovalForAll')
+/** About three weeks of blocks, read first because recent approvals matter most. */
+export const RECENT_BLOCKS = 1_000_000
+const PAGE = 1_000
+/** Pages for the recent blocks, and for everything before them. */
+const RECENT_PAGES = 2
+const OLD_PAGES = 1
+
+export interface AllowancePair {
+  token: string
+  spender: string
+  isOperator: boolean
+}
+
+/**
+ * Allowances a wallet has now. Tokens that index the owner in their events are found through starknet_getEvents, in at most three
+ * pages. `known` are tokens that may not do so: each of them is asked about every spender that was found or is given.
+ * `isWhole` is false when there were more events than Custos reads.
+ */
+export async function readAllowances(env: AppEnv, owner: string, known: readonly string[], spenders: readonly string[], cap: number, signal?: AbortSignal): Promise<{ list: (AllowancePair & { amount: bigint; entrypoint: string })[]; isWhole: boolean } | null> {
+  const own = shortHex(BigInt(owner))
+  // The last public endpoint comes first here: it takes batches, and the other one answers them with 429.
+  const urls = starknetRpcs(env)
+  const order = env.RPC_URL_STARKNET?.trim() ? urls : [...urls].reverse()
+  for (const url of order) {
+    if ((await chainOf(url, signal).catch(() => 'down' as const)) !== 'mainnet') continue
+    try {
+      const head = await starknetRpc(url, 'starknet_blockNumber', [], signal)
+      if (typeof head !== 'number' || !Number.isSafeInteger(head)) continue
+      const pairs = new Map<string, AllowancePair>()
+      const split = Math.max(head - RECENT_BLOCKS, 0)
+      const scan = async (from: number, to: { block_number: number } | 'latest', pages: number): Promise<boolean> => {
+        let token: string | undefined
+        for (let page = 0; page < pages; page++) {
+          const filter = { from_block: { block_number: from }, to_block: to, keys: [[shortHex(BigInt(APPROVAL_EVENT)), shortHex(BigInt(OPERATOR_EVENT))], [own]], chunk_size: PAGE, ...(token ? { continuation_token: token } : {}) }
+          const answer = (await starknetRpc(url, 'starknet_getEvents', [filter], signal, SIMULATE_MS)) as { events?: unknown; continuation_token?: unknown } | null
+          if (!Array.isArray(answer?.events)) throw new Error('starknet events')
+          for (const raw of answer.events as { from_address?: unknown; keys?: unknown }[]) {
+            const keys = Array.isArray(raw?.keys) ? raw.keys.map(rpcFelt) : []
+            const contract = rpcFelt(raw?.from_address)
+            // An NFT that approves one item has the item as a fourth key.
+            if (contract === null || keys.length !== 3 || keys.some((key) => key === null) || keys[2] === 0n) continue
+            const pair = { token: feltHex(contract), spender: feltHex(keys[2]!), isOperator: feltHex(keys[0]!) === OPERATOR_EVENT }
+            pairs.set(`${pair.token}|${pair.spender}|${pair.isOperator}`, pair)
+          }
+          if (typeof answer.continuation_token !== 'string') return true
+          token = answer.continuation_token
+        }
+        return false
+      }
+      const recent = await scan(split, 'latest', RECENT_PAGES)
+      const old = split === 0 || (await scan(0, { block_number: split - 1 }, OLD_PAGES))
+      const named = new Set([...spenders, ...[...pairs.values()].filter((pair) => !pair.isOperator).map((pair) => pair.spender)])
+      for (const token of known) for (const spender of named) if (!pairs.has(`${token}|${spender}|false`)) pairs.set(`${token}|${spender}|false`, { token, spender, isOperator: false })
+      const list = [...pairs.values()].slice(0, cap)
+      const ask = (pair: AllowancePair, isOld: boolean) => ({ to: pair.token, entrypoint: pair.isOperator ? (isOld ? 'isApprovedForAll' : 'is_approved_for_all') : 'allowance', calldata: [owner, pair.spender] })
+      const answers = await callBatch(url, list.map((pair) => ask(pair, false)), signal)
+      // Older collections only have the other spelling.
+      const again = list.flatMap((pair, i) => (answers[i] === null && pair.isOperator ? [i] : []))
+      const olds = await callBatch(url, again.map((i) => ask(list[i]!, true)), signal)
+      const isOldName = new Set(again)
+      again.forEach((i, at) => { answers[i] = olds[at]! })
+      return {
+        isWhole: recent && old && pairs.size <= cap,
+        list: list.flatMap((pair, i) => {
+          const felts = answers[i]
+          const amount = !felts ? null : pair.isOperator ? felts[0] ?? null : felts.length === 1 ? felts[0]! : u256(felts[0], felts[1])
+          return amount ? [{ ...pair, amount, entrypoint: pair.isOperator ? (isOldName.has(i) ? 'setApprovalForAll' : 'set_approval_for_all') : 'approve' }] : []
+        }),
+      }
+    } catch (err) {
+      if (signal?.aborted) return null
+      void err
+    }
+  }
+  return null
+}

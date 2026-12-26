@@ -376,3 +376,89 @@ function parseState(raw: unknown): { state: ObjectState; isPartial: boolean } | 
     isPartial: kind !== named || (typeof repr !== 'string' && !record(state?.asMovePackage)),
   }
 }
+
+const VERIFY_QUERY = `query ($m: Base64!, $s: Base64!, $a: SuiAddress!) {
+  verifySignature(message: $m, signature: $s, intentScope: PERSONAL_MESSAGE, author: $a, checkAddressAliases: true) { success }
+}`
+
+/**
+ * Whether the network accepts `signature` as one of `author` for a personal message. It covers what no local check can: zkLogin,
+ * multisig and passkeys, and an address whose key was replaced by an alias. Null when the endpoint is not mainnet or gave no answer.
+ */
+export async function verifyPersonalMessage(env: AppEnv, author: string, message: string, signature: string, signal?: AbortSignal): Promise<boolean | null> {
+  const url = suiGraphqlUrl(env)
+  try {
+    if (!(await isMainnet(url, signal))) return null
+    const data = await graphql(url, VERIFY_QUERY, { m: message, s: signature, a: author }, CALL_MS, signal)
+    return record(data.verifySignature)?.success === true
+  } catch (err) {
+    // The endpoint reports a signature it refuses as bad input.
+    return err instanceof SuiGraphqlError && err.code === 'BAD_USER_INPUT' ? false : null
+  }
+}
+
+const CAPS_QUERY = `query ($a: SuiAddress!) {
+  address(address: $a) { objects(first: 40, filter: { type: "0x2::allowance::AllowanceCap" }) { pageInfo { hasNextPage } nodes { address contents { type { repr } json } } } }
+}`
+const ALLOWANCES_QUERY = `query ($k: [ObjectKey!]!) { multiGetObjects(keys: $k) { address asMoveObject { contents { type { repr } json } } } }`
+const CAP_TYPE = `0x${'2'.padStart(64, '0')}::allowance::AllowanceCap<`
+
+/** An allowance of 0x2::allowance the wallet gave. Numbers are base units. */
+export interface SuiAllowance {
+  cap: string
+  allowance: string
+  /** The type argument, such as 0x2::balance::Balance<0x2::sui::SUI>. */
+  fundsType: string
+  spender: string | null
+  /** The type that names the app that may spend it, and can name another spender. */
+  app: string | null
+  name: string | null
+  lifetimeCap: bigint | null
+  spent: bigint
+  /** Per window, with no word on how long the window is. Null without a rate limit. */
+  rateLimit: bigint | null
+  /** Milliseconds. */
+  expires: number | null
+}
+
+/** Every allowance whose cap the wallet holds, up to 40. Null when no mainnet endpoint answered in full. */
+export async function readSuiAllowances(env: AppEnv, owner: string, signal?: AbortSignal): Promise<{ list: SuiAllowance[]; isWhole: boolean } | null> {
+  const url = suiGraphqlUrl(env)
+  try {
+    if (!(await isMainnet(url, signal))) return null
+    const data = await graphql(url, CAPS_QUERY, { a: owner }, SIMULATE_MS, signal)
+    const objects = record(record(data.address)?.objects)
+    if (!Array.isArray(objects?.nodes)) return null
+    const caps = (objects.nodes as unknown[]).flatMap((raw) => {
+      const node = record(raw)
+      const contents = record(node?.contents)
+      const type = normalizeType(String(record(contents?.type)?.repr))
+      const [cap, allowance] = [normalizeAddress(node?.address), normalizeAddress(record(contents?.json)?.allowance)]
+      return cap && allowance && type.startsWith(CAP_TYPE) && type.endsWith('>') ? [{ cap, allowance, fundsType: type.slice(CAP_TYPE.length, -1) }] : []
+    })
+    let isWhole = record(objects.pageInfo)?.hasNextPage === false && caps.length === objects.nodes.length
+    if (caps.length === 0) return { list: [], isWhole }
+    const found = (await graphql(url, ALLOWANCES_QUERY, { k: caps.map((item) => ({ address: item.allowance })) }, SIMULATE_MS, signal)).multiGetObjects
+    if (!Array.isArray(found)) return null
+    const list = caps.flatMap((item, i): SuiAllowance[] => {
+      const json = record(record(record(record(found[i])?.asMoveObject)?.contents)?.json)
+      const settings = record(json?.settings)
+      if (!settings || normalizeAddress(settings.funder) !== owner) {
+        // Without its allowance a cap can do nothing. One that is there and cannot be read is a gap.
+        if (found[i] !== null) isWhole = false
+        return []
+      }
+      const text = (raw: unknown) => (typeof raw === 'string' && raw !== '' ? raw : null)
+      const app = text(settings.app)
+      const expires = integer(settings.expiration_timestamp_ms)
+      return [{
+        ...item, spender: normalizeAddress(settings.spender), app: app === null ? null : normalizeType(app.startsWith('0x') ? app : `0x${app}`), name: text(settings.name),
+        lifetimeCap: integer(settings.lifetime_cap), spent: integer(json!.current_spend) ?? 0n, rateLimit: integer(record(settings.rate_limit)?.limit),
+        expires: expires === null ? null : Number(expires),
+      }]
+    })
+    return { list, isWhole }
+  } catch {
+    return null
+  }
+}

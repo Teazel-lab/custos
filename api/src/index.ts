@@ -1,4 +1,5 @@
 import { listApprovals } from './approvals'
+import { buildChainRevokes, listChainApprovals } from './chainapprovals'
 import { reputationRoute } from './agentrep'
 import { trackAudit, walletChecks } from './audit'
 import { authorize, secretField } from './auth'
@@ -14,7 +15,9 @@ import { bulkGoPlus } from './goplus'
 import { HttpError, json, readLimitedBody } from './http'
 import { logCheckPayload, parseLogCheck } from './logcheck'
 import { WALLET_SENTENCE } from './messages'
-import { applyPolicy, SPEND_AUTH_HEADER, parseAgent, parseChainId, previewPolicyMessage, publicPolicy, readPolicy, writePolicy } from './policy'
+import { applyChainPolicy, applyPolicy, bodyChain, SPEND_AUTH_HEADER, parsePolicyChain, parseWallet, previewPolicyMessage, publicPolicy, readPolicy, requestTextOf, writePolicy } from './policy'
+import { isNonEvm, NON_EVM_CHAINS, type NonEvmChain } from './policychain'
+import { nearFacts, solanaFacts, starknetFacts, stellarFacts, suiFacts, tonFacts, tronFacts, type PolicyFacts } from './policyfacts'
 import { withPlainEnglish, withTokenPlainEnglish } from './plain'
 import { allowRequest } from './ratelimit'
 import { handleMcp } from './mcp'
@@ -28,7 +31,7 @@ import { logSignatureCheck, runSignatureCheck } from './signature/check'
 import { parseSignatureRequest } from './signature/parse'
 import { cachedSolanaCheck, isSolanaBody, logSolanaCheck, parseSolanaTx } from './solana/check'
 import { CHAIN_ERROR, CHAIN_LIST, chainFromString, isChainId } from './chains'
-import type { AppEnv, ChainId } from './types'
+import type { AppEnv, ChainId, CheckResponse } from './types'
 import { cachedStarknetCheck, logStarknetCheck } from './starknet/check'
 import { isStarknetBody, parseStarknetTx } from './starknet/parse'
 import { rejectStarknetBody, starknetPath, STARKNET_UNSUPPORTED } from './starknet/unsupported'
@@ -126,7 +129,8 @@ async function logCheckRoute(request: Request, env: AppEnv): Promise<Response> {
   return response
 }
 
-async function readJsonBody(request: Request): Promise<unknown> {
+/** `anyChain` is for the routes that also cover the chains next to the EVM ones: policies and revoke. */
+async function readJsonBody(request: Request, anyChain = false): Promise<unknown> {
   const contentType = request.headers.get('Content-Type')
   if (contentType && !contentType.toLowerCase().includes('application/json')) {
     throw new HttpError(415, 'Content-Type must be application/json.')
@@ -139,7 +143,8 @@ async function readJsonBody(request: Request): Promise<unknown> {
     if (err instanceof HttpError) throw err
     throw new HttpError(400, 'Body must be JSON.')
   }
-  // Policies, log-check and revoke are EVM-only.
+  if (anyChain) return body
+  // Signature checks and log-check are EVM-only.
   rejectStarknetBody(body)
   rejectSuiBody(body)
   rejectTronBody(body)
@@ -153,13 +158,14 @@ async function readJsonBody(request: Request): Promise<unknown> {
 async function policyWrite(request: Request, env: AppEnv): Promise<Response> {
   authorize(request)
   if (!(await allowRequest(env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-  let body = await readJsonBody(request)
+  let body = await readJsonBody(request, true)
   if (request.method === 'DELETE' && body && typeof body === 'object' && !Array.isArray(body)) {
     body = { ...(body as Record<string, unknown>), action: 'delete' }
   }
   const stored = await writePolicy(env, body)
-  const record = body as { agent: string; chainId: number }
-  const response = json(publicPolicy(record.chainId, record.agent.toLowerCase(), stored))
+  const record = body as Record<string, unknown>
+  const chain = bodyChain(record)
+  const response = json(publicPolicy(chain, parseWallet(chain, record.agent), stored))
   response.headers.set('cache-control', 'no-store')
   return response
 }
@@ -168,16 +174,25 @@ async function policyWrite(request: Request, env: AppEnv): Promise<Response> {
 async function policyMessageRoute(request: Request, env: AppEnv): Promise<Response> {
   authorize(request)
   if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-  const response = json(previewPolicyMessage(await readJsonBody(request)))
+  const response = json(previewPolicyMessage(await readJsonBody(request, true)))
   response.headers.set('cache-control', 'no-store')
   return response
+}
+
+/** An address can hold characters that a client escapes, such as the colon of a raw TON address. */
+function pathPart(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    throw new HttpError(400, 'The path is not valid.')
+  }
 }
 
 async function policyRead(request: Request, env: AppEnv, rawChain: string, rawAgent: string): Promise<Response> {
   authorize(request)
   if (!(await allowRequest(env.STATS_LIMIT ?? env.CHECK_LIMIT, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-  const chainId = parseChainId(rawChain)
-  const agent = parseAgent(rawAgent)
+  const chainId = parsePolicyChain(pathPart(rawChain))
+  const agent = parseWallet(chainId, pathPart(rawAgent))
   let stored
   try {
     stored = await readPolicy(env.CACHE, chainId, agent)
@@ -222,7 +237,7 @@ async function answerCheck(request: Request, env: AppEnv, plan: string, ctx?: Ba
   const tx = parseTx(body)
   const cached = await cachedCheck(env, tx)
   // The cache holds the threat check only. The owner's policy is read fresh, so a change applies at once.
-  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), request.headers.get(SPEND_AUTH_HEADER))
+  const result = await applyPolicy(env, tx, cached.result, await requestHash(tx), request.headers.get(SPEND_AUTH_HEADER), cached.policyView)
   // Plain-English text is added after the policy, so policy reasons get it too. It never changes the verdict.
   const encoded = JSON.stringify(withPlainEnglish(tx, result))
   if (!cached.hit) logCheck('check', plan, tx, result)
@@ -233,27 +248,36 @@ async function answerCheck(request: Request, env: AppEnv, plan: string, ctx?: Ba
   return new Response(encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
 }
 
-/** POST /check with { chain: 'solana', transaction, signer }. No policy, audit trail or on-chain verdict store: those are EVM only. */
+/** Adds the owner's policy to a finished check on a chain that is not an EVM one, read fresh each time as for EVM chains. */
+function withPolicy<T extends CheckResponse>(env: AppEnv, chain: NonEvmChain, agent: string | null, facts: () => PolicyFacts, result: T, request: Request, body: unknown, isClaimed = false): Promise<T> {
+  return applyChainPolicy(env, chain, agent, facts, result, requestTextOf(body), request.headers.get(SPEND_AUTH_HEADER), isClaimed)
+}
+
+const checkBody = (result: CheckResponse): Response => new Response(JSON.stringify(result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+
+/** POST /check with { chain: 'solana', transaction, signer }. No audit trail or on-chain verdict store: those are EVM only. */
 async function solanaCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
   const input = parseSolanaTx(body)
   const cached = await cachedSolanaCheck(env, input)
   if (!cached.hit) logSolanaCheck('check', plan, cached.result)
-  trackSolanaCheck(ctx, env.CACHE, input.request.signer, cached.result.verdict)
+  const result = await withPolicy(env, 'solana', input.request.signer, () => solanaFacts(cached.policyView), cached.result, request, body)
+  trackSolanaCheck(ctx, env.CACHE, input.request.signer, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
-  return new Response(cached.encoded, { headers: { 'content-type': 'application/json; charset=utf-8' } })
+  return checkBody(result)
 }
 
 /**
- * POST /check with chain "starknet". Counted in /stats under "starknet". No policy (policies are keyed to EVM
- * agents), no verdict or audit trail (those follow activated BSC wallets).
+ * POST /check with chain "starknet". Counted in /stats under "starknet". The owner's policy applies. No verdict or
+ * audit trail (those follow activated BSC wallets).
  */
 async function starknetCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
   const tx = parseStarknetTx(body)
   const cached = await cachedStarknetCheck(env, tx)
   if (!cached.hit) logStarknetCheck('check', plan, cached.result)
-  trackStarknetCheck(ctx, env.CACHE, tx.account, cached.result.verdict)
+  const result = await withPolicy(env, 'starknet', tx.account, () => starknetFacts(tx, cached.result, cached.policyView), cached.result, request, body)
+  trackStarknetCheck(ctx, env.CACHE, tx.account, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
-  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+  return checkBody(result)
 }
 
 /**
@@ -279,54 +303,59 @@ async function answerSignatureCheck(request: Request, env: AppEnv, plan: string,
   return response
 }
 
-/** POST /check with chain "sui". Counted in /stats under "sui". No policy, verdict store or audit trail, as for Solana and Starknet. */
+/** POST /check with chain "sui". Counted in /stats under "sui". The owner's policy applies. No verdict store or audit trail, as for Solana and Starknet. */
 async function suiCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
   const input = parseSuiTx(body)
   const cached = await cachedSuiCheck(env, input)
   if (!cached.hit) logSuiCheck('check', plan, cached.result)
-  trackSuiCheck(ctx, env.CACHE, input.request.sender, cached.result.verdict)
+  const result = await withPolicy(env, 'sui', input.request.sender, () => suiFacts(input, cached.result, cached.policyView), cached.result, request, body)
+  trackSuiCheck(ctx, env.CACHE, input.request.sender, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
-  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+  return checkBody(result)
 }
 
-/** POST /check with chain "tron". Counted in /stats under "tron". No policy, verdict store or audit trail, as for the other non-EVM chains. */
+/** POST /check with chain "tron". Counted in /stats under "tron". The owner's policy applies. No verdict store or audit trail, as for the other non-EVM chains. */
 async function tronCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
   const input = parseTronTx(body)
   const cached = await cachedTronCheck(env, input)
   if (!cached.hit) logTronCheck('check', plan, cached.result)
-  trackTronCheck(ctx, env.CACHE, cached.result.owner, cached.result.verdict)
+  const result = await withPolicy(env, 'tron', cached.result.owner, () => tronFacts(input, cached.result, cached.policyView), cached.result, request, body)
+  trackTronCheck(ctx, env.CACHE, cached.result.owner, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
-  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+  return checkBody(result)
 }
 
-/** POST /check with chain "ton". Counted in /stats under "ton". No policy, verdict store or audit trail, as for the other non-EVM chains. */
+/** POST /check with chain "ton". Counted in /stats under "ton". The owner's policy applies. No verdict store or audit trail, as for the other non-EVM chains. */
 async function tonCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
   const input = parseTonTx(body)
   const cached = await cachedTonCheck(env, input)
   if (!cached.hit) logTonCheck('check', plan, cached.result)
-  trackTonCheck(ctx, env.CACHE, input.sender, cached.result.verdict)
+  const result = await withPolicy(env, 'ton', input.sender, () => tonFacts(input, cached.result, cached.policyView), cached.result, request, body)
+  trackTonCheck(ctx, env.CACHE, input.sender, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
-  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+  return checkBody(result)
 }
 
-/** POST /check with chain "near". Counted in /stats under "near". No policy, verdict store or audit trail, as for the other non-EVM chains. */
+/** POST /check with chain "near". Counted in /stats under "near". The owner's policy applies. No verdict store or audit trail, as for the other non-EVM chains. */
 async function nearCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
   const input = parseNearTx(body)
   const cached = await cachedNearCheck(env, input)
   if (!cached.hit) logNearCheck('check', plan, cached.result)
-  trackNearCheck(ctx, env.CACHE, input.signer, cached.result.verdict)
+  const result = await withPolicy(env, 'near', input.signer, () => nearFacts(input, cached.result), cached.result, request, body, input.isClaimed)
+  trackNearCheck(ctx, env.CACHE, input.signer, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
-  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+  return checkBody(result)
 }
 
-/** POST /check with chain "stellar". Counted in /stats under "stellar". No policy, verdict store or audit trail, as for the other non-EVM chains. */
+/** POST /check with chain "stellar". Counted in /stats under "stellar". The owner's policy applies. No verdict store or audit trail, as for the other non-EVM chains. */
 async function stellarCheck(env: AppEnv, ctx: Background | undefined, plan: string, request: Request, body: unknown): Promise<Response> {
   const input = parseStellarTx(body)
   const cached = await cachedStellarCheck(env, input)
   if (!cached.hit) logStellarCheck('check', plan, cached.result)
-  trackStellarCheck(ctx, env.CACHE, input.signer ?? cached.result.source, cached.result.verdict)
+  const result = await withPolicy(env, 'stellar', input.signer ?? cached.result.source, () => stellarFacts(input, cached.result, cached.policyView), cached.result, request, body, input.signer === null && cached.policyView?.isSignerOpen !== false)
+  trackStellarCheck(ctx, env.CACHE, input.signer ?? cached.result.source, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
-  return new Response(JSON.stringify(cached.result), { headers: { 'content-type': 'application/json; charset=utf-8' } })
+  return checkBody(result)
 }
 
 async function report(request: Request, env: AppEnv, url: URL): Promise<Response> {
@@ -415,12 +444,13 @@ function chainParam(url: URL): ChainId {
   return chainId
 }
 
-const APPROVALS_USAGE = `Use /approvals/{chainId}/{owner} with chainId ${CHAIN_LIST} and a 20-byte hex owner address.`
+const APPROVALS_USAGE = `Use /approvals/{chainId}/{owner} with chainId ${CHAIN_LIST} and a 20-byte hex owner address, or /approvals/{chain}/{owner} with ${NON_EVM_CHAINS.slice(0, -1).join(', ')} or ${NON_EVM_CHAINS.at(-1)}.`
 
 /**
  * GET /approvals/:chainId/:owner lists approvals with an unsigned revoke tx each, plus the kill switch.
  * POST /approvals/revoke builds unsigned revoke txs. Neither signs or sends anything. Own limit
  * (APPROVALS_LIMIT): a new owner costs three GoPlus calls and a few batched RPC calls. Cached in KV for 3 minutes.
+ * With the name of another chain in place of the number, both work on what that chain has (chainapprovals.ts).
  */
 async function approvals(request: Request, env: AppEnv, url: URL): Promise<Response> {
   authorize(request)
@@ -429,7 +459,15 @@ async function approvals(request: Request, env: AppEnv, url: URL): Promise<Respo
   const limiter = env.APPROVALS_LIMIT ?? env.CHECK_LIMIT
   if (revoke) {
     if (!(await allowRequest(limiter, request))) return json({ error: 'Rate limit exceeded.' }, 429)
-    return revokeRoute(env, await readJsonBody(request))
+    return revokeRoute(env, await readJsonBody(request, true))
+  }
+  const [named, address] = [/^\/approvals\/([^/]+)\/([^/]+)$/.exec(url.pathname)?.[1]?.toLowerCase(), url.pathname.split('/')[3]]
+  if (isNonEvm(named)) {
+    const owner = parseWallet(named, pathPart(address ?? ''), 'owner')
+    if (!(await allowRequest(limiter, request))) return json({ error: 'Rate limit exceeded.' }, 429)
+    const response = json(await listChainApprovals(env, named, owner, { fresh: url.searchParams.get('fresh') === '1' }))
+    response.headers.set('cache-control', 'no-store')
+    return response
   }
   const match = /^\/approvals\/(\d+)\/(0x[0-9a-fA-F]{40})$/.exec(url.pathname)
   const chainId = chainFromString(match?.[1])
@@ -446,7 +484,14 @@ async function approvals(request: Request, env: AppEnv, url: URL): Promise<Respo
 async function revokeRoute(env: AppEnv, body: unknown): Promise<Response> {
   if (secretField(body)) throw new HttpError(400, `This API does not accept keys or seeds. ${WALLET_SENTENCE}`)
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object.')
-  const { chainId, owner, items } = body as Record<string, unknown>
+  const { chain, chainId, owner, items } = body as Record<string, unknown>
+  if (chain !== undefined) {
+    const name = bodyChain(body as Record<string, unknown>)
+    if (!isNonEvm(name)) throw new HttpError(400, CHAIN_ERROR)
+    const response = json(await buildChainRevokes(env, name, parseWallet(name, owner, 'owner'), items))
+    response.headers.set('cache-control', 'no-store')
+    return response
+  }
   if (!isChainId(chainId)) throw new HttpError(400, CHAIN_ERROR)
   if (typeof owner !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(owner) || /^0x0{40}$/.test(owner)) {
     throw new HttpError(400, 'owner must be a 20-byte hex address.')

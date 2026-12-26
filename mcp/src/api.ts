@@ -50,6 +50,30 @@ export type ChainId = 56 | 97 | 8453 | 1 | 42161 | 137 | 5042 | 99901 | 4663 | 9
 /** Chains the API accepts. Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480) and peaq (3338) work like Base: no Custos registry. */
 export const CHAIN_IDS: readonly ChainId[] = [56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, 3338];
 
+/** The other chains that policies and approvals cover, by name. */
+export const OTHER_CHAINS = ["solana", "starknet", "sui", "tron", "ton", "near", "stellar"] as const;
+export type OtherChain = (typeof OTHER_CHAINS)[number];
+
+/** The outline of an address on each of them. The API checks the rest, checksums included. None of these fits a private key or a seed. */
+const OTHER_ADDRESS: Readonly<Record<OtherChain, RegExp>> = {
+  solana: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/,
+  starknet: /^0x[0-9a-fA-F]{1,64}$/,
+  sui: /^0x[0-9a-fA-F]{1,64}$/,
+  tron: /^T[1-9A-HJ-NP-Za-km-z]{33}$/,
+  ton: /^(?:[A-Za-z0-9+/_-]{48}|(?:0|-1):[0-9a-fA-F]{64})$/,
+  near: /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/,
+  stellar: /^(?:G[A-Z2-7]{55}|M[A-Z2-7]{68})$/,
+};
+
+export function isOtherChain(value: unknown): value is OtherChain {
+  return typeof value === "string" && (OTHER_CHAINS as readonly string[]).includes(value);
+}
+
+function otherAddress(chain: OtherChain, value: unknown, name: string): string {
+  if (typeof value !== "string" || value.length < 2 || value.length > 70 || !OTHER_ADDRESS[chain].test(value)) throw new Error(`${name} is not an address on ${chain}.`);
+  return value;
+}
+
 /** Addresses the user already pays or trusts. The API flags a target that only looks like one of them. */
 export interface KnownAddresses {
   recentAddresses?: string[];
@@ -255,6 +279,41 @@ export interface ApprovalEntry {
   revokeTx: RevokeTx;
 }
 
+/** One permission on a chain that is not an EVM one. */
+export interface OtherApproval {
+  id: string;
+  kind: string;
+  token: string | null;
+  tokenSymbol?: string;
+  spender: string | null;
+  spenderName?: string;
+  spenderNameVerified?: boolean;
+  /** What the right covers, as text. */
+  scope: string;
+  amount: string | null;
+  unlimited: boolean;
+  risk: "high" | "medium" | "low";
+  reasons: Reason[];
+  /** What takes it away. Null when Custos does not offer that, and then note says why. */
+  revoke: Record<string, unknown> | null;
+  note?: string;
+}
+
+export interface OtherApprovalsResult {
+  chain: OtherChain;
+  owner: string;
+  /** How permissions work on this chain. */
+  model: string;
+  approvals: OtherApproval[];
+  summary: { total: number; risky: number };
+  sources: { goplus: string; node: string };
+  partial: boolean;
+  notes: string[];
+  updatedAt: string;
+  killSwitch: { ids: string[]; count: number };
+  all: { ids: string[]; count: number };
+}
+
 export interface ApprovalsResult {
   chainId: ChainId;
   owner: string;
@@ -283,7 +342,11 @@ export interface StatusResult {
 
 export interface PolicyResult {
   agent: string;
-  chainId: ChainId;
+  /** Set on EVM chains, and chain on the others. */
+  chainId?: ChainId;
+  chain?: OtherChain;
+  /** The coin and the unit the limits are in. Not on EVM chains, where they are wei. */
+  native?: { symbol: string; unit: string; decimals: number };
   policy: {
     maxValuePerTx: string | null;
     dailyCap: string | null;
@@ -461,6 +524,51 @@ export async function listApprovals(
   return parseApprovals(await readJson(response, "Approvals lookup failed."));
 }
 
+/** GET /approvals/:chain/:owner for a chain that is not an EVM one. Read-only. */
+export async function listOtherApprovals(owner: unknown, chain: OtherChain, options: RequestOptions = {}): Promise<OtherApprovalsResult> {
+  const target = otherAddress(chain, owner, "owner");
+  const base = options.baseUrl ?? apiBase(options.env);
+  const response = await (options.fetch ?? fetch)(`${base}/approvals/${chain}/${encodeURIComponent(target)}`, { headers: API_HEADERS, signal: AbortSignal.timeout(30_000) });
+  return parseOtherApprovals(await readJson(response, "Approvals lookup failed."), chain);
+}
+
+function parseOtherApprovals(value: unknown, chain: OtherChain): OtherApprovalsResult {
+  const bad = () => new Error("The approvals response was not in the expected shape.");
+  const body = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const [summary, sources, kill, all] = [body.summary, body.sources, body.killSwitch, body.all].map((item) => (item && typeof item === "object" ? item : {}) as Record<string, unknown>) as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+  const text = (item: unknown) => typeof item === "string";
+  const ids = (item: Record<string, unknown>) => Array.isArray(item.ids) && item.ids.every(text);
+  if (
+    body.chain !== chain || !text(body.owner) || !text(body.model) || !text(body.updatedAt) || typeof body.partial !== "boolean" || !Array.isArray(body.approvals) ||
+    typeof summary.total !== "number" || typeof summary.risky !== "number" || !text(sources.goplus) || !text(sources.node) || !ids(kill) || !ids(all)
+  ) {
+    throw bad();
+  }
+  const approvals = (body.approvals as unknown[]).map((raw): OtherApproval => {
+    const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const nullable = (field: unknown) => field === null || text(field);
+    if (
+      !text(item.id) || !text(item.kind) || !nullable(item.token) || !nullable(item.spender) || !text(item.scope) || !nullable(item.amount) || typeof item.unlimited !== "boolean" ||
+      (item.risk !== "high" && item.risk !== "medium" && item.risk !== "low") || !Array.isArray(item.reasons) || (item.revoke !== null && (typeof item.revoke !== "object" || Array.isArray(item.revoke)))
+    ) {
+      throw bad();
+    }
+    const reasons = (item.reasons as Partial<Reason>[]).flatMap((entry): Reason[] => (entry && typeof entry.code === "string" && typeof entry.message === "string" ? [{ code: entry.code, severity: typeof entry.severity === "string" ? entry.severity : "info", message: entry.message }] : []));
+    const entry: OtherApproval = {
+      id: item.id as string, kind: item.kind as string, token: item.token as string | null, spender: item.spender as string | null, scope: item.scope as string, amount: item.amount as string | null,
+      unlimited: item.unlimited, risk: item.risk, reasons, revoke: item.revoke as Record<string, unknown> | null,
+    };
+    for (const key of ["tokenSymbol", "spenderName", "note"] as const) if (typeof item[key] === "string") entry[key] = item[key];
+    if (item.spenderNameVerified === true) entry.spenderNameVerified = true;
+    return entry;
+  });
+  const list = (item: Record<string, unknown>) => ({ ids: item.ids as string[], count: (item.ids as string[]).length });
+  return {
+    chain, owner: body.owner as string, model: body.model as string, approvals, summary: { total: summary.total, risky: summary.risky }, sources: { goplus: sources.goplus as string, node: sources.node as string },
+    partial: body.partial, notes: Array.isArray(body.notes) ? body.notes.filter((note): note is string => typeof note === "string") : [], updatedAt: body.updatedAt as string, killSwitch: list(kill), all: list(all),
+  };
+}
+
 function parseApprovals(value: unknown): ApprovalsResult {
   const bad = () => new Error("The approvals response was not in the expected shape.");
   if (!value || typeof value !== "object") throw bad();
@@ -550,10 +658,10 @@ export async function lookupPolicy(
   chainId: unknown,
   options: RequestOptions = {},
 ): Promise<PolicyResult> {
-  const target = addressField(address, "address");
-  const chain = chainField(chainId);
+  const chain = isOtherChain(chainId) ? chainId : chainField(chainId);
+  const target = isOtherChain(chain) ? otherAddress(chain, address, "address") : addressField(address, "address");
   const base = options.baseUrl ?? apiBase(options.env);
-  const response = await (options.fetch ?? fetch)(`${base}/policy/${chain}/${target}`, {
+  const response = await (options.fetch ?? fetch)(`${base}/policy/${chain}/${encodeURIComponent(target)}`, {
     headers: API_HEADERS,
     signal: AbortSignal.timeout(20_000),
   });
@@ -619,22 +727,29 @@ function parseReputationResult(value: unknown, target: string, chain: ChainId): 
   };
 }
 
-function parsePolicyResult(value: unknown, target: string, chain: ChainId): PolicyResult {
+function parsePolicyResult(value: unknown, target: string, chain: ChainId | OtherChain): PolicyResult {
   const body = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
-  const { agent, chainId, policy, hash, nonce, updatedAt } = body;
+  const { agent, policy, hash, nonce, updatedAt } = body;
   const p = policy as Record<string, unknown> | null;
-  const list = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string" && /^0x[0-9a-f]{40}$/.test(x));
+  const isOther = isOtherChain(chain);
+  const entry = isOther ? /^[A-Za-z0-9:._-]{2,70}$/ : /^0x[0-9a-f]{40}$/;
+  const list = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string" && entry.test(x));
   const wei = (v: unknown) => v === null || (typeof v === "string" && /^\d+$/.test(v));
+  // The API answers with the stored form of an address, which can be another spelling on TON, Starknet and Sui.
+  const isSame = isOther ? typeof agent === "string" && entry.test(agent) && body.chain === chain : typeof agent === "string" && agent.toLowerCase() === target && body.chainId === chain;
   if (
-    typeof agent !== "string" || agent.toLowerCase() !== target || chainId !== chain ||
-    typeof nonce !== "number" || !(hash === null || typeof hash === "string") ||
+    !isSame || typeof nonce !== "number" || !(hash === null || typeof hash === "string") ||
     !(updatedAt === null || typeof updatedAt === "string") ||
     !(p === null || (typeof p === "object" && wei(p.maxValuePerTx) && wei(p.dailyCap) && list(p.allowlist) &&
       list(p.blocklist) && typeof p.denyUnlimitedApprovals === "boolean"))
   ) {
     throw new Error("The policy response was not in the expected shape.");
   }
-  return { agent: target, chainId: chain, policy: p as PolicyResult["policy"], hash, nonce, updatedAt };
+  const rest = { policy: p as PolicyResult["policy"], hash, nonce, updatedAt };
+  if (!isOther) return { agent: target, chainId: chain, ...rest };
+  const native = body.native as PolicyResult["native"];
+  if (!native || typeof native.symbol !== "string" || typeof native.unit !== "string" || typeof native.decimals !== "number") throw new Error("The policy response was not in the expected shape.");
+  return { agent: agent as string, chain, native: { symbol: native.symbol, unit: native.unit, decimals: native.decimals }, ...rest };
 }
 
 function parseSolanaInput(record: Record<string, unknown>): SolanaCheckInput {

@@ -22,6 +22,7 @@ import {
   GITHUB_URL,
   REPORT_REASONS,
   sourcifyUrl,
+  type AnyChain,
   type ChainId,
   type ReportReason,
 } from './config'
@@ -50,6 +51,7 @@ import {
   SKILL_INSTALL,
   VERDICT_RULES,
 } from './snippets'
+import { isNonEvm, NON_EVM, NON_EVM_CHAINS, type NonEvmChain } from '../../api/src/policychain'
 import arbitrumMark from './assets/arbitrum.svg'
 import arcMark from './assets/arc.png'
 import elysiumMark from './assets/elysium.jpg'
@@ -802,6 +804,39 @@ export function chainButtons(initial: ChainId, onPick: (chainId: ChainId) => voi
     return button
   })
   group.append(...buttons)
+  return group
+}
+
+/** Logos of the chains without a chain id: [src, intrinsic width, intrinsic height]. The same official files as in the networks strip. */
+const OTHER_LOGOS: Record<NonEvmChain, [string, number, number]> = {
+  solana: [solanaMark, 101, 88], starknet: [starknetMark, 158, 158], sui: [suiMark, 783, 1000], tron: [tronMark, 2094, 2094], ton: [tonMark, 86, 86], near: [nearMark, 16, 16], stellar: [stellarMark, 32, 26],
+}
+
+function otherLogo(chain: NonEvmChain): HTMLElement {
+  const [src, width, height] = OTHER_LOGOS[chain]
+  return el('img', { class: 'chain-logo', attrs: { src, alt: '', width: String(width), height: String(height), 'aria-hidden': 'true' } })
+}
+
+/** One button for every chain that policies and revoke cover: the EVM chains, then the others. */
+export function allChainButtons(initial: AnyChain, onPick: (chain: AnyChain) => void): HTMLElement {
+  const group = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Network' } })
+  const paint = (chosen: AnyChain) => {
+    for (const [chain, button] of buttons) {
+      button.className = chain === chosen ? 'button chain-choice' : 'button ghost chain-choice'
+      button.setAttribute('aria-pressed', String(chain === chosen))
+    }
+  }
+  const buttons = [...CHAIN_IDS, ...NON_EVM_CHAINS].map((chain): [AnyChain, HTMLButtonElement] => {
+    const [logo, label] = isNonEvm(chain) ? [[otherLogo(chain)], NON_EVM[chain].name] : [chainLogo(chain), CHAINS[chain].short]
+    const button = el('button', { attrs: { type: 'button' }, children: [...logo, el('span', { text: label })] })
+    button.addEventListener('click', () => {
+      paint(chain)
+      onPick(chain)
+    })
+    return [chain, button]
+  })
+  paint(initial)
+  group.append(...buttons.map(([, button]) => button))
   return group
 }
 

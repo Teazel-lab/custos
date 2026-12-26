@@ -3,7 +3,7 @@ import { applyReputationCap, dedupe, judge } from '../check'
 import { stateCompleteness, templateExplanation } from '../explain'
 import { knownKey } from '../lookalike'
 import { lookupPrices, type Prices } from '../prices'
-import type { AppEnv, CheckResponse, Providers, ValueUsd } from '../types'
+import type { AppEnv, Approval, CheckResponse, Providers, ValueUsd } from '../types'
 import { compareValue, LOPSIDED_PERCENT, type Flow } from '../value'
 import { analyze } from './analyze'
 import { contractOf, isKnownAsset, issuerOf, XLM } from './assets'
@@ -11,6 +11,7 @@ import { balanceKey, isOnContract, type ExplainedReason } from './context'
 import { accountsOf, actors, collect, ownerOf, type Facts, type Side, type Trade } from './facts'
 import { stellarLookalikes } from './lookalike'
 import type { ParsedStellar, StellarRequestType } from './parse'
+import type { ScVal } from './scval'
 import { clean, clip, coverageExplanation, coverageMessage, Names, summarize, type GapKind } from './plain'
 import { readAccount, readBalance, readClaim, readControlled, readLabel, readLedger, readOffer, readPool, session, simulate, type Account, type Answer, type Session, type Simulated } from './rpc'
 import { addressOf, isContract, keyBytes } from './strkey'
@@ -40,7 +41,8 @@ export interface StellarCoverage {
   /** `missing` as soon as anybody else receives funds, rights or a call. */
   addressReputation: 'missing' | 'not_needed'
   /** Only contract calls are simulated. Everything else is done by the network itself, exactly as it is written. */
-  simulation: 'ok' | 'failed' | 'unavailable' | 'wrong_chain' | 'not_needed'
+  /** `partial`: it ran, but it has more events than Custos reads, so transfers and approvals can be missing. */
+  simulation: 'ok' | 'partial' | 'failed' | 'unavailable' | 'wrong_chain' | 'not_needed'
   accountState: 'ok' | 'unavailable' | 'wrong_chain' | 'not_needed'
   /** Assets and accounts that could not be checked. */
   unchecked: string[]
@@ -86,8 +88,73 @@ export async function runStellarCheck(env: AppEnv, input: ParsedStellar, parent?
   return (await judgeStellar(env, input, parent)).result
 }
 
+/** What a spending policy looks at besides the result: whole lists, where the result only shows the first lines of each. */
+export interface StellarPolicyView {
+  /** Accounts and contracts that get funds, rights or a call. */
+  parties: string[]
+  /** Assets and token contracts that leave or may be spent. */
+  tokens: string[]
+  /** Stroops of XLM that leave the accounts the signer has a key for. Null when a part of it could not be read. */
+  spent: string | null
+  unlimited: boolean
+  /** Something that can name a party or a token could not be read. */
+  unread: boolean
+  /** Whoever gets something in the simulation, and every address in the arguments of a constructor, or of a call that Custos does not decode. */
+  named: string[]
+  /** The bytes and the texts in those arguments, in hex. */
+  data: string[]
+  /** The caller named no signer, and the transaction can belong to another wallet than its source. */
+  isSignerOpen: boolean
+}
+
+/** Every address, and all bytes and texts, in the arguments of a call. */
+function mentionsIn(values: ScVal[], named: Set<string>, data: Set<string>): void {
+  for (const value of values) {
+    if (value.type === 'address') named.add(addressOf(value.id) ?? value.id)
+    else if (value.type === 'string' || value.type === 'bytes') data.add(value.hex)
+    else if (value.type === 'vec') mentionsIn(value.items, named, data)
+    else if (value.type === 'map') mentionsIn(value.entries.flat(), named, data)
+  }
+}
+
+/** With one account in it, a transaction is that account's own, unless somebody else has a key for it too. */
+function isSignerOpen(input: ParsedStellar, facts: Facts, accounts: ReadonlyMap<string, Answer<Account>>): boolean {
+  if (input.signer !== null) return false
+  const { tx: { source }, feeBump } = input.envelope
+  const account = accounts.get(source.id)
+  const isShared = account?.kind !== 'ok' || account.value.signers.some((item) => item.weight > 0 && item.key !== source.id)
+  return input.claimed !== null || input.isTemplate || facts.acting.length > 1 || (feeBump !== null && feeBump.source.id !== source.id) || isShared
+}
+
+/** No list is cut here. Whatever a cap or a failed read left out sets `unread`, because the called contract can cause that. */
+function policyViewOf(input: ParsedStellar, facts: Facts, approvals: Approval[], sim: Answer<Simulated> | null, pools: ReadonlyMap<string, unknown>, claims: ReadonlyMap<string, Answer<unknown>>, accounts: ReadonlyMap<string, Answer<Account>>): StellarPolicyView {
+  const own = input.signer ?? input.envelope.tx.source.id
+  const moves = [...facts.moves, ...facts.allowed]
+  const tokens = [...new Set([...moves.map((move) => move.asset), ...facts.approvals.map((item) => item.token), ...facts.witnessed.map((item) => item.asset)])]
+  const operations = input.envelope.tx.operations.filter((op) => facts.isMine(ownerOf(input, op)))
+  const isAmountUnread = (sim?.kind === 'ok' && sim.value.ok && sim.value.unreadAuth > 0) || operations.some((op) => op.type === 'liquidity_pool_deposit' && !pools.has(op.pool))
+  const [named, data] = [new Set([...facts.receivers].map((id) => addressOf(id) ?? id)), new Set<string>()]
+  for (const { read, args } of facts.calls) if (read.kind === 'unknown' || read.kind === 'upgrade' || read.kind === 'admin') mentionsIn(args, named, data)
+  // Nobody reads what a constructor does with its arguments. Code that another contract keeps is named by that contract.
+  for (const { args, code } of facts.creates) {
+    mentionsIn(args, named, data)
+    if (code.type === 'external') named.add(addressOf(code.owner) ?? code.owner)
+  }
+  const isClaimUnread = operations.some((op) => op.type === 'claim_claimable_balance' && claims.get(op.id)?.kind !== 'ok')
+  return {
+    parties: [...new Set([...facts.parties.keys(), ...moves.flatMap((move) => move.to ?? []), ...facts.approvals.map((item) => item.spender), ...facts.witnessed.map((item) => item.to)])],
+    tokens,
+    spent: isAmountUnread ? null : facts.moves.reduce((sum, move) => (move.asset === XLM && move.to !== move.owner && move.to !== own ? sum + move.amount : sum), 0n).toString(),
+    unlimited: approvals.some((item) => item.unlimited),
+    unread: isAmountUnread || isClaimUnread || (facts.isNamesCut && tokens.some((token) => token !== XLM && issuerOf(token) === null)),
+    named: [...named],
+    data: [...data],
+    isSignerOpen: isSignerOpen(input, facts, accounts),
+  }
+}
+
 /** `isFinal` is false when a source was down, so the same check may say more in a moment. */
-async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSignal): Promise<{ result: StellarCheckResponse; isFinal: boolean }> {
+async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSignal): Promise<{ result: StellarCheckResponse; policyView: StellarPolicyView; isFinal: boolean }> {
   const on = session(env, parent ?? AbortSignal.timeout(DEADLINE_MS))
   const { tx, feeBump } = input.envelope
   const { signer } = input
@@ -177,7 +244,7 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
     operations: operationViews(input),
     ...memoView(tx.memo),
     simulation: {
-      mode: simulation === 'ok' || simulation === 'failed' ? 'simulate' : 'call',
+      mode: simulation === 'ok' || simulation === 'partial' || simulation === 'failed' ? 'simulate' : 'call',
       success: analysis.success && simulation !== 'unavailable' && simulation !== 'wrong_chain',
       revertReason: analysis.failure ?? (simulation === 'unavailable' || simulation === 'wrong_chain' ? 'simulation unavailable' : null),
       assetChanges: analysis.assetChanges,
@@ -198,13 +265,15 @@ async function judgeStellar(env: AppEnv, input: ParsedStellar, parent?: AbortSig
     },
   }
   const down = control?.kind === 'unavailable' || control?.kind === 'wrong_chain' || [actorStates, partyStates, poolStates, claimStates, offerStates, balances, labels].some((answers: ReadonlyMap<string, Answer<unknown>>) => [...answers.values()].some((answer) => answer.kind !== 'ok'))
-  return { result, isFinal: !down && ledger?.kind !== 'unavailable' && ledger?.kind !== 'wrong_chain' && (sim === null || sim.kind === 'ok') && !gaps.has('price') }
+  return { result, policyView: policyViewOf(input, facts, analysis.approvals, sim, pools, claimStates, actorStates), isFinal: !down && ledger?.kind !== 'unavailable' && ledger?.kind !== 'wrong_chain' && (sim === null || sim.kind === 'ok') && !gaps.has('price') }
 }
 
 function simulationState(hasCalls: boolean, sim: Answer<Simulated> | null): StellarCoverage['simulation'] {
   if (!hasCalls) return 'not_needed'
   if (sim === null) return 'failed'
-  return sim.kind === 'ok' ? (sim.value.ok ? 'ok' : 'failed') : sim.kind
+  if (sim.kind !== 'ok') return sim.kind
+  if (!sim.value.ok) return 'failed'
+  return sim.value.truncated ? 'partial' : 'ok'
 }
 
 function stateOf(answer: Answer<Account> | undefined, signer: string | null): StellarCoverage['accountState'] {
@@ -340,6 +409,8 @@ function ordered(reasons: ExplainedReason[]): ExplainedReason[] {
 
 export interface CachedStellarCheck {
   result: StellarCheckResponse
+  /** Kept next to the result in the cache, and never sent to the caller. */
+  policyView?: StellarPolicyView
   hit: boolean
 }
 
@@ -349,14 +420,15 @@ export async function cachedStellarCheck(env: AppEnv, input: ParsedStellar): Pro
   const cached = await cacheGet(env.CACHE, key)
   if (cached !== null) {
     try {
-      return { result: JSON.parse(cached) as StellarCheckResponse, hit: true }
+      const { policyView, ...result } = JSON.parse(cached) as StellarCheckResponse & { policyView?: StellarPolicyView }
+      return { result, hit: true, ...(policyView ? { policyView } : {}) }
     } catch {
       // A corrupt entry is a miss.
     }
   }
-  const { result, isFinal } = await judgeStellar(env, input)
-  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify(result), CHECK_TTL)
-  return { result, hit: false }
+  const { result, policyView, isFinal } = await judgeStellar(env, input)
+  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify({ ...result, policyView }), CHECK_TTL)
+  return { result, policyView, hit: false }
 }
 
 /** Covers everything the rules read: the whole input, the account to protect, who named it, and the known addresses. */

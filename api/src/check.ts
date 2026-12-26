@@ -27,7 +27,17 @@ const ZERO = '0x' + '0'.repeat(40)
 const ALLOWED_FIELDS = new Set(['chainId', 'from', 'to', 'data', 'value', 'authorizationList', ...KNOWN_FIELDS])
 const AUTHORIZATION_CAP = 16
 
+/** What a spending policy looks at besides the result. */
+export interface EvmPolicyView {
+  /** Wei that leave the wallet in the simulation. A smart account can send more than the value of the transaction. */
+  sent: string
+}
+
 export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promise<CheckResponse> {
+  return (await judgeEvm(env, tx, parent)).result
+}
+
+async function judgeEvm(env: AppEnv, tx: Tx, parent?: AbortSignal): Promise<{ result: CheckResponse; policyView: EvmPolicyView }> {
   const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
   const decoded = decodeCalldata(tx)
   const decodedTokens = unique(decoded.tokens)
@@ -113,7 +123,7 @@ export async function runCheck(env: AppEnv, tx: Tx, parent?: AbortSignal): Promi
   if (scan.reports.length > 0) result.tokenReports = scan.reports
   if (lookalike.lookalikes.length > 0) result.lookalikes = lookalike.lookalikes
   if (value.value) result.valueUsd = value.value
-  return result
+  return { result, policyView: { sent: (sim.sent ?? 0n).toString() } }
 }
 
 /** Whoever this transaction pays, approves or calls, from the calldata and the simulation. Only read when the caller sent known addresses. */
@@ -335,8 +345,10 @@ const CHECK_TTL = 60
 
 export interface CachedCheck {
   result: CheckResponse
-  /** The JSON body, as stored in or read from the cache. */
+  /** The JSON body. */
   encoded: string
+  /** Kept next to the result in the cache, and never sent to the caller. */
+  policyView?: EvmPolicyView
   hit: boolean
 }
 
@@ -349,17 +361,18 @@ export async function cachedCheck(env: AppEnv, tx: Tx): Promise<CachedCheck> {
   const cached = await cacheGet(env.CACHE, cacheKey)
   if (cached !== null) {
     try {
-      return { result: JSON.parse(cached) as CheckResponse, encoded: cached, hit: true }
+      const { policyView, ...result } = JSON.parse(cached) as CheckResponse & { policyView?: EvmPolicyView }
+      return { result, encoded: JSON.stringify(result), hit: true, ...(policyView ? { policyView } : {}) }
     } catch {
       // A corrupt entry is a miss.
     }
   }
-  const result = await runCheck(env, tx)
+  const { result, policyView } = await judgeEvm(env, tx)
   const encoded = JSON.stringify(result)
   if (!result.reasons.some((reason) => reason.code === 'provider_failed')) {
-    await cachePut(env.CACHE, cacheKey, encoded, CHECK_TTL)
+    await cachePut(env.CACHE, cacheKey, JSON.stringify({ ...result, policyView }), CHECK_TTL)
   }
-  return { result, encoded, hit: false }
+  return { result, encoded, policyView, hit: false }
 }
 
 /** One log line per uncached check, so /check and /mcp traffic can be watched the same way. */

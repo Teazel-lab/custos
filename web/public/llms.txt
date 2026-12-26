@@ -9,8 +9,8 @@ What Custos does:
 - **Pre-sign check** (`POST /check`, `custos_check`): simulates the transaction (trace, `eth_simulateV1`, or `eth_call`), decodes approvals, permits, Permit2, and transfers, and checks addresses and tokens with GoPlus, Honeypot.is, ScamSniffer, and the on-chain Custos community registry.
 - **Signature check** (`POST /check-signature`, `custos_check_signature`): checks a message or EIP-712 typed data before it is signed. Decodes ERC-20 Permit, Permit2, x402 transfer authorizations, and marketplace orders into token, amount, spender, and deadline. EVM chains only.
 - **Token scanner** (`GET /token/:chainId/:address`, `custos_scan_token`, website `/scanner`): a 0 to 100 risk score (higher is riskier) from honeypot, tax, owner-privilege, proxy, liquidity, holder, and registry signals.
-- **Approval kill switch** (`GET /approvals/:chainId/:owner`, `custos_list_approvals`, website `/revoke`): lists a wallet's token and NFT approvals with a risk level and an unsigned revoke transaction for each.
-- **Spending policies** (`/policy`, `custos_get_policy`, website `/policies`): owner-signed per-chain limits (max value per tx, daily cap, allowlist, blocklist, deny unlimited approvals) that `/check` enforces. A policy only makes a verdict stricter.
+- **Approval kill switch** (`GET /approvals/:chainId/:owner`, `custos_list_approvals`, website `/revoke`): lists a wallet's token and NFT approvals with a risk level and an unsigned revoke transaction for each, on every EVM chain. `GET /approvals/:chain/:owner` does the same for Solana (token delegates), Starknet and Tron (allowances), Sui (allowances), NEAR (access keys), Stellar (signers and empty trustlines) and TON (wallet plugins and extensions).
+- **Spending policies** (`/policy`, `custos_get_policy`, website `/policies`): owner-signed per-chain limits (max value per tx, daily cap, allowlist, blocklist, deny unlimited approvals) that `/check` enforces. On EVM chains, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. A policy only makes a verdict stricter.
 - **Agent reputation** (`GET /reputation/:chainId/:address`, `custos_get_reputation`, website `/agent/<address>`): a deterministic 0 to 100 score and tier (`trusted`, `ok`, `risky`, `unknown`), formula `agent-rep-v1`, with an embeddable SVG badge.
 - **Activation and on-chain logs** (BNB Smart Chain only): a wallet holding a Binance Agent ID can call `activate()` on CustosHub `0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945` and later record checks with `logCheck`. Optional; `/check` works without it.
 
@@ -61,7 +61,7 @@ Public API endpoints on `https://api.custosprotocol.com`:
 - `GET /report/:address?chainId=`: community report counts from the Custos registry (`chainId` defaults to 97).
 - `GET /status/:address`: Agent ID and activation status of a wallet on chain 56.
 - `POST /log-check`: build the unsigned CustosHub `logCheck` transaction for a reviewed transaction (chain 56 only).
-- `GET /policy/:chainId/:address`: read an agent's spending policy.
+- `GET /policy/:chainId/:address` (or `/policy/:chain/:address`, such as `/policy/solana/…`): read an agent's spending policy.
 - `POST /policy/message`: get the exact message the owner must sign for a policy change.
 - `PUT`, `POST`, or `DELETE /policy`: store or remove an owner-signed policy.
 - `GET /v1/wallets/:address/checks`: audit trail of checks that named an activated wallet.

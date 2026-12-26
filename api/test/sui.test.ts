@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearGoPlusRateLimitForTests, GOPLUS_RATE_LIMIT_KEY } from '../src/goplus'
 import { handle } from '../src/index'
+import { normalizePolicy, policyHash } from '../src/policy'
 import { coinTypeOf, normalizeAddress, normalizeType, SUI_TYPE, USDC_TYPE } from '../src/sui/address'
 import { SWEEP_AT } from '../src/sui/analyze'
 import { TOKEN_CAP, type SuiCheckResponse } from '../src/sui/check'
@@ -929,6 +930,133 @@ describe('Sui stake', () => {
     expect(codes(await check(payload), 'danger')).toEqual(['balance_drain'])
   })
 
+  describe('with a policy', () => {
+    const policyOf = async (policy: Record<string, unknown>, sent: object, kv = new Kv()) => {
+      const normal = normalizePolicy(policy, 'sui')
+      kv.store.set(`policy:sui:${SENDER}`, JSON.stringify({ policy: normal, hash: policyHash(normal), owner: null, nonce: 1, updatedAt: 'x' }))
+      const out = await check(sent, env(kv))
+      expect(JSON.stringify(out)).not.toContain('policyView')
+      return { verdict: out.verdict, codes: codes(out).filter((code) => code.startsWith('POLICY_')), text: out.reasons.map((item) => item.message).join(' ') }
+    }
+    const balances = { [SUI_TYPE]: 100_000n * SUI }
+    const [EVIL, EVIL_PACKAGE] = [pad('0xe111'), pad('0x70ce1')]
+    const call = body([owned('0x11')], [move(`${APP}::m::f`, [], [input(0)])])
+    const viaMcp = async (policy: Record<string, unknown>, sent: object) => {
+      const [kv, normal] = [new Kv(), normalizePolicy(policy, 'sui')]
+      kv.store.set(`policy:sui:${SENDER}`, JSON.stringify({ policy: normal, hash: policyHash(normal), owner: null, nonce: 1, updatedAt: 'x' }))
+      const request = post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: sent } }, '/mcp')
+      request.headers.set('accept', 'application/json, text/event-stream')
+      const out = ((await (await handle(request, env(kv))).json()) as { result: { structuredContent: SuiCheckResponse } }).result.structuredContent
+      return { verdict: out.verdict, codes: codes(out).filter((code) => code.startsWith('POLICY_')) }
+    }
+    /** The same answer from POST /check and from the hosted tool. */
+    const both = async (policy: Record<string, unknown>, sent: object) => {
+      const { verdict, codes: found } = await policyOf(policy, sent)
+      expect(await viaMcp(policy, sent)).toEqual({ verdict, codes: found })
+      if (found.length > 0) expect(verdict).toBe('danger')
+      return found
+    }
+    const [LISTED, CALLDATA, UNLIMITED] = ['POLICY_BLOCKLISTED', 'POLICY_UNVERIFIED_CALLDATA', 'POLICY_UNLIMITED_APPROVAL']
+
+    it.each([['is missing', { down: true }], ['fails', { status: 'FAILURE', error: 'MoveAbort' }]] as [string, Node][])('does not pass an object nobody named, or an app, when the simulation %s', async (_state, node) => {
+      install(node)
+      // An object is only an id in the bytes, so it can be a coin of the listed package.
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, sendObject(STRANGER, '0x11'))).toEqual([CALLDATA])
+      expect(await both({ blocklist: [STRANGER] }, sendObject(STRANGER, '0x11'))).toEqual([LISTED, CALLDATA])
+      const halved = body([pure(hex(STRANGER)), pure(le(5n, 8)), owned('0x11')], [split(input(2), [input(1)]), transfer([nested(0, 0)], input(0))])
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, halved)).toEqual([CALLDATA])
+      expect(await both({ blocklist: [EVIL] }, call)).toEqual([CALLDATA])
+      expect(await both({ denyUnlimitedApprovals: true }, call)).toEqual([UNLIMITED])
+      // What the commands name is compared, and SUI from the gas coin is SUI.
+      expect(await both({ blocklist: [EVIL], denyUnlimitedApprovals: true }, sendSui(STRANGER))).toEqual([])
+      const typed = body([pure(hex(STRANGER)), owned('0x11')], [move('0x2::transfer::public_transfer', [`${TWO}::coin::Coin<${COIN}>`], [input(1), input(0)])])
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, typed)).toEqual([LISTED])
+      expect(await both({ blocklist: [EVIL] }, typed)).toEqual([])
+      const funds = body([pure(hex(STRANGER)), withdrawal(COIN, 5n)], [transfer([input(1)], input(0))])
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, funds)).toEqual([LISTED])
+    })
+
+    it('goes by a simulation that ran, for objects, coins and everybody an app pays', async () => {
+      install({ balances, objects: [change(`${EVIL_PACKAGE}::art::Art`, by(SENDER), by(STRANGER))] })
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, sendObject(STRANGER, '0x11'))).toEqual([LISTED])
+      expect(await both({ blocklist: [EVIL] }, sendObject(STRANGER, '0x11'))).toEqual([])
+      // Wrapped in something of another package.
+      install({ balances, objects: [change(`${APP}::box::Box<${EVIL_PACKAGE}::art::Art>`, by(SENDER), by(STRANGER))] })
+      expect(await both({ blocklist: [EVIL_PACKAGE] }, sendObject(STRANGER, '0x11'))).toEqual([LISTED])
+      // The app pays somebody else as much from its own funds, so the changes by amount never get to the listed one.
+      install({ balances, balanceChanges: [flow(SENDER, -SUI - GAS), flow(STRANGER, SUI), flow(EVIL, SUI)] })
+      expect(await both({ blocklist: [EVIL] }, call)).toEqual([LISTED])
+      // An object the app took, for an address that no command names.
+      install({ balances, objects: [change(NFT, inside(pad('0x55')), by(EVIL))] })
+      expect(await both({ blocklist: [EVIL] }, call)).toEqual([LISTED])
+    })
+
+    it('finds a listed address among the plain arguments of an app', async () => {
+      install({ balances })
+      const [listed, friend] = [`0x${'ab'.repeat(32)}`, `0x${'cd'.repeat(32)}`]
+      const to = (address: string) => body([owned('0x11'), pure(hex(address))], [move(`${APP}::m::send_to`, [], [input(0), input(1)])])
+      const many = (address: string) => body([pure(hex(friend)), pure(hex(address))], [[5, 0, ...vec([input(0), input(1)])], move(`${APP}::m::send_to_all`, [], [result(0)])])
+      const packed = (address: string) => body([pure([2, ...hex(friend), ...hex(address)])], [move(`${APP}::m::send_to_all`, [], [input(0)])])
+      for (const build of [to, many, packed]) {
+        expect(await both({ blocklist: [listed] }, build(listed))).toEqual([LISTED])
+        expect(await both({ blocklist: [listed] }, build(friend))).toEqual([])
+      }
+      // An app has to be the one that gets it: taking an alias away names somebody too.
+      expect(await both({ blocklist: [listed] }, body([shared('0x77'), pure(hex(listed))], [move('0x2::address_alias::remove', [], [input(0), input(1)])]))).toEqual([])
+      // An id this small could be a number.
+      expect(await both({ blocklist: [EVIL] }, to(EVIL))).toEqual([])
+    })
+
+    it('does not vouch for an allowance that an app made, or for an address that cannot be read', async () => {
+      const made = (name: string) => change(`${TWO}::allowance::${name}<${TWO}::balance::Balance<${SUI_TYPE}>>`, null, name === 'Allowance' ? SHARED : by(SENDER))
+      install({ balances, objects: [made('Allowance'), made('AllowanceCap')] })
+      expect(await both({ blocklist: [EVIL] }, call)).toEqual([CALLDATA])
+      expect(await both({ denyUnlimitedApprovals: true }, call)).toEqual([UNLIMITED])
+      install({ balances })
+      expect(await both({ blocklist: [EVIL], denyUnlimitedApprovals: true }, call)).toEqual([])
+      const alias = (to: Bytes) => body([shared('0x77'), pure(to)], [move('0x2::address_alias::add', [], [input(0), input(1)])])
+      expect(await both({ blocklist: [EVIL] }, alias(hex(EVIL)))).toEqual([LISTED])
+      expect(await both({ blocklist: [EVIL] }, alias([1, 2]))).toEqual([CALLDATA])
+    })
+
+    it('counts staked SUI that is given away', async () => {
+      for (const [objects, balanceChanges, spent] of [
+        [[stake(by(SENDER), by(STRANGER), 5n * SUI)], [flow(SENDER, -GAS)], 5n],
+        // Split off and sent, bought for somebody else, and next to a coin.
+        [[stake(by(SENDER), by(SENDER), 9n * SUI, 6n * SUI), stake(null, by(STRANGER), 3n * SUI)], [flow(SENDER, -GAS)], 3n],
+        [[stake(null, by(STRANGER), 9n * SUI)], [flow(SENDER, -9n * SUI - GAS)], 9n],
+        [[stake(by(SENDER), by(STRANGER), 5n * SUI)], [flow(SENDER, -2n * SUI - GAS), flow(STRANGER, 2n * SUI)], 7n],
+      ] as [unknown[], unknown[], bigint][]) {
+        const kv = new Kv()
+        install({ balances, balanceChanges, objects })
+        const over = await policyOf({ maxValuePerTx: String(spent * SUI - 1n), dailyCap: String(spent * SUI - 1n) }, payload, kv)
+        expect(over).toMatchObject({ verdict: 'danger', codes: ['POLICY_MAX_VALUE', 'POLICY_DAILY_CAP'] })
+        expect(over.text).toContain(`Value ${spent * SUI} MIST`)
+        // The second time the check comes from the cache, which has to know the amount too.
+        expect((await policyOf({ maxValuePerTx: String(spent * SUI) }, payload, kv)).codes).toEqual([])
+        expect((await policyOf({ maxValuePerTx: String(spent * SUI - 1n) }, payload, kv)).codes).toEqual(['POLICY_MAX_VALUE'])
+      }
+    })
+
+    it('does not count stake that stays or is redeemed', async () => {
+      for (const [objects, sui] of [[[stake(null, by(SENDER), 9n * SUI)], -9n], [[stake(by(SENDER), null, 9n * SUI)], 9n], [[stake(by(SENDER), by(SENDER), 9n * SUI)], 0n]] as [unknown[], bigint][]) {
+        install({ balances, balanceChanges: [flow(SENDER, sui * SUI - GAS)], objects })
+        expect((await policyOf({ maxValuePerTx: '1', dailyCap: '1' }, sendSui(SENDER))).codes).toEqual([])
+      }
+    })
+
+    it('has no amount for stake that is not measured in SUI, or for objects that were not all read', async () => {
+      install({ balances, objects: [change(FUNGIBLE, by(SENDER), by(STRANGER))] })
+      expect(await policyOf({ maxValuePerTx: String(1_000n * SUI) }, payload)).toMatchObject({ verdict: 'danger', codes: ['POLICY_UNVERIFIED_VALUE'] })
+      for (const [policy, expected] of [[{ dailyCap: String(SUI) }, 'POLICY_UNVERIFIED_VALUE'], [{ blocklist: [APP] }, 'POLICY_UNVERIFIED_CALLDATA'], [{ denyUnlimitedApprovals: true }, 'POLICY_UNLIMITED_APPROVAL']] as const) {
+        install({ balances, more: true })
+        expect(await policyOf(policy, payload)).toMatchObject({ verdict: 'danger', codes: [expected] })
+      }
+      install({ balances, more: true })
+      expect((await check(payload)).coverage.simulation).toBe('partial')
+    })
+  })
+
   it('does not let stake that stays hide a drain of the liquid SUI', async () => {
     install({ balances: { [SUI_TYPE]: 10n * SUI }, balanceChanges: [flow(SENDER, -10n * SUI - GAS), flow(STRANGER, 10n * SUI)], objects: [stake(by(SENDER), by(SENDER), 5_000n * SUI)] })
     expect(codes(await check(sendSui(STRANGER, 10n * SUI)), 'danger')).toEqual(['balance_drain'])
@@ -1839,14 +1967,9 @@ describe('EVM-only endpoints', () => {
     const get = (path: string) => new Request(`https://custos.test${path}`)
     const requests = [
       get(`/token/sui/${TWO}`),
-      get(`/approvals/sui/${SENDER}`),
       get(`/reputation/sui/${SENDER}`),
-      get(`/policy/sui/${SENDER}`),
       get(`/report/${SENDER}?chainId=sui`),
-      post({ chainId: 'sui', owner: SENDER, items: 'all' }, '/approvals/revoke'),
       post({ chain: 'sui' }, '/log-check'),
-      post({ chainId: 'sui' }, '/policy/message'),
-      post({ chainId: 'sui' }, '/policy'),
     ]
     for (const request of requests) {
       const response = await handle(request, env())
@@ -1905,7 +2028,6 @@ describe('hosted MCP, Sui', () => {
     expect((await rpc('tools/call', { name: 'custos_check', arguments: { ...sendSui(STRANGER), from: SENDER } })).isError).toBe(true)
     for (const [name, args] of [
       ['custos_report', { address: SENDER, chainId: 'sui' }],
-      ['custos_list_approvals', { owner: SENDER, chainId: 'sui' }],
       ['custos_get_reputation', { address: SENDER, chainId: 'sui' }],
       ['custos_log_check', { chain: 'sui' }],
     ] as const) {

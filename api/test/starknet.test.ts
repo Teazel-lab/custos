@@ -616,14 +616,9 @@ describe('EVM-only endpoints', () => {
     const get = (path: string) => new Request(`https://custos.test${path}`)
     const requests = [
       get(`/token/starknet/${SN_ETH}`),
-      get(`/approvals/starknet/${ACCOUNT}`),
       get(`/reputation/starknet/${ACCOUNT}`),
-      get(`/policy/starknet/${ACCOUNT}`),
       get(`/report/${ACCOUNT}?chainId=starknet`),
-      post({ chainId: 'starknet', owner: ACCOUNT, items: 'all' }, '/approvals/revoke'),
       post({ chain: 'starknet' }, '/log-check'),
-      post({ chainId: 'starknet' }, '/policy/message'),
-      post({ chainId: 'starknet' }, '/policy'),
     ]
     for (const request of requests) {
       const response = await handle(request, env())
@@ -681,7 +676,6 @@ describe('hosted MCP, Starknet', () => {
     expect((await rpc('tools/call', { name: 'custos_check', arguments: { ...body(), account: ACCOUNT } })).isError).toBe(true)
     for (const [name, args] of [
       ['custos_report', { address: ACCOUNT, chainId: 'starknet' }],
-      ['custos_list_approvals', { owner: ACCOUNT, chainId: 'starknet' }],
       ['custos_get_reputation', { address: ACCOUNT, chainId: 'starknet' }],
       ['custos_log_check', { chain: 'starknet' }],
     ] as const) {

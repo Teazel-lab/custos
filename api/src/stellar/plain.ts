@@ -74,7 +74,7 @@ const MISSING: readonly [kind: GapKind, message: string, explanation: string][] 
   ['request', 'a part of the request that Custos can read', 'Custos could not read every part of this request, so it may do more than is described here.'],
   ['signature', 'proof that a signature in the request belongs to its content', 'This carries a signature Custos could not match with an account in it, so it cannot tell who signed it.'],
   ['state', 'the state of an account on Stellar mainnet', 'The state of your account or of a receiver could not be read, so balances, signers and trustlines may be missing.'],
-  ['simulation', 'a successful simulation of the contract call', 'The contract call could not be simulated, so Custos describes what it asks for and not what the contract really does.'],
+  ['simulation', 'a successful simulation of the contract call', 'The contract call was not simulated in full, so Custos describes what it asks for and not what the contract really does.'],
   ['call', 'what a contract does with a call', 'Custos does not know this contract or its code, so it can do more than is described here.'],
   ['token', 'a security record for an asset in this request', 'No source Custos uses covers assets on Stellar, so an asset here is not checked.'],
   ['price', 'a price to compare the two sides of a trade', 'Custos has no price for this trade or deposit, so it cannot tell whether the terms are fair.'],
