@@ -5,7 +5,7 @@ import { bulkGoPlus } from './goplus'
 import { HttpError } from './http'
 import { readKeys, session as nearSession } from './near/rpc'
 import { formatUnits } from './plain'
-import { NON_EVM, type NonEvmChain } from './policychain'
+import { MODELS, NON_EVM, type NonEvmChain } from './policychain'
 import { buildChainRevoke, type ChainRevoke, type ChainRevokeTx, type RevokeParams } from './revokebuild'
 import { base58Decode } from './solana/bytes'
 import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from './solana/programs'
@@ -96,16 +96,6 @@ export interface ChainApprovalsReport {
   /** Rows to take away in one go, by id. Every one is a transaction of its own that the owner signs. */
   killSwitch: { ids: string[]; count: number }
   all: { ids: string[]; count: number }
-}
-
-export const MODELS: Readonly<Record<NonEvmChain, string>> = {
-  solana: 'On Solana a token account can have one delegate, who may move tokens out of it up to a limit. Revoking removes the delegate. SOL itself has no delegates.',
-  tron: 'TRC-20 tokens work like ERC-20: a spender you approved can take tokens up to its allowance. Revoking sets that allowance to zero. TRX itself has no allowances.',
-  near: 'On NEAR an app can hold an access key to your account. A function call key can only call one contract and pay its fees, and never attach NEAR. A full access key can do everything. Deleting a key takes its rights away.',
-  stellar: 'Stellar has no allowances on classic assets. What can act on an account is its signers, and each trustline holds back 0.5 XLM until it is removed. Allowances inside smart contract tokens expire on their own and cannot be listed.',
-  starknet: 'Starknet tokens work like ERC-20: a spender you approved can take tokens up to its allowance, and an NFT operator can move a whole collection. Revoking sets both to nothing.',
-  sui: 'Sui coins are objects, so an app normally moves only what a transaction hands to it and there is nothing to revoke. The exception is a spending allowance (0x2::allowance), which lets a spender take coins later. Revoking deletes it.',
-  ton: 'Jettons and NFTs on TON have no allowances, so a token approval cannot exist there. What can act for a wallet is a plugin (wallet v4) or an extension (wallet v5) that was installed on it.',
 }
 
 const UNSIGNED = 'Unsigned transactions. Custos never signs or sends. The owner must review and sign each one in their own wallet.'

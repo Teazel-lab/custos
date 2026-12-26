@@ -36,6 +36,17 @@ export const NON_EVM: Readonly<Record<NonEvmChain, NonEvmInfo>> = {
   stellar: { name: 'Stellar', symbol: 'XLM', unit: 'stroops', decimals: 7, shape: 'a Stellar address (G... or C... with a valid checksum)' },
 }
 
+/** What can be revoked on each chain, or why there is nothing. Shown on the revoke page and in GET /approvals/{chain}/{owner}. */
+export const MODELS: Readonly<Record<NonEvmChain, string>> = {
+  solana: 'On Solana a token account can have one delegate, who may move tokens out of it up to a limit. Revoking removes the delegate. SOL itself has no delegates.',
+  tron: 'TRC-20 tokens on Tron work like ERC-20: a spender you approved can take tokens up to its allowance. Revoking sets that allowance to zero. TRX itself has no allowances.',
+  near: 'On NEAR an app can hold an access key to your account. A function call key can only call one contract and pay its fees, and never attach NEAR. A full access key can do everything. Deleting a key takes its rights away.',
+  stellar: 'Stellar has no allowances on classic assets. What can act on an account is its signers, and each trustline holds back 0.5 XLM until it is removed. Allowances inside smart contract tokens expire on their own and cannot be listed.',
+  starknet: 'Starknet tokens work like ERC-20: a spender you approved can take tokens up to its allowance, and an NFT operator can move a whole collection. Revoking sets both to nothing.',
+  sui: 'Sui coins are objects, so an app normally moves only what a transaction hands to it and there is nothing to revoke. The exception is a spending allowance (0x2::allowance), which lets a spender take coins later. Revoking deletes it.',
+  ton: 'Jettons and NFTs on TON have no allowances, so a token approval cannot exist there. What can act for a wallet is a plugin (wallet v4) or an extension (wallet v5) that was installed on it.',
+}
+
 export function isNonEvm(value: unknown): value is NonEvmChain {
   return typeof value === 'string' && (NON_EVM_CHAINS as readonly string[]).includes(value)
 }

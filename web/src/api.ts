@@ -1,5 +1,7 @@
 import { getAddress, isAddress } from 'viem'
-import { API_BASE, isChainId, type ChainId } from './config'
+import type { ChainApprovalsReport, BuiltRevokes } from '../../api/src/chainapprovals'
+import { isNonEvm, type NonEvmChain } from '../../api/src/policychain'
+import { API_BASE, isChainId, type AnyChain, type ChainId } from './config'
 
 /** Simulated sender used only when a pasted address has no from filled in. Shown in the form before submit. */
 export const EXAMPLE_SENDER = '0x0000000000000000000000000000000000000001'
@@ -273,7 +275,9 @@ export interface SpendingPolicy {
 
 export interface PolicyView {
   agent: string
-  chainId: ChainId
+  /** One of the two is set. */
+  chainId?: ChainId
+  chain?: NonEvmChain
   policy: SpendingPolicy | null
   hash: string | null
   owner: string | null
@@ -284,15 +288,17 @@ export interface PolicyView {
 export interface PolicyRequest {
   action: 'set' | 'delete'
   agent: string
-  chainId: ChainId
+  /** The number of an EVM chain, or `chain` for any other one. */
+  chainId?: ChainId
+  chain?: NonEvmChain
   owner?: string
   policy?: Partial<SpendingPolicy>
   nonce: number
   expiry: number
 }
 
-export async function fetchPolicy(address: string, chainId: ChainId): Promise<PolicyView> {
-  const response = await fetch(`${API_BASE}/policy/${chainId}/${addressField(address, 'Address')}`)
+export async function fetchPolicy(address: string, chain: AnyChain): Promise<PolicyView> {
+  const response = await fetch(`${API_BASE}/policy/${chain}/${isNonEvm(chain) ? encodeURIComponent(address) : addressField(address, 'Address')}`)
   return readJson<PolicyView>(response, 'Policy lookup failed.')
 }
 
@@ -306,8 +312,8 @@ export async function previewPolicy(body: PolicyRequest): Promise<{ message: str
   return readJson<{ message: string; hash: string }>(response, 'Could not build the message.')
 }
 
-/** Sends the owner's signature. The API stores the policy only if the signer is the agent wallet. */
-export async function submitPolicy(body: PolicyRequest, signature: string): Promise<PolicyView> {
+/** Sends the owner's signature. The API stores the policy only if the signer is the agent wallet, or the owner once one is set. */
+export async function submitPolicy(body: PolicyRequest, signature: unknown): Promise<PolicyView> {
   const response = await fetch(`${API_BASE}/policy`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
@@ -359,4 +365,20 @@ export interface ApprovalsView {
 export async function fetchApprovals(owner: string, chainId: ChainId, fresh = false): Promise<ApprovalsView> {
   const response = await fetch(`${API_BASE}/approvals/${chainId}/${addressField(owner, 'Address')}${fresh ? '?fresh=1' : ''}`)
   return readJson<ApprovalsView>(response, 'Approvals lookup failed.')
+}
+
+/** GET /approvals/:chain/:owner for a chain that is not an EVM one. Read-only. */
+export async function fetchChainApprovals(owner: string, chain: NonEvmChain, fresh = false): Promise<ChainApprovalsReport> {
+  const response = await fetch(`${API_BASE}/approvals/${chain}/${encodeURIComponent(owner)}${fresh ? '?fresh=1' : ''}`)
+  return readJson<ChainApprovalsReport>(response, 'Approvals lookup failed.')
+}
+
+/** The unsigned transaction for one row, with the values only the network knows. Nothing is signed or sent. */
+export async function buildChainRevokes(owner: string, chain: NonEvmChain, items: string[]): Promise<BuiltRevokes> {
+  const response = await fetch(`${API_BASE}/approvals/revoke`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chain, owner, items }),
+  })
+  return readJson<BuiltRevokes>(response, 'The revoke could not be built.')
 }

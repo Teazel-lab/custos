@@ -39,7 +39,7 @@ const FILE_LIKE = /\.[a-z0-9]{1,8}$/i
 /** Mirrors public/_headers (test/seo.test.ts checks that they match), for responses built in this Worker. */
 export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Content-Security-Policy':
-    "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; font-src 'self'; connect-src 'self' https://api.custosprotocol.com https://bsc-dataseed.bnbchain.org https://bsc-testnet.publicnode.com https://cloudflareinsights.com; img-src 'self' data: https://api.custosprotocol.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; font-src 'self'; connect-src 'self' https://api.custosprotocol.com https://bsc-dataseed.bnbchain.org https://bsc-testnet.publicnode.com https://api.trongrid.io https://horizon.stellar.org https://cloudflareinsights.com; img-src 'self' data: https://api.custosprotocol.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',

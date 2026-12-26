@@ -599,6 +599,8 @@ p { margin: 0.35rem 0; }
 
 .row, .stack { display: flex; gap: 0.75rem; }
 .row { flex-wrap: wrap; align-items: center; }
+/* A display value of its own would win over the hidden attribute. */
+.stack[hidden] { display: none; }
 .stack { flex-direction: column; }
 
 .form { display: grid; gap: 0.9rem; margin-top: 0.5rem; }

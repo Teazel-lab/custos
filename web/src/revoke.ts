@@ -1,19 +1,16 @@
 import { encodeFunctionData, getAddress, isAddress, parseAbi, type Address } from 'viem'
+import { isNonEvm } from '../../api/src/policychain'
 import { fetchApprovals, type ApprovalRow, type ApprovalsView } from './api'
+import { mountChainRevoke } from './chainrevoke'
 import { CHAINS, type ChainId } from './config'
 import { el, field, input, shortAddress } from './dom'
 import { createGateScope, hasAcceptedTerms, subscribeTerms } from './terms'
-import { connectButton } from './pages'
+import { allChainButtons, connectButton } from './pages'
 import {
   browserWallet, discoveredProviders, isUserRejection, sendTransaction, subscribeDiscovery, subscribeWallet, switchNetwork,
   walletError, walletState, type Eip1193Provider,
 } from './wallet'
 
-/**
- * Chains the revoke page covers. BSC testnet, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq have no GoPlus approval data (GoPlus does not list them for approval security), so they are left out of the page
- * (the API still serves them from recent logs only).
- */
-const REVOKE_CHAINS = [56, 8453, 1, 42161, 137] as const
 const abi = parseAbi(['function approve(address spender, uint256 amount)', 'function setApprovalForAll(address operator, bool approved)'])
 const ZERO_ADDRESS: Address = '0x0000000000000000000000000000000000000000'
 const RECEIPT_POLL_MS = 2_500
@@ -120,26 +117,6 @@ export async function waitForReceipt(provider: Eip1193Provider, hash: string): P
     }
   }
   return 'unknown'
-}
-
-/** One button per REVOKE_CHAINS entry. The shared chainButtons also offers the testnet, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain and peaq, which GoPlus approval security does not cover. */
-function networkButtons(initial: ChainId, onPick: (chainId: ChainId) => void): HTMLElement {
-  const group = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Network' } })
-  const buttons = REVOKE_CHAINS.map((chainId) => {
-    const button = el('button', {
-      class: chainId === initial ? 'button chain-choice' : 'button ghost chain-choice',
-      text: CHAINS[chainId].short,
-      attrs: { type: 'button' },
-    })
-    button.addEventListener('click', () => {
-      for (const other of buttons) other.className = 'button ghost chain-choice'
-      button.className = 'button chain-choice'
-      onPick(chainId)
-    })
-    return button
-  })
-  group.append(...buttons)
-  return group
 }
 
 /** Which element shows a name: bold only for a verified name, a muted span for any claim, nothing without a name. */
@@ -407,6 +384,9 @@ export function renderRevoke(root: HTMLElement): () => void {
     results.append(el('section', { class: 'panel stack', children: [...head, el('div', { class: 'table-scroll', children: [table] })] }))
   }
 
+  const evm = el('div', { class: 'stack', children: [connectSlot, connectError, field('Wallet to inspect', ownerBox, 'Any address can be read. Revoke buttons appear only for the wallet you connected.'), el('div', { class: 'row', children: [load] }), message] })
+  const other = el('div', { class: 'stack' })
+  let closeOther: () => void = () => undefined
   load.addEventListener('click', () => void refresh(false))
   ownerBox.addEventListener('keydown', (event) => { if (event.key === 'Enter') void refresh(false) })
 
@@ -415,27 +395,29 @@ export function renderRevoke(root: HTMLElement): () => void {
       class: 'page-head',
       children: [
         el('h1', { text: 'Revoke approvals' }),
-        el('p', { text: 'See which tokens and collections a wallet has approved, which approvals look risky, and revoke them. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data, on-chain reads, and the Custos registry, and is a guide, not a guarantee.' }),
+        el('p', { text: REVOKE_INTRO }),
       ],
     }),
     el('section', {
       class: 'panel stack',
       children: [
         el('h2', { text: 'Wallet' }),
-        connectSlot,
-        connectError,
-        field('Wallet to inspect', ownerBox, 'Any address can be read. Revoke buttons appear only for the wallet you connected.'),
-        networkButtons(chain, (next) => {
-          chain = next
+        allChainButtons(chain, (next) => {
           requestId += 1
           load.disabled = false
           say('')
           view = null
           states.clear()
           results.replaceChildren()
+          closeOther()
+          closeOther = () => undefined
+          evm.hidden = isNonEvm(next)
+          // Wallets, addresses and permissions work in another way there, so those chains have a part of their own.
+          if (isNonEvm(next)) closeOther = mountChainRevoke(other, next)
+          else chain = next
         }),
-        el('div', { class: 'row', children: [load] }),
-        message,
+        evm,
+        other,
       ],
     }),
     results,
@@ -449,5 +431,10 @@ export function renderRevoke(root: HTMLElement): () => void {
   return () => {
     for (const stop of stops) stop()
     connectGates.dispose()
+    closeOther()
   }
 }
+
+/** Also in prerender.ts, for readers without JavaScript. */
+export const REVOKE_INTRO =
+  'See which tokens and collections a wallet has approved, which approvals look risky, and revoke them, on every EVM chain Custos covers and on the other chains that have permissions to take away. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data where there is any, on-chain reads, and the Custos registry, and is a guide, not a guarantee.'

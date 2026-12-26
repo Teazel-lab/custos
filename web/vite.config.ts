@@ -51,7 +51,8 @@ function prerender(): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_')
   return {
-    server: { port: 5173 },
+    // The policy and revoke pages bundle a few pure modules of the API (addresses, messages, transaction builders).
+    server: { port: 5173, fs: { allow: ['..'] } },
     build: { outDir: 'dist', emptyOutDir: true },
     plugins: [cfAnalytics(env.VITE_CF_ANALYTICS_TOKEN), prerender()],
   }

@@ -38,11 +38,11 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
   },
   '/policies': {
     title: 'Policies — Custos',
-    description: 'Set spending limits for an agent wallet. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy in your own wallet.',
+    description: 'Set spending limits for an agent wallet on EVM chains, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. POST /check enforces them and only ever makes a verdict stricter.',
   },
   '/revoke': {
     title: 'Revoke approvals — Custos',
-    description: 'See which tokens and collections a wallet has approved, which approvals look risky, and revoke them from your own browser wallet.',
+    description: 'See which approvals, delegates, access keys and signers a wallet has given out on 21 networks, which look risky, and revoke them from your own browser wallet.',
   },
   '/docs': {
     title: 'Docs — Custos',
