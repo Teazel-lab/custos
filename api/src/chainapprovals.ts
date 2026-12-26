@@ -6,7 +6,7 @@ import { HttpError } from './http'
 import { readKeys, session as nearSession } from './near/rpc'
 import { formatUnits } from './plain'
 import { MODELS, NON_EVM, type NonEvmChain } from './policychain'
-import { buildChainRevoke, type ChainRevoke, type ChainRevokeTx, type RevokeParams } from './revokebuild'
+import { buildChainRevoke, tronFeeLimit, type ChainRevoke, type ChainRevokeTx, type RevokeParams } from './revokebuild'
 import { base58Decode } from './solana/bytes'
 import { TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from './solana/programs'
 import { checkSolanaAddresses } from './solana/reputation'
@@ -49,8 +49,6 @@ const DEGRADED_TTL = 60
 /** Seconds a Stellar or TON revoke stays valid, and milliseconds on Tron. */
 const VALID_SECONDS = 600
 const TRON_VALID_MS = 300_000
-/** Sun. An approve costs far less. What is not used is not taken. */
-const TRON_FEE_LIMIT = 100_000_000
 /** Stroops, the most this pays. The network takes what it needs, normally 100. */
 const STELLAR_FEE = 10_000
 /** Half of the u64 range, as in the Solana check. */
@@ -391,7 +389,7 @@ export async function listChainApprovals(callerEnv: AppEnv, chain: NonEvmChain, 
  */
 const CHAIN_BULK: ReadonlySet<NonEvmChain> = new Set(['solana', 'starknet', 'sui', 'tron', 'near', 'stellar'])
 
-/** What has to be read right before signing. Throws a 502 when no node answers. */
+/** What has to be read right before signing. Throws a 502 when no node answers. The fee limit on Tron depends on the token. */
 export async function readRevokeParams(env: AppEnv, chain: NonEvmChain, owner: string): Promise<RevokeParams> {
   const signal = AbortSignal.timeout(DEADLINE_MS)
   const down = (): never => {
@@ -402,7 +400,7 @@ export async function readRevokeParams(env: AppEnv, chain: NonEvmChain, owner: s
     case 'solana': return { blockhash: await readBlockhash(env, signal).catch(down) }
     case 'tron': {
       const block = await readBlockRef(env, signal)
-      return block.kind === 'ok' ? { refBlockBytes: block.value.bytes, refBlockHash: block.value.hash, timestamp: block.value.timestamp, expiration: block.value.timestamp + TRON_VALID_MS, feeLimit: TRON_FEE_LIMIT } : down()
+      return block.kind === 'ok' ? { refBlockBytes: block.value.bytes, refBlockHash: block.value.hash, timestamp: block.value.timestamp, expiration: block.value.timestamp + TRON_VALID_MS } : down()
     }
     case 'stellar': {
       const account = await readStellar(stellarSession(env, signal), owner)
@@ -421,6 +419,7 @@ export async function readRevokeParams(env: AppEnv, chain: NonEvmChain, owner: s
 export interface BuiltRevokes {
   chain: NonEvmChain
   owner: string
+  /** The values the first transaction was built with. */
   params: RevokeParams
   revokes: { id: string; revoke: ChainRevoke; tx: ChainRevokeTx }[]
   note: string
@@ -445,8 +444,8 @@ export async function buildChainRevokes(env: AppEnv, chain: NonEvmChain, owner: 
     return { id, revoke: found.revoke }
   })
   const params = rows.length === 0 ? {} : await readRevokeParams(env, chain, owner)
-  const at = (i: number): RevokeParams => ({
-    ...params, ...(params.sequence === undefined ? {} : { sequence: (BigInt(params.sequence) + BigInt(i)).toString() }), ...(params.seqno === undefined ? {} : { seqno: params.seqno + i }),
+  const at = (i: number, revoke: ChainRevoke): RevokeParams => ({
+    ...params, ...(revoke.type === 'tron_approve_zero' ? { feeLimit: tronFeeLimit(revoke.token) } : {}), ...(params.sequence === undefined ? {} : { sequence: (BigInt(params.sequence) + BigInt(i)).toString() }), ...(params.seqno === undefined ? {} : { seqno: params.seqno + i }),
   })
-  return { chain, owner, params, revokes: rows.map((item, i) => ({ ...item, tx: buildChainRevoke(item.revoke, at(i)) })), note: UNSIGNED }
+  return { chain, owner, params: rows[0] ? at(0, rows[0].revoke) : params, revokes: rows.map((item, i) => ({ ...item, tx: buildChainRevoke(item.revoke, at(i, item.revoke)) })), note: UNSIGNED }
 }

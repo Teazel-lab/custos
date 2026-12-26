@@ -88,6 +88,21 @@ describe('Tron allowances', () => {
     expect(tx).toEqual(buildChainRevoke(built.body.revokes[0]!.revoke, built.body.params))
   })
 
+  it('risks less TRX on a token it does not know, and still revokes there', async () => {
+    const spam = normalizeChainAddress('tron', `41${'12'.repeat(20)}`)!
+    setNodes({ tron: { address: V.tron.address }, tronscan: [pair(V.tronRevoke.token, V.tronRevoke.spender), pair(spam, V.tronRevoke.spender)], allowance: { [key]: 5n, [`${spam}:${'be365314f2e77fd1257d60c346bb32dbda369403'}`]: 5n } })
+    const { body } = await build({ chain: 'tron', owner: V.tron.address, items: 'all' })
+    const limits = Object.fromEntries(body.revokes.map(({ revoke, tx }) => [(revoke as { token: string }).token, (tx as unknown as { transaction: { raw_data: { fee_limit: number } } }).transaction.raw_data.fee_limit]))
+    expect(limits).toEqual({ [V.tronRevoke.token]: 100_000_000, [spam]: 20_000_000 })
+    // Room for an approve that costs several times what a plain one does (30,000 energy at 100 sun).
+    expect(limits[spam]! / 100 / 30_000).toBeGreaterThan(5)
+    // `params` belongs to the first one, which is how the website asks: one at a time.
+    for (const id of body.revokes.map((item) => item.id)) {
+      const one = (await build({ chain: 'tron', owner: V.tron.address, items: [id] })).body
+      expect(one.revokes[0]!.tx).toEqual(buildChainRevoke(one.revokes[0]!.revoke, one.params))
+    }
+  })
+
   it('drops what the token says is zero, and names what it could not read', async () => {
     setNodes({ tron: { address: V.tron.address }, tronscan: [pair(V.tronRevoke.token, V.tronRevoke.spender)], allowance: { [key]: 0n } })
     expect((await get(`/approvals/tron/${V.tron.address}`)).body).toMatchObject({ approvals: [], partial: false })

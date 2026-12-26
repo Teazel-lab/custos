@@ -6,6 +6,7 @@ import { decodeKey, keyBytes } from './stellar/strkey'
 import { concat, write } from './stellar/xdr'
 import { Builder, toBase64, toBoc } from './ton/cell'
 import { addressBytes, bytesToHex, evmHex, hexBytes, sha256 } from './tron/address'
+import { tronToken } from './tron/tokens'
 
 /**
  * Unsigned revoke transactions for the chains that are not EVM ones. Pure: no network, no keys, no signing, and no import
@@ -74,6 +75,17 @@ export const CHAIN_OF: Readonly<Record<ChainRevoke['type'], NonEvmChain>> = {
   solana_revoke: 'solana', tron_approve_zero: 'tron', near_delete_key: 'near', stellar_remove_trustline: 'stellar', stellar_remove_signer: 'stellar',
   starknet_approve_zero: 'starknet', starknet_remove_operator: 'starknet', sui_revoke_allowance: 'sui', ton_remove_plugin: 'ton', ton_remove_extension: 'ton',
 }
+
+/** Sun. An approve costs far less, and what is not used is not taken. The code of USDT can cost extra energy when it is busy. */
+const TRON_FEE = 100_000_000
+/**
+ * For a token Custos does not know. Its contract is untrusted and can burn all of the limit, whatever an estimate says. At 100
+ * sun per unit this pays for 200,000 energy, and an ordinary approve needs 10,000 to 30,000.
+ */
+const TRON_FEE_UNKNOWN = 20_000_000
+
+/** The most that taking away an allowance on this token may cost. The page checks the same limit. */
+export const tronFeeLimit = (token: string): number => (tronToken(token) ? TRON_FEE : TRON_FEE_UNKNOWN)
 
 const PASSPHRASE = 'Public Global Stellar Network ; September 2015'
 
