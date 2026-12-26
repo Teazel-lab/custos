@@ -761,6 +761,66 @@ describe('what only one chain has', () => {
     }, 20_000)
   })
 
+  describe('Starknet: the same request again, when the simulation shows another amount', () => {
+    const [APP, THIEF] = [`0x${'bad'.padStart(64, '0')}`, `0x${'7e1f'.padStart(64, '0')}`]
+    const ONE = 10n ** 18n
+    const request = { chain: 'starknet', account: STARK, calls: [{ contract_address: APP, entrypoint: 'run', calldata: [] }] }
+    const spends = (amount: bigint) => {
+      const inside = { contract_address: STRK, entry_point_selector: '0x1', caller_address: APP, calldata: [], calls: [], is_reverted: false, events: [{ order: 0, keys: [selectorFromName('Transfer'), STARK, THIEF], data: [`0x${amount.toString(16)}`, '0x0'] }] }
+      setNodes({ ...WALLETS.starknet.nodes, starknetTrace: { contract_address: STARK, entry_point_selector: '0x1', caller_address: '0x0', calldata: [], events: [], calls: [inside], is_reverted: false } })
+      // The answer of the first check is no longer in the cache.
+      for (const key of kv.store.keys()) if (key.startsWith('check:')) kv.store.delete(key)
+    }
+    const found = (out: CheckResponse) => out.reasons.map((item) => item.code).filter((code) => code.startsWith('POLICY_'))
+    const viaMcp = async () => ((await (await call('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: request } }, { accept: 'application/json, text/event-stream' })).json()) as { result: { structuredContent: CheckResponse } }).result.structuredContent
+    const check = async (hash?: string) => {
+      const expiry = now() + 30
+      const headers: Record<string, string> = hash ? { 'x-custos-agent-auth': `${expiry}.${Buffer.from(JSON.stringify(prove('starknet', chainSpendAuthMessage('starknet', hash, expiry)))).toString('base64url')}` } : {}
+      return (await (await call('POST', '/check', request, headers)).json()) as CheckResponse
+    }
+    const spent = () => {
+      const { buckets, recent } = JSON.parse(kv.store.get(`policy-spend:starknet:${STARK}`)!) as { buckets: Record<string, string>; recent: unknown[] }
+      return { total: Object.values(buckets).reduce((sum, item) => sum + BigInt(item), 0n), rows: recent.length }
+    }
+
+    it('takes off what was counted for it, and not what it comes to now', async () => {
+      store('starknet', { dailyCap: n(10n * ONE) })
+      spends(ONE)
+      const hash = (await check()).policy!.requestHash!
+      expect((await check(hash)).policy).toMatchObject({ spendRecorded: true })
+      expect(spent()).toEqual({ total: ONE, rows: 1 })
+      // Counted once: the request itself still fits, also up to the whole cap.
+      expect(found(await check(hash))).toEqual([])
+      expect(spent()).toEqual({ total: ONE, rows: 1 })
+      spends(5000n * ONE)
+      for (const out of [await check(), await check(hash), await viaMcp()]) {
+        expect(out.verdict).toBe('danger')
+        expect(found(out)).toEqual(['POLICY_DAILY_CAP'])
+        expect(out.reasons.find((item) => item.code === 'POLICY_DAILY_CAP')!.message).toContain(`${5000n * ONE}`)
+      }
+      expect(spent()).toEqual({ total: ONE, rows: 1 })
+    })
+
+    it('adds the difference when it comes to more and still fits, and nothing when it comes to less', async () => {
+      store('starknet', { dailyCap: n(10n * ONE) })
+      spends(ONE)
+      const hash = (await check()).policy!.requestHash!
+      await check(hash)
+      spends(10n * ONE)
+      const more = await check(hash)
+      expect(found(more)).toEqual([])
+      expect(more.policy).toMatchObject({ spendRecorded: true })
+      expect(spent()).toEqual({ total: 10n * ONE, rows: 1 })
+      spends(2n * ONE)
+      expect((await check(hash)).policy).toMatchObject({ spendRecorded: false })
+      expect(spent()).toEqual({ total: 10n * ONE, rows: 1 })
+      // A row from before the amount was kept takes nothing off.
+      const stored = JSON.parse(kv.store.get(`policy-spend:starknet:${STARK}`)!) as { recent: unknown[][] }
+      kv.store.set(`policy-spend:starknet:${STARK}`, JSON.stringify({ ...stored, recent: stored.recent.map((row) => row.slice(0, 2)) }))
+      expect(found(await check())).toEqual(['POLICY_DAILY_CAP'])
+    })
+  })
+
   describe('Starknet: a call to an unknown contract without a simulation that shows what it does', () => {
     const [APP, THIEF] = [`0x${'bad'.padStart(64, '0')}`, `0x${'7e1f'.padStart(64, '0')}`]
     const body = (contract: string, entrypoint: string, calldata: string[]) => ({ chain: 'starknet', account: STARK, calls: [{ contract_address: contract, entrypoint, calldata }] })

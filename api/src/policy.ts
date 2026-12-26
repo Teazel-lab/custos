@@ -348,10 +348,12 @@ export function publicPolicy(chainId: ChainKey, agent: string, stored: StoredPol
   }
 }
 
+/** When a request was counted, its id and how much was counted for it. Rows from before the amount was kept have none. */
+type Counted = [at: number, id: string, amount?: string]
 /** Running spend per hour bucket (wei, keyed by hour index) plus the recent request ids that dedupe a repeat check. Fixed size. */
 interface Spend {
   buckets: Record<string, string>
-  recent: Array<[number, string]>
+  recent: Counted[]
 }
 
 async function readSpend(kv: KvStore, chainId: ChainKey, agent: string, now: number): Promise<Spend> {
@@ -372,9 +374,15 @@ async function readSpend(kv: KvStore, chainId: ChainKey, agent: string, now: num
     if (/^\d+$/.test(hour) && Number(hour) >= oldest && typeof wei === 'string' && /^\d{1,78}$/.test(wei)) buckets[hour] = wei
   }
   const recent = Array.isArray(record.recent)
-    ? record.recent.filter((row): row is [number, string] => Array.isArray(row) && typeof row[0] === 'number' && typeof row[1] === 'string' && row[0] > now - DEDUPE_SECONDS)
+    ? record.recent.filter((row): row is Counted => Array.isArray(row) && typeof row[0] === 'number' && typeof row[1] === 'string' && row[0] > now - DEDUPE_SECONDS)
     : []
   return { buckets, recent }
+}
+
+/** What was already counted for a request. Nothing when the row does not say, so then the request counts once more. */
+function countedFor(spend: Spend, requestId: string): bigint {
+  const amount = spend.recent.find((row) => row[1] === requestId)?.[2]
+  return typeof amount === 'string' && /^\d{1,78}$/.test(amount) ? BigInt(amount) : 0n
 }
 
 function spentTotal(spend: Spend): bigint {
@@ -516,18 +524,20 @@ async function enforceCap(env: AppEnv, { chain, agent, value, policy, hash, requ
   const unit = unitOf(chain)
   let spend: Spend = { buckets: {}, recent: [] }
   let spendOk = true
+  // A repeat of the same request inside the dedupe window is the same payment, so it is not added twice. What was counted for it is
+  // taken off, and not what it comes to now: a simulation can show another amount the second time.
+  let counted = 0n
   if (policy.dailyCap !== null) {
     try {
       spend = await readSpend(env.CACHE, chain, agent, now)
+      counted = countedFor(spend, requestId)
     } catch {
       spendOk = false
     }
     if (!spendOk) {
       reasons.push(policyReason('POLICY_UNAVAILABLE', 'warn', 'The daily spend total could not be read, so the daily cap was not enforced.'))
     } else {
-      // A repeat of the same request inside the dedupe window is the same payment, so it is not added twice.
-      const repeat = spend.recent.some((row) => row[1] === requestId)
-      const prior = spentTotal(spend) - (repeat ? value : 0n)
+      const prior = spentTotal(spend) - counted
       if (prior + value > BigInt(policy.dailyCap)) {
         reasons.push(policyReason('POLICY_DAILY_CAP', 'danger', `This would bring the last 24 hours to ${prior + value} ${unit}, above your daily cap of ${policy.dailyCap} ${unit}.`))
       }
@@ -537,13 +547,12 @@ async function enforceCap(env: AppEnv, { chain, agent, value, policy, hash, requ
   const final = upgrade(result, reasons, { applied: true, hash })
   let recorded = false
   // Only a check signed by the agent itself adds to the cap, so a third party naming this wallet as the sender cannot use it up.
-  if (
-    policy.dailyCap !== null && spendOk && final.verdict !== 'danger' && value > 0n &&
-    !spend.recent.some((row) => row[1] === requestId) && (await isAuthorized())
-  ) {
+  // A repeat that comes to more than was counted adds the difference, and one that comes to less changes nothing.
+  if (policy.dailyCap !== null && spendOk && final.verdict !== 'danger' && value > counted && (await isAuthorized())) {
     const hour = String(Math.floor(now / 3600))
-    spend.buckets[hour] = (BigInt(spend.buckets[hour] ?? '0') + value).toString()
-    spend.recent = [...spend.recent, [now, requestId] as [number, string]].slice(-MAX_RECENT_IDS)
+    spend.buckets[hour] = (BigInt(spend.buckets[hour] ?? '0') + value - counted).toString()
+    const earlier = spend.recent.find((row) => row[1] === requestId)
+    spend.recent = [...spend.recent.filter((row) => row !== earlier), [earlier?.[0] ?? now, requestId, value.toString()] satisfies Counted].slice(-MAX_RECENT_IDS)
     recorded = await cachePut(env.CACHE, spendKey(chain, agent), JSON.stringify(spend), DAY_SECONDS + 3600)
   }
   return policy.dailyCap !== null ? { ...final, policy: { ...final.policy!, spendRecorded: recorded } } : final
