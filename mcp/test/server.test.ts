@@ -68,7 +68,7 @@ describe("stdio tools", () => {
         expect(check?.description).toContain("authorizationList when the transaction has one");
         // The hosted tool says the same about the new fields.
         const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
-        const poisoning = /For an EVM, Solana, Tron, TON or NEAR check you may add recentAddresses[^"']*/.exec(check?.description ?? "")?.[0].split(". Custos then")[0] ?? "missing";
+        const poisoning = /For an EVM, Solana, Tron, TON, NEAR or Stellar check you may add recentAddresses[^"']*/.exec(check?.description ?? "")?.[0].split(". Custos then")[0] ?? "missing";
         expect(hosted).toContain(poisoning);
       } finally {
         await session.close();
@@ -137,14 +137,14 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const instructions = session.client.getInstructions() ?? "";
-      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check", "get explicit user consent", "custos_check_signature", "chain solana: transaction, signer", "starknet: account, calls", "sui: transaction, sender", "Tron", "tron: transaction", "TON", "ton: transaction", "NEAR", "near: transaction", "do not sign or submit", "times out"]) {
+      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check", "get explicit user consent", "custos_check_signature", "chain solana: transaction, signer", "starknet: account, calls", "sui: transaction, sender", "Tron", "tron: transaction", "TON", "ton: transaction", "NEAR", "near: transaction", "Stellar", "stellar: transaction, signer", "do not sign or submit", "times out"]) {
         expect(instructions).toContain(phrase);
       }
-      // The wording for the other chains stays as it was before Tron, which adds 25 characters to the 1,199, TON, which adds 23, and NEAR, which adds 25.
+      // The wording for the other chains stays as it was before Tron, which adds 25 characters to the 1,199, TON, which adds 23, NEAR, which adds 25, and Stellar, which adds 39.
       for (const phrase of ["BLOCK (danger): stop, do not sign or submit; say why.", "show it; get an explicit yes.", "Safe still needs wallet confirmation.", "times out or is rate limited", "recheck on change", "(approve, permit, setApprovalForAll)"]) {
         expect(instructions).toContain(phrase);
       }
-      expect(instructions.length).toBeLessThanOrEqual(1272);
+      expect(instructions.length).toBeLessThanOrEqual(1311);
       // The hosted server keeps its own copy of the same text.
       const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
       const block = /const PRESIGN_INSTRUCTIONS =\n([\s\S]*?)\n\n/.exec(hosted)?.[1] ?? "";
@@ -317,7 +317,7 @@ describe("stdio tools", () => {
         const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
         const properties = (check?.inputSchema.properties ?? {}) as Record<string, { enum?: string[]; items?: { required?: string[] } }>;
         expect(Object.keys(properties)).toEqual(expect.arrayContaining(["chainId", "chain", "transaction", "signer", "account", "calls"]));
-        expect(properties.chain?.enum).toEqual(["solana", "starknet", "sui", "tron", "ton", "near"]);
+        expect(properties.chain?.enum).toEqual(["solana", "starknet", "sui", "tron", "ton", "near", "stellar"]);
         expect(properties.calls?.items?.required).toEqual(["contract_address", "entrypoint", "calldata"]);
         expect(check?.description).toContain("Starknet");
       } finally {
@@ -726,6 +726,102 @@ describe("stdio tools", () => {
           const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
           expect(result.isError, name).toBe(true);
           expect(result.content[0]?.text, name).toContain("not supported on NEAR yet");
+        }
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
+  describe("Stellar", () => {
+    const WALLET = "GCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYOJR";
+    const FRIEND = "GCATS5YOVB6ROX2WUNKGNQ2MP3GMXDMKSG2O4N5CLX3A6W4PZGZZI55U";
+    const CONTRACT = "CAEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQTD2L";
+    const MUXED = "MCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYAAAAAAAAAAAAUWOC";
+    /** The seed of a test account that controls nothing. */
+    const SEED = "SAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC5MY";
+    const XDR = "AAAAAgAAAACKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXAAAAGQAAAAAAAATiQAAAAAAAAAAAAAAAQAAAAAAAAABAAAAAIE5dw6ofRdfVqNUZsNMfszLjYqRtO43ol32D1uPybOUAAAAAAAAAAAAmJaAAAAAAAAAAAA=";
+    const PASSPHRASE = "Public Global Stellar Network ; September 2015";
+    const answer = {
+      chain: "stellar", signer: WALLET, source: WALLET, requestType: "transaction", verdict: "warn", score: 85, complete: false,
+      providers: { goplus: "skipped", honeypot: "skipped", scamSniffer: "skipped", registry: "skipped" },
+      reasons: [{ code: "stellar_transfer", severity: "info", message: "Payment.", explanation: "This sends 1 XLM." }], operations: [], hash: "ab",
+      simulation: { mode: "call", success: true, revertReason: null, assetChanges: [], approvals: [] },
+      coverage: { simulation: "not_needed", accountState: "ok", unchecked: [], notes: [] },
+      explanation: "Verdict: warn.", summary: "Check it.", checkedAt: "2026-12-25T00:00:00.000Z",
+    };
+
+    it("accepts base64, a link and JSON, and posts only the declared fields", async () => {
+      const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json(answer));
+      const session = await connect(fetchMock as unknown as typeof fetch);
+      try {
+        for (const args of [
+          { chain: "stellar", transaction: XDR, signer: WALLET }, { chain: "stellar", transaction: XDR }, { chain: "stellar", transaction: XDR, signer: MUXED }, { chain: "stellar", transaction: XDR, signer: CONTRACT, recentAddresses: [FRIEND] },
+          { chain: "stellar", transaction: `web+stellar:tx?xdr=${encodeURIComponent(XDR)}&msg=hello`, signer: WALLET }, { chain: "stellar", transaction: JSON.stringify({ xdr: XDR, networkPassphrase: PASSPHRASE }), signer: WALLET },
+        ]) {
+          const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
+          expect(result.isError, JSON.stringify(result.content)).toBeUndefined();
+          expect(result.structuredContent).toMatchObject({ verdict: "warn", complete: false, signer: WALLET, source: WALLET });
+          expect(result.structuredContent).not.toHaveProperty("operations");
+          expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toEqual(args);
+        }
+        const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
+        // The hosted tool says the same, apart from the quotes around the chain name.
+        const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
+        const shape = /, transaction \(the transaction envelope in base64 XDR[\s\S]*?or an app contract is incomplete\./.exec(check?.description ?? "")?.[0] ?? "missing";
+        expect(hosted).toContain(shape);
+        expect(shape).toContain("Always send signer");
+        const signer = (check?.inputSchema.properties as Record<string, { description?: string }>).signer?.description ?? "missing";
+        expect(hosted).toContain(signer);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("shows that nobody named the signer", async () => {
+      const session = await connect(vi.fn(async () => Response.json({ ...answer, signer: null })) as unknown as typeof fetch);
+      try {
+        const result = await session.client.callTool({ name: "custos_check", arguments: { chain: "stellar", transaction: XDR } }) as ToolResult;
+        expect(result.structuredContent).toMatchObject({ signer: null, source: WALLET });
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("refuses a bad or mixed call, and a seed, before any request", async () => {
+      const fetchMock = vi.fn();
+      const session = await connect(fetchMock);
+      const words = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+      try {
+        for (const args of [
+          { chain: "stellar" }, { chain: "stellar", transaction: "" }, { chain: "stellar", transaction: "not base64" }, { chain: "stellar", transaction: "{oops" }, { chain: "stellar", transaction: "A".repeat(64_001) }, { chain: "stellar", transaction: `web+stellar:pay?destination=${FRIEND}` },
+          { chain: "stellar", transaction: XDR, signer: "5".repeat(40) }, { chain: "stellar", transaction: XDR, signer: WALLET.toLowerCase() }, { chain: "stellar", transaction: XDR, chainId: 1 }, { chain: "stellar", transaction: XDR, signerId: "alice.near" },
+          // A Stellar address is no Solana key.
+          { chain: "solana", transaction: "AAAA", signer: WALLET },
+        ]) {
+          const result = await session.client.callTool({ name: "custos_check", arguments: args }) as ToolResult;
+          expect(result.isError, JSON.stringify(args).slice(0, 100)).toBe(true);
+        }
+        for (const transaction of [
+          SEED, words, JSON.stringify({ xdr: XDR, address: SEED }), JSON.stringify({ xdr: XDR, note: [`seed: ${SEED}`] }), JSON.stringify({ xdr: XDR, secretKey: "x" }), JSON.stringify({ xdr: XDR, secretSeed: "x" }), JSON.stringify({ xdr: XDR, words: words.split(" ") }),
+          `web+stellar:tx?xdr=${encodeURIComponent(XDR)}&msg=${SEED}`,
+        ]) {
+          const result = await session.client.callTool({ name: "custos_check", arguments: { chain: "stellar", transaction, signer: WALLET } }) as ToolResult;
+          expect(result.isError, transaction).toBe(true);
+          expect(result.content[0]?.text, transaction).toContain("does not accept a key or a seed");
+          expect(result.content[0]?.text).not.toContain(SEED);
+        }
+        const signer = await session.client.callTool({ name: "custos_check", arguments: { chain: "stellar", transaction: XDR, signer: SEED } }) as ToolResult;
+        expect(signer.isError).toBe(true);
+        expect(signer.content[0]?.text).not.toContain(SEED);
+        for (const [name, args] of [
+          ["custos_scan_token", { address: FROM, chainId: "stellar" }], ["custos_list_approvals", { owner: FROM, chainId: "stellar" }], ["custos_get_policy", { address: FROM, chainId: "stellar" }],
+          ["custos_get_reputation", { address: FROM, chainId: "stellar" }], ["custos_report", { address: FROM, chainId: "stellar" }],
+        ] as const) {
+          const result = await session.client.callTool({ name, arguments: args }) as ToolResult;
+          expect(result.isError, name).toBe(true);
+          expect(result.content[0]?.text, name).toContain("not supported on Stellar yet");
         }
         expect(fetchMock).not.toHaveBeenCalled();
       } finally {

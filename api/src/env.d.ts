@@ -76,6 +76,10 @@ declare global {
     NEAR_RPC_URL?: string
     /** Optional FastNEAR key. Sent to fastnear.com only, as a bearer token. */
     FASTNEAR_API_KEY?: string
+    /** Stellar mainnet Horizon server. Its root must report the mainnet passphrase. Empty uses https://horizon.stellar.org, then https://horizon.stellar.lobstr.co. */
+    STELLAR_HORIZON_URL?: string
+    /** Stellar mainnet RPC for contract calls (simulateTransaction). Its getNetwork must report the mainnet passphrase. Empty uses https://mainnet.sorobanrpc.com, then https://soroban-rpc.mainnet.stellar.gateway.fm. */
+    STELLAR_SOROBAN_RPC_URL?: string
     /** eth_getLogs endpoint for GET /stats. Empty uses the chain 56 plain RPC. */
     STATS_RPC_URL_56?: string
     /** Largest eth_getLogs block range for GET /stats. Empty is 2000. */

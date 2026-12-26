@@ -149,6 +149,13 @@ NEAR_RPC_URL=
 # Optional FastNEAR key. Sent to fastnear.com only, as a bearer token. Use it with NEAR_RPC_URL=https://rpc.mainnet.fastnear.com.
 FASTNEAR_API_KEY=
 
+# Stellar mainnet Horizon server (accounts, signers, balances). Its root must report the mainnet passphrase or it is not used.
+# Empty, wrong-chain or failing falls back to https://horizon.stellar.org, then https://horizon.stellar.lobstr.co.
+STELLAR_HORIZON_URL=
+# Stellar mainnet RPC (simulates contract calls). Its getNetwork must report the mainnet passphrase or it is not used.
+# Empty, wrong-chain or failing falls back to https://mainnet.sorobanrpc.com, then https://soroban-rpc.mainnet.stellar.gateway.fm.
+STELLAR_SOROBAN_RPC_URL=
+
 # Optional. Rewrites the explanation only. The verdict is computed before this call.
 LLM_API_KEY=
 

@@ -269,6 +269,13 @@ test("NEAR is another network, never a covered EVM chain", () => {
   assert.equal(detectChain({ rpcUrl: "https://eth-linear.example.com" }), 1);
 });
 
+test("Stellar is another network, never a covered EVM chain", () => {
+  for (const rpcUrl of ["https://horizon.stellar.org", "https://mainnet.sorobanrpc.com", "https://stellar-mainnet.g.alchemy.com/v2/abc"]) assert.equal(detectChain({ rpcUrl }), null, rpcUrl);
+  for (const rpcUrl of ["https://soroban-rpc.mainnet.stellar.gateway.fm", "https://eth-stellar.example.com", "https://stellar.example.com", "https://stellar.org.example.com", "https://eth-mainnet.g.alchemy.com/v2/stellar"]) assert.equal(detectChain({ rpcUrl }), UNRESOLVED, rpcUrl);
+  // The name must stand alone: "interstellar" is not Stellar.
+  assert.equal(detectChain({ rpcUrl: "https://eth-interstellar.example.com" }), 1);
+});
+
 test("chain detection", () => {
   assert.equal(detectChain(), 56);
   for (const chain of ["56", "bsc", "BNB"]) assert.equal(detectChain({ chain }), 56, chain);

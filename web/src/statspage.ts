@@ -23,6 +23,7 @@ export const CHAIN_NAMES: Readonly<Record<string, string>> = {
   tron: 'Tron',
   ton: 'TON',
   near: 'NEAR',
+  stellar: 'Stellar',
   '999': 'HyperEVM',
   '43114': 'Avalanche',
   '10': 'Optimism',
