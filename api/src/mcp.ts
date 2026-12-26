@@ -908,7 +908,7 @@ async function suiCheckTool(env: AppEnv, args: object, ctx?: Background): Promis
   const input = parseSuiTx(args)
   const cached = await cachedSuiCheck(mcpGoPlus(env), input)
   if (!cached.hit) logSuiCheck('mcp', 'free', cached.result)
-  const result = await applyChainPolicy(env, 'sui', input.request.sender, () => suiFacts(input, cached.result), cached.result, requestTextOf(args))
+  const result = await applyChainPolicy(env, 'sui', input.request.sender, () => suiFacts(input, cached.result, cached.policyView), cached.result, requestTextOf(args))
   trackSuiCheck(ctx, env.CACHE, input.request.sender, result.verdict)
   return checkView(result)
 }

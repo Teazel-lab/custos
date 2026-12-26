@@ -434,6 +434,17 @@ export function pulled(facts: Facts, type: string): bigint {
   return rest > 0n ? rest : 0n
 }
 
+/**
+ * SUI that leaves the wallet as coins or as stake, in MIST, for a spending limit. Null when some of it has no amount: a
+ * FungibleStakedSui counts shares of a pool, a StakedSui inside a container is not listed with its principal, and an object that
+ * was not read can be either of them.
+ */
+export function suiSpent(facts: Facts): bigint | null {
+  if (!facts.effects?.success || facts.effects.truncated) return null
+  const isUnknown = facts.leaving.some((item) => item.how !== 'open' && (item.type === FUNGIBLE_STAKED_SUI || (item.type === STAKED_SUI && item.principal === 0n)))
+  return isUnknown ? null : outflow(facts, SUI_TYPE)
+}
+
 /** Every coin the sender loses, out of the wallet balance or out of something else they control. */
 export function outflows(facts: Facts): [type: string, amount: bigint][] {
   const types = new Set([...facts.flows.keys(), SUI_TYPE, ...facts.gains.map((gain) => gain.coinType)])

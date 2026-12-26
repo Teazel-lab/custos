@@ -14,6 +14,7 @@ import { addressOf } from './stellar/strkey'
 import { SUI_TYPE } from './sui/address'
 import { collectFacts as collectSui, KNOWN_PACKAGES } from './sui/facts'
 import type { ParsedSui } from './sui/parse'
+import type { SuiPolicyView } from './sui/check'
 import { mainnetAddress } from './ton/address'
 import { bodyReader, type TonBody } from './ton/body'
 import type { ParsedTon } from './ton/parse'
@@ -118,7 +119,8 @@ export function starknetFacts(tx: StarknetTx, result: Simulated): PolicyFacts {
 
 const packageOf = (type: string): string | null => /^0x[0-9a-f]{64}(?=::)/.exec(type)?.[0] ?? null
 
-export function suiFacts(input: ParsedSui, result: Seen & { coverage: { simulation: string } }): PolicyFacts {
+/** `view` is what the check saw of staked SUI, which is an object and not a coin. Without it there is no amount. */
+export function suiFacts(input: ParsedSui, result: Simulated, view: SuiPolicyView | undefined): PolicyFacts {
   const { data } = input
   const own = data.sender
   const said = collectSui(data, { kind: 'unavailable' })
@@ -143,10 +145,10 @@ export function suiFacts(input: ParsedSui, result: Seen & { coverage: { simulati
   const simulated = result.coverage.simulation === 'ok' && !isCut(result)
   return {
     // A coin object is only an id in the bytes. What is in it shows in the simulation alone.
-    value: simulated ? netOut(result, SUI_TYPE, own) : null,
+    value: simulated && view && view.spent !== null ? most(netOut(result, SUI_TYPE, own), BigInt(view.spent)) : null,
     targets: targets.list, unlimited: said.allowances.some((item) => item.cap === null) || result.simulation.approvals.some((item) => item.owner === own && item.unlimited),
     opaque: !simulated || said.packages.length > 0 || said.publishes || said.upgrades.length > 0,
-    unread: isCut(result) || said.sendsTo.includes(null) || said.allowances.some((item) => item.spender === null) || result.simulation.assetChanges.some((move) => move.from === own && move.to === 'unknown' && said.packages.length === 0),
+    unread: isCut(result) || result.coverage.simulation === 'partial' || said.sendsTo.includes(null) || said.allowances.some((item) => item.spender === null) || result.simulation.assetChanges.some((move) => move.from === own && move.to === 'unknown' && said.packages.length === 0),
   }
 }
 

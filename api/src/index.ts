@@ -308,7 +308,7 @@ async function suiCheck(env: AppEnv, ctx: Background | undefined, plan: string, 
   const input = parseSuiTx(body)
   const cached = await cachedSuiCheck(env, input)
   if (!cached.hit) logSuiCheck('check', plan, cached.result)
-  const result = await withPolicy(env, 'sui', input.request.sender, () => suiFacts(input, cached.result), cached.result, request, body)
+  const result = await withPolicy(env, 'sui', input.request.sender, () => suiFacts(input, cached.result, cached.policyView), cached.result, request, body)
   trackSuiCheck(ctx, env.CACHE, input.request.sender, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   return checkBody(result)

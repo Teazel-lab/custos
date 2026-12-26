@@ -7,7 +7,7 @@ import type { AppEnv, CheckResponse, Providers, ValueUsd } from '../types'
 import { compareValue, isComparable } from '../value'
 import { SUI_TYPE, USDC_TYPE } from './address'
 import { analyze, capChanges, gasAtStake, valueFlows, type Analysis, type ExplainedReason, type GapKind } from './analyze'
-import { collectFacts, outflows, type Facts } from './facts'
+import { collectFacts, outflows, suiSpent, type Facts } from './facts'
 import type { ParsedSui, SuiTx } from './parse'
 import { clip, coverageExplanation, coverageMessage, summarize } from './plain'
 import { loadSuiTokens, type SuiTokenRead } from './reputation'
@@ -27,7 +27,8 @@ export interface SuiCoverage {
   tokenReputation: 'ok' | 'missing' | 'not_needed'
   /** GoPlus address security, Honeypot.is and ScamSniffer do not cover Sui (checked 23 Dec 2026). */
   addressReputation: 'unavailable'
-  simulation: 'ok' | 'reverted' | 'unavailable' | 'wrong_chain'
+  /** `partial`: it ran, but some of the objects it changed could not be read. */
+  simulation: 'ok' | 'partial' | 'reverted' | 'unavailable' | 'wrong_chain'
   /** Recipients, spenders, packages and coin types that could not be checked. */
   unchecked: string[]
   notes: string[]
@@ -52,7 +53,7 @@ export async function runSuiCheck(env: AppEnv, input: ParsedSui, parent?: AbortS
 }
 
 /** `isFinal` is false when a source was down or answered in part, so the same check may say more in a moment. */
-async function judgeSui(env: AppEnv, input: ParsedSui, parent?: AbortSignal): Promise<{ result: SuiCheckResponse; isFinal: boolean }> {
+async function judgeSui(env: AppEnv, input: ParsedSui, parent?: AbortSignal): Promise<{ result: SuiCheckResponse; policyView: SuiPolicyView; isFinal: boolean }> {
   const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
   const { request, data: tx } = input
   const outcome = await simulateSui(env, request.transaction, deadline)
@@ -71,7 +72,7 @@ async function judgeSui(env: AppEnv, input: ParsedSui, parent?: AbortSignal): Pr
   const analysis = analyze({ tx, outcome, facts, tokens, balances, value })
   const isWhole = outcome.kind !== 'unavailable' && outcome.kind !== 'wrong_chain' && !(outcome.kind === 'ok' && outcome.effects.truncated)
   const isFinal = isWhole && tokens.failed.size === 0 && !analysis.gaps.some((gap) => gap.kind === 'balance')
-  return { result: respond(tx.sender, outcome, facts, tokens, analysis, value), isFinal }
+  return { result: respond(tx.sender, outcome, facts, tokens, analysis, value), policyView: { spent: suiSpent(facts)?.toString() ?? null }, isFinal }
 }
 
 /**
@@ -136,7 +137,7 @@ function respond(sender: string, outcome: SuiOutcome, facts: Facts, tokens: SuiT
     coverage: {
       tokenReputation: kinds.has('token') ? 'missing' : facts.coinTypes.length > 0 ? 'ok' : 'not_needed',
       addressReputation: 'unavailable',
-      simulation: outcome.kind === 'ok' ? (outcome.effects.success ? 'ok' : 'reverted') : outcome.kind === 'rejected' ? 'reverted' : outcome.kind,
+      simulation: outcome.kind === 'ok' ? (!outcome.effects.success ? 'reverted' : outcome.effects.truncated ? 'partial' : 'ok') : outcome.kind === 'rejected' ? 'reverted' : outcome.kind,
       unchecked,
       notes: [
         'GoPlus checks coins on Sui. It has no address data for Sui, and Honeypot.is, ScamSniffer and the Custos registry do not cover Sui, so recipients and packages cannot be checked.',
@@ -147,8 +148,16 @@ function respond(sender: string, outcome: SuiOutcome, facts: Facts, tokens: SuiT
   }
 }
 
+/** What a spending policy looks at besides the result. */
+export interface SuiPolicyView {
+  /** MIST that leave the wallet as coins or as stake. Null: not known. */
+  spent: string | null
+}
+
 export interface CachedSuiCheck {
   result: SuiCheckResponse
+  /** Kept next to the result in the cache, and never sent to the caller. */
+  policyView?: SuiPolicyView
   hit: boolean
 }
 
@@ -158,14 +167,15 @@ export async function cachedSuiCheck(env: AppEnv, input: ParsedSui): Promise<Cac
   const cached = await cacheGet(env.CACHE, key)
   if (cached !== null) {
     try {
-      return { result: JSON.parse(cached) as SuiCheckResponse, hit: true }
+      const { policyView, ...result } = JSON.parse(cached) as SuiCheckResponse & { policyView?: SuiPolicyView }
+      return { result, hit: true, ...(policyView ? { policyView } : {}) }
     } catch {
       // A corrupt entry is a miss.
     }
   }
-  const { result, isFinal } = await judgeSui(env, input)
-  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify(result), CHECK_TTL)
-  return { result, hit: false }
+  const { result, policyView, isFinal } = await judgeSui(env, input)
+  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify({ ...result, policyView }), CHECK_TTL)
+  return { result, policyView, hit: false }
 }
 
 export async function suiRequestHash(request: SuiTx): Promise<string> {

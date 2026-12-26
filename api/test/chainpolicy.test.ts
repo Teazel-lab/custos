@@ -755,7 +755,7 @@ describe('what only one chain has', () => {
     const { parseSuiTx } = await import('../src/sui/parse')
     const input = parseSuiTx({ chain: 'sui', sender: V.suiEd25519.address, transaction: V.suiTx.transfer })
     const SUI = `0x${'2'.padStart(64, '0')}::sui::SUI`
-    const facts = (assetChanges: unknown[], simulation = 'ok') => suiFacts(input, { simulation: { assetChanges, approvals: [] }, coverage: { simulation } } as never)
+    const facts = (assetChanges: unknown[], simulation = 'ok', spent: string | null = '0') => suiFacts(input, { simulation: { assetChanges, approvals: [] }, coverage: { simulation } } as never, { spent })
     const change = { asset: SUI, from: V.suiEd25519.address, to: V.suiTx.friend, amount: '1000000000' }
     expect(facts([change])).toMatchObject({ value: 1_000_000_000n, opaque: false, unread: false, unlimited: false })
     expect(facts([change]).targets.map((item) => [item.label, item.isBuiltin ?? false])).toEqual([[V.suiTx.friend, false], [SUI, true]])

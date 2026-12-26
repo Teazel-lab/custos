@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { clearGoPlusRateLimitForTests, GOPLUS_RATE_LIMIT_KEY } from '../src/goplus'
 import { handle } from '../src/index'
+import { normalizePolicy, policyHash } from '../src/policy'
 import { coinTypeOf, normalizeAddress, normalizeType, SUI_TYPE, USDC_TYPE } from '../src/sui/address'
 import { SWEEP_AT } from '../src/sui/analyze'
 import { TOKEN_CAP, type SuiCheckResponse } from '../src/sui/check'
@@ -927,6 +928,54 @@ describe('Sui stake', () => {
     // Bought for someone else.
     install({ balances, balanceChanges: [flow(SENDER, -9n * SUI - GAS)], objects: [stake(null, by(STRANGER), 9n * SUI)] })
     expect(codes(await check(payload), 'danger')).toEqual(['balance_drain'])
+  })
+
+  describe('with a spending limit in SUI', () => {
+    const policyOf = async (policy: Record<string, unknown>, sent: object, kv = new Kv()) => {
+      const normal = normalizePolicy(policy, 'sui')
+      kv.store.set(`policy:sui:${SENDER}`, JSON.stringify({ policy: normal, hash: policyHash(normal), owner: null, nonce: 1, updatedAt: 'x' }))
+      const out = await check(sent, env(kv))
+      expect(JSON.stringify(out)).not.toContain('policyView')
+      return { verdict: out.verdict, codes: codes(out).filter((code) => code.startsWith('POLICY_')), text: out.reasons.map((item) => item.message).join(' ') }
+    }
+    const balances = { [SUI_TYPE]: 100_000n * SUI }
+
+    it('counts staked SUI that is given away', async () => {
+      for (const [objects, balanceChanges, spent] of [
+        [[stake(by(SENDER), by(STRANGER), 5n * SUI)], [flow(SENDER, -GAS)], 5n],
+        // Split off and sent, bought for somebody else, and next to a coin.
+        [[stake(by(SENDER), by(SENDER), 9n * SUI, 6n * SUI), stake(null, by(STRANGER), 3n * SUI)], [flow(SENDER, -GAS)], 3n],
+        [[stake(null, by(STRANGER), 9n * SUI)], [flow(SENDER, -9n * SUI - GAS)], 9n],
+        [[stake(by(SENDER), by(STRANGER), 5n * SUI)], [flow(SENDER, -2n * SUI - GAS), flow(STRANGER, 2n * SUI)], 7n],
+      ] as [unknown[], unknown[], bigint][]) {
+        const kv = new Kv()
+        install({ balances, balanceChanges, objects })
+        const over = await policyOf({ maxValuePerTx: String(spent * SUI - 1n), dailyCap: String(spent * SUI - 1n) }, payload, kv)
+        expect(over).toMatchObject({ verdict: 'danger', codes: ['POLICY_MAX_VALUE', 'POLICY_DAILY_CAP'] })
+        expect(over.text).toContain(`Value ${spent * SUI} MIST`)
+        // The second time the check comes from the cache, which has to know the amount too.
+        expect((await policyOf({ maxValuePerTx: String(spent * SUI) }, payload, kv)).codes).toEqual([])
+        expect((await policyOf({ maxValuePerTx: String(spent * SUI - 1n) }, payload, kv)).codes).toEqual(['POLICY_MAX_VALUE'])
+      }
+    })
+
+    it('does not count stake that stays or is redeemed', async () => {
+      for (const [objects, sui] of [[[stake(null, by(SENDER), 9n * SUI)], -9n], [[stake(by(SENDER), null, 9n * SUI)], 9n], [[stake(by(SENDER), by(SENDER), 9n * SUI)], 0n]] as [unknown[], bigint][]) {
+        install({ balances, balanceChanges: [flow(SENDER, sui * SUI - GAS)], objects })
+        expect((await policyOf({ maxValuePerTx: '1', dailyCap: '1' }, sendSui(SENDER))).codes).toEqual([])
+      }
+    })
+
+    it('has no amount for stake that is not measured in SUI, or for objects that were not all read', async () => {
+      install({ balances, objects: [change(FUNGIBLE, by(SENDER), by(STRANGER))] })
+      expect(await policyOf({ maxValuePerTx: String(1_000n * SUI) }, payload)).toMatchObject({ verdict: 'danger', codes: ['POLICY_UNVERIFIED_VALUE'] })
+      for (const [policy, expected] of [[{ dailyCap: String(SUI) }, 'POLICY_UNVERIFIED_VALUE'], [{ blocklist: [APP] }, 'POLICY_UNVERIFIED_CALLDATA'], [{ denyUnlimitedApprovals: true }, 'POLICY_UNLIMITED_APPROVAL']] as const) {
+        install({ balances, more: true })
+        expect(await policyOf(policy, payload)).toMatchObject({ verdict: 'danger', codes: [expected] })
+      }
+      install({ balances, more: true })
+      expect((await check(payload)).coverage.simulation).toBe('partial')
+    })
   })
 
   it('does not let stake that stays hide a drain of the liquid SUI', async () => {
