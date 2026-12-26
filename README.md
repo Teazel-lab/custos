@@ -1559,15 +1559,15 @@ Set `RPC_URL_56` and `RPC_URL_97` separately. A mainnet Alchemy URL will not ans
 
 ## Website
 
-`web/` is the static site for custosprotocol.com. It calls this API from the browser and asks the user's own wallet to confirm `activate` or `report`. It does not take a key. `/wallet/<address>` is a read-only audit trail of one wallet (see Wallet audit trail). The dashboard links each verified user there by address and has a search box that accepts only a 0x address, not an Agent ID handle. Local dev and Cloudflare deploy steps are in `web/README.md`.
+`web/` is the static site for custosprotocol.com. It calls this API from the browser and asks the user's own wallet to confirm `activate` or `report`. It does not take a wallet key, and it does not send a Custos API key, so a transaction check on `/scanner` is refused. `/wallet/<address>` is a read-only audit trail of one wallet (see Wallet audit trail). The dashboard links each verified user there by address and has a search box that accepts only a 0x address, not an Agent ID handle. Local dev and Cloudflare deploy steps are in `web/README.md`.
 
 ## Skill
 
-`skill/custos/SKILL.md` is an Agent Skill. An agent that loads it POSTs to `https://api.custosprotocol.com/check` before signing on chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. `danger` is block even when `complete` is false: do not sign, and tell the owner. `warn`, or `complete: false` on any other verdict, stops and asks the owner to confirm. `safe` with `complete: true` may go to the owner's wallet, which still confirms it. `skill/custos/scripts/check.mjs` prints that action. It does not take a key.
+`skill/custos/SKILL.md` is an Agent Skill. An agent that loads it POSTs to `https://api.custosprotocol.com/check` before signing on chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. `danger` is block even when `complete` is false: do not sign, and tell the owner. `warn`, or `complete: false` on any other verdict, stops and asks the owner to confirm. `safe` with `complete: true` may go to the owner's wallet, which still confirms it. `skill/custos/scripts/check.mjs` prints that action. It never takes a wallet key. Set `CUSTOS_API_KEY` to the API key of a Custos account and it sends that key with the check. Without it the API refuses the check with a `401`, the script prints the error and exits `1`, and the transaction is unchecked.
 
 ## Automatic Pre-Sign Protection
 
-Three layers make an agent check a BSC (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) transaction before it is signed. Custos only returns a verdict. None of these layers signs, sends, or asks for a key, and none replaces the wallet confirmation.
+Three layers make an agent check a BSC (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) transaction before it is signed. Custos only returns a verdict. None of these layers signs, sends, or asks for a wallet key, and none replaces the wallet confirmation. A check needs the API key of a Custos account. The MCP servers and the skill can use one. The Claude Code hook does not send one, so the deployed API refuses its checks and it does not get a verdict (see the table below).
 
 ### MCP instructions and the skill (soft)
 

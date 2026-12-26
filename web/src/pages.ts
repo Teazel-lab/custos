@@ -633,7 +633,7 @@ function renderWalletPage(root: HTMLElement, mode: 'activate' | 'report'): () =>
         el('p', {
           text: mode === 'activate'
             ? 'Connect the wallet you already use in this browser. Custos reads your Agent ID, shows whether the hub marks the wallet protected, and sends activate only when you press the button.'
-            : 'Agent ID holders can file one community report. You confirm CustosRegistry.report in your wallet. Custos does not take a key.',
+            : 'Agent ID holders can file one community report. You confirm CustosRegistry.report in your wallet. Custos does not take a wallet key.',
         }),
       ],
     }),
@@ -1301,7 +1301,7 @@ function useCases(): HTMLElement {
     },
     {
       title: 'Protect a .ai wallet',
-      body: 'Agent ID owners activate protection for that wallet. The first activate checks the .ai token. Custos never asks for a key.',
+      body: 'Agent ID owners activate protection for that wallet. The first activate checks the .ai token. Custos never asks for a wallet key.',
       href: '/activate',
       link: 'Activate',
     },

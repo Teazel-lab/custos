@@ -65,7 +65,7 @@ const USE_CASES: Array<[string, string, string, string]> = [
   ['Add the skill', 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar, it POSTs the transaction and follows the verdict.', '/docs#skill', 'Skill install'],
   ['Plug in the MCP server', 'Add the hosted connector to a client that can send your Custos API key in the Authorization header, or run custosprotocol-mcp with CUSTOS_API_KEY in Cursor or any local MCP client. The agent can then call custos_check before it signs. Without a key, checks are refused.', '/docs#mcp', 'MCP config'],
   ['Call the API', 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value, with your API key in the Authorization header.', '/docs#api', 'curl and fetch'],
-  ['Protect a .ai wallet', 'Agent ID owners activate protection for that wallet. The first activate checks the .ai token. Custos never asks for a key.', '/activate', 'Activate'],
+  ['Protect a .ai wallet', 'Agent ID owners activate protection for that wallet. The first activate checks the .ai token. Custos never asks for a wallet key.', '/activate', 'Activate'],
   ['Check it by hand', 'Scan a token in the scanner and read the verdict and the reasons. Token scans are free and need no API key. A transaction check needs the API key of a Custos account, and the scanner page does not send one. Nothing is signed.', '/scanner', 'Open the scanner'],
   ['Stop a bad swap', 'Trading and DeFi bots refuse honeypots and malicious approvals. Danger means do not sign, even when the check is incomplete. Warn, or an incomplete check that is not danger, stops for the owner.', '/docs#verdicts', 'Verdict rules'],
 ]
@@ -138,7 +138,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
   ],
   '/report': [
     h1('Report'),
-    p('Agent ID holders can file one community report. You confirm CustosRegistry.report in your wallet. Custos does not take a key.'),
+    p('Agent ID holders can file one community report. You confirm CustosRegistry.report in your wallet. Custos does not take a wallet key.'),
     h2('Community registry'),
     p(REGISTRY),
     h2('Wallet'),
@@ -170,7 +170,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
   ],
   '/policies': [
     h1('Policies'),
-    p('Set spending limits for an agent wallet. It works on every EVM chain Custos covers and on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy as a message in your own wallet (personal_sign on EVM chains). Custos never asks for a key, a seed phrase, or a pairing code, and signing sends nothing on-chain.'),
+    p('Set spending limits for an agent wallet. It works on every EVM chain Custos covers and on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy as a message in your own wallet (personal_sign on EVM chains). Custos never asks for a wallet key, a seed phrase, or a pairing code, and signing sends nothing on-chain.'),
   ],
   '/revoke': [
     h1('Revoke approvals'),

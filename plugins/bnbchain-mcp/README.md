@@ -90,10 +90,11 @@ the action as unchecked.
 selectors, and how to convert amounts with the token's decimals.
 
 If the agent can run Node, `scripts/custos-guard.mjs` builds the same calldata and runs the check for it (no
-dependencies, never signs, refuses key-like flags). Before putting a value into one of these commands, check it:
-addresses must match `^0x[0-9a-fA-F]{40}$`, calldata `^0x([0-9a-fA-F]{2})*$`, raw amounts and token ids `^[0-9]+$`,
-and `--chain` must be one of `bsc`, `bsc-testnet`, `base`, `56`, `97`, `8453`. Refuse anything else; never paste
-other text into a shell command.
+dependencies, never signs, refuses key-like flags). It does not send a Custos API key yet, so on the hosted API the
+commands below come back as unchecked: use `custos_check` to get a verdict. Before putting a value into one of these
+commands, check it: addresses must match `^0x[0-9a-fA-F]{40}$`, calldata `^0x([0-9a-fA-F]{2})*$`, raw amounts and token
+ids `^[0-9]+$`, and `--chain` must be one of `bsc`, `bsc-testnet`, `base`, `56`, `97`, `8453`. Refuse anything else;
+never paste other text into a shell command.
 
 ```bash
 node scripts/custos-guard.mjs send    --chain bsc --from <wallet> --recipient <toAddress> --token <tokenAddress> --amount 10 --decimals 18

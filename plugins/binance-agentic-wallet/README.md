@@ -46,7 +46,7 @@ Install it next to the official `binance-agentic-wallet` skill, which does the a
   `npx skills add https://github.com/binance/binance-skills-hub`
 
 Optional: the Custos MCP server (`npx -y custosprotocol-mcp`) provides `custos_check` and `custos_scan_token`, which
-the skill can use instead of the helper or curl.
+the skill can use instead of the helper or curl. `custos_check` needs `CUSTOS_API_KEY` in the server's environment.
 
 ## Tests
 

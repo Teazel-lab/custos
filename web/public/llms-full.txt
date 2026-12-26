@@ -283,7 +283,7 @@ Deterministic, no model involved. Starts at 50; positive points add up to 50. Ti
 
 **Agent Skill.** `skill/custos/SKILL.md` in the repository tells an agent to `POST /check` before signing and to obey the verdict table above. Its helper `node scripts/check.mjs --chain 56 --from 0x… --to 0x… --data 0x --value 0` exits `0` allow, `2` warn, `3` block, `1` failed check. Set `CUSTOS_API_KEY` for it: without the key the check is refused.
 
-**Claude Code hook.** `hooks/custos-pre-sign.mjs` is a `PreToolUse` hook for Bash that checks recognized `baw` and `cast` commands on chains 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480 and 3338: it stops the command on `danger` and asks on `warn` or `complete: false`. It fails open by default; set `CUSTOS_FAIL_CLOSED=1` to stop the command when it cannot check.
+**Claude Code hook.** `hooks/custos-pre-sign.mjs` is a `PreToolUse` hook for Bash that checks recognized `baw` and `cast` commands on chains 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480 and 3338: it stops the command on `danger` and asks on `warn` or `complete: false`. It fails open by default; set `CUSTOS_FAIL_CLOSED=1` to stop the command when it cannot check. It does not send a Custos API key, so the hosted API refuses its checks with `401` and every command it recognizes counts as unchecked: by default the command goes through with an `UNCHECKED` warning on stderr (a few cases, such as a chain it cannot tell, still ask), and with `CUSTOS_FAIL_CLOSED=1` it is stopped. For a check that gets a verdict, use `custos_check`, the skill, or `POST /check` with an API key.
 
 ## Docs
 

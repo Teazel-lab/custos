@@ -18,7 +18,7 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
   },
   '/activate': {
     title: 'Activate — Custos',
-    description: 'Agent ID owners activate Custos protection for their wallet. Custos reads your Agent ID and sends activate only when you press the button. It never asks for a key.',
+    description: 'Agent ID owners activate Custos protection for their wallet. Custos reads your Agent ID and sends activate only when you press the button. It never asks for a wallet key.',
   },
   '/scanner': {
     title: 'Scanner — Custos',
