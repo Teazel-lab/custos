@@ -1,3 +1,4 @@
+import { AnswerTooLarge, cappedJson } from '../capped'
 import type { AppEnv } from '../types'
 import { feltHex, rpcFelt, selectorFromName, shortHex, u256 } from './felt'
 import type { StarknetTx } from './parse'
@@ -19,6 +20,8 @@ export const STARKNET_PUBLIC_RPCS: readonly string[] = [
 const ALLOWED = new Set(['starknet_chainId', 'starknet_getNonce', 'starknet_simulateTransactions', 'starknet_call', 'starknet_getEvents', 'starknet_blockNumber'])
 const CALL_MS = 4_000
 const SIMULATE_MS = 6_000
+/** Bytes of one answer. The trace of a large multicall is the biggest of them. */
+const MAX_ANSWER = 8_000_000
 /** Errors the Starknet JSON-RPC spec defines. */
 const CONTRACT_NOT_FOUND = 20
 const TRANSACTION_EXECUTION_ERROR = 41
@@ -60,7 +63,7 @@ export async function starknetRpc(url: string, method: string, params: unknown, 
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
   if (!response.ok) throw new Error(`starknet rpc http ${response.status}`)
-  const body = (await response.json()) as { result?: unknown; error?: { code?: number; message?: string; data?: unknown } }
+  const body = (await cappedJson(response, MAX_ANSWER)) as { result?: unknown; error?: { code?: number; message?: string; data?: unknown } }
   if (body.error) throw new StarknetRpcError(body.error.message ?? 'rpc error', body.error.code, body.error.data)
   return body.result
 }
@@ -119,6 +122,8 @@ export function invokeV3(tx: StarknetTx, nonce: string): Record<string, unknown>
 export type SimulationOutcome =
   /** `trace` is the node's transaction_trace, untrusted. */
   | { kind: 'ok'; trace: unknown; url: string }
+  /** It ran, but the trace is larger than Custos reads. The called contracts decide how large it gets. */
+  | { kind: 'too_large' }
   /** The node refused to execute the transaction (TRANSACTION_EXECUTION_ERROR): it would fail. */
   | { kind: 'rejected'; reason: string }
   | { kind: 'not_deployed' }
@@ -164,6 +169,7 @@ export async function simulateInvoke(env: AppEnv, tx: StarknetTx, signal?: Abort
       if (!first || typeof first !== 'object' || !first.transaction_trace) continue
       return { kind: 'ok', trace: first.transaction_trace, url }
     } catch (err) {
+      if (err instanceof AnswerTooLarge) return { kind: 'too_large' }
       if (err instanceof StarknetRpcError && err.code === TRANSACTION_EXECUTION_ERROR) {
         const reason = executionError(err.data)
         // A nonce that moved between the two calls (or a node behind its peers) says nothing about the transaction.
@@ -278,7 +284,7 @@ async function callBatch(url: string, calls: { to: string; entrypoint: string; c
     }))),
   })
   if (!response.ok) throw new Error(`starknet rpc http ${response.status}`)
-  const body = await response.json()
+  const body = await cappedJson(response, MAX_ANSWER)
   if (!Array.isArray(body) || body.length !== calls.length) throw new Error('starknet batch')
   const out: (bigint[] | null)[] = calls.map(() => null)
   for (const item of body as { id?: unknown; result?: unknown; error?: { code?: unknown } }[]) {

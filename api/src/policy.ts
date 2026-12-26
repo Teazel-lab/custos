@@ -536,7 +536,13 @@ const named = (targets: PolicyTarget[]): string => `${targets.slice(0, NAMED).ma
  * call data that cannot be decoded does on EVM chains.
  */
 export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, chain: NonEvmChain, agent: string | null, read: () => PolicyFacts, result: T, requestText: string, spendAuth?: string | null): Promise<T> {
-  if (agent === null) return result
+  if (agent === null) {
+    const { value, targets, unlimited, opaque, unread } = safely(read)
+    // A text to log in moves nothing, so no policy could say anything about it.
+    if (value === 0n && targets.length === 0 && !unlimited && !opaque && !unread) return result
+    const field = chain === 'near' ? 'signerId' : chain === 'ton' ? 'wallet' : 'signer'
+    return withPolicyText(result, upgrade(result, [policyReason('POLICY_WALLET_UNKNOWN', 'warn', `The request does not say which wallet signs this, so no policy could be looked up and none was enforced. Send ${field} with the check.`)], { applied: false }))
+  }
   const loaded = await loadPolicy(env, chain, agent, result)
   if ('answer' in loaded) return withPolicyText(result, loaded.answer)
   const { policy, hash } = loaded

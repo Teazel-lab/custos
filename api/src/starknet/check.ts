@@ -20,7 +20,8 @@ export interface StarknetCoverage {
   /** GoPlus, Honeypot.is and ScamSniffer do not cover Starknet (checked 17 Dec 2026). */
   tokenReputation: 'unavailable'
   addressReputation: 'unavailable'
-  simulation: 'ok' | 'reverted' | 'unavailable' | 'wrong_chain' | 'not_deployed'
+  /** `partial`: it ran, but its trace was larger than Custos reads, so transfers and approvals can be missing. */
+  simulation: 'ok' | 'partial' | 'reverted' | 'unavailable' | 'wrong_chain' | 'not_deployed'
   /** Tokens, spenders, recipients and contracts that could not be checked. */
   unchecked: string[]
   notes: string[]
@@ -122,8 +123,10 @@ async function balancesBefore(tx: StarknetTx, outcome: SimulationOutcome, signal
   return balances
 }
 
-function simulationState(kind: SimulationOutcome['kind'], analysis: { simulated: boolean; revertReason: string | null }): StarknetCoverage['simulation'] {
-  if (analysis.simulated) return analysis.revertReason !== null ? 'reverted' : 'ok'
+function simulationState(kind: SimulationOutcome['kind'], analysis: { simulated: boolean; truncated: boolean; revertReason: string | null }): StarknetCoverage['simulation'] {
+  if (analysis.simulated && analysis.revertReason !== null) return 'reverted'
+  if (analysis.truncated) return 'partial'
+  if (analysis.simulated) return 'ok'
   if (kind === 'wrong_chain' || kind === 'not_deployed') return kind
   return 'unavailable'
 }

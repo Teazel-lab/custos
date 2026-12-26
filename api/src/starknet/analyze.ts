@@ -51,6 +51,8 @@ export interface Analysis {
   /** What each call does, in plain English, for the summary. */
   actions: string[]
   simulated: boolean
+  /** The trace was larger, longer or deeper than Custos reads, so transfers and approvals can be missing. */
+  truncated: boolean
   success: boolean
   revertReason: string | null
 }
@@ -129,7 +131,7 @@ function netFlows(account: string, movements: Movement[]): Map<string, bigint> {
  * or null when a price is missing: then every rule is as if there were none.
  */
 export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: ReadonlyMap<string, bigint> = new Map(), value: ValueUsd | null = null): Analysis {
-  const out: Analysis = { reasons: [], approvals: [], assetChanges: [], gaps: [], actions: [], simulated: false, success: false, revertReason: null }
+  const out: Analysis = { reasons: [], approvals: [], assetChanges: [], gaps: [], actions: [], simulated: false, truncated: false, success: false, revertReason: null }
   const decodedApprovals = new Map<string, bigint>()
   const decodedTransfers = new Map<string, bigint>()
   const decodedMovements: Movement[] = []
@@ -157,7 +159,10 @@ export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: Re
         out.reasons.push(reason('nested_revert', 'warn', 'An inner call reverted and the transaction continued.',
           'One of the inner calls failed while the rest went ahead, so the result may not be what the app showed you.'))
       }
-      if (walk.truncated) out.gaps.push({ kind: 'simulation' })
+      if (walk.truncated) {
+        out.truncated = true
+        out.gaps.push({ kind: 'simulation' })
+      }
       for (const approval of walk.approvals) {
         if (approval.owner !== tx.account) continue
         if (approval.all) {
@@ -186,6 +191,9 @@ export function analyze(tx: StarknetTx, outcome: SimulationOutcome, balances: Re
       out.simulated = true
       out.revertReason = sanitizeRevert(outcome.reason) ?? 'execution failed'
       out.reasons.push(reason('reverted', 'warn', REVERTED_MESSAGE, REVERTED_TEXT))
+    } else if (outcome.kind === 'too_large') {
+      out.truncated = true
+      out.gaps.push({ kind: 'simulation' })
     } else if (outcome.kind === 'not_deployed') {
       out.reasons.push(reason('starknet_account_not_deployed', 'info',
         `Account ${tx.account} is not deployed on Starknet mainnet, so the transaction could not be simulated.`,

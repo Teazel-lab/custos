@@ -211,6 +211,8 @@ export function analyze(input: AnalyzeInput): Analysis {
   // ---- danger and warn from instructions
   const approvals = new Map<string, Pending>()
   const sensitive: string[] = []
+  /** The SOL in an account of the signer goes straight to somebody else. Only a simulation says how much that is. */
+  let emptiesOwn = false
   const flagAddress = (list: string[], address: string | null | undefined) => {
     if (!address || address === signer || knownProgram(address) || list.includes(address)) return
     list.push(address)
@@ -228,6 +230,7 @@ export function analyze(input: AnalyzeInput): Analysis {
       const owner = ownerBefore(op.account)
       const handedOver = ops.some((other) => other.kind === 'setAuthority' && other.target === op.account)
       if (owner !== null && owner !== signer && owner === op.destination && !handedOver) continue
+      emptiesOwn = true
       add(`close:${op.account}`, {
         code: 'close_account_to_other',
         severity: 'danger',
@@ -264,6 +267,7 @@ export function analyze(input: AnalyzeInput): Analysis {
       flagAddress(sensitive, op.newAuthority)
     } else if (op.kind === 'withdraw') {
       if (!heldBy(op.authority, signer) || op.destination === signer) continue
+      emptiesOwn = true
       add(`withdraw:${op.account}`, {
         code: 'withdraw_to_other',
         severity: 'danger',
@@ -762,8 +766,11 @@ export function analyze(input: AnalyzeInput): Analysis {
       put(flow.to, [holder])
     }
     let stated = 0n
+    /** With what goes into the signer's own accounts, such as SOL that is wrapped. */
+    let funding = 0n
     for (const [account, { lamports }] of funded) {
       const holder = holderOf(account) ?? wallets.get(account)?.[0] ?? null
+      if (account !== signer) funding += lamports
       if (holder !== signer && account !== signer) stated += lamports
       put(account, [holder])
     }
@@ -773,7 +780,15 @@ export function analyze(input: AnalyzeInput): Analysis {
     for (const program of programs) put(program, [], program !== JUPITER_V6_PROGRAM && knownProgram(program) !== undefined)
     for (const mint of [...sentMints, ...approvals.values(), ...tokenOuts].map((item) => (typeof item === 'string' ? item : item.mint))) if (mint) put(mint, [], mint === NATIVE_MINT)
     const opaque = unknown.length > 0 || programs.has(JUPITER_V6_PROGRAM) || undecoded.length > 0 || top.length < tx.instructions.length || gaps.includes('inner_unavailable')
-    const value = solSeen ? (solOut > stated ? solOut : stated) : opaque ? null : stated
+    // Without the balances of a simulation, nothing says how much SOL sits in the signer's own accounts. So there is no amount
+    // when one of them is emptied to somebody else or pays out wrapped SOL. A plain token transfer does not name its mint. It is
+    // taken for wrapped SOL only when this transaction put SOL into the account, so that an ordinary payment still has an amount.
+    // Whatever else went into the own accounts may have left again by other ways, so it counts, as it does in a simulation.
+    const leavesOwn = emptiesOwn || tokenOuts.some((flow) => {
+      const mint = flow.mint ?? mintOf(flow.from!) ?? (flow.to === null ? null : mintOf(flow.to))
+      return mint === NATIVE_MINT || (mint === null && funded.has(flow.from!))
+    })
+    const value = solSeen ? (solOut > stated ? solOut : stated) : opaque || leavesOwn ? null : funding
     return { value: value?.toString() ?? null, targets, unlimited: approvalList.some((item) => item.unlimited), opaque, unread: hidden }
   }
 

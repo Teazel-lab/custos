@@ -1,6 +1,8 @@
+import { ed25519 } from '@noble/curves/ed25519.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { p256 } from '@noble/curves/nist.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { keccak_256 } from '@noble/hashes/sha3.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { nearDigest, suiDigest, tonDigest, tronDigest, verifyChainSignature } from '../src/chainsign'
 import { handle } from '../src/index'
@@ -8,7 +10,9 @@ import { chainSpendAuthMessage, normalizePolicy, policyHash, policyMessage } fro
 import { isZeroAddress, NON_EVM, NON_EVM_CHAINS, normalizeChainAddress, type NonEvmChain } from '../src/policychain'
 import { nearNonce, signingRequest } from '../src/signing'
 import { messageHash } from '../src/starknet/typed'
-import { isPubkey } from '../src/solana/bytes'
+import { base58Decode, base58Encode, isPubkey, writeCompactU16 } from '../src/solana/bytes'
+import { ATA_PROGRAM, NATIVE_MINT, SYSTEM_PROGRAM, TOKEN_PROGRAM } from '../src/solana/programs'
+import { selectorFromName } from '../src/starknet/felt'
 import { Builder, toBase64, toBoc } from '../src/ton/cell'
 import type { CheckResponse } from '../src/types'
 import { b64, calls, envWith, install, Kv, OTHER_SEED, restore, SEED, setNodes, sign, V, type Nodes } from './chain-harness'
@@ -114,6 +118,22 @@ describe('signatures made by the official SDKs', () => {
     expect(await verify('ton', V.tonV4.raw, { ...V.tonV4, domain: 'custosprotocol.com' }, V.tonV4.timestamp + 5)).toBe(true)
     // SNIP-12 against starknet.js.
     for (const [text, hash] of [[V.text, V.starknet.hash], ['gm', V.starknet.short], ['x'.repeat(93), V.starknet.long]] as const) expect(BigInt(messageHash(text, V.starknet.account))).toBe(BigInt(hash))
+  })
+
+  it('Solana: takes base58 too, although most of those texts also read as base64', async () => {
+    let both = 0
+    for (let i = 0; i < 60; i++) {
+      const text = `${V.text}${i}`
+      const signature = Buffer.from(sign(utf8(text)), 'base64')
+      const base58 = base58Encode(signature)
+      if (base58.length % 4 === 0) both++
+      expect(await verifyChainSignature(envWith(kv), 'solana', V.solana.address, text, base58, now()), base58).toBe(true)
+      expect(await verifyChainSignature(envWith(kv), 'solana', V.solana.address, `${text}.`, base58, now())).toBe(false)
+    }
+    expect(both).toBeGreaterThan(20)
+    for (const bad of [base58Encode(new Uint8Array(63).fill(9)), base58Encode(new Uint8Array(65).fill(9)), b64(new Uint8Array(66).fill(9)), '0'.repeat(88), 'x'.repeat(200)]) {
+      await expect(verify('solana', V.solana.address, bad)).rejects.toThrow(/64-byte Ed25519 signature in base64 or base58/)
+    }
   })
 
   it('SEP-53: accepts the vectors of the specification', async () => {
@@ -295,6 +315,30 @@ describe.each(NON_EVM_CHAINS)('PUT /policy on %s', (chain) => {
     expect([400, 401, 502]).toContain(change.status)
     const read = await (await call('GET', `/policy/${chain}/${encodeURIComponent(agent)}`)).json() as { nonce: number; owner: string }
     expect(read).toMatchObject({ nonce: 1, owner: normalizeChainAddress(chain, stranger) })
+  })
+})
+
+describe('a stored owner on a chain that is not an EVM one', () => {
+  /** The address of the key 0x08..., on the chains where it follows from the key alone. */
+  const OWNERS: [NonEvmChain, string][] = [
+    ['solana', base58Encode(ed25519.getPublicKey(OTHER_SEED))],
+    ['tron', normalizeChainAddress('tron', `41${Buffer.from(keccak_256(secp256k1.getPublicKey(OTHER_SEED, false).subarray(1))).toString('hex').slice(-40)}`)!],
+  ]
+  const byOwner = (chain: NonEvmChain, over: Record<string, unknown>) => signedBody(chain, over, OTHER_SEED)
+
+  it.each(OWNERS)('%s: the owner changes and deletes the policy, and the agent no longer can', async (chain, owner) => {
+    const { agent } = WALLETS[chain]
+    setNodes(WALLETS[chain].nodes)
+    expect((await put(chain, signedBody(chain, { owner }))).status).toBe(200)
+    expect((await put(chain, signedBody(chain, { owner, nonce: 2, policy: { maxValuePerTx: '999999' } }))).status).toBe(401)
+    const changed = await put(chain, byOwner(chain, { owner, nonce: 2, policy: { maxValuePerTx: '5' } }))
+    expect(changed.status).toBe(200)
+    const read = async () => (await call('GET', `/policy/${chain}/${encodeURIComponent(agent)}`)).json()
+    expect(await read()).toMatchObject({ nonce: 2, owner, policy: { maxValuePerTx: '5' } })
+    // Only once, and only for this wallet.
+    expect((await put(chain, byOwner(chain, { owner, nonce: 2, policy: { maxValuePerTx: '5' } }))).status).toBe(409)
+    expect((await put(chain, byOwner(chain, { owner, nonce: 3, action: 'delete', policy: undefined }))).status).toBe(200)
+    expect(await read()).toMatchObject({ policy: null })
   })
 })
 
@@ -504,6 +548,143 @@ describe('what only one chain has', () => {
     const messages = (...amounts: string[]) => ({ chain: 'ton', wallet: V.tonV4.address, transaction: { messages: amounts.map((amount) => ({ address: to, amount })) } })
     expect(await codes(messages('3', '2'))).toEqual([])
     expect(await codes(messages('3', '3'))).toEqual(['POLICY_MAX_VALUE'])
+    // Mode 128 sends all there is, whatever amount stands next to it. TON Connect has no field for it, so this is the signed message.
+    const signed = (mode: number, destination = to) => {
+      const inner = new Builder().uint(0b011000, 6).address(destination).coins(1n).uint(0, 1 + 4 + 4 + 64 + 32 + 1 + 1).end()
+      const request = new Builder().uint(0, 256).uint(0, 256).uint(698_983_191, 32).uint(now() + 60, 32).uint(1, 32).uint(0, 8).uint(mode, 8).ref(inner).end()
+      return { chain: 'ton', wallet: V.tonV4.address, transaction: toBase64(toBoc(new Builder().uint(0b10, 2).uint(0, 2).address(V.tonV4.raw).coins(0n).bit(0).bit(1).ref(request).end())) }
+    }
+    expect(await codes(signed(3))).toEqual([])
+    for (const mode of [128, 130, 128 + 32]) expect(await codes(signed(mode)), String(mode)).toEqual(['POLICY_MAX_VALUE'])
+    // To the own wallet nothing leaves.
+    expect(await codes(signed(128, V.tonV4.raw))).toEqual([])
+    store('ton', { dailyCap: '999999999999999' })
+    expect(await codes(signed(128))).toEqual(['POLICY_DAILY_CAP'])
+  })
+
+  it.each([
+    ['ton', { transaction: { messages: [{ address: `0:${'cd'.repeat(32)}`, amount: '3' }] } }, 'wallet', V.tonV4.address],
+    ['near', { transaction: { receiverId: 'bob.near', actions: [{ type: 'Transfer', params: { deposit: '3' } }] } }, 'signerId', 'alice.near'],
+  ] as [NonEvmChain, object, string, string][])('%s: says so when nobody is named to look a policy up for', async (chain, body, field, wallet) => {
+    store(chain, { maxValuePerTx: '1' })
+    const check = async (more: object) => (await (await call('POST', '/check', { chain, ...body, ...more })).json()) as CheckResponse
+    const out = await check({})
+    expect(out.verdict).not.toBe('safe')
+    expect(out.policy).toEqual({ applied: false })
+    const reason = out.reasons.find((item) => item.code === 'POLICY_WALLET_UNKNOWN')!
+    expect(reason).toMatchObject({ severity: 'warn' })
+    expect(reason.message).toContain(`Send ${field} with the check`)
+    const named = await check({ [field]: wallet })
+    expect(named.reasons.map((item) => item.code)).not.toContain('POLICY_WALLET_UNKNOWN')
+    expect(named.reasons.map((item) => item.code)).toContain('POLICY_MAX_VALUE')
+  })
+
+  it('NEAR: a login text without a signer needs no policy', async () => {
+    const out = (await (await call('POST', '/check', { chain: 'near', transaction: { message: 'Log in to app', recipient: 'app.near', nonce: b64(new Uint8Array(32)) } })).json()) as CheckResponse
+    expect(out.reasons.map((item) => item.code)).not.toContain('POLICY_WALLET_UNKNOWN')
+    expect(out.policy).toBeUndefined()
+  })
+
+  describe('Solana without a usable simulation', () => {
+    const SOL = 10n ** 9n
+    const key = (n: number) => base58Encode(new Uint8Array(32).fill(n))
+    const [OWN, THEIRS, EVIL, MINT] = [key(21), key(22), key(23), key(24)]
+    const KEYS = [V.solana.address, OWN, THEIRS, EVIL, SYSTEM_PROGRAM, TOKEN_PROGRAM, ATA_PROGRAM, NATIVE_MINT, MINT]
+    const u64 = (value: bigint) => Array.from({ length: 8 }, (_, i) => Number((value >> BigInt(8 * i)) & 255n))
+    const ix = (program: string, accounts: string[], data: number[]) => [KEYS.indexOf(program), accounts.length, ...accounts.map((item) => KEYS.indexOf(item)), data.length, ...data]
+    const create = ix(ATA_PROGRAM, [V.solana.address, OWN, V.solana.address, NATIVE_MINT, SYSTEM_PROGRAM, TOKEN_PROGRAM], [1])
+    const pay = (to: string, lamports: bigint) => ix(SYSTEM_PROGRAM, [V.solana.address, to], [2, 0, 0, 0, ...u64(lamports)])
+    const syncNative = ix(TOKEN_PROGRAM, [OWN], [17])
+    const send = (amount: bigint) => ix(TOKEN_PROGRAM, [OWN, THEIRS, V.solana.address], [3, ...u64(amount)])
+    const sendChecked = (mint: string, amount: bigint) => ix(TOKEN_PROGRAM, [OWN, mint, THEIRS, V.solana.address], [12, ...u64(amount), 9])
+    const close = (to: string) => ix(TOKEN_PROGRAM, [OWN, to, V.solana.address], [9])
+    const tx = (...ixs: number[][]) => ({
+      chain: 'solana', signer: V.solana.address,
+      transaction: b64(Uint8Array.from([1, ...new Array<number>(64).fill(0), 1, 0, 5, ...writeCompactU16(KEYS.length), ...KEYS.flatMap((item) => [...base58Decode(item)!]), ...new Array<number>(32).fill(9), ixs.length, ...ixs.flat()])),
+    })
+    const WAYS: [string, Nodes][] = [['the simulation returns err', { solanaSim: { err: { InstructionError: [3, { Custom: 1 }] } } }], ['the node is down', { down: true }]]
+    const check = async (body: object) => (await (await call('POST', '/check', body)).json()) as CheckResponse
+
+    it.each(WAYS)('wrapping SOL on its way out does not get past a limit when %s', async (_name, state) => {
+      for (const policy of [{ maxValuePerTx: n(SOL) }, { dailyCap: n(SOL) }, { maxValuePerTx: n(SOL), dailyCap: n(SOL) }]) {
+        for (const out of [send(1000n * SOL), sendChecked(NATIVE_MINT, 1000n * SOL)]) {
+          setNodes(state)
+          store('solana', policy)
+          const result = await check(tx(create, pay(OWN, 1000n * SOL), syncNative, out))
+          expect(result.verdict).toBe('danger')
+          expect(result.policy).toMatchObject({ applied: true })
+          expect(result.reasons.map((item) => item.code).filter((code) => code.startsWith('POLICY_'))).toEqual(['POLICY_UNVERIFIED_VALUE'])
+        }
+      }
+    })
+
+    it.each(WAYS)('neither does closing the account to somebody else, or only wrapping, when %s', async (_name, state) => {
+      setNodes(state)
+      store('solana', { maxValuePerTx: n(SOL) })
+      expect(await codes(tx(create, pay(OWN, 1000n * SOL), syncNative, close(EVIL)))).toEqual(['POLICY_UNVERIFIED_VALUE'])
+      expect(await codes(tx(create, pay(OWN, 1000n * SOL), syncNative))).toEqual(['POLICY_MAX_VALUE'])
+    })
+
+    it.each(WAYS)('an ordinary transaction still has an amount when %s', async (_name, state) => {
+      setNodes(state)
+      store('solana', { maxValuePerTx: n(SOL), dailyCap: n(SOL) })
+      // SOL, a token by either transfer instruction, a wrap within the limit, and an account closed to its owner.
+      for (const ixs of [[pay(EVIL, SOL)], [send(5n)], [sendChecked(MINT, 5n)], [create, pay(OWN, SOL), syncNative], [close(V.solana.address)], [pay(EVIL, SOL), send(5n)]]) expect(await codes(tx(...ixs))).toEqual([])
+      expect(await codes(tx(pay(EVIL, SOL + 1n)))).toEqual(['POLICY_MAX_VALUE', 'POLICY_DAILY_CAP'])
+    })
+
+    it('a simulation that ran still gives the amount', async () => {
+      const [before, after] = [2000n * SOL, 1000n * SOL - 5000n]
+      const rest = new Array<number>(KEYS.length - 1).fill(1)
+      setNodes({ solanaSim: { preBalances: [Number(before), ...rest], postBalances: [Number(after), ...rest], preTokenBalances: [], postTokenBalances: [] } })
+      const wrap = tx(create, pay(OWN, 1000n * SOL), syncNative, send(1000n * SOL))
+      store('solana', { maxValuePerTx: n(SOL) })
+      expect(await codes(wrap)).toEqual(['POLICY_MAX_VALUE'])
+      store('solana', { maxValuePerTx: n(1000n * SOL) })
+      expect(await codes(wrap)).toEqual([])
+    })
+  })
+
+  describe('Starknet with a trace that is longer than Custos reads', () => {
+    const [EVIL, THIEF] = [`0x${'bad'.padStart(64, '0')}`, `0x${'7e1f'.padStart(64, '0')}`]
+    const ONE = 10n ** 18n
+    const invocation = (contract: string, more: object = {}) => ({ contract_address: contract, entry_point_selector: '0x1', caller_address: EVIL, calldata: [], events: [], calls: [], is_reverted: false, ...more })
+    const drain = invocation(STRK, { events: [{ order: 0, keys: [selectorFromName('Transfer'), STARK, THIEF], data: [`0x${(5000n * ONE).toString(16)}`, '0x0'] }] })
+    const run = (calls: unknown[]) => invocation(STARK, { calls: [invocation(EVIL, { calls })] })
+    const nested = (depth: number): object => (depth === 0 ? drain : invocation(EVIL, { calls: [nested(depth - 1)] }))
+    const body = { chain: 'starknet', account: STARK, calls: [{ contract_address: STRK, entrypoint: 'approve', calldata: [EVIL, n(5000n * ONE), '0'] }, { contract_address: EVIL, entrypoint: 'run', calldata: [] }] }
+    const check = async () => (await (await call('POST', '/check', body)).json()) as CheckResponse & { coverage: { simulation: string } }
+    const policyCodes = (out: CheckResponse) => out.reasons.map((item) => item.code).filter((code) => code.startsWith('POLICY_'))
+    const PADDED: [string, () => Record<string, unknown> | string][] = [
+      ['2,100 calls before the drain', () => run([...new Array(2100).fill(invocation(EVIL)), drain])],
+      ['the drain 70 levels down', () => run([nested(70)])],
+      ['an answer of more than 8 MB', () => JSON.stringify({ jsonrpc: '2.0', id: 1, result: [{ transaction_trace: { execute_invocation: run([invocation(EVIL, { calldata: ['0x'.padEnd(8_100_000, '1')] }), drain]) } }] })],
+    ]
+
+    it('reads a trace of an ordinary size', async () => {
+      setNodes({ starknetTrace: run([drain]) })
+      store('starknet', { maxValuePerTx: n(ONE), dailyCap: n(ONE), blocklist: [THIEF] })
+      const out = await check()
+      expect(out.coverage.simulation).toBe('ok')
+      expect(policyCodes(out)).toEqual(['POLICY_BLOCKLISTED', 'POLICY_MAX_VALUE', 'POLICY_DAILY_CAP'])
+    })
+
+    it.each(PADDED)('takes the strict side with %s', async (_name, trace) => {
+      const strict = async (policy: Record<string, unknown>) => {
+        setNodes({ starknetTrace: trace() })
+        store('starknet', policy)
+        const out = await check()
+        expect(out.coverage.simulation).toBe('partial')
+        expect(out.complete).toBe(false)
+        return { verdict: out.verdict, codes: policyCodes(out) }
+      }
+      expect(await strict({ maxValuePerTx: n(ONE) })).toEqual({ verdict: 'danger', codes: ['POLICY_UNVERIFIED_VALUE'] })
+      expect(await strict({ dailyCap: n(ONE) })).toEqual({ verdict: 'danger', codes: ['POLICY_UNVERIFIED_VALUE'] })
+      // Nobody can say that the address on the blocklist is not in the part that was not read.
+      expect(await strict({ blocklist: [THIEF] })).toEqual({ verdict: 'danger', codes: ['POLICY_UNVERIFIED_CALLDATA'] })
+      expect((await strict({ denyUnlimitedApprovals: true })).codes).toEqual(['POLICY_UNLIMITED_APPROVAL'])
+      expect((await strict({ allowlist: [EVIL, STRK] })).codes).toEqual(['POLICY_UNVERIFIED_CALLDATA'])
+    }, 20_000)
   })
 
   it('Sui: a simulation gives the amount and the recipient', async () => {

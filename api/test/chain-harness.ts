@@ -39,6 +39,8 @@ export interface Nodes {
   starknet?: 'VALID' | 'invalid' | 'missing'
   starknetEvents?: unknown[]
   starknetAllowance?: (calldata: string[], to: string, selector: string) => string[] | null
+  /** The execute_invocation of a simulation. A text is sent as it is, in place of the whole answer. */
+  starknetTrace?: Record<string, unknown> | string
   solanaAccounts?: Record<string, unknown[]>
   /** RpcSimulateTransactionResult. The accounts themselves read as missing. */
   solanaSim?: Record<string, unknown>
@@ -94,9 +96,12 @@ async function answer(url: string, body: any): Promise<Response> {
     return new Response('no', { status: 503 })
   }
   if (hostname === 'api.zan.top' || hostname === 'starknet-rpc.publicnode.com') {
+    if (body.method === 'starknet_simulateTransactions' && typeof nodes.starknetTrace === 'string') return new Response(nodes.starknetTrace)
     const one = (item: any): unknown => {
       if (item.method === 'starknet_chainId') return { result: SN_MAIN }
       if (item.method === 'starknet_blockNumber') return { result: 100 }
+      if (item.method === 'starknet_getNonce' && nodes.starknetTrace) return { result: '0x5' }
+      if (item.method === 'starknet_simulateTransactions' && nodes.starknetTrace) return { result: [{ transaction_trace: { type: 'INVOKE', execute_invocation: nodes.starknetTrace } }] }
       if (item.method === 'starknet_getEvents') return { result: { events: nodes.starknetEvents ?? [] } }
       if (item.method === 'starknet_call' && nodes.starknetAllowance) {
         const { calldata, contract_address, entry_point_selector } = item.params[0]

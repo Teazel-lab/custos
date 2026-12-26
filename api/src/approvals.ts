@@ -1,6 +1,7 @@
 import { isAddress, MAX_UINT, padAddress, strip0x, UNLIMITED_EXACT } from './abi'
 import { FIRST_SPAN, logPlans, mainPairs, mainTokens, type LogPlan } from './approvallogs'
 import { cacheGet, cachePut } from './cache'
+import { cappedJson } from './capped'
 import { chainProfile } from './chains'
 import { bulkGoPlus, fetchGoPlus, goplusCoolingDown, isCode, ProviderError } from './goplus'
 import { keccak256 } from './keccak'
@@ -41,6 +42,8 @@ export const APPROVALS_DEGRADED_TTL = 60
 export const LOG_WINDOW = FIRST_SPAN
 const LOG_CAP = 500
 const RPC_BATCH = 40
+/** Bytes of one answer. A full batch of the largest contracts is about 2 MB, and LOG_CAP logs are far less. */
+const MAX_ANSWER = 8_000_000
 const TIMEOUT_MS = 15_000
 /** An allowance at or above this is treated as unlimited (2^255). */
 export const UNLIMITED_THRESHOLD = 1n << 255n
@@ -362,7 +365,7 @@ async function rpcBatch(url: string, calls: BatchCall[], signal: AbortSignal): P
       signal,
     })
     if (!response.ok) throw new Error(`rpc http ${response.status}`)
-    const body = (await response.json()) as unknown
+    const body = (await cappedJson(response, MAX_ANSWER)) as unknown
     if (!Array.isArray(body)) throw new Error('rpc batch unsupported')
     const byId = new Map<number, string | null>()
     for (const item of body) {
@@ -422,7 +425,7 @@ async function queryLogs(url: string, plan: LogPlan, owner: string, tokens: stri
     body: JSON.stringify(ranges.map(([from, to], id) => ({ jsonrpc: '2.0', id, method: 'eth_getLogs', params: [filter(from, to)] }))),
   })
   if (!response.ok) throw new Error(`rpc http ${response.status}`)
-  const body = (await response.json()) as unknown
+  const body = (await cappedJson(response, MAX_ANSWER)) as unknown
   if (!Array.isArray(body) || body.length !== ranges.length) throw new Error('rpc batch unsupported')
   return (body as { result?: unknown }[]).flatMap((item) => (Array.isArray(item?.result) ? (item.result as unknown[]) : rejectLogs()))
 }
@@ -449,7 +452,7 @@ async function jsonRpc(url: string, method: string, params: unknown[], signal: A
     signal,
   })
   if (!response.ok) throw new Error(`rpc http ${response.status}`)
-  const body = (await response.json()) as { result?: unknown; error?: unknown }
+  const body = (await cappedJson(response, MAX_ANSWER)) as { result?: unknown; error?: unknown }
   if (body.error) throw new Error('rpc error')
   return body.result
 }

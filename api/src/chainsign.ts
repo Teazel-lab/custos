@@ -80,10 +80,12 @@ function ed25519Valid(signature: Uint8Array, message: Uint8Array, key: Uint8Arra
 function signature64(value: unknown): Uint8Array {
   if (typeof value === 'string' && value.length <= 130) {
     const hex = /^(?:0x)?([0-9a-fA-F]{128})$/.exec(value)?.[1]
-    const bytes = hex ? hexToBytes(`0x${hex}`) : base64Decode(value) ?? base58Decode(value)
-    if (bytes?.length === 64) return bytes
+    if (hex) return hexToBytes(`0x${hex}`)
+    // Most base58 signatures have 88 characters and read as base64 too, but then as 66 bytes. 64 bytes in base64 end with "==",
+    // which base58 does not have, so a text can only be one of the two.
+    for (const bytes of [base64Decode(value), base58Decode(value)]) if (bytes?.length === 64) return bytes
   }
-  return bad('signature must be a 64-byte Ed25519 signature in base64.')
+  return bad('signature must be a 64-byte Ed25519 signature in base64 or base58.')
 }
 
 export async function verifyChainSignature(env: AppEnv, chain: NonEvmChain, signer: string, message: string, proof: unknown, now: number): Promise<boolean> {

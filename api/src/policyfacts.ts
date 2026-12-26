@@ -6,7 +6,7 @@ import { NEAR } from './near/tokens'
 import type { SolanaPolicyView } from './solana/analyze'
 import { analyze as analyzeStarknet } from './starknet/analyze'
 import type { StarknetTx } from './starknet/parse'
-import { SN_STRK } from './starknet/tokens'
+import { SN_STRK, starknetToken } from './starknet/tokens'
 import { collect as collectStellar } from './stellar/facts'
 import { contractOf, issuerOf, XLM } from './stellar/assets'
 import type { ParsedStellar } from './stellar/parse'
@@ -102,9 +102,13 @@ export function starknetFacts(tx: StarknetTx, result: Seen & { coverage: { simul
   const opaque = said.gaps.some((gap) => gap.kind === 'contract') || tx.calls.some((call) => call.to === own)
   const stated = said.assetChanges.reduce((sum, move) => (move.asset === SN_STRK && move.from === own && move.to !== own ? sum + BigInt(move.amount) : sum), 0n)
   const simulated = result.coverage.simulation === 'ok'
+  // The called contract chooses how long the trace gets, so one that was cut can hide any transfer or approval.
+  const isCutTrace = result.coverage.simulation === 'partial'
+  // A contract that is not a known token can do anything under the name `transfer`, and only a simulation shows what.
+  const isBlind = opaque || tx.calls.some((call) => call.to !== own && !starknetToken(call.to))
   return {
-    value: opaque && !simulated ? null : most(stated, simulated ? netOut(result, SN_STRK, own) : 0n),
-    targets: targets.list, unlimited: approvals.some((item) => item.unlimited), opaque, unread: false,
+    value: isCutTrace || (isBlind && !simulated) ? null : most(stated, simulated ? netOut(result, SN_STRK, own) : 0n),
+    targets: targets.list, unlimited: approvals.some((item) => item.unlimited), opaque, unread: isCutTrace,
   }
 }
 
