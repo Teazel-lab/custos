@@ -4,7 +4,11 @@ import { normalizePolicy, policyHash } from '../src/policy'
 import type { NonEvmChain } from '../src/policychain'
 import { resetStellarRpcCache } from '../src/stellar/rpc'
 import type { AppEnv, CheckResponse } from '../src/types'
+import { USDT } from '../src/ton/tokens'
+import { OP } from '../src/ton/body'
+import { resetTonRpcCache } from '../src/ton/rpc'
 import * as S from './stellar-harness'
+import * as G from './ton-harness'
 
 /**
  * Whatever a cap, a failed lookup or a missing simulation keeps from Custos must reach an owner's policy as not read. Every
@@ -13,6 +17,7 @@ import * as S from './stellar-harness'
 const original = globalThis.fetch
 beforeEach(() => {
   resetStellarRpcCache()
+  resetTonRpcCache()
 })
 afterEach(() => {
   globalThis.fetch = original
@@ -115,5 +120,75 @@ describe.each(WAYS)('Stellar: %s', (_name, ask) => {
     expect(await check({ blocklist: [S.STRANGER] }, options(S.signerKey.hash(new Array<number>(32).fill(4))))).toEqual([CALLDATA])
     expect(await check({ blocklist: [S.STRANGER] }, options(S.signerKey.payload(S.STRANGER, [1, 2, 3, 4])))).toEqual([LISTED])
     expect(await check({ blocklist: [S.STRANGER] }, options(S.signerKey.key(S.FRIEND)))).toEqual([])
+  })
+})
+
+describe.each(WAYS)('TON: %s', (_name, ask) => {
+  const on = (policy: Policy) => { const kv = new G.Kv(); kv.store.set(...stored('ton', G.WALLET, policy)); return G.env(kv) }
+  const check = (policy: Policy, transaction: unknown) => judged(ask, on(policy), G.request(transaction, { wallet: G.WALLET }))
+  const mine = (...masters: string[]) => Object.fromEntries(masters.map((master) => [G.jettonWallet(master), { master }]))
+  const send = G.jettonMsg(G.MOON, G.FRIEND, 1000n)
+  /** Messages that look like a transfer of nothing to the own wallet, each to another address. */
+  const padding = (count: number) => Array.from({ length: count }, (_, i) => G.msg(G.eq(G.person(0x9000 + i)), 1n, G.jettonBody(G.WALLET, 0n)))
+
+  it.each([0, 1, 3, 4, 5, 30])('does not pass a listed jetton after %i padding messages', async (count) => {
+    G.install({ jettons: mine(G.MOON) })
+    const codes = await check({ blocklist: [G.MOON] }, G.connect([...padding(count), send]))
+    // Nobody confirmed what the padding is, so with it a blocklist cannot be compared either.
+    expect(codes).toEqual([...(count < 4 ? [LISTED] : []), ...(count > 0 ? [CALLDATA] : [])])
+  })
+
+  it('names the jetton behind each of the first four jetton wallets, and no more', async () => {
+    const masters = [1, 2, 3, 4, 5].map((n) => G.person(0x500 + n))
+    G.install({ jettons: mine(...masters) })
+    const sends = (count: number) => G.connect(masters.slice(0, count).map((master) => G.jettonMsg(master, G.FRIEND, 5n)))
+    expect(await check({ blocklist: [G.STRANGER], maxValuePerTx: String(G.ONE), denyUnlimitedApprovals: true }, sends(4))).toEqual([])
+    expect(await check({ blocklist: [masters[3]!] }, sends(4))).toEqual([LISTED])
+    expect(await check({ allowlist: [...masters.slice(0, 4), G.FRIEND] }, sends(4))).toEqual([])
+    expect(await check({ blocklist: [masters[4]!] }, sends(5))).toEqual([CALLDATA])
+    expect(await check({ allowlist: [...masters, G.FRIEND] }, sends(5))).toEqual([OUTSIDE, CALLDATA])
+  })
+
+  it.each([
+    ['the get methods fail', { failing: ['runGetMethod', '/methods/'] }],
+    ['the node is down', { down: true }],
+    ['the master names another wallet', { jettons: { [G.jettonWallet(G.MOON)]: { master: G.MOON, names: G.person(0x777) } } }],
+    ['the master does not answer', { jettons: { [G.jettonWallet(G.MOON)]: { master: G.MOON, names: null } } }],
+  ] as [string, G.World][])('does not pass a raw transfer or burn when %s', async (_state, world) => {
+    G.install({ jettons: mine(G.MOON), ...world })
+    for (const body of [send, G.msg(G.eq(G.jettonWallet(G.MOON)), G.ONE / 20n, G.burnBody(5n))]) {
+      expect(await check({ blocklist: [G.MOON] }, G.connect([body]))).toEqual([CALLDATA])
+      expect(await check({ allowlist: [G.MOON, G.FRIEND, G.jettonWallet(G.MOON)] }, G.connect([body]))).toEqual([CALLDATA])
+    }
+    // An item names its jetton, and a plain payment names everybody.
+    const items = { valid_until: G.SOON, from: G.WALLET, items: [{ type: 'jetton', master: G.eq(G.MOON), destination: G.uq(G.FRIEND), amount: '5' }] }
+    expect(await check({ blocklist: [G.MOON] }, items)).toEqual([LISTED])
+    expect(await check({ blocklist: [G.STRANGER] }, items)).toEqual([])
+    expect(await check({ blocklist: [G.STRANGER], maxValuePerTx: String(G.ONE) }, G.connect([G.msg(G.FRIEND)]))).toEqual([])
+  })
+
+  it('finds a confirmed jetton in a transfer and in a burn', async () => {
+    G.install({ jettons: G.usdt() })
+    for (const body of [G.jettonMsg(USDT, G.FRIEND, 5n), G.msg(G.eq(G.jettonWallet(USDT)), G.ONE / 20n, G.burnBody(5n))]) {
+      expect(await check({ blocklist: [USDT] }, G.connect([body]))).toEqual([LISTED])
+      expect(await check({ blocklist: [G.STRANGER] }, G.connect([body]))).toEqual([])
+    }
+  })
+
+  it('does not vouch for a token operation, a field or a message that cannot be read', async () => {
+    G.install({ jettons: G.usdt() })
+    const at = G.eq(G.jettonWallet(USDT))
+    for (const request of [
+      G.connect([G.msg(at, G.ONE / 20n, G.opBody(OP.jettonTransfer))]),
+      G.connect([G.msg(at, G.ONE / 20n, G.opBody(0x642b7d07, (b) => b.address(G.STRANGER)))]),
+      G.connect([G.msg(G.FRIEND)], { extra: { to: G.STRANGER } }),
+    ]) expect(await check({ blocklist: [G.STRANGER] }, request)).toEqual([CALLDATA])
+  })
+
+  it('finds whoever gets a message that only the simulation shows', async () => {
+    G.install({ trace: (list) => list.map((tx, i) => (i === 0 ? { ...tx, out_msgs: [...(tx.out_msgs as G.Json[]), G.message(G.WALLET, G.STRANGER, 5n * G.ONE)] } : tx)) })
+    const request = G.b64(G.external(G.v4([{ to: G.FRIEND }])))
+    expect(await check({ blocklist: [G.STRANGER] }, request)).toEqual([LISTED, CALLDATA])
+    expect(await check({ maxValuePerTx: String(2n * G.ONE) }, request)).toEqual([VALUE])
   })
 })

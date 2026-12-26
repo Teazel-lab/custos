@@ -330,7 +330,7 @@ async function tonCheck(env: AppEnv, ctx: Background | undefined, plan: string, 
   const input = parseTonTx(body)
   const cached = await cachedTonCheck(env, input)
   if (!cached.hit) logTonCheck('check', plan, cached.result)
-  const result = await withPolicy(env, 'ton', input.sender, () => tonFacts(input, cached.result), cached.result, request, body)
+  const result = await withPolicy(env, 'ton', input.sender, () => tonFacts(input, cached.result, cached.policyView), cached.result, request, body)
   trackTonCheck(ctx, env.CACHE, input.sender, result.verdict)
   trackClient(ctx, env.CACHE, request, 'api', 'use')
   return checkBody(result)

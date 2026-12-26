@@ -926,7 +926,7 @@ async function tonCheckTool(env: AppEnv, args: object, ctx?: Background): Promis
   const input = parseTonTx(args)
   const cached = await cachedTonCheck(mcpGoPlus(env), input)
   if (!cached.hit) logTonCheck('mcp', 'free', cached.result)
-  const result = await applyChainPolicy(env, 'ton', input.sender, () => tonFacts(input, cached.result), cached.result, requestTextOf(args))
+  const result = await applyChainPolicy(env, 'ton', input.sender, () => tonFacts(input, cached.result, cached.policyView), cached.result, requestTextOf(args))
   trackTonCheck(ctx, env.CACHE, input.sender, result.verdict)
   return checkView(result)
 }

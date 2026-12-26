@@ -76,8 +76,21 @@ export async function runTonCheck(env: AppEnv, input: ParsedTon, parent?: AbortS
   return (await judgeTon(env, input, parent)).result
 }
 
+/** What a spending policy looks at besides the result and the request itself. */
+export interface TonPolicyView {
+  /** The jetton master behind each jetton wallet, only where the master confirmed it. Any other one is not known. */
+  masters: [wallet: string, master: string][]
+  /** Whoever gets something in a message that only the simulation shows. */
+  parties: string[]
+  /** The wallet does something, or hands rights to somebody, that the request does not name. */
+  unread: boolean
+}
+
+/** Findings that stand for a party nobody could name: a message the request hides, or code that decides who may move the funds. */
+const UNNAMED: ReadonlySet<string> = new Set(['ton_hidden_message', 'ton_code_replacement', 'ton_unknown_wallet_code', 'ton_state_init_mismatch', 'ton_wallet_takeover'])
+
 /** `isFinal` is false when a source was down, so the same check may say more in a moment. */
-async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promise<{ result: TonCheckResponse; isFinal: boolean }> {
+async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promise<{ result: TonCheckResponse; policyView: TonPolicyView; isFinal: boolean }> {
   const on = session(env, parent ?? AbortSignal.timeout(DEADLINE_MS))
   const { sender } = tx
   const sends = await resolveItems(on, tx)
@@ -166,7 +179,12 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
   }
   const down = (answer: Answer<unknown> | null) => answer !== null && answer.kind !== 'ok'
   const isFinal = !down(wallet) && !(wallet?.kind === 'ok' && wallet.value === null) && !down(states) && !down(labels) && !down(trace) && ![...jettons.values()].some((fact) => fact.kind === 'unverified')
-  return { result, isFinal }
+  const policyView: TonPolicyView = {
+    masters: [...jettons].flatMap(([address, fact]): [string, string][] => (fact.kind === 'verified' && fact.master !== null ? [[address, fact.master]] : [])),
+    parties: read.filter((send) => send.hidden).flatMap((send) => [send.to, ...targets(send)]).filter((item): item is string => item !== null),
+    unread: analysis.reasons.some((item) => UNNAMED.has(item.code)),
+  }
+  return { result, policyView, isFinal }
 }
 
 /** Whoever the body of a message names. */
@@ -298,6 +316,8 @@ function ordered(reasons: ExplainedReason[]): ExplainedReason[] {
 
 export interface CachedTonCheck {
   result: TonCheckResponse
+  /** Kept next to the result in the cache, and never sent to the caller. */
+  policyView?: TonPolicyView
   hit: boolean
 }
 
@@ -307,14 +327,15 @@ export async function cachedTonCheck(env: AppEnv, input: ParsedTon): Promise<Cac
   const cached = await cacheGet(env.CACHE, key)
   if (cached !== null) {
     try {
-      return { result: JSON.parse(cached) as TonCheckResponse, hit: true }
+      const { policyView, ...result } = JSON.parse(cached) as TonCheckResponse & { policyView?: TonPolicyView }
+      return { result, hit: true, ...(policyView ? { policyView } : {}) }
     } catch {
       // A corrupt entry is a miss.
     }
   }
-  const { result, isFinal } = await judgeTon(env, input)
-  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify(result), CHECK_TTL)
-  return { result, hit: false }
+  const { result, policyView, isFinal } = await judgeTon(env, input)
+  if (isFinal) await cachePut(env.CACHE, key, JSON.stringify({ ...result, policyView }), CHECK_TTL)
+  return { result, policyView, hit: false }
 }
 
 /** Covers everything the rules read: the whole input, the wallet, how addresses were written, and the known addresses. */

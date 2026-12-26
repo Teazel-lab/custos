@@ -16,8 +16,8 @@ import { SUI_TYPE } from './sui/address'
 import { collectFacts as collectSui, KNOWN_PACKAGES } from './sui/facts'
 import type { ParsedSui } from './sui/parse'
 import type { SuiPolicyView } from './sui/check'
-import { mainnetAddress } from './ton/address'
 import { bodyReader, type TonBody } from './ton/body'
+import type { TonPolicyView } from './ton/check'
 import type { ParsedTon } from './ton/parse'
 import { collectFacts as collectTron } from './tron/analyze'
 import type { ParsedTron } from './tron/parse'
@@ -192,14 +192,17 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated): PolicyFacts {
 /** Bodies that do what they say and name everybody they concern. */
 const CLEAR: ReadonlySet<TonBody['kind']> = new Set(['empty', 'comment', 'encrypted', 'notice', 'jetton_transfer', 'jetton_burn', 'nft_transfer', 'ownership', 'highload_batch'])
 
-export function tonFacts(input: ParsedTon, result: Seen): PolicyFacts {
+/** `view` is what the check asked the network. Without it no jetton that is only named by its jetton wallet counts as read. */
+export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | undefined): PolicyFacts {
   const own = input.sender
   const targets = new Targets(own)
   const read = bodyReader()
-  /** Jetton transfers the check listed. It names the jetton when its master confirmed the wallet, and `unknown:` otherwise. */
-  const listed = result.simulation.assetChanges.map((move) => ({ to: mainnetAddress(move.to), amount: move.amount, master: mainnetAddress(move.asset) }))
+  const masters = new Map(view?.masters)
+  for (const party of view?.parties ?? []) targets.add(party)
   let value = 0n
-  let [all, opaque, unread] = [false, input.unknownRequest || input.unknownFields.length > 0 || input.deploy !== null, input.unknownRequest]
+  // A wallet can read something in a field that Custos does not know.
+  const isUnknown = input.unknownRequest || input.unknownFields.length > 0
+  let [all, opaque, unread] = [false, isUnknown || input.deploy !== null, isUnknown || view?.unread === true || (view === undefined && input.deploy !== null)]
   for (const send of input.sends) {
     const body = read(send.body)
     if (!send.readable) {
@@ -211,13 +214,18 @@ export function tonFacts(input: ParsedTon, result: Seen): PolicyFacts {
       if (send.mode !== null && (send.mode & 128) !== 0) all = true
     }
     if (send.extra.length > 0 || send.init !== null || !CLEAR.has(body.kind)) opaque = true
+    if (send.to === null && send.master === undefined) unread = true
     if (body.kind === 'jetton_transfer' || body.kind === 'jetton_burn') {
-      // The contract that gets the message is the wallet's own jetton wallet, which nobody knows by its address.
-      const at = body.kind === 'jetton_transfer' ? listed.findIndex((move) => move.master !== null && move.to === body.to && move.amount === body.amount.toString()) : -1
-      const master = send.master ?? (at < 0 ? null : listed.splice(at, 1)[0]!.master)
-      targets.add(master ?? send.to, { also: master === null ? [] : [send.to] })
-      if (master === null && send.to === null) unread = true
-    } else targets.add(send.to)
+      // The contract that gets the message is the wallet's own jetton wallet, which nobody knows by its address. Custos asks the
+      // network for the jetton of the first few only, and the answer can fail, so without one any jetton could be behind it.
+      const master = send.master ?? (send.to === null ? undefined : masters.get(send.to))
+      targets.add(master ?? send.to, { also: master === undefined ? [] : [send.to] })
+      if (master === undefined) unread = true
+    } else {
+      targets.add(send.to)
+      // The operation of a token whose content does not fit, or one of a token contract, which can name whoever gets something.
+      if ((body.kind === 'unknown' && body.name !== null) || body.kind === 'admin') unread = true
+    }
     if (body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') {
       targets.add(body.to)
       targets.add(body.response)
@@ -232,6 +240,8 @@ export function tonFacts(input: ParsedTon, result: Seen): PolicyFacts {
       targets.add(control.address)
       unlimited = true
     } else if (control.kind !== 'plugin_remove' && control.kind !== 'extension_remove') opaque = true
+    // Whoever wrote the new code decides who can move the funds.
+    if (control.kind === 'set_code') unread = true
   }
   return { value: all ? 'all' : unread ? null : value, targets: targets.list, unlimited, opaque, unread }
 }
