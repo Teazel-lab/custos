@@ -147,6 +147,10 @@ export interface AppEnv {
   X402_FACILITATOR_URL?: string
   /** Optional static bearer token for that facilitator. */
   X402_FACILITATOR_TOKEN?: string
+  /** Optional Coinbase CDP Secret API Key id (billing/cdp-jwt.ts). Used instead of the static token. Without `CDP_API_KEY_SECRET` deposits are closed (503). */
+  CDP_API_KEY_ID?: string
+  /** Optional Coinbase CDP key secret, a secret: Ed25519 as base64, or ECDSA P-256 as PEM. Without `CDP_API_KEY_ID` deposits are closed (503). */
+  CDP_API_KEY_SECRET?: string
 }
 
 export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 3338 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901

@@ -104,8 +104,12 @@ declare global {
     BILLING_ALLOW_KEYLESS?: string
     /** x402 facilitator base URL, https. Empty keeps deposits closed. */
     X402_FACILITATOR_URL?: string
-    /** Optional static bearer token for the facilitator. */
+    /** Optional static bearer token for the facilitator. Not used when the CDP keys are set. */
     X402_FACILITATOR_TOKEN?: string
+    /** Optional Coinbase CDP Secret API Key id, for the CDP facilitator. Set it together with `CDP_API_KEY_SECRET`: one alone closes deposits. */
+    CDP_API_KEY_ID?: string
+    /** Optional Coinbase CDP key secret, a secret: Ed25519 as base64, or ECDSA P-256 as PEM. Signs a new JWT for each facilitator request. */
+    CDP_API_KEY_SECRET?: string
   }
 }
 

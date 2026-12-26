@@ -1,5 +1,6 @@
 import { withTimeout } from '../time'
 import type { AppEnv } from '../types'
+import { cdpCredentials, cdpJwt } from './cdp-jwt'
 import { MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, NETWORK_V1, NETWORK_V2, PAY_TO, USDC_BASE, USDC_DOMAIN } from './config'
 
 /**
@@ -150,6 +151,30 @@ export function facilitatorUrl(env: AppEnv): string | null {
 }
 
 /**
+ * The authorization header for one POST to `url`. With CDP keys it is a new CDP token, and the static token is not used.
+ * Throws when the CDP keys are incomplete or invalid. The request must then not be sent, with other credentials or none.
+ */
+async function authorizationFor(env: AppEnv, url: string): Promise<Record<string, string>> {
+  const cdp = cdpCredentials(env)
+  if (cdp) return { authorization: `Bearer ${await cdpJwt(cdp, 'POST', url)}` }
+  return env.X402_FACILITATOR_TOKEN ? { authorization: `Bearer ${env.X402_FACILITATOR_TOKEN}` } : {}
+}
+
+/** Whether a payment could be sent: there is a facilitator URL, and the CDP keys, when there are any, can sign for it. */
+export async function facilitatorReady(env: AppEnv): Promise<boolean> {
+  const base = facilitatorUrl(env)
+  if (!base) return false
+  try {
+    await authorizationFor(env, `${base}/verify`)
+    return true
+  } catch {
+    // For the operator. What is wrong with the key is not logged.
+    console.error(JSON.stringify({ billing: 'cdp_key_unusable' }))
+    return false
+  }
+}
+
+/**
  * The payment as the facilitator gets it: the signed fields that readPayment checked, and Custos' own terms for the rest.
  * Whatever else the header had, such as a second authorization, is left out, so nothing unchecked can be settled.
  */
@@ -163,13 +188,15 @@ function forwarded({ version, signature, authorization, amount }: Payment, resou
 async function call(env: AppEnv, path: 'verify' | 'settle', payment: Payment, resource: Resource, ms: number): Promise<{ status: number; body: Record<string, unknown> }> {
   const base = facilitatorUrl(env)
   if (!base) throw new Error('no facilitator')
+  const url = `${base}/${path}`
   return withTimeout(async (signal) => {
-    const response = await fetch(`${base}/${path}`, {
+    const authorization = await authorizationFor(env, url)
+    const response = await fetch(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         accept: 'application/json',
-        ...(env.X402_FACILITATOR_TOKEN ? { authorization: `Bearer ${env.X402_FACILITATOR_TOKEN}` } : {}),
+        ...authorization,
       },
       body: JSON.stringify({
         x402Version: payment.version,
@@ -243,7 +270,7 @@ export async function settlePayment(env: AppEnv, payment: Payment, resource: Res
       return { state: 'settled', txHash: transaction.toLowerCase() }
     }
   } catch {
-    // A timeout, a network error, or a body that is not JSON.
+    // A timeout, a network error, a body that is not JSON, or CDP keys that cannot sign.
   }
   return { state: 'unresolved' }
 }
