@@ -23,7 +23,7 @@ import { collectFacts as collectSui, KNOWN_PACKAGES, SUI_FRAMEWORK } from './sui
 import { pureAddress, pureAddresses, type SuiArgument, type SuiTransactionData } from './sui/tx'
 import type { ParsedSui } from './sui/parse'
 import type { SuiPolicyView } from './sui/check'
-import { bodyReader, type TonBody } from './ton/body'
+import { bodyReader, partiesOf, type TonBody } from './ton/body'
 import { bitSearch, hexToBytes, type Cell } from './ton/cell'
 import type { TonPolicyView } from './ton/check'
 import type { ParsedTon, TonSend } from './ton/parse'
@@ -283,8 +283,14 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
   }
 }
 
-/** Bodies that do what they say and name everybody they concern. */
-const CLEAR: ReadonlySet<TonBody['kind']> = new Set(['empty', 'comment', 'encrypted', 'notice', 'jetton_transfer', 'jetton_burn', 'nft_transfer', 'ownership', 'highload_batch'])
+/** Token operations that name everybody they concern. What a transfer hands on is a body of its own. */
+const CLEAR: ReadonlySet<TonBody['kind']> = new Set(['jetton_transfer', 'jetton_burn', 'nft_transfer', 'ownership'])
+
+/**
+ * Nothing, or a text for people. The contract that gets anything else from a transfer decides what it means, also when it has the
+ * shape of a token operation. An encrypted text is one only for a wallet, because any other contract can take it for data.
+ */
+const isNote = (body: TonBody, to: string | null, isStill: (address: string | null) => boolean): boolean => body.kind === 'empty' || body.kind === 'comment' || (body.kind === 'encrypted' && isStill(to))
 
 /**
  * Nobody but the parties a message names can get anything of it: it pays a wallet or an address without code, or it moves a jetton
@@ -296,7 +302,7 @@ function isPassive(send: TonSend, body: TonBody, master: string | undefined, isS
   if (body.kind !== 'jetton_transfer' && body.kind !== 'jetton_burn') return false
   if (master === undefined || !tonToken(master) || body.custom || (body.response !== null && !isStill(body.response))) return false
   // The receiver of a jetton only hears of it when GRAM is forwarded.
-  return body.kind === 'jetton_burn' || (CLEAR.has(body.forward.kind) && (body.forwardAmount === 0n || isStill(body.to)))
+  return body.kind === 'jetton_burn' || (isNote(body.forward, body.to, isStill) && (body.forwardAmount === 0n || isStill(body.to)))
 }
 
 /** `view` is what the check asked the network. Without it no jetton that is only named by its jetton wallet counts as read. */
@@ -332,8 +338,11 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
       value += send.value
       if (send.mode !== null && (send.mode & 128) !== 0) all = true
     }
-    if (send.extra.length > 0 || send.init !== null || !CLEAR.has(body.kind)) opaque = true
-    if (send.body !== null && (!CLEAR.has(body.kind) || ('forward' in body && !CLEAR.has(body.forward.kind)) || ('custom' in body && body.custom))) dark.push(send.body)
+    // A note of a token, or a batch, only means something to the own wallet, and what is in a batch was read as messages of its own.
+    const isClear = CLEAR.has(body.kind) || isNote(body, send.to, isStill) || (send.to === own && (body.kind === 'notice' || body.kind === 'highload_batch'))
+    const isHandedOn = 'forward' in body && !isNote(body.forward, body.to, isStill)
+    if (send.extra.length > 0 || send.init !== null || !isClear || isHandedOn || ('forward' in body && body.custom)) opaque = true
+    if (send.body !== null && (!isClear || isHandedOn || ('custom' in body && body.custom) || body.kind === 'encrypted')) dark.push(send.body)
     if (send.to === null && send.master === undefined) unread = true
     if (body.kind === 'jetton_transfer' || body.kind === 'jetton_burn') {
       // The contract that gets the message is the wallet's own jetton wallet, which nobody knows by its address. Custos asks the
@@ -346,13 +355,8 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
       // The operation of a token whose content does not fit, or one of a token contract, which can name whoever gets something.
       if ((body.kind === 'unknown' && body.name !== null) || body.kind === 'admin') unread = true
     }
-    if (body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') {
-      targets.add(body.to)
-      targets.add(body.response)
-      if (body.to === null) unread = isAmountUnread = true
-      if (!CLEAR.has(body.forward.kind) || body.custom) opaque = true
-    } else if (body.kind === 'jetton_burn') targets.add(body.response)
-    else if (body.kind === 'ownership') targets.add(body.to)
+    for (const party of [...partiesOf(body), ...('forward' in body ? partiesOf(body.forward) : [])]) targets.add(party)
+    if ((body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') && body.to === null) unread = isAmountUnread = true
   }
   let unlimited = result.simulation.approvals.some((item) => item.unlimited)
   for (const control of input.controls) {

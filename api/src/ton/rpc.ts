@@ -2,6 +2,7 @@ import type { AppEnv } from '../types'
 import { parseAddress } from './address'
 import { bytesToHex, fromBase64, parseRoot, toBase64, toBoc, type Cell } from './cell'
 import { addressCell, readAddress } from './tlb'
+import { walletCode } from './wallet'
 
 /**
  * Where Custos reads TON mainnet: the HTTP API of TON Center, on TON_RPC_URL first when set, and tonapi.io as the fallback.
@@ -327,6 +328,8 @@ export interface TraceTransaction {
   account: string
   /** Contract code ran and ended well, and so did what it asked for. Null when no code ran, as for a plain payment. */
   ok: boolean | null
+  /** The account has code, the message did not start it, and it is not that of a wallet Custos knows, which does nothing with a message. */
+  idle: boolean
   destroyed: boolean
   /** Null when the provider does not say. */
   codeChanged: boolean | null
@@ -377,6 +380,15 @@ function bodyCell(raw: unknown): Cell | null | undefined {
   }
 }
 
+/** An address without code has nothing to run. When the provider does not say what was there, the reason has to. */
+function isIdle(compute: Body | null, origin: unknown, isWallet: boolean): boolean {
+  if ((compute && compute.skipped !== true) || isWallet) return false
+  const status = STATUS.get(origin)
+  if (status !== undefined) return status === 'active'
+  // `no_state` on TON Center, and `cskip_no_state` on tonapi.
+  return !/^(?:cskip_)?(?:no_state|bad_state|suspended)$/.test(String(compute?.reason ?? compute?.skip_reason))
+}
+
 function fromCenter(answer: Body): Trace {
   const all = Object.values(required(answer.transactions)).map(required)
   // Without a transaction nothing ran, which is not the same as nothing happened.
@@ -396,6 +408,7 @@ function fromCenter(answer: Body): Trace {
     return {
       account: account(tx.account),
       ok: !compute || compute.skipped === true ? null : compute.success === true && action?.success !== false,
+      idle: isIdle(compute, tx.orig_status ?? before?.account_status, walletCode(codeBefore) !== null),
       destroyed: description.destroyed === true,
       codeChanged: codeBefore === null || codeAfter === null ? null : codeBefore !== codeAfter,
       before: before?.balance === undefined || before.balance === null ? null : whole(before.balance),
@@ -424,7 +437,7 @@ function fromTonapi(answer: Body): Trace {
       partial = true
       break
     }
-    const { transaction, children } = required(node)
+    const { transaction, children, interfaces } = required(node)
     const tx = required(transaction)
     const [compute, action] = [object(tx.compute_phase), object(tx.action_phase)]
     const inbound = tx.in_msg === undefined ? unreadable() : message(tx.in_msg)
@@ -432,6 +445,8 @@ function fromTonapi(answer: Body): Trace {
     transactions.push({
       account: account(object(tx.account)?.address),
       ok: !compute || compute.skipped === true ? null : compute.success === true && action?.success !== false,
+      // It gives no code hash, but names the wallets that it knows by theirs.
+      idle: isIdle(compute, tx.orig_status, Array.isArray(interfaces) && interfaces.some((item) => /^wallet_/.test(String(item)))),
       destroyed: tx.destroyed === true,
       codeChanged: null,
       before: null,

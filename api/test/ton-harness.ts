@@ -31,6 +31,7 @@ export const V5_WALLET_ID = 2147483409
 export const jettonWallet = (master: string, owner = WALLET) => `0:${(BigInt(`0x${master.slice(2)}`) ^ (BigInt(`0x${owner.slice(2)}`) << 1n) & ((1n << 256n) - 1n)).toString(16).padStart(64, '0')}`
 
 export const b64 = (cell: Cell) => toBase64(toBoc(cell))
+export const b64Hash = (cell: Cell) => toBase64(cell.hash)
 export const code = (version: keyof typeof WALLET_CODES) => parseRoot(WALLET_CODES[version].boc)
 
 // ---- message bodies
@@ -207,13 +208,14 @@ export interface World {
   /** Changes the simulated transactions. Null is a simulation that fails. */
   trace?: ((transactions: Json[]) => Json[]) | null
   incomplete?: boolean
+  /** Leaves the transactions out that `trace` did not write. Otherwise every message arrives, as on mainnet. */
+  gaps?: boolean
 }
 
 export const calls: { url: string; path: string; body: Json | null; init: RequestInit | undefined; headers: Record<string, string> }[] = []
 export const resetCalls = () => void calls.splice(0)
 
 const raw = (address: string) => address.toUpperCase()
-const hash64 = (cell: Cell) => toBase64(cell.hash)
 const bodyOf = (cell: Cell | null | undefined) => b64(cell ?? EMPTY)
 
 /** Each jetton is a normal one: its wallet belongs to WALLET, and the master agrees. */
@@ -230,6 +232,18 @@ export const transaction = (account: string, inbound: Json, out: Json[] = [], ex
 })
 export const failedPhase = { type: 'ord', aborted: true, destroyed: false, compute_ph: { skipped: false, success: false, exit_code: 709 }, action: null }
 
+/** Adds a transaction for each message that has none. */
+function arrived(all: Json[]): Json[] {
+  const key = (from: unknown, to: unknown) => `${from} ${to}`
+  const seen = all.map((tx) => key((tx.in_msg as Json | null)?.source, tx.account))
+  const sent = all.flatMap((tx) => (Array.isArray(tx.out_msgs) ? (tx.out_msgs as Json[]) : []).map((item): [Json, unknown] => [item, tx.account]))
+  return [...all, ...sent.flatMap(([item, from]) => {
+    const at = seen.indexOf(key(from, item.destination))
+    if (at >= 0) seen.splice(at, 1)
+    return at >= 0 || !item.destination ? [] : [transaction(item.destination as string, item)]
+  })]
+}
+
 function defaultTrace(sent: Json, world: World, wallet: AccountMock): Json[] {
   // The parser under test only supplies the plumbing here. What it must find is asserted in the tests.
   const tx = parseTonTx({ chain: 'ton', transaction: typeof sent.boc === 'string' ? sent.boc : { from: sent.from, messages: sent.messages } })
@@ -237,7 +251,7 @@ function defaultTrace(sent: Json, world: World, wallet: AccountMock): Json[] {
   const balance = wallet.balance ?? 100n * ONE
   const total = outs.reduce((sum, send) => sum + (send.to === WALLET ? 0n : (send.mode ?? 3) & 128 ? balance : send.value), 0n)
   const after = balance > total + 5_000_000n ? balance - total - 5_000_000n : 0n
-  const state = (nano: bigint) => ({ balance: nano.toString(), account_status: 'active', code_hash: hash64(wallet.code ?? code('v4r2')) })
+  const state = (nano: bigint) => ({ balance: nano.toString(), account_status: 'active', code_hash: b64Hash(wallet.code ?? code('v4r2')) })
   const start = transaction(tx.sender!, message(null, tx.sender!, 0n, null, { bounce: false }), outs.map((send) => message(tx.sender, send.to, send.value, send.body)), { account_state_before: state(balance), account_state_after: state(after) })
   return [start, ...outs.map((send) => {
     const jetton = world.jettons?.[send.to!]
@@ -323,7 +337,7 @@ export function install(world: World = {}): void {
         const account = accountOf(address)
         if (!account) return []
         const active = account.status === 'active'
-        return [{ address: raw(address), status: account.status, balance: String(account.balance), code_hash: active && account.code ? hash64(account.code) : null, code_boc: null, data_boc: active && account.data ? b64(account.data) : null }]
+        return [{ address: raw(address), status: account.status, balance: String(account.balance), code_hash: active && account.code ? b64Hash(account.code) : null, code_boc: null, data_boc: active && account.data ? b64(account.data) : null }]
       }), address_book: {} })
     }
     if (path === '/api/v2/runGetMethod') {
@@ -341,7 +355,8 @@ export function install(world: World = {}): void {
   }
   function traced(sent: Json): Json[] {
     const transactions = defaultTrace(sent, world, accountOf(WALLET)!)
-    return world.trace ? world.trace(transactions) : transactions
+    const all = world.trace ? world.trace(transactions) : transactions
+    return world.gaps ? all : arrived(all)
   }
 }
 
@@ -363,10 +378,12 @@ function tonapiTrace(transactions: Json[]): Json {
   const one = (item: Json) => ({ msg_type: 'int_msg', source: side(item.source), destination: side(item.destination), value: Number(item.value), bounced: item.bounced, ...body(item) })
   const nodes = transactions.map((tx) => {
     const { compute_ph: compute, action, destroyed, aborted } = tx.description as Json
+    const { reason, ...phase } = (compute ?? {}) as Json
     return {
-      interfaces: [], transaction: {
+      interfaces: tx.interfaces ?? [], transaction: {
+        orig_status: tx.orig_status,
         account: side(tx.account), in_msg: one(tx.in_msg as Json), out_msgs: (tx.out_msgs as Json[]).map(one), end_balance: Number((tx.account_state_after as Json | null)?.balance ?? 0),
-        compute_phase: compute, ...(action ? { action_phase: action } : {}), destroyed, aborted, success: !aborted,
+        ...(compute ? { compute_phase: { ...phase, ...(reason ? { skip_reason: `cskip_${reason}` } : {}) } } : {}), ...(action ? { action_phase: action } : {}), destroyed, aborted, success: !aborted,
       },
     }
   })

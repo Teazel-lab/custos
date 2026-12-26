@@ -72,10 +72,10 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
   const listed = { blocklist: [STRANGER] }
   const order = G.opBody(0x25938561)
   const call = G.msg(G.eq(APP), ONE, order)
-  /** `count` transactions in all. The app pays `to` in the last one. */
+  /** `count` transactions in all. The app pays `to` at the end. */
   const long = (count: number, to: string) => (list: G.Json[]) => {
     const inbound = () => G.message(WALLET, APP, 1n)
-    return [...list, ...Array.from({ length: count - list.length - 1 }, () => G.transaction(APP, inbound())), G.transaction(APP, inbound(), [G.message(APP, to, ONE)])]
+    return [...list, ...Array.from({ length: count - list.length - 2 }, () => G.transaction(APP, inbound())), G.transaction(APP, inbound(), [G.message(APP, to, ONE)]), G.transaction(to, G.message(APP, to, ONE))]
   }
 
   it('does not let extra messages turn the comparison off', async () => {
@@ -83,7 +83,7 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
     for (const count of [0, 3, 4, 5]) {
       const isRun = count < 4
       for (const [to, found] of [[STRANGER, [LISTED]], [FRIEND, []]] as const) {
-        G.install({ trace: (list) => long(list.length + 1, to)(list) })
+        G.install({ trace: (list) => long(list.length + 2, to)(list) })
         expect(await check(listed, G.connect([...tiny(count), call])), `${count} ${to}`).toEqual(isRun ? found : [CALLDATA])
       }
     }
@@ -102,13 +102,15 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
   it.each([198, 199, 200, 201, 250])('reads %i transactions, or says that it did not', async (count) => {
     const isRead = count <= 200
     G.install({ trace: long(count, STRANGER) })
-    expect(await check(listed, G.connect([call]))).toEqual([isRead ? LISTED : CALLDATA])
+    // The payment comes one before the end, so it is still read when only the end is missing.
+    const found = isRead ? [LISTED] : count === 201 ? [LISTED, CALLDATA] : [CALLDATA]
+    expect(await check(listed, G.connect([call]))).toEqual(found)
     G.install({ trace: long(count, FRIEND) })
     expect(await check({ ...listed, denyUnlimitedApprovals: true }, G.connect([call]))).toEqual(isRead ? [] : [CALLDATA, UNLIMITED])
     // The other API, which writes a tree and takes only a finished message.
     G.install({ down: [TONCENTER], trace: long(count, STRANGER) })
     const signed = G.b64(G.external(G.v4([{ to: APP, body: order }])))
-    expect(await check(listed, signed)).toEqual([isRead ? LISTED : CALLDATA])
+    expect(await check(listed, signed)).toEqual(found)
   })
 
   it.each([

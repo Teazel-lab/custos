@@ -5,13 +5,13 @@ import { findLookalikes, knownKey } from '../lookalike'
 import type { AppEnv, CheckResponse, Providers } from '../types'
 import { friendly, workchainOf } from './address'
 import { analyze, compareSends, type ExplainedReason, type GapKind, type JettonFact, type ReadSend, type Receiver } from './analyze'
-import { bodyReader, OP } from './body'
+import { bodyReader, OP, partiesOf } from './body'
 import { toBase64, toBoc } from './cell'
 import type { ParsedTon, TonRequestType, TonSend } from './parse'
 import { clip, coverageExplanation, coverageMessage, Labels, summarize } from './plain'
 import {
   emulate, readAccounts, readJettonLabel, readJettonWallet, readJettonWalletAddress, readLabels, readWalletFallback, session,
-  type Answer, type EmulateInput, type Session, type TonAccount, type Trace,
+  type Answer, type EmulateInput, type Session, type TonAccount, type Trace, type TraceTransaction,
 } from './rpc'
 import { tonToken } from './tokens'
 import { carriesSignature, readWalletState, walletCode } from './wallet'
@@ -87,7 +87,7 @@ export interface TonPolicyView {
   unread: boolean
   /** Whoever gets a message in the simulation, from anybody, and whoever such a message names. */
   named: string[]
-  /** `ok`: the simulation shows all of what happens. `partial`: a part of it was not read. `none`: it did not run, or not to the end. */
+  /** `ok`: the simulation shows all of what happens. `partial`: a part of it was not read. `none`: it did not run, or not all of it. */
   trace: 'ok' | 'partial' | 'none'
   /** Receivers that do nothing with a message: wallets with code Custos knows, and addresses without code. */
   passive: string[]
@@ -103,7 +103,7 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
   const sends = await resolveItems(on, tx)
   const readBody = bodyReader()
   const read = sends.map((send): ReadSend => ({ ...send, read: readBody(send.body) }))
-  const named = [...new Set(read.flatMap((send) => [send.to, ...targets(send)]).filter((item): item is string => item !== null && item !== sender))].slice(0, ACCOUNT_CAP - 1)
+  const named = [...new Set(read.flatMap((send) => [send.to, ...partiesOf(send.read)]).filter((item): item is string => item !== null && item !== sender))].slice(0, ACCOUNT_CAP - 1)
   const [states, labels, trace, jettons] = await Promise.all([
     sender === null && named.length === 0 ? null : readAccounts(on, [...(sender === null ? [] : [sender]), ...named]),
     named.length === 0 ? null : readLabels(on, named),
@@ -189,19 +189,41 @@ async function judgeTon(env: AppEnv, tx: ParsedTon, parent?: AbortSignal): Promi
   const isFinal = !down(wallet) && !(wallet?.kind === 'ok' && wallet.value === null) && !down(states) && !down(labels) && !down(trace) && ![...jettons.values()].some((fact) => fact.kind === 'unverified')
   const policyView: TonPolicyView = {
     masters: [...jettons].flatMap(([address, fact]): [string, string][] => (fact.kind === 'verified' && fact.master !== null ? [[address, fact.master]] : [])),
-    parties: read.filter((send) => send.hidden).flatMap((send) => [send.to, ...targets(send)]).filter((item): item is string => item !== null),
+    parties: read.filter((send) => send.hidden).flatMap((send) => [send.to, ...partiesOf(send.read)]).filter((item): item is string => item !== null),
     unread: analysis.reasons.some((item) => UNNAMED.has(item.code)),
     named: trace?.kind !== 'ok' ? [] : [...new Set(trace.value.transactions.flatMap((item) => item.out).filter((message) => !message.bounced)
-      .flatMap((message) => [message.to, ...targets({ read: readBody(message.body ?? null) })]).filter((item): item is string => item !== null))],
-    trace: trace?.kind !== 'ok' ? 'none' : trace.value.partial ? 'partial' : compared !== null && compared.missing.length === 0 && ranThrough(trace.value) ? 'ok' : 'none',
+      .flatMap((message) => [message.to, ...partiesOf(readBody(message.body ?? null))]).filter((item): item is string => item !== null))],
+    trace: trace?.kind !== 'ok' ? 'none' : trace.value.partial ? 'partial' : compared !== null && compared.missing.length === 0 && ranThrough(trace.value, sender) ? 'ok' : 'none',
     // Only what TON Center says about the code counts here.
     passive: states?.kind !== 'ok' ? [] : named.filter((address) => { const account = states.value.get(address); return account !== undefined && (account.status !== 'active' || walletCode(account.codeHash) !== null) }),
   }
   return { result, policyView, isFinal }
 }
 
-/** The wallet took the request, and no contract refused a message. A contract can do that on purpose while it is simulated. */
-const ranThrough = ({ transactions }: Trace): boolean => transactions.some((item) => item.in === null && item.ok === true) && transactions.every((item) => item.ok !== false)
+/** What it takes at least to start code on the basechain, in nanograms: flat_gas_price in config parameter 21. */
+const LEAST_GAS = 40_000n
+
+/**
+ * The wallet took the request, no contract refused a message, every message arrived, and all code ran that a message should start.
+ * A contract can refuse on purpose while it is simulated. Left out is the note of a token to its new owner that comes with next to
+ * no GRAM, usually 1 nanogram: it never starts any code, and most transfers to a contract have one.
+ */
+function ranThrough({ transactions }: Trace, sender: string | null): boolean {
+  const read = bodyReader()
+  const isOnlyTold = ({ in: message }: TraceTransaction) => message !== null && message.from !== sender && message.value < LEAST_GAS && read(message.body ?? null).kind === 'notice'
+  return transactions.some((item) => item.in === null && item.ok === true) && transactions.every((item) => item.ok !== false && (!item.idle || isOnlyTold(item))) && isWhole(transactions)
+}
+
+/** Every message has its transaction. A log entry goes to nobody and has none. */
+function isWhole(transactions: TraceTransaction[]): boolean {
+  const left = new Map<string, number>()
+  const count = (from: string | null, to: string, by: number) => left.set(`${from} ${to}`, (left.get(`${from} ${to}`) ?? 0) + by)
+  for (const item of transactions) {
+    if (item.in !== null) count(item.in.from, item.account, -1)
+    for (const message of item.out) if (message.to !== null) count(item.account, message.to, 1)
+  }
+  return [...left.values()].every((missing) => missing <= 0)
+}
 
 /** A message between others that Custos cannot read: without a body, or a transfer whose fields do not fit. It can name anybody. */
 function hasUnread({ transactions }: Trace, sender: string | null): boolean {
@@ -212,14 +234,6 @@ function hasUnread({ transactions }: Trace, sender: string | null): boolean {
     const body = read(message.body)
     return body.kind === 'unknown' && (body.op === OP.jettonTransfer || body.op === OP.nftTransfer)
   })
-}
-
-/** Whoever the body of a message names. */
-function targets(send: Pick<ReadSend, 'read'>): (string | null)[] {
-  const body = send.read
-  if (body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') return [body.to, body.response]
-  if (body.kind === 'jetton_burn') return [body.response]
-  return body.kind === 'ownership' ? [body.to] : []
 }
 
 function receiversOf(named: string[], states: Answer<Map<string, TonAccount>> | null, labels: Awaited<ReturnType<typeof readLabels>> | null): Map<string, Receiver> {
