@@ -270,16 +270,16 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
   const field = NAMED_IN[type]
   const isNameless = field !== undefined && tx.contract.value[field] === null
   // Only a simulation shows what a contract does that is not a known token, whatever name its function has.
-  const isBlind = said.call !== null && (!said.call.decoded || !tronToken(tx.contract.value.contract_address as string))
+  const isBlind = said.call !== null && (!said.call.decoded || said.call.carries || !tronToken(tx.contract.value.contract_address as string))
   return {
     value: isRead && !isCutShort ? stated : null,
     targets: targets.list,
     unlimited: approvals.some((item) => item.unlimited) || said.approvals.some((item) => item.operator || (item.amount !== null && isTronUnlimited(item.token, item.amount))) ||
       // Whoever gets a permission on the account can take everything, not only one token.
       (type === 'AccountPermissionUpdateContract' && said.parties.size > 0),
-    opaque: !isRead || hasTrc10 || (said.call !== null && !said.call.decoded),
+    opaque: !isRead || hasTrc10 || (said.call !== null && (!said.call.decoded || said.call.carries)),
     unread: !isRead || isCut(result) || isCutShort || isNameless || (isBlind && (isPatchy || view === undefined || result.coverage.simulation !== 'ok')) || said.call?.reasons.some((reason) => reason.code === 'permit_batch_unreadable') === true,
-    mentions: (address) => view?.named.includes(address) === true || (said.call !== null && !said.call.decoded && isWrittenIn(tx.contract.value.data as string, evmHex(address))),
+    mentions: (address) => view?.named.includes(address) === true || (said.call !== null && isWrittenIn(said.call.rest, evmHex(address))),
   }
 }
 

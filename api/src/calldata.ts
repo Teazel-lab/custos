@@ -47,6 +47,18 @@ const KNOWN_SELECTORS = new Map<string, number>([
   [SAFE_TRANSFER_DATA, 3],
 ])
 
+/**
+ * Decoded calls whose last argument is `bytes` for another contract: the receiver of an NFT, or the new code of a proxy. Custos reads
+ * whom the call itself names and not what is in there. The number is the argument that says where the bytes start.
+ */
+const BYTES_AT = new Map<string, number>([
+  [SAFE_TRANSFER_DATA, 3],
+  [SAFE_TRANSFER_1155, 4],
+  [SAFE_BATCH_TRANSFER_1155, 4],
+  ['4f1ef286', 1], // upgradeToAndCall(address,bytes)
+  ['9623609d', 2], // upgradeAndCall(address,address,bytes)
+])
+
 type ControlKind = 'owner' | 'renounce' | 'operator' | 'role' | 'upgrade' | 'votes' | 'credit'
 
 /** Calls that change who controls a contract, or who may act for the sender on it. `at` is the argument that receives the right. */
@@ -131,13 +143,39 @@ export function isDecodedCall(tx: Tx): boolean {
   const selector = selectorOf(tx.data)
   const to = tx.to.toLowerCase()
   const rule = CONTROL_RULES.get(selector)
-  if (rule) return hasWords(tx.data, Math.max(rule.at, rule.flag ?? -1, rule.kind === 'credit' ? 1 : -1) + 1)
+  if (rule) return hasWords(tx.data, wordsOf(rule))
   if (selector === SAFE_TRANSFER_1155) return hasWords(tx.data, 4)
   if (selector === SAFE_BATCH_TRANSFER_1155) return isBatchReadable(tx.data)
   if (HUB_CALLS.has(selector)) return tx.chainId === 56 && to === HUB_56
   if (REGISTRY_CALLS.has(selector)) return to === REGISTRIES[tx.chainId]
   if (WRAP_CALLS.has(selector)) return to === wrappedNative(tx.chainId)
   return false
+}
+
+const wordsOf = (rule: ControlRule): number => Math.max(rule.at, rule.flag ?? -1, rule.kind === 'credit' ? 1 : -1) + 1
+
+/** A decoded call hands bytes to another contract that Custos does not read. Bytes that are not where they should be count too. */
+export function carriesData(data: string): boolean {
+  const at = BYTES_AT.get(selectorOf(data))
+  if (at === undefined) return false
+  const offset = Number(wordAt(data, at) ?? -1n)
+  return !Number.isSafeInteger(offset) || wordFrom(strip0x(data).slice(8), offset) !== 0n
+}
+
+/**
+ * The part of the call data in which Custos has compared nobody yet, in hex: all of it for a call that is not decoded, and what
+ * comes after the arguments it reads for one that is. Whoever a call takes something from is none of its receivers.
+ */
+export function unreadPart(tx: Tx): string {
+  const selector = selectorOf(tx.data)
+  if (onlyLowers(tx.data)) return ''
+  const data = strip0x(tx.data)
+  if (!isDecodedCall(tx) || tx.to.toLowerCase() === tx.from.toLowerCase()) return data
+  // A report to the Custos registry names an address to warn about it.
+  if (HUB_CALLS.has(selector) || REGISTRY_CALLS.has(selector) || WRAP_CALLS.has(selector)) return ''
+  const rule = CONTROL_RULES.get(selector)
+  const words = rule ? wordsOf(rule) : KNOWN_SELECTORS.get(selector) ?? 2
+  return data.slice(8 + words * 64)
 }
 
 /** Whoever such a call names loses something, so a blocklist has no reason to stop it. */

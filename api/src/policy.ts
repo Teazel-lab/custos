@@ -2,7 +2,7 @@ import { isAddress, MAX_UINT } from './abi'
 import { secretField } from './auth'
 import { cachePut } from './cache'
 import { verifyChainSignature } from './chainsign'
-import { decodeCalldata, isDecodedCall, isKnownCalldata, onlyLowers, permitBatchUnreadable } from './calldata'
+import { carriesData, decodeCalldata, isDecodedCall, isKnownCalldata, permitBatchUnreadable, unreadPart } from './calldata'
 import type { EvmPolicyView } from './check'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
@@ -441,11 +441,12 @@ const isOwnCall = (tx: Tx): boolean => tx.to.toLowerCase() === tx.from.toLowerCa
 /**
  * A call that is not decoded can do anything, and only a simulation that ran to the end shows what. The called contract can fail in
  * one on purpose. Data for the own address runs whatever code the wallet has or gets, so when the wallet had none, or an
- * authorization in the request gives it other code, the simulation did not show it either.
+ * authorization in the request gives it other code, the simulation did not show it either. A decoded call with bytes for another
+ * contract is no better: whoever that contract pays can stand in them.
  */
 function isUnseenCall(tx: Tx, { simulation, reasons }: CheckResponse, stated: number): boolean {
   const isSelf = isOwnCall(tx)
-  if (isDecodedCall(tx) && !isSelf) return false
+  if (isDecodedCall(tx) && !carriesData(tx.data) && !isSelf) return false
   if (simulation.mode === 'call' || !simulation.success || (tx.authorizations?.length ?? 0) > 0) return true
   const showsNothing = simulation.approvals.length <= stated && simulation.assetChanges.every((change) => change.from === change.to)
   return isSelf && showsNothing && reasons.some((reason) => reason.code === 'unknown_calldata')
@@ -471,11 +472,12 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   // Whoever the simulation shows with something of the wallet, or with a right it had, and whoever gets something from anybody
   // else in it, because an app can pass on what it takes. An allowlist refuses a call that is not decoded anyway, and for one
   // that is, a fee that a token takes on its own must not count as another recipient.
+  const rest = unreadPart(tx)
   const seen = unique([
     ...result.simulation.assetChanges.flatMap((change) => (change.from.toLowerCase() === tx.from.toLowerCase() ? [change.to, change.asset] : [change.to])),
     ...result.reasons.filter((reason) => RIGHTS.has(reason.code)).flatMap((reason) => reason.message.match(/0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) ?? []),
-    // Nothing says what an address in the data of an unknown call is for, but it is there.
-    ...((!isDecodedCall(tx) || isOwnCall(tx)) && !onlyLowers(tx.data) ? policy.blocklist.filter((address) => isWrittenIn(tx.data, address)) : []),
+    // Nothing says what an address in the data of an unknown call is for, or in the bytes that a known one passes on, but it is there.
+    ...policy.blocklist.filter((address) => isWrittenIn(rest, address)),
   ]).filter((address) => address !== tx.from.toLowerCase())
   const blocked = unique([...touched, ...seen]).filter((address) => policy.blocklist.includes(address))
   if (blocked.length) reasons.push(policyReason('POLICY_BLOCKLISTED', 'danger', `Blocked by your policy: ${blocked.join(', ')}.`))
@@ -489,7 +491,7 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   if (policy.blocklist.length && hidden) {
     reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has a blocklist, but not everything this call does could be read, so its addresses cannot be checked against it.'))
   }
-  if (policy.allowlist.length && !isKnownCalldata(tx.data)) {
+  if (policy.allowlist.length && (!isKnownCalldata(tx.data) || carriesData(tx.data))) {
     reasons.push(policyReason('POLICY_UNVERIFIED_CALLDATA', 'danger', 'Your policy has an allowlist, but this call data cannot be decoded, so its recipients cannot be checked against it.'))
   }
   // An ordinary wallet sends the value of the transaction and no more. A smart account also sends what its batch says, which only a
