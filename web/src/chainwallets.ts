@@ -98,7 +98,7 @@ export function resetChainWalletsForTests(): void {
 /** Codes for "the user said no" besides 4001: Freighter's own, and USER_REFUSED_OP of the Starknet wallet API. */
 const REFUSED: Partial<Record<NonEvmChain, number>> = { stellar: -4, starknet: 113 }
 /** Many wallets give only a text, such as "Confirmation declined by user" of TronLink. */
-const NO = '(?:reject|declin|cancel|abort|refus|denied|deny|dismiss|closed)'
+const NO = '(?:reject|disapprov|declin|cancel|abort|refus|denied|deny|dismiss|closed)'
 const REFUSED_TEXT = new RegExp(`\\buser(?:\\s+\\w+){0,2}[\\s_]*${NO}|\\b${NO}\\w*(?:\\s+\\w+){0,2}\\s+(?:by|from)\\s+(?:the\\s+)?user\\b`, 'i')
 /**
  * Others do not say who said no: "Approval Denied", "Transaction rejected", "Wallet closed". That counts only when it is the whole
@@ -107,6 +107,8 @@ const REFUSED_TEXT = new RegExp(`\\buser(?:\\s+\\w+){0,2}[\\s_]*${NO}|\\b${NO}\\
  */
 const ASKED = '(?:approval|request|transaction|signature|signing|sign|message|confirmation|authorization|wallet|prompt|pop-?up|window|modal|dialog|plugin|extension|action|operation)'
 const PLAIN_REFUSAL = new RegExp(`^(?:error:\\s*)?(?:(?:the|your|this)\\s+)?(?:${ASKED}\\s+){0,3}(?:(?:was|is|has\\s+been|got)\\s+)?(?:rejected|declined|cancell?ed|refused|denied|dismissed|closed)\\s*[.!]?$`, 'i')
+/** The same with the word for no in front, as on the button: "Reject request", "Rejected the transaction". Only as the whole text too. */
+const BUTTON_REFUSAL = new RegExp(`^(?:error:\\s*)?(?:reject|declin|cancel|refus|den[iy]|dismiss|clos|disapprov)(?:l?ed|e)?\\s+(?:(?:the|your|this)\\s+)?${ASKED}(?:\\s+${ASKED}){0,2}\\s*[.!]?$`, 'i')
 
 /**
  * The error of a wallet, with the code 4001 when the user closed or refused the prompt. That code is what stops a bulk run.
@@ -115,7 +117,7 @@ const PLAIN_REFUSAL = new RegExp(`^(?:error:\\s*)?(?:(?:the|your|this)\\s+)?(?:$
 export function walletRefusal(chain: NonEvmChain, err: unknown): unknown {
   const code = isObj(err) ? (err.code as unknown) : undefined
   const text = typeof err === 'string' ? err : isObj(err) && typeof err.message === 'string' ? err.message : ''
-  const isRefusal = code === 4001 || (code !== undefined && code === REFUSED[chain]) || REFUSED_TEXT.test(text.slice(0, 300)) || PLAIN_REFUSAL.test(text.slice(0, 300).trim())
+  const isRefusal = code === 4001 || (code !== undefined && code === REFUSED[chain]) || REFUSED_TEXT.test(text.slice(0, 300)) || [PLAIN_REFUSAL, BUTTON_REFUSAL].some((refusal) => refusal.test(text.slice(0, 300).trim()))
   return isRefusal ? Object.assign(new Error(text || 'The user closed the wallet prompt.'), { code: 4001 }) : typeof err === 'string' ? new Error(err) : err
 }
 

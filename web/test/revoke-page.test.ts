@@ -102,6 +102,14 @@ describe('a bulk run on the page', () => {
     expect(prompts).toHaveLength(1)
   })
 
+  it.each(['Reject request', 'User disapproved requested methods'])('stops when the wallet only says: %s', async (text) => {
+    prompts[0]!.refuse(new Error(text))
+    await vi.waitFor(() => expect(root.textContent).toContain('Skipped'))
+    await settle()
+    expect(prompts).toHaveLength(1)
+    expect(root.textContent).toContain('Rejected in wallet. Nothing was sent.')
+  })
+
   it('stops when the wallet only says that the approval was denied, and goes on after a failure of the chain', async () => {
     prompts[0]!.refuse(new Error('Transaction rejected: nonce too low'))
     await vi.waitFor(() => expect(prompts).toHaveLength(2))
