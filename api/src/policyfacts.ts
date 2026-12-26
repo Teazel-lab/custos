@@ -344,8 +344,10 @@ export function tonFacts(input: ParsedTon, result: Seen, view: TonPolicyView | u
     // A note of a token, or a batch, only means something to the own wallet, and what is in a batch was read as messages of its own.
     const isClear = CLEAR.has(body.kind) || isNote(body, send.to, isStill) || (send.to === own && (body.kind === 'notice' || body.kind === 'highload_batch'))
     const isHandedOn = 'forward' in body && !isNote(body.forward, body.to, isStill)
-    if (send.extra.length > 0 || send.init !== null || !isClear || isHandedOn || ('forward' in body && body.custom)) opaque = true
-    if (send.body !== null && (!isClear || isHandedOn || ('custom' in body && body.custom) || body.kind === 'encrypted')) dark.push(send.body)
+    // Only the token knows what its custom payload means. In a burn it can name who gets the funds, as with the TON bridge.
+    const hasCustom = 'custom' in body && body.custom
+    if (send.extra.length > 0 || send.init !== null || !isClear || isHandedOn || hasCustom) opaque = true
+    if (send.body !== null && (!isClear || isHandedOn || hasCustom || body.kind === 'encrypted')) dark.push(send.body)
     if (send.to === null && send.master === undefined) unread = true
     if (body.kind === 'jetton_transfer' || body.kind === 'jetton_burn') {
       // The contract that gets the message is the wallet's own jetton wallet, which nobody knows by its address. Custos asks the

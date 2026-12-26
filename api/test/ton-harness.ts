@@ -54,7 +54,7 @@ export interface TransferOptions {
 const tail = (b: Builder, { response = WALLET, forward, forwardAmount = 1n, custom }: TransferOptions) => b.address(response).maybeRef(custom).coins(forwardAmount).maybeRef(forward)
 export const jettonBody = (to: string | null, amount: bigint, options: TransferOptions = {}) => opBody(OP.jettonTransfer, (b) => tail(b.coins(amount).address(to), options))
 export const nftBody = (to: string | null, options: TransferOptions = {}) => opBody(OP.nftTransfer, (b) => tail(b.address(to), options))
-export const burnBody = (amount: bigint) => opBody(OP.jettonBurn, (b) => b.coins(amount).address(WALLET).maybeRef(null))
+export const burnBody = (amount: bigint, custom: Cell | null = null) => opBody(OP.jettonBurn, (b) => b.coins(amount).address(WALLET).maybeRef(custom))
 
 // ---- messages and wallet requests
 

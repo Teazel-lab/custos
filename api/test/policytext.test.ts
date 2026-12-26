@@ -8,6 +8,7 @@ import { base58Decode, base58Encode, writeCompactU16 } from '../src/solana/bytes
 import { SYSTEM_PROGRAM } from '../src/solana/programs'
 import { resetStellarRpcCache } from '../src/stellar/rpc'
 import { OP } from '../src/ton/body'
+import { Builder } from '../src/ton/cell'
 import { resetTonRpcCache, TONCENTER } from '../src/ton/rpc'
 import { USDT } from '../src/ton/tokens'
 import { resetTronRpcCache } from '../src/tron/rpc'
@@ -142,6 +143,77 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
     expect(await check({ allowlist: [FRIEND] }, batch(FRIEND))).toEqual([])
     expect(await check(listed, batch(FRIEND))).toEqual([])
     expect(await check(listed, batch(STRANGER))).toEqual([LISTED])
+  })
+
+  /** The payload of a burn on the official TON bridge is the 20 bytes of an address on another network. */
+  const BRIDGED = new Builder().uint(0xbad1n, 160).end()
+  const named = (to: string) => new Builder().address(to).end()
+  const burned = (body: ReturnType<typeof G.opBody>, master = USDT) => G.msg(G.eq(G.jettonWallet(master)), ONE / 20n, body)
+  /** As a wallet request, and as a finished message. */
+  const forms = (send: G.Json, body: ReturnType<typeof G.opBody>, master = USDT) => [G.connect([send]), G.b64(G.external(G.v4([{ to: G.jettonWallet(master), value: ONE / 20n, body }])))]
+  const verdictOf = async (policy: Policy, transaction: unknown) => {
+    const kv = new G.Kv()
+    kv.store.set(...stored('ton', WALLET, policy))
+    return (await ask(G.env(kv), G.request(transaction, { wallet: WALLET }))).verdict
+  }
+
+  it('does not pass a jetton burn with a custom payload under an allowlist', async () => {
+    const jettons = { ...G.usdt(), [G.jettonWallet(G.MOON)]: { master: G.MOON } }
+    for (const master of [USDT, G.MOON]) {
+      for (const custom of [BRIDGED, named(STRANGER), named(FRIEND)]) {
+        const body = G.burnBody(5n, custom)
+        for (const world of [{}, { trace: null }]) {
+          G.install({ jettons, ...world })
+          for (const transaction of forms(burned(body, master), body, master)) {
+            expect(await check({ allowlist: [master] }, transaction)).toEqual([CALLDATA])
+            // Nobody can vouch for what is in there, also not a list with the address in it, and other limits change nothing.
+            expect(await check({ allowlist: [master, FRIEND, STRANGER], denyUnlimitedApprovals: true, maxValuePerTx: String(ONE) }, transaction)).toEqual([CALLDATA])
+          }
+        }
+      }
+    }
+    // One such burn is enough, wherever it stands in the request.
+    G.install({ jettons })
+    expect(await check({ allowlist: [USDT] }, G.connect([burned(G.burnBody(5n)), burned(G.burnBody(5n, BRIDGED))]))).toEqual([CALLDATA])
+  })
+
+  it('compares the custom payload of a jetton burn with a blocklist', async () => {
+    G.install({ jettons: G.usdt() })
+    const [bad, good, bridged] = [named(STRANGER), named(FRIEND), BRIDGED].map((custom) => G.burnBody(5n, custom))
+    for (const transaction of forms(burned(bad!), bad!)) expect(await check(listed, transaction)).toEqual([LISTED])
+    // Somebody else in there is no reason for a blocklist when the simulation shows what happens.
+    for (const body of [good!, bridged!]) {
+      for (const transaction of forms(burned(body), body)) {
+        expect(await check(listed, transaction)).toEqual([])
+        expect(await verdictOf(listed, transaction)).toBe('warn')
+      }
+    }
+    G.install({ jettons: G.usdt(), trace: null })
+    expect(await check(listed, G.connect([burned(bad!)]))).toEqual([LISTED, CALLDATA])
+    expect(await check(listed, G.connect([burned(good!)]))).toEqual([CALLDATA])
+  })
+
+  it('does not get stricter for a jetton burn without a custom payload', async () => {
+    // Some jettons leave the bit for the payload out.
+    const short = G.opBody(OP.jettonBurn, (b) => b.coins(5n).address(WALLET))
+    const jettons = { ...G.usdt(), [G.jettonWallet(G.MOON)]: { master: G.MOON } }
+    for (const body of [G.burnBody(5n), short]) {
+      G.install({ jettons })
+      for (const master of [USDT, G.MOON]) {
+        for (const transaction of forms(burned(body, master), body, master)) {
+          for (const policy of [{ allowlist: [master] }, listed]) {
+            expect(await check(policy, transaction)).toEqual([])
+            // The general warning about a burn, and nothing on top.
+            expect(await verdictOf(policy, transaction)).toBe('warn')
+          }
+          expect(await check({ allowlist: [APP] }, transaction)).toEqual([OUTSIDE])
+          expect(await check({ blocklist: [master] }, transaction)).toEqual([LISTED])
+        }
+      }
+      // Nobody but the wallet can get anything from a burn of USDT, so it needs no simulation.
+      G.install({ jettons, trace: null })
+      for (const policy of [{ allowlist: [USDT] }, listed]) expect(await check(policy, G.connect([burned(body)]))).toEqual([])
+    }
   })
 
   const skipped = (reason?: string) => ({ type: 'ord', aborted: true, destroyed: false, compute_ph: { skipped: true, ...(reason ? { reason } : {}) }, action: null })
