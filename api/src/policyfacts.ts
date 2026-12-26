@@ -3,7 +3,7 @@ import { hexOf, isNumberLike, isWrittenIn } from './mentions'
 import { RIGHTS } from './messages'
 import { collect as collectNear } from './near/facts'
 import { intentsOf } from './near/message'
-import { namesAccount, readInstruction, textsIn, type NearCall } from './near/methods'
+import { namesAccount, readInstruction, textsIn, type NearCall, type Texts } from './near/methods'
 import type { ParsedNear } from './near/parse'
 import { INTENTS, NEAR } from './near/tokens'
 import type { SolanaPolicyView } from './solana/analyze'
@@ -394,7 +394,7 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
   const isUnknown = input.unknownFields.length > 0
   let [all, opaque, unread] = [false, isUnknown, isUnknown]
   /** What stands in the arguments of the calls that Custos does not decode in full. */
-  const texts: ReturnType<typeof textsIn> = []
+  const texts: Texts['list'] = []
   for (const unit of said.units) {
     if (unit.signer !== own && unit.signer !== null) continue
     targets.add(unit.receiver)
@@ -404,7 +404,11 @@ export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
       if (action.type === 'AddKey' && action.permission.call === null) opaque = true
       if (call && (call.kind === 'unknown' || call.kind === 'swap' || call.kind === 'admin' || ('msg' in call && call.msg !== null && call.msg !== ''))) {
         opaque = true
-        if (action.type === 'FunctionCall') texts.push(...textsIn(action.args))
+        if (action.type === 'FunctionCall') {
+          const { list, isCut } = textsIn(action.args)
+          for (const item of list) texts.push(item)
+          if (isCut) unread = true
+        }
       }
       // Whoever the storage is paid for can take that NEAR out again.
       if (call?.kind === 'storage_deposit') targets.add(call.account)

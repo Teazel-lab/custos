@@ -99,7 +99,7 @@ export interface StellarPolicyView {
   unlimited: boolean
   /** Something that can name a party or a token could not be read. */
   unread: boolean
-  /** Whoever gets something in the simulation, and every address in the arguments of a call that Custos does not decode. */
+  /** Whoever gets something in the simulation, and every address in the arguments of a constructor, or of a call that Custos does not decode. */
   named: string[]
   /** The bytes in those arguments, in hex. */
   data: string[]
@@ -136,6 +136,11 @@ function policyViewOf(input: ParsedStellar, facts: Facts, approvals: Approval[],
   const isAmountUnread = (sim?.kind === 'ok' && sim.value.ok && sim.value.unreadAuth > 0) || operations.some((op) => op.type === 'liquidity_pool_deposit' && !pools.has(op.pool))
   const [named, data] = [new Set([...facts.receivers].map((id) => addressOf(id) ?? id)), new Set<string>()]
   for (const { read, args } of facts.calls) if (read.kind === 'unknown' || read.kind === 'upgrade' || read.kind === 'admin') mentionsIn(args, named, data)
+  // Nobody reads what a constructor does with its arguments. Code that another contract keeps is named by that contract.
+  for (const { args, code } of facts.creates) {
+    mentionsIn(args, named, data)
+    if (code.type === 'external') named.add(addressOf(code.owner) ?? code.owner)
+  }
   const isClaimUnread = operations.some((op) => op.type === 'claim_claimable_balance' && claims.get(op.id)?.kind !== 'ok')
   return {
     parties: [...new Set([...facts.parties.keys(), ...moves.flatMap((move) => move.to ?? []), ...facts.approvals.map((item) => item.spender), ...facts.witnessed.map((item) => item.to)])],

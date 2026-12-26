@@ -46,49 +46,78 @@ export function jsonArgs(args: Uint8Array): Args | null {
   }
 }
 
-/** JSON inside JSON, or in base64 inside it, goes no deeper than this in practice. */
-const MAX_NESTING = 5
+export interface Texts {
+  list: { text: string; isName: boolean }[]
+  /** There was more than Custos reads, so a name can be missing. */
+  isCut: boolean
+}
+
+/** Characters read in one call, over all layers. Each layer of base64 or hex is shorter than the one around it, so no ordinary call comes near. */
+const MAX_TEXT = 1 << 20
+
+/** What a text can stand for: the bytes in base64, with either alphabet, and the ones in hex. */
+function bytesIn(text: string): Uint8Array[] {
+  const out: Uint8Array[] = []
+  if (/^(?:0x)?(?:[0-9a-f]{2}){2,}$/i.test(text)) out.push(Uint8Array.from(text.replace(/^0x/i, '').match(/../g)!, (pair) => parseInt(pair, 16)))
+  if (/^[A-Za-z0-9+/_-]{3,}={0,2}$/.test(text)) {
+    try {
+      out.push(Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (char) => char.charCodeAt(0)))
+    } catch {
+      // Not base64.
+    }
+  }
+  return out
+}
+
+const isByte = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < 256
 
 /**
- * Every name and every text in the arguments, also inside JSON that is a text or base64 itself, as routers and DAOs take it.
- * The arguments as a whole are one text more, with a character for each byte, because not every contract takes JSON.
+ * Every name and every text in the arguments, also inside JSON that is a text, base64, hex or a list of bytes itself, as routers and
+ * DAOs take it, at any depth. Bytes are one text more, with a character for each, because not every contract takes JSON.
  */
-export function textsIn(bytes: Uint8Array): { text: string; isName: boolean }[] {
-  const out = [{ text: Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''), isName: false }]
-  const nested = (text: string, depth: number): boolean => {
-    if (depth > MAX_NESTING || !/^\s*[[{]/.test(text)) return false
+export function textsIn(args: Uint8Array): Texts {
+  const list: Texts['list'] = []
+  let left = MAX_TEXT
+  // A list and not a function that calls itself: whoever writes the arguments chooses how deep they go.
+  const open: unknown[] = [args]
+  const parse = (text: string) => {
+    if (!/^\s*[[{"]/.test(text)) return
     try {
-      walk(JSON.parse(text), depth + 1)
-      return true
+      open.push(JSON.parse(text))
     } catch {
-      return false
+      // Not JSON.
     }
   }
-  const walk = (value: unknown, depth: number): void => {
-    if (typeof value === 'string') {
-      out.push({ text: value, isName: false })
-      if (nested(value, depth) || !/^[A-Za-z0-9+/]{8,}={0,2}$/.test(value)) return
-      try {
-        nested(atob(value), depth)
-      } catch {
-        // Not base64.
-      }
+  for (let value = open.pop(); value !== undefined; value = open.pop()) {
+    if (value instanceof Uint8Array) {
+      left -= value.length
+      if (left < 0) return { list, isCut: true }
+      list.push({ text: Array.from(value, (byte) => String.fromCharCode(byte)).join(''), isName: false })
+      parse(utf8(value) ?? '')
+    } else if (typeof value === 'string') {
+      left -= value.length
+      if (left < 0) return { list, isCut: true }
+      list.push({ text: value, isName: false })
+      parse(value)
+      for (const bytes of bytesIn(value)) open.push(bytes)
+    } else if (Array.isArray(value)) {
+      if (value.length > 1 && value.every(isByte)) open.push(Uint8Array.from(value))
+      else for (const item of value) open.push(item)
     } else if (value && typeof value === 'object') {
       for (const [name, item] of Object.entries(value)) {
-        if (!Array.isArray(value)) out.push({ text: name, isName: true })
-        walk(item, depth)
+        list.push({ text: name, isName: true })
+        open.push(item)
       }
     }
   }
-  nested(utf8(bytes) ?? '', 0)
-  return out
+  return { list, isCut: false }
 }
 
 /**
  * Whether one of the texts has this account ID in it. An ID without a dot can be an ordinary word, so it has to be the whole of a
  * value. Any other one may stand in a longer text, but not as a part of a longer ID.
  */
-export function namesAccount(texts: { text: string; isName: boolean }[], account: string): boolean {
+export function namesAccount(texts: Texts['list'], account: string): boolean {
   const isWord = !account.includes('.') && account.length < 32
   const isPart = (char: string | undefined) => char !== undefined && /[a-z0-9._-]/.test(char)
   return texts.some(({ text, isName }) => {

@@ -118,10 +118,10 @@ function executable(from: Reader): Executable {
   return { type, owner }
 }
 
-/** What a contract is asked to do, or a contract that is made. `asset` is the key of a Stellar asset that gets its contract. */
+/** What a contract is asked to do, or a contract that is made. `asset` is the key of a Stellar asset that gets its contract, and `args` go to the constructor. */
 export type HostCall =
   | { type: 'invoke'; contract: string; fn: string; args: ScVal[] }
-  | { type: 'create'; code: Executable; asset: string | null }
+  | { type: 'create'; code: Executable; asset: string | null; args: ScVal[] }
 
 export function invokeArgs(from: Reader): HostCall {
   const contract = scAddress(from)
@@ -138,8 +138,7 @@ export function createArgs(from: Reader, hasArguments: boolean, asset: (from: Re
     from.fixed(32)
   }
   const code = executable(from)
-  if (hasArguments) from.list(ANY, () => scVal(from))
-  return { type: 'create', code, asset: key }
+  return { type: 'create', code, asset: key, args: hasArguments ? from.list(ANY, () => scVal(from)) : [] }
 }
 
 /** One call and everything it may call for the account that signs it. */

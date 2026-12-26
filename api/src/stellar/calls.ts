@@ -89,7 +89,8 @@ export interface Calls {
   creates: Extract<HostCall, { type: 'create' }>[]
 }
 
-const keyOf = ({ contract, fn, args }: { contract: string; fn: string; args: ScVal[] }): string => JSON.stringify([contract, fn, args], (_, value: unknown) => (typeof value === 'bigint' ? value.toString() : value))
+const textOf = (content: unknown): string => JSON.stringify(content, (_, value: unknown) => (typeof value === 'bigint' ? value.toString() : value))
+const keyOf = ({ contract, fn, args }: { contract: string; fn: string; args: ScVal[] }): string => textOf([contract, fn, args])
 
 /**
  * Reads the call itself and the tree of every authorization. The same call shows up in more than one tree when more than one
@@ -99,7 +100,7 @@ const keyOf = ({ contract, fn, args }: { contract: string; fn: string; args: ScV
 export function readCalls(operation: Extract<Operation, { type: 'invoke_host_function' }>, owner: string, recorded: AuthEntry[] = []): Calls {
   const found = new Map<string, FoundCall[]>()
   const creates = new Map<string, Calls['creates'][number]>()
-  const addCreate = (call: Calls['creates'][number]) => creates.set(JSON.stringify(call), call)
+  const addCreate = (call: Calls['creates'][number]) => creates.set(textOf(call), call)
   const counts = new Map<string, Map<string, number>>()
   const addTree = (root: Invocation, by: string, from: 'call' | 'request' | 'simulation') => {
     const seen = counts.get(`${from}|${by}`) ?? new Map<string, number>()
