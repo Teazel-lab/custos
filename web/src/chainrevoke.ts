@@ -163,16 +163,22 @@ export function mountChainRevoke(root: HTMLElement, chain: NonEvmChain): () => v
     if (!hasAcceptedTerms() || busy || !wallet?.send || !session || !isMine() || rows.length === 0) return
     const { address } = session
     const send = wallet.send.bind(wallet)
+    // Another chain was picked, the page was left, or the list is of another wallet now.
+    const isOver = () => closed || !isMine() || session?.address !== address
     busy = true
     for (const row of rows) states.delete(row.id)
     draw()
     try {
       // Built right before the wallet is asked, because a block hash or a sequence number is only good for a short time.
-      await runRevokes(rows, async (row) => send(address, await build(row)), async () => 'unknown', (index, state) => {
+      await runRevokes(rows, async (row) => {
+        const tx = await build(row)
+        if (isOver()) throw new Error('The page moved on before the wallet was asked. Nothing was sent.')
+        return send(address, tx)
+      }, async () => 'unknown', (index, state) => {
         const row = rows[index]
         if (row) states.set(row.id, state)
         draw()
-      })
+      }, isOver)
     } catch (err) {
       say(walletError(err), true)
     } finally {

@@ -77,14 +77,21 @@ export function riskTone(risk: ApprovalRow['risk']): string {
 /**
  * Sends the revokes one at a time. `send` asks the wallet, so the user confirms each in their own wallet.
  * A rejection in the wallet stops the run and skips the rest. Any other failure is shown and the run goes on.
+ * `isOver` is asked before each one: once the page moved on, nobody can see what the next prompt is for.
  */
 export async function runRevokes<T>(
   items: T[],
   send: (item: T) => Promise<string>,
   wait: (hash: string) => Promise<'confirmed' | 'reverted' | 'unknown'>,
   onState: (index: number, state: RevokeState) => void,
+  isOver: () => boolean = () => false,
 ): Promise<{ stopped: boolean }> {
+  const skipFrom = (first: number) => {
+    for (let rest = first; rest < items.length; rest++) onState(rest, { status: 'skipped' })
+    return { stopped: true }
+  }
   for (let index = 0; index < items.length; index++) {
+    if (isOver()) return skipFrom(index)
     const item = items[index] as T
     onState(index, { status: 'waiting' })
     let hash: string
@@ -93,8 +100,7 @@ export async function runRevokes<T>(
     } catch (err) {
       if (isUserRejection(err)) {
         onState(index, { status: 'rejected' })
-        for (let rest = index + 1; rest < items.length; rest++) onState(rest, { status: 'skipped' })
-        return { stopped: true }
+        return skipFrom(index + 1)
       }
       onState(index, { status: 'failed', message: walletError(err) })
       continue
@@ -145,6 +151,8 @@ export function renderRevoke(root: HTMLElement): () => void {
   let view: ApprovalsView | null = null
   let busy = false
   let requestId = 0
+  /** Goes up when another chain is picked and when the page is left, so a run that belongs to an earlier one can stop. */
+  let viewId = 0
   const connectSlot = el('div', { class: 'row' })
   const connectError = el('p', { class: 'error' })
   const ownerBox = input({ placeholder: '0x… wallet to inspect (defaults to the connected wallet)' })
@@ -229,6 +237,8 @@ export function renderRevoke(root: HTMLElement): () => void {
     const session = walletState()
     if (!hasAcceptedTerms() || busy || !view || !session.provider || !session.account || !connectedIsOwner()) return
     const { provider, account } = session
+    const started = viewId
+    const isOver = () => started !== viewId
     busy = true
     for (const item of items) states.delete(rowKey(item))
     draw()
@@ -241,16 +251,19 @@ export function renderRevoke(root: HTMLElement): () => void {
         (hash) => waitForReceipt(provider, hash),
         (index, state) => {
           const item = items[index]
-          if (item) states.set(rowKey(item), state)
+          if (!item || isOver()) return
+          states.set(rowKey(item), state)
           draw()
         },
+        isOver,
       )
     } catch (err) {
-      say(walletError(err), true)
+      if (!isOver()) say(walletError(err), true)
     } finally {
       busy = false
       draw()
     }
+    if (isOver()) return
     // The server cache is bypassed so the list shows the chain as it is now.
     await refreshKeepingStates()
   }
@@ -404,6 +417,7 @@ export function renderRevoke(root: HTMLElement): () => void {
         el('h2', { text: 'Wallet' }),
         allChainButtons(chain, (next) => {
           requestId += 1
+          viewId += 1
           load.disabled = false
           say('')
           view = null
@@ -429,6 +443,7 @@ export function renderRevoke(root: HTMLElement): () => void {
     draw()
   })]
   return () => {
+    viewId += 1
     for (const stop of stops) stop()
     connectGates.dispose()
     closeOther()

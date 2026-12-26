@@ -54,6 +54,9 @@ describe('a prompt the user closes', () => {
       ['tron', 'Confirmation declined by user'], ['tron', new Error('Confirmation declined by user')], ['stellar', new Error('User declined access')],
       ['starknet', new Error('User abort')], ['starknet', new Error('User rejected request')], ['near', new Error('User cancelled the action')],
       ['sui', new Error('Rejected from user')], ['solana', new Error('User rejected the request.')], ['stellar', new Error('The user rejected this request.')],
+      // Without a code, and without a word about who said no.
+      ...['Approval Denied', 'Transaction rejected', 'Transaction cancelled', 'Transaction canceled.', 'Wallet closed', 'Popup closed', 'Request denied', 'The transaction was rejected', 'Signature request has been declined', 'Error: Transaction cancelled', 'Cancelled', 'Rejected',
+        'USER_REFUSED_OP', 'An error occurred (USER_REFUSED_OP)', 'UserRejectedRequestError'].flatMap((text) => NON_EVM_CHAINS.flatMap((chain) => [[chain, text], [chain, new Error(text)], [chain, { message: text }]])),
     ] as [NonEvmChain, unknown][]) expect(isUserRejection(walletRefusal(chain, err)), JSON.stringify(err)).toBe(true)
   })
 
@@ -63,6 +66,10 @@ describe('a prompt the user closes', () => {
       ['tron', new Error('Tron did not accept the transaction. Check that the wallet has TRX or energy for the fee.')], ['tron', 'BANDWITH_ERROR'],
       ['stellar', new Error('Stellar did not accept the transaction (tx_failed, op_low_reserve).')], ['solana', new Error('The wallet account changed. Connect again.')],
       ['near', new Error('Transaction was rejected by the network')], ['sui', undefined],
+      // What a chain, a node or this page says about a failure. Some of it has the same words.
+      ...['Transaction rejected: insufficient fee', 'Transaction rejected by the network', 'Transaction rejected because the nonce is too low', 'Transaction simulation failed: Error processing Instruction 0', 'Transaction failed', 'Transaction expired', 'Transaction aborted',
+        'MoveAbort(MoveLocation { module: allowance }, 5) in command 0', 'Blockhash not found', 'insufficient balance', 'Connection closed', 'WebSocket connection closed', 'Access denied', 'Network request failed', 'Tron did not accept the transaction. Check that the wallet has TRX or energy for the fee.',
+        'Freighter did not answer.', 'TRANSACTION_EXPIRATION_ERROR', 'CONTRACT_VALIDATE_ERROR', 'tx_bad_seq', 'NotEnoughBalance', 'InvalidNonce', 'The wallet did not return a transaction id.', 'The Custos API returned a different transaction than the row you picked. Nothing was sent. Reload the page and try again.'].flatMap((text) => NON_EVM_CHAINS.map((chain) => [chain, new Error(text)])),
     ] as [NonEvmChain, unknown][]) expect(isUserRejection(walletRefusal(chain, err)), JSON.stringify(err)).toBe(false)
     expect(walletRefusal('tron', 'BANDWITH_ERROR')).toEqual(new Error('BANDWITH_ERROR'))
   })
