@@ -11,7 +11,7 @@ Repository: https://github.com/punkpeye/awesome-mcp-servers
 ## README line
 
 ```markdown
-- [Teazel-lab/custos](https://github.com/Teazel-lab/custos) [![Teazel-lab/custos MCP server](https://glama.ai/mcp/servers/Teazel-lab/custos/badges/score.svg)](https://glama.ai/mcp/servers/Teazel-lab/custos) 📇 ☁️ 🍎 🪟 🐧 - Pre-sign transaction check for AI agents on EVM chains and Solana: safe/warn/danger verdicts, token scanner, approval revoke list, spending policies, and agent reputation. Never signs or takes keys.
+- [Teazel-lab/custos](https://github.com/Teazel-lab/custos) [![Teazel-lab/custos MCP server](https://glama.ai/mcp/servers/Teazel-lab/custos/badges/score.svg)](https://glama.ai/mcp/servers/Teazel-lab/custos) 📇 ☁️ 🍎 🪟 🐧 - Pre-sign transaction check for AI agents on EVM chains, Solana, Starknet, Sui, Tron, TON, NEAR, and Stellar: safe/warn/danger verdicts, token scanner, approval revoke list, spending policies, and agent reputation. Never signs or takes keys.
 ```
 
 Legend: 📇 TypeScript, ☁️ cloud service (the hosted connector and API), 🍎 🪟 🐧 macOS, Windows, Linux (the stdio server runs anywhere with Node 18+).
@@ -19,7 +19,7 @@ Legend: 📇 TypeScript, ☁️ cloud service (the hosted connector and API), �
 ## PR title
 
 ```text
-Add Custos: pre-sign transaction check for AI agents (EVM chains and Solana)
+Add Custos: pre-sign transaction check for AI agents (EVM chains, Solana, Starknet, Sui, Tron, TON, NEAR, Stellar)
 ```
 
 ## PR description

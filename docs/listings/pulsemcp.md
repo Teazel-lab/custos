@@ -5,7 +5,7 @@
 ## Prepared fields, in case manual submission reopens
 
 - **Name:** Custos
-- **Description:** Pre-sign transaction checks for AI agents on EVM chains and Solana: safe, warn, or danger verdicts.
+- **Description:** Pre-sign safe/warn/danger checks for AI agents: EVM, Solana, Starknet, Sui, Tron, TON, NEAR, Stellar
 - **Category:** Security (alternative: Finance)
 - **Repository:** https://github.com/Teazel-lab/custos (server in `mcp/`)
 - **npm / stdio:** `custosprotocol-mcp`, `npx -y custosprotocol-mcp`

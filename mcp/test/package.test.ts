@@ -15,7 +15,7 @@ describe("package metadata", () => {
 
   it("publishes as custosprotocol-mcp", () => {
     expect(pkg.name).toBe("custosprotocol-mcp");
-    expect(pkg.version).toBe("0.6.0");
+    expect(pkg.version).toBe("0.7.0");
     expect(PACKAGE_VERSION).toBe(pkg.version);
     expect(USER_AGENT).toBe(`custosprotocol-mcp/${pkg.version}`);
     expect(pkg.license).toBe("MIT");

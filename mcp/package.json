@@ -1,6 +1,6 @@
 {
   "name": "custosprotocol-mcp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "mcpName": "io.github.Teazel-lab/custos",
   "description": "MCP server for Custos: pre-sign transaction checks on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana mainnet, Starknet mainnet, Sui mainnet, Tron mainnet, TON mainnet, NEAR mainnet and Stellar mainnet, community report lookups, and wallet activation status and instructions on BNB Chain.",
   "license": "MIT",
