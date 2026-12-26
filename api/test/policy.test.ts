@@ -1,5 +1,6 @@
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { CHAIN_IDS } from '../src/chains'
 import { requestHash } from '../src/check'
 import { handle } from '../src/index'
 import { hexToBytes, keccak256 } from '../src/keccak'
@@ -510,5 +511,19 @@ describe('the message the website builds itself', () => {
       'Expires: 1800000000',
     ].join('\n'))
     expect(previewPolicyMessage({ ...base, action: 'delete' }, now).hash).toBe('0x9fcba1e1e2be1b4668ce9e58bf81b52190e4098ed5452612e77505295dfbca56')
+  })
+})
+
+describe('every EVM chain', () => {
+  it.each(CHAIN_IDS)('chain %i stores a policy under the key it always had, and POST /check enforces it', async (chainId) => {
+    expect((await call('PUT', '/policy', signedBody({ chainId, policy: { maxValuePerTx: '100', blocklist: [C] } }))).status).toBe(200)
+    expect(kv.store.has(`policy:${chainId}:${AGENT}`)).toBe(true)
+    expect(((await (await call('GET', `/policy/${chainId}/${AGENT}`)).json()) as { chainId: number }).chainId).toBe(chainId)
+    const tx = { chainId, from: AGENT, to: C, data: '0x', value: '101' }
+    const safe = { verdict: 'safe', score: 100, complete: true, providers: {}, reasons: [], simulation: { mode: 'call', success: true, revertReason: null, assetChanges: [], approvals: [] }, explanation: 'ok', checkedAt: 'x' }
+    await kv.put(`check:${await requestHash({ ...tx, value: 101n } as never)}`, JSON.stringify(safe))
+    const out = (await (await call('POST', '/check', tx)).json()) as CheckResponse
+    expect(out.verdict).toBe('danger')
+    expect(out.reasons.map((item) => item.code)).toEqual(['POLICY_BLOCKLISTED', 'POLICY_MAX_VALUE'])
   })
 })

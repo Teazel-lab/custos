@@ -29,7 +29,7 @@ export interface ChainProfile {
   addressReputation: boolean
   /**
    * GoPlus token_approval_security, nft721_approval_security and nft1155_approval_security cover this chain.
-   * Where they do not (97, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq), approvals come from recent logs only.
+   * Where they do not (97, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq), approvals come from the bounded fallbacks of approvallogs.ts.
    */
   approvalReputation: boolean
   /** Honeypot.is IsHoneypot covers this chain. Where it does not, GoPlus alone covers tokens. */
@@ -290,7 +290,7 @@ export const CHAINS: Record<ChainId, ChainProfile> = {
     native: { name: 'AVAX', symbol: 'AVAX' },
     publicRpc: 'https://api.avax.network/ext/bc/C/rpc',
     // GoPlus supported_chains (checked 17 Dec 2026) lists 43114 for token_security and address_security. Its
-    // token_approval_security and NFT approval feeds do not, so approvals come from recent logs only.
+    // token_approval_security and NFT approval feeds do not, so approvals come from the bounded fallbacks of approvallogs.ts.
     // Honeypot.is answers "Invalid chain".
     tokenReputation: true,
     addressReputation: true,

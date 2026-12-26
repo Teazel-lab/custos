@@ -538,6 +538,29 @@ describe('what only one chain has', () => {
     expect((await applyChainPolicy(envWith(kv), 'solana', V.solana.address, () => solanaFacts(undefined), result, 'x')).reasons.map((item) => item.code)).toEqual(['POLICY_UNVERIFIED_CALLDATA'])
   })
 
+  it('Solana: the simulation says who owns a token account and how much SOL left', async () => {
+    const { friend, mint, mine, theirs, token, sol } = V.solanaTx
+    const balance = (accountIndex: number, owner: string, amount: string) => ({ accountIndex, mint, owner, programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', uiTokenAmount: { amount, decimals: 6 } })
+    const { parseSolanaTx } = await import('../src/solana/check')
+    const at = (key: string) => parseSolanaTx({ chain: 'solana', signer: V.solana.address, transaction: token }).parsed.staticKeys.indexOf(key)
+    const tokens = (own: string, other: string) => [balance(at(mine), V.solana.address, own), balance(at(theirs), friend, other)]
+    setNodes({ solanaSim: { preBalances: [10 ** 10, 1, 1, 1], postBalances: [10 ** 10 - 5000, 1, 1, 1], preTokenBalances: tokens('100', '0'), postTokenBalances: tokens('95', '5') } })
+    const send = { chain: 'solana', signer: V.solana.address, transaction: token }
+    // The owner of the account is on the list, and the account and the Token program do not have to be.
+    store('solana', { allowlist: [friend, mint] })
+    expect(await codes(send)).toEqual([])
+    store('solana', { allowlist: [friend] })
+    expect(await codes(send)).toEqual(['POLICY_NOT_ALLOWLISTED'])
+    store('solana', { blocklist: [friend] })
+    expect(await codes(send)).toEqual(['POLICY_BLOCKLISTED'])
+    // A second check comes from the cache and still knows all of it.
+    expect(await codes(send)).toEqual(['POLICY_BLOCKLISTED'])
+    // More SOL can leave in the simulation than the instructions say.
+    setNodes({ solanaSim: { preBalances: [10 ** 10, 0, 1], postBalances: [10 ** 10 - 3 * 10 ** 9 - 5000, 3 * 10 ** 9, 1], preTokenBalances: [], postTokenBalances: [] } })
+    store('solana', { maxValuePerTx: String(2 * 10 ** 9) })
+    expect(await codes({ chain: 'solana', signer: V.solana.address, transaction: sol })).toEqual(['POLICY_MAX_VALUE'])
+  })
+
   it('a reader that fails takes the strict side and never skips the policy', async () => {
     const { applyChainPolicy } = await import('../src/policy')
     const result = { verdict: 'safe', score: 100, complete: true, reasons: [], explanation: '', simulation: { approvals: [], assetChanges: [] } } as unknown as CheckResponse

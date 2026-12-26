@@ -40,6 +40,8 @@ export interface Nodes {
   starknetEvents?: unknown[]
   starknetAllowance?: (calldata: string[], to: string, selector: string) => string[] | null
   solanaAccounts?: Record<string, unknown[]>
+  /** RpcSimulateTransactionResult. The accounts themselves read as missing. */
+  solanaSim?: Record<string, unknown>
 }
 
 export let nodes: Nodes = {}
@@ -110,6 +112,8 @@ async function answer(url: string, body: any): Promise<Response> {
   }
   if (hostname === 'api.mainnet-beta.solana.com') {
     if (body.method === 'getTokenAccountsByOwner' && nodes.solanaAccounts) return reply({ value: nodes.solanaAccounts[body.params[1].programId] ?? [] })
+    if (body.method === 'simulateTransaction' && nodes.solanaSim) return reply({ value: { err: null, accounts: body.params[1].accounts.addresses.map(() => null), innerInstructions: [], fee: 5000, ...nodes.solanaSim } })
+    if (body.method === 'getMultipleAccounts' && nodes.solanaSim) return reply({ value: body.params[0].map(() => null) })
     if (body.method === 'getLatestBlockhash') return reply({ value: { blockhash: V.solanaRevoke.blockhash } })
     return new Response('no', { status: 503 })
   }
