@@ -176,6 +176,18 @@ export interface AccessKey {
   /** Has a balance of its own, which pays the fees of what it signs. */
   isGas: boolean
   nonce: bigint
+  /** What a function call key may do. Null for a full access key, and when the node left it out. */
+  call: { receiver: string; methods: string[]; /** Yocto NEAR it may still burn on fees. */ allowance: bigint | null } | null
+}
+
+function callPermission(permission: Body | null): AccessKey['call'] {
+  const inner = object(permission && Object.values(permission)[0])
+  const receiver = inner?.receiver_id
+  if (typeof receiver !== 'string') return null
+  return {
+    receiver, methods: Array.isArray(inner!.method_names) ? inner!.method_names.filter((name) => typeof name === 'string') : [],
+    allowance: typeof inner!.allowance === 'string' ? whole(inner!.allowance) : null,
+  }
 }
 
 /** Every access key of an account by public key. An account that does not exist has none. */
@@ -193,7 +205,7 @@ export function readKeys(on: Session, id: string): Promise<Answer<Map<string, Ac
       const { permission } = access
       const kind = typeof permission === 'string' ? permission : Object.keys(object(permission) ?? {})[0]
       if (!kind) throw new Error('near keys')
-      return [entry.public_key, { isFull: kind === 'FullAccess' || kind === 'GasKeyFullAccess', isGas: kind.startsWith('GasKey'), nonce: whole(access.nonce) }]
+      return [entry.public_key, { isFull: kind === 'FullAccess' || kind === 'GasKeyFullAccess', isGas: kind.startsWith('GasKey'), nonce: whole(access.nonce), call: callPermission(object(permission)) }]
     }))
   })
 }

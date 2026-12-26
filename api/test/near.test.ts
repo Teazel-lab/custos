@@ -1478,12 +1478,12 @@ describe('a NEAR signer that only the JSON names', () => {
 
 describe('EVM-only routes, telemetry and hosted MCP on NEAR', () => {
   it('refuse NEAR with a plain 400', async () => {
-    for (const path of ['/token/near/usdt.tether-token.near', '/approvals/near/alice.near', '/reputation/near/alice.near', '/report/alice.near?chainId=near', '/policy/near/alice.near']) {
+    for (const path of ['/token/near/usdt.tether-token.near', '/reputation/near/alice.near', '/report/alice.near?chainId=near']) {
       const response = await handle(new Request(`https://api.test${path}`), env())
       expect(response.status, path).toBe(400)
       expect(((await response.json()) as { error: string }).error).toMatch(/not supported on NEAR yet/)
     }
-    for (const path of ['/check-signature', '/log-check', '/policy', '/approvals/revoke']) {
+    for (const path of ['/check-signature', '/log-check']) {
       const response = await handle(post({ chain: 'near', message: 'hi' }, path), env())
       expect(response.status, path).toBe(400)
       expect(((await response.json()) as { error: string }).error).toMatch(/not supported on NEAR yet/)

@@ -3,9 +3,9 @@ import { TRON } from './parse'
 
 /** The 400 every EVM-only route gives for Tron. */
 export const TRON_UNSUPPORTED =
-  'This is not supported on Tron yet. On Tron, Custos covers transaction checks only: POST /check (or custos_check) with chain "tron" and transaction.'
+  'This is not supported on Tron yet. On Tron, Custos covers transaction checks, spending policies and revoke: POST /check (or custos_check) with chain "tron" and transaction, the /policy routes and the /approvals routes.'
 
-const EVM_ROUTE = /^\/(?:token|approvals|reputation|policy|report|status|log-check)(?:\/|$)/
+const EVM_ROUTE = /^\/(?:token|reputation|report|status|log-check)(?:\/|$)/
 const NAMED = /\/tron(?:\/|$)/i
 
 /** True for a chain-keyed EVM route asked about Tron: /token/tron/..., /approvals/tron/..., ?chainId=tron. */

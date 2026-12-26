@@ -1,0 +1,298 @@
+import type { CheckResponse } from './types'
+import { collect as collectNear } from './near/facts'
+import { intentsOf } from './near/message'
+import type { ParsedNear } from './near/parse'
+import { NEAR } from './near/tokens'
+import type { SolanaPolicyView } from './solana/analyze'
+import { analyze as analyzeStarknet } from './starknet/analyze'
+import type { StarknetTx } from './starknet/parse'
+import { SN_STRK } from './starknet/tokens'
+import { collect as collectStellar } from './stellar/facts'
+import { contractOf, issuerOf, XLM } from './stellar/assets'
+import type { ParsedStellar } from './stellar/parse'
+import { addressOf } from './stellar/strkey'
+import { SUI_TYPE } from './sui/address'
+import { collectFacts as collectSui, KNOWN_PACKAGES } from './sui/facts'
+import type { ParsedSui } from './sui/parse'
+import { mainnetAddress } from './ton/address'
+import { bodyReader, type TonBody } from './ton/body'
+import type { ParsedTon } from './ton/parse'
+import { collectFacts as collectTron } from './tron/analyze'
+import type { ParsedTron } from './tron/parse'
+import { isUnlimited as isTronUnlimited, TRX } from './tron/tokens'
+
+/**
+ * What an owner's policy looks at in one transaction, in one shape for every chain. Each reader combines what the
+ * transaction itself says, read again here, with what the finished check saw in the simulation. Nothing is guessed: what
+ * could not be read is said so, and applyPolicy() then takes the strict side.
+ */
+export interface PolicyTarget {
+  /** Shown in the reason. */
+  label: string
+  /** The same party under other names, such as a token account and the wallet that owns it. One of them on a list is enough. */
+  ids: string[]
+  /** A part of the chain itself, such as the System Program. An allowlist does not have to name it. A blocklist still can. */
+  isBuiltin?: true
+}
+
+export interface PolicyFacts {
+  /** Base units of the native coin that leave the wallet, without the network fee. `all`: the whole balance. Null: not known. */
+  value: bigint | 'all' | null
+  targets: PolicyTarget[]
+  unlimited: boolean
+  /** Something in the transaction was not decoded, so an allowlist cannot vouch for where it goes. */
+  opaque: boolean
+  /** A party or an allowance is known to be there, and Custos could not read which one. A blocklist could name it. */
+  unread: boolean
+}
+
+type Seen = Pick<CheckResponse, 'simulation'>
+
+/** The checks list at most this many changes. A list that is this long can have been cut, so it does not count as the whole. */
+const LISTED = 20
+const isCut = (result: Seen): boolean => result.simulation.assetChanges.length >= LISTED
+const most = (a: bigint, b: bigint): bigint => (a > b ? a : b)
+const amountOf = (text: string): bigint => (/^\d+$/.test(text) ? BigInt(text) : 0n)
+/** What leaves `owner` of one asset in the simulation, less what comes back of it. */
+function netOut(result: Seen, asset: string, owner: string): bigint {
+  let sum = 0n
+  for (const change of result.simulation.assetChanges) {
+    if (change.asset !== asset || change.from === change.to) continue
+    if (change.from === owner) sum += amountOf(change.amount)
+    else if (change.to === owner) sum -= amountOf(change.amount)
+  }
+  return most(sum, 0n)
+}
+
+/** Collects parties once each. */
+class Targets {
+  readonly list: PolicyTarget[] = []
+  constructor(private readonly own: string | null) {}
+
+  add(id: string | null | undefined, options: { label?: string; also?: (string | null | undefined)[]; isBuiltin?: boolean } = {}): void {
+    if (!id || id === this.own) return
+    const ids = [...new Set([id, ...(options.also ?? [])])].filter((item): item is string => !!item)
+    if (this.list.some((target) => ids.every((item) => target.ids.includes(item)))) return
+    this.list.push({ label: options.label ?? id, ids, ...(options.isBuiltin ? { isBuiltin: true as const } : {}) })
+  }
+}
+
+/** The check resolves lookup tables and token account owners, so its own view is used. Without one nothing counts as read. */
+export function solanaFacts(view: SolanaPolicyView | undefined): PolicyFacts {
+  if (!view) return { value: null, targets: [], unlimited: false, opaque: true, unread: true }
+  return { value: view.value === null ? null : BigInt(view.value), targets: view.targets, unlimited: view.unlimited, opaque: view.opaque, unread: view.unread }
+}
+
+export function starknetFacts(tx: StarknetTx, result: Seen & { coverage: { simulation: string } }): PolicyFacts {
+  const own = tx.account
+  const said = analyzeStarknet(tx, { kind: 'unavailable' })
+  const targets = new Targets(own)
+  // STRK is the coin itself, although it is a contract like any other token.
+  for (const call of tx.calls) targets.add(call.to, { isBuiltin: call.to === SN_STRK })
+  const approvals = [...said.approvals, ...result.simulation.approvals.filter((item) => item.owner === own)]
+  for (const approval of approvals) {
+    if (approval.amount !== '0' && (!approval.operator || approval.unlimited)) targets.add(approval.spender)
+    targets.add(approval.token, { isBuiltin: approval.token === SN_STRK })
+  }
+  for (const move of [...said.assetChanges, ...result.simulation.assetChanges]) {
+    if (move.from !== own) continue
+    targets.add(move.to)
+    targets.add(move.asset, { isBuiltin: move.asset === SN_STRK })
+  }
+  const opaque = said.gaps.some((gap) => gap.kind === 'contract') || tx.calls.some((call) => call.to === own)
+  const stated = said.assetChanges.reduce((sum, move) => (move.asset === SN_STRK && move.from === own && move.to !== own ? sum + BigInt(move.amount) : sum), 0n)
+  const simulated = result.coverage.simulation === 'ok'
+  return {
+    value: opaque && !simulated ? null : most(stated, simulated ? netOut(result, SN_STRK, own) : 0n),
+    targets: targets.list, unlimited: approvals.some((item) => item.unlimited), opaque, unread: false,
+  }
+}
+
+const packageOf = (type: string): string | null => /^0x[0-9a-f]{64}(?=::)/.exec(type)?.[0] ?? null
+
+export function suiFacts(input: ParsedSui, result: Seen & { coverage: { simulation: string } }): PolicyFacts {
+  const { data } = input
+  const own = data.sender
+  const said = collectSui(data, { kind: 'unavailable' })
+  const targets = new Targets(own)
+  const token = (type: string) => {
+    const id = packageOf(type)
+    targets.add(id, { label: type, isBuiltin: id !== null && KNOWN_PACKAGES.has(id) })
+  }
+  const place = (to: string) => (/^0x[0-9a-f]{64}$/.test(to) ? targets.add(to) : undefined)
+  for (const id of said.packages) targets.add(id)
+  for (const to of said.sendsTo) targets.add(to)
+  for (const { spender, coinType, app } of said.allowances) {
+    targets.add(spender)
+    if (app) token(app)
+    if (coinType) token(coinType)
+  }
+  for (const move of result.simulation.assetChanges) {
+    if (move.from !== own) continue
+    place(move.to)
+    token(move.asset)
+  }
+  const simulated = result.coverage.simulation === 'ok' && !isCut(result)
+  return {
+    // A coin object is only an id in the bytes. What is in it shows in the simulation alone.
+    value: simulated ? netOut(result, SUI_TYPE, own) : null,
+    targets: targets.list, unlimited: said.allowances.some((item) => item.cap === null) || result.simulation.approvals.some((item) => item.owner === own && item.unlimited),
+    opaque: !simulated || said.packages.length > 0 || said.publishes || said.upgrades.length > 0,
+    unread: isCut(result) || said.sendsTo.includes(null) || said.allowances.some((item) => item.spender === null) || result.simulation.assetChanges.some((move) => move.from === own && move.to === 'unknown' && said.packages.length === 0),
+  }
+}
+
+export function tronFacts({ tx }: ParsedTron, result: Seen): PolicyFacts {
+  const { owner, decoded, unread, type } = tx.contract
+  const said = collectTron(tx, null)
+  const targets = new Targets(owner)
+  for (const address of said.parties.keys()) targets.add(address)
+  for (const token of said.tokens) targets.add(token)
+  const approvals = result.simulation.approvals.filter((item) => item.owner === owner)
+  for (const approval of approvals) {
+    targets.add(approval.spender)
+    targets.add(approval.token)
+  }
+  let hasTrc10 = false
+  for (const move of result.simulation.assetChanges) {
+    if (move.from !== owner) continue
+    targets.add(move.to)
+    if (move.asset.startsWith('trc10:')) hasTrc10 = true
+    else if (move.asset !== TRX) targets.add(move.asset)
+  }
+  const stated = said.movements.reduce((sum, move) => (move.asset === TRX && move.from === owner && move.to !== owner ? sum + move.amount : sum), 0n)
+  // Creating a contract, an exchange or a token can cost TRX in a field Custos does not read.
+  const isRead = decoded && !unread && tx.mismatch === null && type !== 'CreateSmartContract'
+  return {
+    value: isRead ? stated : null,
+    targets: targets.list,
+    unlimited: approvals.some((item) => item.unlimited) || said.approvals.some((item) => item.operator || (item.amount !== null && isTronUnlimited(item.token, item.amount))) ||
+      // Whoever gets a permission on the account can take everything, not only one token.
+      (type === 'AccountPermissionUpdateContract' && said.parties.size > 0),
+    opaque: !isRead || hasTrc10 || (said.call !== null && !said.call.decoded),
+    unread: !isRead || isCut(result) || said.call?.reasons.some((reason) => reason.code === 'permit_batch_unreadable') === true,
+  }
+}
+
+/** Bodies that do what they say and name everybody they concern. */
+const CLEAR: ReadonlySet<TonBody['kind']> = new Set(['empty', 'comment', 'encrypted', 'notice', 'jetton_transfer', 'jetton_burn', 'nft_transfer', 'ownership', 'highload_batch'])
+
+export function tonFacts(input: ParsedTon, result: Seen): PolicyFacts {
+  const own = input.sender
+  const targets = new Targets(own)
+  const read = bodyReader()
+  /** Jetton transfers the check listed. It names the jetton when its master confirmed the wallet, and `unknown:` otherwise. */
+  const listed = result.simulation.assetChanges.map((move) => ({ to: mainnetAddress(move.to), amount: move.amount, master: mainnetAddress(move.asset) }))
+  let value = 0n
+  let [all, opaque, unread] = [false, input.unknownRequest || input.unknownFields.length > 0 || input.deploy !== null, input.unknownRequest]
+  for (const send of input.sends) {
+    const body = read(send.body)
+    if (!send.readable) {
+      unread = true
+      continue
+    }
+    if (send.to !== own) {
+      value += send.value
+      if (send.mode !== null && (send.mode & 128) !== 0) all = true
+    }
+    if (send.extra.length > 0 || send.init !== null || !CLEAR.has(body.kind)) opaque = true
+    if (body.kind === 'jetton_transfer' || body.kind === 'jetton_burn') {
+      // The contract that gets the message is the wallet's own jetton wallet, which nobody knows by its address.
+      const at = body.kind === 'jetton_transfer' ? listed.findIndex((move) => move.master !== null && move.to === body.to && move.amount === body.amount.toString()) : -1
+      const master = send.master ?? (at < 0 ? null : listed.splice(at, 1)[0]!.master)
+      targets.add(master ?? send.to, { also: master === null ? [] : [send.to] })
+      if (master === null && send.to === null) unread = true
+    } else targets.add(send.to)
+    if (body.kind === 'jetton_transfer' || body.kind === 'nft_transfer') {
+      targets.add(body.to)
+      targets.add(body.response)
+      if (body.to === null) unread = true
+      if (!CLEAR.has(body.forward.kind) || body.custom) opaque = true
+    } else if (body.kind === 'jetton_burn') targets.add(body.response)
+    else if (body.kind === 'ownership') targets.add(body.to)
+  }
+  let unlimited = result.simulation.approvals.some((item) => item.unlimited)
+  for (const control of input.controls) {
+    if (control.kind === 'plugin_install' || control.kind === 'extension_add') {
+      targets.add(control.address)
+      unlimited = true
+    } else if (control.kind !== 'plugin_remove' && control.kind !== 'extension_remove') opaque = true
+  }
+  return { value: all ? 'all' : unread ? null : value, targets: targets.list, unlimited, opaque, unread }
+}
+
+export function nearFacts(input: ParsedNear, result: Seen): PolicyFacts {
+  const own = input.signer
+  const targets = new Targets(own)
+  if (input.message) {
+    // A plain login text moves nothing. An order for NEAR Intents moves tokens Custos only partly lists.
+    const isOrder = intentsOf(input.message.message) !== null
+    for (const move of result.simulation.assetChanges) if (move.from === own) targets.add(move.to)
+    return { value: isOrder ? null : 0n, targets: targets.list, unlimited: result.simulation.approvals.some((item) => item.unlimited), opaque: isOrder, unread: isOrder }
+  }
+  const said = collectNear(input)
+  let [all, opaque] = [false, input.unknownFields.length > 0]
+  for (const unit of said.units) {
+    if (unit.signer !== own && unit.signer !== null) continue
+    targets.add(unit.receiver)
+    for (const { action, call } of unit.steps) {
+      if (action.type === 'DeleteAccount') all = true
+      if (action.type === 'DeployContract' || action.type === 'DeployGlobalContract' || action.type === 'UseGlobalContract' || action.type === 'UniversalStateInit' || action.type === 'DeterministicStateInit') opaque = true
+      if (action.type === 'AddKey' && action.permission.call === null) opaque = true
+      if (call && (call.kind === 'unknown' || call.kind === 'swap' || call.kind === 'admin' || ('msg' in call && call.msg !== null && call.msg !== ''))) opaque = true
+    }
+  }
+  for (const id of said.parties.keys()) targets.add(id)
+  for (const token of said.tokens) targets.add(token)
+  let value = said.wrapped.get(own) ?? 0n
+  value = most(value, 0n)
+  for (const move of said.moves) if (move.asset === NEAR && move.owner === own) value += move.amount
+  return {
+    value: all ? 'all' : value, targets: targets.list,
+    unlimited: said.approvals.some((item) => item.unlimited && (item.owner === own || item.owner === '')), opaque, unread: false,
+  }
+}
+
+export function stellarFacts(input: ParsedStellar, result: Seen & { source: string; reasons: { code: string }[]; coverage: { simulation: string } }): PolicyFacts {
+  const own = input.signer ?? result.source
+  const { tx } = input.envelope
+  const said = collectStellar(input, new Map(), new Map(), null, BigInt(Math.floor(Date.now() / 1000)))
+  const targets = new Targets(own)
+  /** An asset is named by its issuer, or by the contract of the token. */
+  const token = (asset: string) => {
+    if (asset === XLM) return
+    const issuer = issuerOf(asset)
+    targets.add(issuer ?? asset, { label: asset, also: issuer === null ? [] : [contractOf(asset)] })
+  }
+  for (const id of said.parties.keys()) targets.add(id)
+  for (const move of [...said.moves, ...said.allowed]) token(move.asset)
+  for (const approval of [...said.approvals, ...result.simulation.approvals]) {
+    if (approval.owner !== own && !said.isMine(approval.owner)) continue
+    targets.add(addressOf(approval.spender) ?? approval.spender)
+    token(approval.token)
+  }
+  for (const move of result.simulation.assetChanges) {
+    if (move.from !== own && !said.isMine(move.from)) continue
+    targets.add(addressOf(move.to))
+    // The name went through a filter for display, and a name that changed there is not an asset anyone can list.
+    if (move.asset !== XLM && (issuerOf(move.asset) === null || addressOf(issuerOf(move.asset)!) !== null)) token(move.asset)
+  }
+  const mine = (type: string) => tx.operations.some((op) => op.type === type && (op.source ?? tx.source).id === own)
+  for (const op of tx.operations) if (op.type === 'invoke_host_function' && op.call.type === 'invoke') targets.add(op.call.contract)
+  const blind = said.creates.length > 0 || said.calls.some((call) => call.read.kind === 'unknown' || call.read.kind === 'upgrade' || call.read.kind === 'admin') || tx.operations.some((op) => op.type === 'invoke_host_function' && op.call.type === 'upload')
+  const isLong = isCut(result) && tx.operations.some((op) => op.type === 'invoke_host_function')
+  const simulated = result.coverage.simulation === 'ok' && !isLong
+  const sum = (moves: { owner: string; asset: string; amount: bigint }[]) => moves.reduce((total, move) => (move.asset === XLM && move.owner === own ? total + move.amount : total), 0n)
+  // The check read the accounts, so it also lists what leaves another account that the wallet has a key for.
+  const seen = result.simulation.assetChanges.reduce((total, move) => (move.asset === XLM && move.to !== move.from && move.to !== own ? total + amountOf(move.amount) : total), 0n)
+  // Which assets a pool holds is not in the transaction, so without the answer of the check its share of XLM is not known.
+  const hasPool = mine('liquidity_pool_deposit') && !result.simulation.assetChanges.some((move) => move.from === own)
+  return {
+    value: mine('account_merge') || result.reasons.some((item) => item.code === 'stellar_account_merge') ? 'all' : hasPool || (blind && !simulated) ? null : most(most(sum(said.moves), sum(said.allowed)), seen),
+    targets: targets.list,
+    // A signer on the account can move everything in it.
+    unlimited: said.approvals.some((item) => item.unlimited) || result.simulation.approvals.some((item) => item.unlimited) ||
+      tx.operations.some((op) => op.type === 'set_options' && op.signer !== null && op.signer.weight > 0 && op.signer.key.id !== own),
+    opaque: blind || input.isTemplate || input.unknownFields.length > 0, unread: input.isTemplate || isLong,
+  }
+}

@@ -1,5 +1,7 @@
 import type { AppEnv } from '../types'
+import { cappedJson } from '../capped'
 import { linked } from '../goplus'
+import { base58Encode, base64Decode, isPubkey, readU32, readU64 } from './bytes'
 
 /** Used when RPC_URL_SOLANA is empty. https://solana.com/docs/references/clusters (Mainnet Beta). Rate limited. */
 export const SOLANA_PUBLIC_RPC = 'https://api.mainnet-beta.solana.com'
@@ -116,4 +118,58 @@ export async function readAccounts(env: AppEnv, addresses: string[], signal?: Ab
   const value = result?.value
   if (!Array.isArray(value) || value.length !== addresses.length) throw new SolanaRpcError('Solana RPC returned no account state.')
   return value
+}
+
+/** Up to about 14,000 token accounts. */
+const MAX_ACCOUNTS_ANSWER = 4_000_000
+
+export interface TokenDelegate {
+  account: string
+  mint: string
+  delegate: string
+  /** Base units the delegate may still take. */
+  delegated: bigint
+  balance: bigint
+}
+
+/**
+ * The token accounts of a wallet that have a delegate, for one token program. Only the first 129 bytes of each account are
+ * asked for: SPL Token and Token-2022 lay them out the same way (mint, owner, amount, delegate, state, native, delegated amount).
+ * https://github.com/solana-program/token/blob/main/interface/src/state.rs
+ */
+export async function readDelegates(env: AppEnv, owner: string, programId: string, signal?: AbortSignal): Promise<TokenDelegate[]> {
+  const response = await fetch(solanaRpcUrl(env), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTokenAccountsByOwner', params: [owner, { programId }, { encoding: 'base64', dataSlice: { offset: 0, length: 129 }, commitment: 'confirmed' }] }),
+    signal: linked(signal, RPC_TIMEOUT_MS),
+  })
+  if (!response.ok) throw new SolanaRpcError(`Solana RPC HTTP ${response.status}.`)
+  const body = (await cappedJson(response, MAX_ACCOUNTS_ANSWER)) as RpcEnvelope & { result?: { value?: unknown } }
+  if (!Array.isArray(body?.result?.value)) throw new SolanaRpcError('Solana RPC returned no token accounts.')
+  const out: TokenDelegate[] = []
+  for (const item of body.result.value as { pubkey?: unknown; account?: { data?: unknown } }[]) {
+    const raw = Array.isArray(item?.account?.data) ? item.account.data[0] : null
+    const data = typeof raw === 'string' ? base64Decode(raw) : null
+    if (typeof item.pubkey !== 'string' || data?.length !== 129) throw new SolanaRpcError('Solana RPC returned a token account that cannot be read.')
+    if (base58Encode(data.subarray(32, 64)) !== owner || readU32(data, 72) !== 1) continue
+    out.push({ account: item.pubkey, mint: base58Encode(data.subarray(0, 32)), balance: readU64(data, 64)!, delegate: base58Encode(data.subarray(76, 108)), delegated: readU64(data, 121)! })
+  }
+  return out
+}
+
+/** Decimals of each mint that could be read. */
+export async function readMintDecimals(env: AppEnv, mints: string[], signal?: AbortSignal): Promise<Map<string, number>> {
+  const accounts = await readAccounts(env, mints, signal)
+  return new Map(mints.flatMap((mint, i): [string, number][] => {
+    const decimals = (accounts[i]?.data as { parsed?: { info?: { decimals?: unknown } } } | undefined)?.parsed?.info?.decimals
+    return typeof decimals === 'number' ? [[mint, decimals]] : []
+  }))
+}
+
+export async function readBlockhash(env: AppEnv, signal?: AbortSignal): Promise<string> {
+  const result = (await solanaCall(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }], signal)) as { value?: { blockhash?: unknown } } | null
+  const blockhash = result?.value?.blockhash
+  if (!isPubkey(blockhash)) throw new SolanaRpcError('Solana RPC returned no block hash.')
+  return blockhash
 }

@@ -147,6 +147,8 @@ export interface Account {
   holdings: Map<string, bigint>
   /** What open offers hold back, by asset. */
   locked: Map<string, bigint>
+  /** Assets with a trustline, no balance and no open offers. Their trustline can be removed. */
+  empty: string[]
   sequence: bigint
   /** Unix seconds and the ledger in which that number was last changed. Null when Horizon does not say. */
   sequenceTime: bigint | null
@@ -163,7 +165,7 @@ export interface Account {
 }
 
 const MISSING: Account = {
-  exists: false, available: 0n, balance: 0n, holdings: new Map(), locked: new Map(), sequence: 0n, sequenceTime: null, sequenceLedger: null, signers: [], low: 0, med: 0, high: 0, isRevocable: false, isClawback: false, needsMemo: false, homeDomain: null,
+  exists: false, available: 0n, balance: 0n, holdings: new Map(), locked: new Map(), empty: [], sequence: 0n, sequenceTime: null, sequenceLedger: null, signers: [], low: 0, med: 0, high: 0, isRevocable: false, isClawback: false, needsMemo: false, homeDomain: null,
 }
 /** Each entry an account keeps holds back half an XLM, and the account itself counts as two. */
 const BASE_RESERVE = 5_000_000n
@@ -172,6 +174,7 @@ function accountFrom(body: Body): Account {
   const [thresholds, flags] = [object(body.thresholds), object(body.flags)]
   if (!thresholds || !flags || !Array.isArray(body.balances) || !Array.isArray(body.signers) || typeof body.sequence !== 'string') throw new Error('stellar account')
   const [holdings, locks] = [new Map<string, bigint>(), new Map<string, bigint>()]
+  const empty: string[] = []
   let [balance, held] = [0n, 0n]
   for (const item of body.balances as unknown[]) {
     const row = object(item)
@@ -181,13 +184,14 @@ function accountFrom(body: Body): Account {
       const [total, locked] = [units(row.balance), units(row.selling_liabilities)]
       holdings.set(`${row.asset_code}:${row.asset_issuer}`, total > locked ? total - locked : 0n)
       locks.set(`${row.asset_code}:${row.asset_issuer}`, locked)
+      if (total === 0n && locked === 0n && row.buying_liabilities === '0.0000000') empty.push(`${row.asset_code}:${row.asset_issuer}`)
     } else if (typeof row.liquidity_pool_id === 'string') holdings.set(`pool:${row.liquidity_pool_id}`, units(row.balance))
   }
   const entries = 2 + count(body.subentry_count) + count(body.num_sponsoring ?? 0) - count(body.num_sponsored ?? 0)
   locks.set(XLM, held)
   const kept = BigInt(Math.max(entries, 0)) * BASE_RESERVE + held
   return {
-    exists: true, balance, available: balance > kept ? balance - kept : 0n, holdings, locked: locks, sequence: BigInt(body.sequence), sequenceTime: optional(body.sequence_time), sequenceLedger: optional(body.sequence_ledger),
+    exists: true, balance, available: balance > kept ? balance - kept : 0n, holdings, locked: locks, empty, sequence: BigInt(body.sequence), sequenceTime: optional(body.sequence_time), sequenceLedger: optional(body.sequence_ledger),
     signers: (body.signers as unknown[]).map((item) => {
       const row = object(item)
       if (typeof row?.key !== 'string') throw new Error('stellar signer')

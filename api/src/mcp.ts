@@ -5,7 +5,8 @@ import { ACTIVATE_DESCRIPTION, activation, activationHint, EXECUTE_NOTICE, HANDL
 import { secretField } from './auth'
 import { cachedCheck, logCheck, parseTx, requestHash } from './check'
 import { mcpGoPlus } from './goplus'
-import { applyPolicy } from './policy'
+import { applyChainPolicy, applyPolicy, requestTextOf } from './policy'
+import { nearFacts, solanaFacts, starknetFacts, stellarFacts, suiFacts, tonFacts, tronFacts } from './policyfacts'
 import { withPlainEnglish } from './plain'
 import { trackClient } from './clients'
 import { HttpError, json, readLimitedBody } from './http'
@@ -208,7 +209,7 @@ const CHECK_OUTPUT = {
     source: { type: 'string', description: 'Stellar only: the account the transaction acts for.' },
     policy: {
       type: 'object',
-      properties: { applied: { type: 'boolean' }, hash: STRING, spendRecorded: { type: 'boolean' } },
+      properties: { applied: { type: 'boolean' }, hash: STRING, spendRecorded: { type: 'boolean' }, requestHash: STRING },
       required: ['applied'],
       additionalProperties: false,
     },
@@ -869,61 +870,69 @@ function onlyFields(args: object, allowed: string[]): Record<string, unknown> {
   return args as Record<string, unknown>
 }
 
+/** The owner's policy applies on every chain. As on EVM chains the hosted connector cannot sign, so it never adds to a daily cap. */
 async function solanaCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const input = parseSolanaTx(args)
   const cached = await cachedSolanaCheck(mcpGoPlus(env), input)
   if (!cached.hit) logSolanaCheck('mcp', 'free', cached.result)
-  trackSolanaCheck(ctx, env.CACHE, input.request.signer, cached.result.verdict)
-  return checkView(cached.result)
+  const result = await applyChainPolicy(env, 'solana', input.request.signer, () => solanaFacts(cached.policyView), cached.result, requestTextOf(args))
+  trackSolanaCheck(ctx, env.CACHE, input.request.signer, result.verdict)
+  return checkView(result)
 }
 
 async function starknetCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const tx = parseStarknetTx(args)
   const cached = await cachedStarknetCheck(env, tx)
   if (!cached.hit) logStarknetCheck('mcp', 'free', cached.result)
-  trackStarknetCheck(ctx, env.CACHE, tx.account, cached.result.verdict)
-  return checkView(cached.result)
+  const result = await applyChainPolicy(env, 'starknet', tx.account, () => starknetFacts(tx, cached.result), cached.result, requestTextOf(args))
+  trackStarknetCheck(ctx, env.CACHE, tx.account, result.verdict)
+  return checkView(result)
 }
 
 async function suiCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const input = parseSuiTx(args)
   const cached = await cachedSuiCheck(mcpGoPlus(env), input)
   if (!cached.hit) logSuiCheck('mcp', 'free', cached.result)
-  trackSuiCheck(ctx, env.CACHE, input.request.sender, cached.result.verdict)
-  return checkView(cached.result)
+  const result = await applyChainPolicy(env, 'sui', input.request.sender, () => suiFacts(input, cached.result), cached.result, requestTextOf(args))
+  trackSuiCheck(ctx, env.CACHE, input.request.sender, result.verdict)
+  return checkView(result)
 }
 
 async function tronCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const input = parseTronTx(args)
   const cached = await cachedTronCheck(mcpGoPlus(env), input)
   if (!cached.hit) logTronCheck('mcp', 'free', cached.result)
-  trackTronCheck(ctx, env.CACHE, cached.result.owner, cached.result.verdict)
-  return checkView(cached.result)
+  const result = await applyChainPolicy(env, 'tron', cached.result.owner, () => tronFacts(input, cached.result), cached.result, requestTextOf(args))
+  trackTronCheck(ctx, env.CACHE, cached.result.owner, result.verdict)
+  return checkView(result)
 }
 
 async function tonCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const input = parseTonTx(args)
   const cached = await cachedTonCheck(mcpGoPlus(env), input)
   if (!cached.hit) logTonCheck('mcp', 'free', cached.result)
-  trackTonCheck(ctx, env.CACHE, input.sender, cached.result.verdict)
-  return checkView(cached.result)
+  const result = await applyChainPolicy(env, 'ton', input.sender, () => tonFacts(input, cached.result), cached.result, requestTextOf(args))
+  trackTonCheck(ctx, env.CACHE, input.sender, result.verdict)
+  return checkView(result)
 }
 
 async function nearCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const input = parseNearTx(args)
   const cached = await cachedNearCheck(env, input)
   if (!cached.hit) logNearCheck('mcp', 'free', cached.result)
-  trackNearCheck(ctx, env.CACHE, input.signer, cached.result.verdict)
+  const result = await applyChainPolicy(env, 'near', input.signer, () => nearFacts(input, cached.result), cached.result, requestTextOf(args))
+  trackNearCheck(ctx, env.CACHE, input.signer, result.verdict)
   // "your own account" in the text means this one, so the caller has to see which it is.
-  return { ...checkView(cached.result), signer: cached.result.signer }
+  return { ...checkView(result), signer: result.signer }
 }
 
 async function stellarCheckTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {
   const input = parseStellarTx(args)
   const cached = await cachedStellarCheck(env, input)
   if (!cached.hit) logStellarCheck('mcp', 'free', cached.result)
-  trackStellarCheck(ctx, env.CACHE, input.signer ?? cached.result.source, cached.result.verdict)
-  return { ...checkView(cached.result), signer: cached.result.signer, source: cached.result.source }
+  const result = await applyChainPolicy(env, 'stellar', input.signer ?? cached.result.source, () => stellarFacts(input, cached.result), cached.result, requestTextOf(args))
+  trackStellarCheck(ctx, env.CACHE, input.signer ?? cached.result.source, result.verdict)
+  return { ...checkView(result), signer: result.signer, source: result.source }
 }
 
 async function checkTool(env: AppEnv, args: object, ctx?: Background): Promise<unknown> {

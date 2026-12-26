@@ -172,24 +172,40 @@ function safeCell(raw: unknown): Cell | null {
   }
 }
 
+const accountStates = async (on: Session, base: string, addresses: string[]): Promise<{ found: Map<string, TonAccount>; listed: number }> => {
+  const query = addresses.map((address) => `address=${encodeURIComponent(address)}`).join('&')
+  const answer = await call(on, base, `/api/v3/accountStates?${query}&include_boc=true`)
+  if (!Array.isArray(answer.accounts)) throw new Error('ton accounts')
+  const out = new Map<string, TonAccount>()
+  for (const entry of answer.accounts) {
+    const account = object(entry)
+    const address = parseAddress(account?.address)?.raw
+    const status = STATUS.get(account?.status)
+    if (!account || !address || !status || !addresses.includes(address)) continue
+    const codeHash = account.code_hash === null || account.code_hash === undefined ? null : hashHex(account.code_hash)
+    if (status === 'active' && codeHash === null) continue
+    out.set(address, { status, balance: whole(account.balance ?? '0'), codeHash, data: address === addresses[0] ? safeCell(account.data_boc) : null })
+  }
+  return { found: out, listed: answer.accounts.length }
+}
+
 /** The state of the accounts a check needs, by raw address. One that is missing from the answer is not in the map. Data is kept for the first one, the wallet. */
 export function readAccounts(on: Session, addresses: string[]): Promise<Answer<Map<string, TonAccount>>> {
-  return firstAnswer(on, centers(on.env), async (base) => {
-    const query = addresses.map((address) => `address=${encodeURIComponent(address)}`).join('&')
-    const answer = await call(on, base, `/api/v3/accountStates?${query}&include_boc=true`)
-    if (!Array.isArray(answer.accounts)) throw new Error('ton accounts')
-    const out = new Map<string, TonAccount>()
-    for (const entry of answer.accounts) {
-      const account = object(entry)
-      const address = parseAddress(account?.address)?.raw
-      const status = STATUS.get(account?.status)
-      if (!account || !address || !status || !addresses.includes(address)) continue
-      const codeHash = account.code_hash === null || account.code_hash === undefined ? null : hashHex(account.code_hash)
-      if (status === 'active' && codeHash === null) continue
-      out.set(address, { status, balance: whole(account.balance ?? '0'), codeHash, data: address === addresses[0] ? safeCell(account.data_boc) : null })
-    }
-    return out
-  })
+  return firstAnswer(on, centers(on.env), async (base) => (await accountStates(on, base, addresses)).found)
+}
+
+/**
+ * One wallet for policies and revoke. TON Center leaves an address that was never used out of an answer that is otherwise
+ * fine, and that is what an empty list for a single address means.
+ */
+export async function readWallet(on: Session, address: string): Promise<Answer<TonAccount>> {
+  const answer = await firstAnswer(on, centers(on.env), (base) => accountStates(on, base, [address]))
+  if (answer.kind === 'ok') {
+    const account = answer.value.found.get(address)
+    if (account) return { kind: 'ok', value: account }
+    if (answer.value.listed === 0) return { kind: 'ok', value: { status: 'nonexist', balance: 0n, codeHash: null, data: null } }
+  }
+  return readWalletFallback(on, address)
 }
 
 /** The wallet alone, from tonapi: the fallback when TON Center does not answer. */

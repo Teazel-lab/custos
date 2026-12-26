@@ -1172,8 +1172,8 @@ describe('EVM-only routes, telemetry and hosted MCP', () => {
   it('refuse Tron with a plain 400', async () => {
     const get = (path: string) => new Request(`https://api.test${path}`)
     for (const request of [
-      get(`/token/tron/${USDT}`), get(`/approvals/tron/${WALLET}`), get(`/reputation/tron/${WALLET}`), get(`/policy/tron/${WALLET}`), get(`/report/${WALLET}?chainId=tron`),
-      post({ chainId: 'tron', owner: WALLET, items: 'all' }, '/approvals/revoke'), post({ chain: 'tron' }, '/log-check'), post({ chainId: 'tron' }, '/policy/message'),
+      get(`/token/tron/${USDT}`), get(`/reputation/tron/${WALLET}`), get(`/report/${WALLET}?chainId=tron`),
+      post({ chain: 'tron' }, '/log-check'),
       post({ chain: 'tron', method: 'personal_sign', message: 'hi' }, '/check-signature'),
     ]) {
       const response = await handle(request, env())

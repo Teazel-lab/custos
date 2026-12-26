@@ -72,6 +72,9 @@ const KNOWN_SPENDERS = new Map<number, Map<string, string>>([
   [3338, new Map([[PERMIT2_ADDRESS, 'Uniswap Permit2']])],
 ])
 
+/** Every listed spender of a chain. */
+export const knownSpenderList = (chainId: number): string[] => [...(KNOWN_SPENDERS.get(chainId)?.keys() ?? [])]
+
 /** The spender's name when it is on the allowlist for this chain, otherwise null. Case-insensitive. */
 export function knownSpender(chainId: number, address: string | null | undefined): string | null {
   if (typeof address !== 'string') return null

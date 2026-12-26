@@ -1,9 +1,10 @@
 import { dataWord, decodeRevertData, decodeWords, padAddress, toAddress } from '../abi'
+import { cappedJson } from '../capped'
 import { ownershipTransfer } from '../messages'
 import { sanitizeRevert } from '../rpc'
 import type { AppEnv, Reason } from '../types'
 import { addressFromEvm, BLACK_HOLE, evmHex, hexBytes, tronAddress } from './address'
-import { tronText, type Movement, type TronApproval } from './call'
+import { readCall, tronText, type Movement, type TronApproval } from './call'
 import type { Values } from './tx'
 
 /** Public mainnet full nodes, in order. Both serve the HTTP API of java-tron. */
@@ -11,7 +12,7 @@ export const TRON_PUBLIC_RPCS: readonly string[] = ['https://api.trongrid.io', '
 /** The chain id of Tron mainnet is the last four bytes of its genesis block id. Nile ends in cd8690dc, Shasta in 94a9059e. */
 export const TRON_MAINNET_SUFFIX = '2b6653dc'
 
-const PATHS = new Set(['getblockbynum', 'getaccount', 'triggerconstantcontract'])
+const PATHS = new Set(['getblockbynum', 'getaccount', 'triggerconstantcontract', 'getnowblock'])
 const CALL_MS = 4_000
 const MAX_EVENTS = 500
 const TRANSFER = 'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
@@ -345,4 +346,85 @@ export async function readDecimals(env: AppEnv, url: string, token: string, owne
 export async function readSupply(env: AppEnv, url: string, token: string, owner: string, signal?: AbortSignal): Promise<bigint | null> {
   const [decimals, supply] = await Promise.all([readDecimals(env, url, token, owner, signal), view(env, url, owner, token, '18160ddd', signal)])
   return decimals !== null && supply !== null && supply > 0n ? supply : null
+}
+
+/** Whether the spender may still take tokens, as the token itself says. Null when it cannot be read. */
+export function readAllowance(env: AppEnv, url: string, token: string, owner: string, spender: string, signal?: AbortSignal): Promise<bigint | null> {
+  return view(env, url, owner, token, `dd62ed3e${padAddress(evmHex(owner))}${padAddress(evmHex(spender))}`, signal)
+}
+
+export interface BlockRef {
+  /** Bytes 6 and 7 of the block number. */
+  bytes: string
+  /** Bytes 8 to 15 of the block id. */
+  hash: string
+  timestamp: number
+}
+
+/** The newest block, which a transaction refers to so that it is only valid on this chain and for a short time. */
+export function readBlockRef(env: AppEnv, signal?: AbortSignal): Promise<Answer<BlockRef>> {
+  return firstAnswer(env, signal, async (url) => {
+    const block = await post(env, url, 'getnowblock', {}, signal)
+    const header = object(object(block.block_header)?.raw_data)
+    if (typeof block.blockID !== 'string' || !/^[0-9a-f]{64}$/.test(block.blockID) || typeof header?.timestamp !== 'number') throw new Error('tron block')
+    return { bytes: block.blockID.slice(12, 16), hash: block.blockID.slice(16, 32), timestamp: header.timestamp }
+  })
+}
+
+/** Lists the approvals of a wallet. Fixed host, no key. */
+export const TRONSCAN = 'https://apilist.tronscanapi.com'
+export const TRONGRID = 'https://api.trongrid.io'
+const MAX_LIST_ANSWER = 3_000_000
+/** Entries of one page, the most each service gives. */
+const SCAN_PAGE = 50
+const GRID_PAGE = 200
+
+export interface ApprovalPair {
+  token: string
+  spender: string
+  /** Chosen by whoever made the token. */
+  symbol: string | null
+}
+
+/**
+ * Tokens and spenders the wallet has approved, from TronScan. When that does not answer, from the last 200 transactions the
+ * wallet sent, on TronGrid. Both only name candidates: the caller asks each token for the allowance itself.
+ */
+export async function readApprovalPairs(env: AppEnv, owner: string, signal?: AbortSignal): Promise<{ from: 'tronscan' | 'trongrid'; pairs: ApprovalPair[]; isWhole: boolean } | null> {
+  const get = async (url: string): Promise<Body> => {
+    const timeout = AbortSignal.timeout(CALL_MS * 2)
+    const response = await fetch(url, { headers: headersFor(env, url), redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+    if (!response.ok) throw new Error(`tron http ${response.status}`)
+    const body = object(await cappedJson(response, MAX_LIST_ANSWER))
+    if (!body || !Array.isArray(body.data)) throw new Error('tron list')
+    return body
+  }
+  const pairs = new Map<string, ApprovalPair>()
+  const put = (token: string | null, spender: string | null, symbol: string | null) => {
+    if (token && spender && spender !== BLACK_HOLE) pairs.set(`${token}|${spender}`, { token, spender, symbol })
+  }
+  try {
+    const body = await get(`${TRONSCAN}/api/account/approve/list?address=${owner}&start=0&limit=${SCAN_PAGE}&type=token`)
+    for (const raw of body.data as unknown[]) {
+      const row = object(raw)
+      const symbol = object(row?.tokenInfo)?.tokenAbbr
+      put(tronAddress(row?.contract_address), tronAddress(row?.to_address), typeof symbol === 'string' ? symbol : null)
+    }
+    return { from: 'tronscan', pairs: [...pairs.values()], isWhole: typeof body.total === 'number' && body.total <= (body.data as unknown[]).length }
+  } catch {
+    if (signal?.aborted) return null
+  }
+  try {
+    const body = await get(`${TRONGRID}/v1/accounts/${owner}/transactions?only_from=true&only_confirmed=true&search_internal=false&limit=${GRID_PAGE}`)
+    for (const raw of body.data as unknown[]) {
+      const contracts = object(object(raw)?.raw_data)?.contract
+      const value = object(object(object(Array.isArray(contracts) ? contracts[0] : null)?.parameter)?.value)
+      const [token, data] = [tronAddress(value?.contract_address), bareHex(value?.data)]
+      if (!token || !/^(?:[0-9a-f]{2})+$/.test(data)) continue
+      for (const approval of readCall(owner, token, data).approvals) if (!approval.operator) put(token, approval.spender, null)
+    }
+    return { from: 'trongrid', pairs: [...pairs.values()], isWhole: false }
+  } catch {
+    return null
+  }
 }

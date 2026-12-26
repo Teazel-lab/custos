@@ -1839,14 +1839,9 @@ describe('EVM-only endpoints', () => {
     const get = (path: string) => new Request(`https://custos.test${path}`)
     const requests = [
       get(`/token/sui/${TWO}`),
-      get(`/approvals/sui/${SENDER}`),
       get(`/reputation/sui/${SENDER}`),
-      get(`/policy/sui/${SENDER}`),
       get(`/report/${SENDER}?chainId=sui`),
-      post({ chainId: 'sui', owner: SENDER, items: 'all' }, '/approvals/revoke'),
       post({ chain: 'sui' }, '/log-check'),
-      post({ chainId: 'sui' }, '/policy/message'),
-      post({ chainId: 'sui' }, '/policy'),
     ]
     for (const request of requests) {
       const response = await handle(request, env())

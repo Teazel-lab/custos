@@ -2644,12 +2644,12 @@ describe('Horizon and the RPC', () => {
 describe('Stellar in the API', () => {
   const transaction = b64(envelope(tx([op.data('note', [1])])))
   it('refuses Stellar on every EVM only route', async () => {
-    for (const path of [`/token/stellar/${WALLET}`, `/approvals/stellar/${WALLET}`, '/reputation/stellar/x', '/policy/stellar/x', `/report/${WALLET}?chainId=stellar`, '/status/x?chain=Stellar']) {
+    for (const path of [`/token/stellar/${WALLET}`, '/reputation/stellar/x', `/report/${WALLET}?chainId=stellar`, '/status/x?chain=Stellar']) {
       const response = await handle(new Request(`https://api.test${path}`), env())
       expect(response.status, path).toBe(400)
       expect(((await response.json()) as { error: string }).error, path).toContain('not supported on Stellar yet')
     }
-    for (const path of ['/check-signature', '/log-check', '/policy', '/policy/message', '/approvals/revoke']) {
+    for (const path of ['/check-signature', '/log-check']) {
       const response = await handle(post({ chain: 'stellar', transaction }, path), env())
       expect([path, response.status]).toEqual([path, 400])
       expect(((await response.json()) as { error: string }).error).toContain('not supported on Stellar yet')

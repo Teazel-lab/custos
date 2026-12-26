@@ -6,6 +6,7 @@ import { ATA_PROGRAM, isTokenProgram, knownProgram, JUPITER_V6_PROGRAM, NATIVE_M
 import { shortKey, solText, tokenText } from './plain'
 import { callFlows, paymentFor, takenBy, type Payment } from './swap'
 import { isLopsidedFor, lopsidedText, valueMismatch, valueSentence, type Flow, type Flows } from '../value'
+import type { PolicyTarget } from '../policyfacts'
 import type { RpcAccount, SimulationValue } from './rpc'
 import type { ParsedTransaction } from './tx'
 
@@ -72,8 +73,20 @@ export interface Analysis {
   unread: string[]
   /** Why the analysis could not see everything. Any entry makes the check incomplete. */
   gaps: string[]
+  /** What the owner's spending policy looks at (policy.ts). */
+  policy: SolanaPolicyView
   /** Net change of the signer's assets, for the USD comparison. SOL and wSOL are one asset, "SOL". Null when balances were not seen. */
   flows: Flows | null
+}
+
+/** The part of the analysis a spending policy needs, in a form that can be stored with the cached check. */
+export interface SolanaPolicyView {
+  /** Lamports that leave the wallet, without the fee. Null when neither the message nor a simulation says. */
+  value: string | null
+  targets: PolicyTarget[]
+  unlimited: boolean
+  opaque: boolean
+  unread: boolean
 }
 
 interface Bal {
@@ -729,7 +742,40 @@ export function analyze(input: AnalyzeInput): Analysis {
   }
 
   if (sim && sim.err === null && solSeen === false && signerIndex === undefined) gaps.push('balances_unavailable')
-  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, counterparties, unread, gaps: [...new Set(gaps)], flows: solSeen && !gaps.includes('balances_unavailable') ? netFlows() : null }
+  const policy = policyView()
+  return { reasons, assetChanges, approvals: approvalList, mints, sensitive, counterparties, policy, unread, gaps: [...new Set(gaps)], flows: solSeen && !gaps.includes('balances_unavailable') ? netFlows() : null }
+
+  function policyView(): SolanaPolicyView {
+    const targets: PolicyTarget[] = []
+    const has = (address: string) => targets.some((target) => target.ids.includes(address))
+    const put = (address: string, also: (string | null | undefined)[] = [], isBuiltin = false) => {
+      const ids = [...new Set([address, ...also])].filter((id): id is string => !!id)
+      // Everything that is the signer's own from start to end is no party.
+      if (ids.includes(signer) || ids.every(has)) return
+      targets.push({ label: ids.length > 1 ? `${ids[1]} (${address})` : address, ids, ...(isBuiltin ? { isBuiltin: true as const } : {}) })
+    }
+    let hidden = accounts.includes(undefined)
+    for (const flow of tokenOuts) {
+      if (!flow.to) continue
+      const holder = holderOf(flow.to) ?? wallets.get(flow.to)?.[0] ?? null
+      if (holder === null) hidden = true
+      put(flow.to, [holder])
+    }
+    let stated = 0n
+    for (const [account, { lamports }] of funded) {
+      const holder = holderOf(account) ?? wallets.get(account)?.[0] ?? null
+      if (holder !== signer && account !== signer) stated += lamports
+      put(account, [holder])
+    }
+    for (const approval of approvalList) put(approval.spender)
+    for (const address of sensitive) if (!has(address)) put(address)
+    const programs = new Set(top.map((ix) => ix.programId))
+    for (const program of programs) put(program, [], program !== JUPITER_V6_PROGRAM && knownProgram(program) !== undefined)
+    for (const mint of [...sentMints, ...approvals.values(), ...tokenOuts].map((item) => (typeof item === 'string' ? item : item.mint))) if (mint) put(mint, [], mint === NATIVE_MINT)
+    const opaque = unknown.length > 0 || programs.has(JUPITER_V6_PROGRAM) || undecoded.length > 0 || top.length < tx.instructions.length || gaps.includes('inner_unavailable')
+    const value = solSeen ? (solOut > stated ? solOut : stated) : opaque ? null : stated
+    return { value: value?.toString() ?? null, targets, unlimited: approvalList.some((item) => item.unlimited), opaque, unread: hidden }
+  }
 
   /** The signer's own SOL coming home is no return, as in `solBack`. */
   function netFlows(): Flows {

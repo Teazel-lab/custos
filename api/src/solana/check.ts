@@ -7,7 +7,7 @@ import { providerReason } from '../messages'
 import { lookupPrices, type Prices } from '../prices'
 import type { AppEnv, CheckResponse, ProviderState, Providers, Reason, SolanaTx } from '../types'
 import { compareValue, isComparable } from '../value'
-import { analyze } from './analyze'
+import { analyze, type SolanaPolicyView } from './analyze'
 import { base64Decode, isPubkey } from './bytes'
 import { withSolanaPlainEnglish } from './plain'
 import { checkSolanaAddresses, loadSolanaTokens, solanaTokenReasons } from './reputation'
@@ -110,6 +110,10 @@ function balancesSeen(sim: SimulationValue | null, gaps: ReadonlySet<string>): b
 }
 
 export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: AbortSignal): Promise<CheckResponse> {
+  return (await judgeSolana(env, input, parent)).result
+}
+
+async function judgeSolana(env: AppEnv, input: ParsedSolana, parent?: AbortSignal): Promise<{ result: CheckResponse; policyView: SolanaPolicyView }> {
   const deadline = parent ?? AbortSignal.timeout(DEADLINE_MS)
   const { request, parsed } = input
   const { signer, transaction } = request
@@ -249,7 +253,7 @@ export async function runSolanaCheck(env: AppEnv, input: ParsedSolana, parent?: 
     ...(lookalike.lookalikes.length > 0 ? { lookalikes: lookalike.lookalikes } : {}),
     ...(value ? { valueUsd: value } : {}),
   }
-  return withSolanaPlainEnglish(signer, result)
+  return { result: withSolanaPlainEnglish(signer, result), policyView: analysis.policy }
 }
 
 /** Only reads the trusted_token flag. Callers pass records from loadSolanaTokens, which are already filtered for completeness (tokenRecordComplete). */
@@ -266,6 +270,8 @@ function worse(...states: ProviderState[]): ProviderState {
 export interface CachedSolanaCheck {
   result: CheckResponse
   encoded: string
+  /** What a spending policy looks at. Kept next to the result in the cache, and never sent to the caller. */
+  policyView?: SolanaPolicyView
   hit: boolean
 }
 
@@ -281,17 +287,18 @@ export async function cachedSolanaCheck(env: AppEnv, input: ParsedSolana): Promi
   const cached = await cacheGet(env.CACHE, key)
   if (cached !== null) {
     try {
-      return { result: JSON.parse(cached) as CheckResponse, encoded: cached, hit: true }
+      const { policyView, ...result } = JSON.parse(cached) as CheckResponse & { policyView?: SolanaPolicyView }
+      return { result, encoded: JSON.stringify(result), hit: true, ...(policyView ? { policyView } : {}) }
     } catch {
       // A corrupt entry is a miss.
     }
   }
-  const result = await runSolanaCheck(env, input)
+  const { result, policyView } = await judgeSolana(env, input)
   const encoded = JSON.stringify(result)
   if (result.complete && !result.reasons.some((reason) => reason.code === 'provider_failed')) {
-    await cachePut(env.CACHE, key, encoded, CHECK_TTL)
+    await cachePut(env.CACHE, key, JSON.stringify({ ...result, policyView }), CHECK_TTL)
   }
-  return { result, encoded, hit: false }
+  return { result, encoded, policyView, hit: false }
 }
 
 /** One log line per uncached check. No transaction bytes, no addresses. */

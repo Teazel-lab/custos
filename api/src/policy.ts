@@ -1,15 +1,26 @@
-import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { isAddress, MAX_UINT } from './abi'
 import { secretField } from './auth'
 import { cachePut } from './cache'
+import { verifyChainSignature } from './chainsign'
 import { decodeCalldata, isKnownCalldata, permitBatchUnreadable } from './calldata'
 import { HttpError } from './http'
 import { hexToBytes, keccak256 } from './keccak'
 import { WALLET_SENTENCE } from './messages'
 import { CHAIN_ERROR, isChainId } from './chains'
-import type { AppEnv, ChainId, CheckResponse, KvStore, Reason, Tx } from './types'
+import { formatUnits } from './plain'
+import { isNonEvm, isZeroAddress, NON_EVM, NON_EVM_CHAINS, normalizeChainAddress, type NonEvmChain } from './policychain'
+import type { PolicyFacts, PolicyTarget } from './policyfacts'
+import { recoverAddress } from './secp'
+import { signingRequest } from './signing'
+import type { AppEnv, ChainId, ChainKey, CheckResponse, KvStore, Reason, Tx, Verdict } from './types'
 
-/** Owner-set spending policy for one agent wallet on one chain. Enforced by POST /check. */
+/**
+ * Owner-set spending policy for one agent wallet on one chain. Enforced by POST /check.
+ *
+ * An EVM chain is named by its number (`chainId`), and Solana, Starknet, Sui, Tron, TON, NEAR and Stellar by their name
+ * (`chain`). Both share the format, the storage and the rules. The name is part of the KV key and of the signed text, so
+ * records of EVM chains from before are read as they are and nothing needed a migration.
+ */
 
 export const POLICY_DOMAIN = 'custosprotocol.com'
 export const MAX_LIST = 100
@@ -47,7 +58,7 @@ export type PolicyAction = 'set' | 'delete'
 export interface SignedPolicyRequest {
   action: PolicyAction
   agent: string
-  chainId: ChainId
+  chainId: ChainKey
   policy: Policy | null
   owner: string | null
   nonce: number
@@ -57,11 +68,11 @@ export interface SignedPolicyRequest {
 
 const POLICY_KEYS = new Set(['maxValuePerTx', 'dailyCap', 'allowlist', 'blocklist', 'denyUnlimitedApprovals'])
 
-export function policyKey(chainId: number, agent: string): string {
+export function policyKey(chainId: ChainKey, agent: string): string {
   return `policy:${chainId}:${agent}`
 }
 
-function spendKey(chainId: number, agent: string): string {
+function spendKey(chainId: ChainKey, agent: string): string {
   return `policy-spend:${chainId}:${agent}`
 }
 
@@ -69,6 +80,33 @@ export function parseChainId(value: unknown): ChainId {
   const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value
   if (!isChainId(n)) throw new HttpError(400, CHAIN_ERROR)
   return n
+}
+
+/** The chain of a policy, from the path or from `chain` and `chainId` in a body. */
+export function parsePolicyChain(value: unknown): ChainKey {
+  if (typeof value === 'string' && !/^\d+$/.test(value)) {
+    const name = value.toLowerCase()
+    if (isNonEvm(name)) return name
+    throw new HttpError(400, `chain must be ${NON_EVM_CHAINS.slice(0, -1).join(', ')} or ${NON_EVM_CHAINS.at(-1)}. EVM chains are named by chainId.`)
+  }
+  return parseChainId(value)
+}
+
+export function bodyChain(record: Record<string, unknown>): ChainKey {
+  if (record.chain === undefined || record.chain === null) return parsePolicyChain(record.chainId)
+  if (record.chainId !== undefined && record.chainId !== null) throw new HttpError(400, 'Send chain or chainId, not both.')
+  if (typeof record.chain !== 'string') throw new HttpError(400, 'chain must be a string.')
+  return parsePolicyChain(record.chain)
+}
+
+/** An agent or owner wallet in its stored form. */
+export function parseWallet(chain: ChainKey, value: unknown, name = 'agent'): string {
+  if (!isNonEvm(chain)) return parseAgent(value)
+  const address = normalizeChainAddress(chain, value)
+  if (address === null) throw new HttpError(400, `${name} must be ${NON_EVM[chain].shape}.`)
+  if (isZeroAddress(chain, address)) throw new HttpError(400, `${name} is the zero address.`)
+  if (chain === 'stellar' && !address.startsWith('G')) throw new HttpError(400, `${name} must be a G... account. Contract accounts (C...) are not supported here.`)
+  return address
 }
 
 export function parseAgent(value: unknown): string {
@@ -79,7 +117,7 @@ export function parseAgent(value: unknown): string {
 }
 
 /** Validates and normalizes. Addresses are lowercased, deduplicated and sorted so the hash is stable. */
-export function normalizePolicy(input: unknown): Policy {
+export function normalizePolicy(input: unknown, chain: ChainKey = 56): Policy {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpError(400, 'policy must be a JSON object.')
   const record = input as Record<string, unknown>
   for (const key of Object.keys(record)) {
@@ -88,28 +126,36 @@ export function normalizePolicy(input: unknown): Policy {
   const deny = record.denyUnlimitedApprovals ?? false
   if (typeof deny !== 'boolean') throw new HttpError(400, 'denyUnlimitedApprovals must be a boolean.')
   return {
-    maxValuePerTx: weiField(record.maxValuePerTx, 'maxValuePerTx'),
-    dailyCap: weiField(record.dailyCap, 'dailyCap'),
-    allowlist: addressList(record.allowlist, 'allowlist'),
-    blocklist: addressList(record.blocklist, 'blocklist'),
+    maxValuePerTx: weiField(record.maxValuePerTx, 'maxValuePerTx', chain),
+    dailyCap: weiField(record.dailyCap, 'dailyCap', chain),
+    allowlist: addressList(record.allowlist, 'allowlist', chain),
+    blocklist: addressList(record.blocklist, 'blocklist', chain),
     denyUnlimitedApprovals: deny,
   }
 }
 
-function weiField(value: unknown, name: string): string | null {
+const unitOf = (chain: ChainKey): string => (isNonEvm(chain) ? NON_EVM[chain].unit : 'wei')
+
+function weiField(value: unknown, name: string, chain: ChainKey): string | null {
   if (value === undefined || value === null) return null
-  if (typeof value !== 'string' || !/^\d{1,78}$/.test(value)) throw new HttpError(400, `${name} must be a decimal wei string.`)
+  if (typeof value !== 'string' || !/^\d{1,78}$/.test(value)) throw new HttpError(400, `${name} must be a decimal ${unitOf(chain)} string.`)
   const parsed = BigInt(value)
   if (parsed > MAX_UINT) throw new HttpError(400, `${name} is out of range.`)
   return parsed.toString()
 }
 
-function addressList(value: unknown, name: string): string[] {
+function addressList(value: unknown, name: string, chain: ChainKey): string[] {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) throw new HttpError(400, `${name} must be an array of addresses.`)
   if (value.length > MAX_LIST) throw new HttpError(400, `${name} holds at most ${MAX_LIST} addresses.`)
   const out = new Set<string>()
   for (const entry of value) {
+    if (isNonEvm(chain)) {
+      const address = normalizeChainAddress(chain, entry)
+      if (address === null) throw new HttpError(400, `Every entry of ${name} must be ${NON_EVM[chain].shape}.`)
+      out.add(address)
+      continue
+    }
     if (typeof entry !== 'string' || !isAddress(entry)) throw new HttpError(400, `${name} must hold 20-byte hex addresses.`)
     out.add(entry.toLowerCase())
   }
@@ -141,14 +187,15 @@ export const DELETE_HASH = keccakText('delete')
 export interface MessageFields {
   action: PolicyAction
   agent: string
-  chainId: number
+  /** The number of an EVM chain, or the name of another one. */
+  chainId: number | NonEvmChain
   hash: string
   owner?: string | null
   nonce: number
   expiry: number
 }
 
-/** The exact text the owner signs with personal_sign. The server rebuilds it, never parses it. */
+/** The exact text the owner signs: with personal_sign on EVM chains, and see signing.ts for the others. The server rebuilds it, never parses it. */
 export function policyMessage(f: MessageFields): string {
   return [
     'Custos spending policy',
@@ -175,22 +222,7 @@ export function personalDigest(message: string): Uint8Array {
 
 /** Address that signed `message`, lowercase, or null when the signature is malformed. */
 export function recoverSigner(message: string, signature: string): string | null {
-  if (!/^0x[0-9a-fA-F]{130}$/.test(signature)) return null
-  const bytes = hexToBytes(signature)
-  let v = bytes[64]!
-  if (v >= 27) v -= 27
-  if (v !== 0 && v !== 1) return null
-  try {
-    // noble's recovered format is [recovery, r, s].
-    const sig = new Uint8Array(65)
-    sig[0] = v
-    sig.set(bytes.subarray(0, 64), 1)
-    const pub = secp256k1.recoverPublicKey(sig, personalDigest(message), { prehash: false })
-    const uncompressed = secp256k1.Point.fromBytes(pub).toBytes(false)
-    return '0x' + keccak256(uncompressed.subarray(1)).slice(26)
-  } catch {
-    return null
-  }
+  return recoverAddress(personalDigest(message), signature)
 }
 
 function messageFor(req: Pick<SignedPolicyRequest, 'action' | 'agent' | 'chainId' | 'policy' | 'owner' | 'nonce' | 'expiry'>): string {
@@ -218,12 +250,13 @@ export function parseUnsigned(body: unknown, now: number): Omit<SignedPolicyRequ
   if (typeof expiry !== 'number' || !Number.isSafeInteger(expiry)) throw new HttpError(400, 'expiry must be unix seconds.')
   if (expiry <= now) throw new HttpError(400, 'The signed request has expired.')
   if (expiry > now + MAX_EXPIRY_SECONDS) throw new HttpError(400, 'expiry is more than one hour ahead.')
+  const chain = bodyChain(record)
   return {
     action,
-    agent: parseAgent(record.agent),
-    owner: record.owner === undefined || record.owner === null ? null : parseAgent(record.owner),
-    chainId: parseChainId(record.chainId),
-    policy: action === 'set' ? normalizePolicy(record.policy) : null,
+    agent: parseWallet(chain, record.agent),
+    owner: record.owner === undefined || record.owner === null ? null : parseWallet(chain, record.owner, 'owner'),
+    chainId: chain,
+    policy: action === 'set' ? normalizePolicy(record.policy, chain) : null,
     nonce,
     expiry,
   }
@@ -231,14 +264,17 @@ export function parseUnsigned(body: unknown, now: number): Omit<SignedPolicyRequ
 
 export function previewPolicyMessage(body: unknown, now = Math.floor(Date.now() / 1000)) {
   const req = parseUnsigned(body, now)
+  const message = messageFor(req)
   return {
-    message: messageFor(req),
+    message,
     hash: req.policy ? policyHash(req.policy) : DELETE_HASH,
     policy: req.policy,
+    // On the other chains a wallet or a command line tool also needs to know in what form the text is signed.
+    ...(isNonEvm(req.chainId) ? { signing: signingRequest(req.chainId, req.owner ?? req.agent, message) } : {}),
   }
 }
 
-export async function readPolicy(kv: KvStore, chainId: number, agent: string): Promise<StoredPolicy | null> {
+export async function readPolicy(kv: KvStore, chainId: ChainKey, agent: string): Promise<StoredPolicy | null> {
   const raw = await kv.get(policyKey(chainId, agent))
   if (raw === null) return null
   let parsed: StoredPolicy
@@ -257,9 +293,11 @@ class CorruptPolicy extends Error {}
 export async function writePolicy(env: AppEnv, body: unknown, now = Math.floor(Date.now() / 1000)): Promise<StoredPolicy> {
   const unsigned = parseUnsigned(body, now)
   const signature = (body as Record<string, unknown>).signature
-  if (typeof signature !== 'string') throw new HttpError(400, 'signature is required.')
-  const signer = recoverSigner(messageFor(unsigned), signature)
-  if (signer === null) throw new HttpError(400, 'signature is malformed.')
+  const chain = unsigned.chainId
+  if (signature === undefined || signature === null || (!isNonEvm(chain) && typeof signature !== 'string')) throw new HttpError(400, 'signature is required.')
+  // An EVM signature names its signer. On the other chains the signature is checked against the wallet that has to sign.
+  const signer = isNonEvm(chain) ? null : recoverSigner(messageFor(unsigned), signature as string)
+  if (!isNonEvm(chain) && signer === null) throw new HttpError(400, 'signature is malformed.')
   let current: StoredPolicy | null
   try {
     current = await readPolicy(env.CACHE, unsigned.chainId, unsigned.agent)
@@ -271,7 +309,13 @@ export async function writePolicy(env: AppEnv, body: unknown, now = Math.floor(D
   // Once an owner is stored only that address may change anything. While none is stored (no policy, an ownerless
   // policy, or a corrupt record) only the agent itself may write, so nobody can name themselves owner of someone else's wallet.
   const owner = current?.owner ?? null
-  if (owner) {
+  if (isNonEvm(chain)) {
+    // Before the signature, because checking that can cost calls to a node.
+    if (current && unsigned.nonce <= current.nonce) throw new HttpError(409, 'nonce must be greater than the last used nonce.')
+    if (!(await verifyChainSignature(env, chain, owner ?? unsigned.agent, messageFor(unsigned), signature, now))) {
+      throw new HttpError(401, owner ? 'The signature is not from the policy owner.' : 'Until an owner is set, the policy must be signed by the agent wallet.')
+    }
+  } else if (owner) {
     if (signer !== owner) throw new HttpError(401, 'The signature is not from the policy owner.')
   } else if (signer !== unsigned.agent) {
     throw new HttpError(401, 'Until an owner is set, the policy must be signed by the agent wallet.')
@@ -291,10 +335,11 @@ export async function writePolicy(env: AppEnv, body: unknown, now = Math.floor(D
 }
 
 /** Public view of a stored policy. Never throws for a missing one. */
-export function publicPolicy(chainId: number, agent: string, stored: StoredPolicy | null) {
+export function publicPolicy(chainId: ChainKey, agent: string, stored: StoredPolicy | null) {
+  const native = isNonEvm(chainId) ? NON_EVM[chainId] : null
   return {
     agent,
-    chainId,
+    ...(native ? { chain: chainId, native: { symbol: native.symbol, unit: native.unit, decimals: native.decimals } } : { chainId }),
     policy: stored?.policy ?? null,
     hash: stored?.hash ?? null,
     owner: stored?.owner ?? null,
@@ -309,7 +354,7 @@ interface Spend {
   recent: Array<[number, string]>
 }
 
-async function readSpend(kv: KvStore, chainId: number, agent: string, now: number): Promise<Spend> {
+async function readSpend(kv: KvStore, chainId: ChainKey, agent: string, now: number): Promise<Spend> {
   const empty: Spend = { buckets: {}, recent: [] }
   const raw = await kv.get(spendKey(chainId, agent))
   if (raw === null) return empty
@@ -351,6 +396,33 @@ export function spendAuthorized(header: string | null | undefined, from: string,
   return recoverSigner(spendAuthMessage(requestHashFull, expiry), match[2]!) === from.toLowerCase()
 }
 
+/** The same for the other chains. It names the chain as well, because one key can be used on more than one of them. */
+export function chainSpendAuthMessage(chain: NonEvmChain, requestHashFull: string, expiry: number): string {
+  return ['Custos check authorization', `Domain: ${POLICY_DOMAIN}`, `Chain: ${chain}`, `Request: ${requestHashFull}`, `Expires: ${expiry}`].join('\n')
+}
+
+/** `<expiry>.<signature>`. A signature that is an object or a list on this chain is the base64url of its JSON. */
+async function chainSpendAuthorized(env: AppEnv, chain: NonEvmChain, header: string | null | undefined, agent: string, requestHashFull: string, now: number): Promise<boolean> {
+  const match = /^(\d{1,12})\.([A-Za-z0-9+/=_-]{1,16000})$/.exec(header?.trim() ?? '')
+  if (!match) return false
+  const expiry = Number(match[1])
+  if (expiry <= now || expiry > now + DEDUPE_SECONDS) return false
+  let proof: unknown = match[2]!
+  if (chain === 'near' || chain === 'ton' || chain === 'starknet') {
+    try {
+      proof = JSON.parse(atob(match[2]!.replaceAll('-', '+').replaceAll('_', '/')))
+    } catch {
+      return false
+    }
+  }
+  try {
+    return await verifyChainSignature(env, chain, agent, chainSpendAuthMessage(chain, requestHashFull, expiry), proof, now)
+  } catch {
+    // Malformed, or no node could confirm the key. Either way the spend is not recorded, and the answer says so.
+    return false
+  }
+}
+
 const policyReason = (code: string, severity: 'warn' | 'danger', message: string): Reason => ({ code, severity, message })
 
 /**
@@ -359,15 +431,9 @@ const policyReason = (code: string, severity: 'warn' | 'danger', message: string
  * Returns the same object when the agent has no policy.
  */
 export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, requestHashFull: string, spendAuth?: string | null): Promise<CheckResponse> {
-  const requestId = requestHashFull.slice(0, 16)
-  let stored: StoredPolicy | null
-  try {
-    stored = await readPolicy(env.CACHE, tx.chainId, tx.from)
-  } catch {
-    return upgrade(result, [policyReason('POLICY_UNAVAILABLE', 'warn', 'The spending policy could not be read, so it was not enforced.')], { applied: false })
-  }
-  const policy = stored?.policy
-  if (!stored || !policy || !stored.hash) return result
+  const loaded = await loadPolicy(env, tx.chainId, tx.from, result)
+  if ('answer' in loaded) return loaded.answer
+  const { policy, hash } = loaded
 
   const now = Math.floor(Date.now() / 1000)
   const reasons: Reason[] = []
@@ -398,12 +464,39 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   } else if (policy.denyUnlimitedApprovals && hidden) {
     reasons.push(policyReason('POLICY_UNLIMITED_APPROVAL', 'danger', 'Your policy denies unlimited approvals, and not every allowance in this call data could be read.'))
   }
+  return enforceCap(env, { chain: tx.chainId, agent: tx.from, value: tx.value, policy, hash, requestHashFull, now }, result, reasons, async () => spendAuthorized(spendAuth, tx.from, requestHashFull, now))
+}
 
+/** The policy of a wallet, or the answer when there is none to enforce. */
+async function loadPolicy(env: AppEnv, chain: ChainKey, agent: string, result: CheckResponse): Promise<{ policy: Policy; hash: string } | { answer: CheckResponse }> {
+  let stored: StoredPolicy | null
+  try {
+    stored = await readPolicy(env.CACHE, chain, agent)
+  } catch {
+    return { answer: upgrade(result, [policyReason('POLICY_UNAVAILABLE', 'warn', 'The spending policy could not be read, so it was not enforced.')], { applied: false }) }
+  }
+  return stored?.policy && stored.hash ? { policy: stored.policy, hash: stored.hash } : { answer: result }
+}
+
+interface Spending {
+  chain: ChainKey
+  agent: string
+  value: bigint
+  policy: Policy
+  hash: string
+  requestHashFull: string
+  now: number
+}
+
+/** The daily cap, which every chain shares: compares, then records the spend when the agent itself signed the check. */
+async function enforceCap(env: AppEnv, { chain, agent, value, policy, hash, requestHashFull, now }: Spending, result: CheckResponse, reasons: Reason[], isAuthorized: () => Promise<boolean>): Promise<CheckResponse> {
+  const requestId = requestHashFull.slice(0, 16)
+  const unit = unitOf(chain)
   let spend: Spend = { buckets: {}, recent: [] }
   let spendOk = true
   if (policy.dailyCap !== null) {
     try {
-      spend = await readSpend(env.CACHE, tx.chainId, tx.from, now)
+      spend = await readSpend(env.CACHE, chain, agent, now)
     } catch {
       spendOk = false
     }
@@ -412,27 +505,104 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
     } else {
       // A repeat of the same request inside the dedupe window is the same payment, so it is not added twice.
       const repeat = spend.recent.some((row) => row[1] === requestId)
-      const prior = spentTotal(spend) - (repeat ? tx.value : 0n)
-      if (prior + tx.value > BigInt(policy.dailyCap)) {
-        reasons.push(policyReason('POLICY_DAILY_CAP', 'danger', `This would bring the last 24 hours to ${prior + tx.value} wei, above your daily cap of ${policy.dailyCap} wei.`))
+      const prior = spentTotal(spend) - (repeat ? value : 0n)
+      if (prior + value > BigInt(policy.dailyCap)) {
+        reasons.push(policyReason('POLICY_DAILY_CAP', 'danger', `This would bring the last 24 hours to ${prior + value} ${unit}, above your daily cap of ${policy.dailyCap} ${unit}.`))
       }
     }
   }
 
-  const final = upgrade(result, reasons, { applied: true, hash: stored.hash })
+  const final = upgrade(result, reasons, { applied: true, hash })
   let recorded = false
-  // Only a check signed by the agent itself adds to the cap, so a third party naming this wallet as `from` cannot use it up.
+  // Only a check signed by the agent itself adds to the cap, so a third party naming this wallet as the sender cannot use it up.
   if (
-    policy.dailyCap !== null && spendOk && final.verdict !== 'danger' && tx.value > 0n &&
-    !spend.recent.some((row) => row[1] === requestId) && spendAuthorized(spendAuth, tx.from, requestHashFull, now)
+    policy.dailyCap !== null && spendOk && final.verdict !== 'danger' && value > 0n &&
+    !spend.recent.some((row) => row[1] === requestId) && (await isAuthorized())
   ) {
     const hour = String(Math.floor(now / 3600))
-    spend.buckets[hour] = (BigInt(spend.buckets[hour] ?? '0') + tx.value).toString()
+    spend.buckets[hour] = (BigInt(spend.buckets[hour] ?? '0') + value).toString()
     spend.recent = [...spend.recent, [now, requestId] as [number, string]].slice(-MAX_RECENT_IDS)
-    recorded = await cachePut(env.CACHE, spendKey(tx.chainId, tx.from), JSON.stringify(spend), DAY_SECONDS + 3600)
+    recorded = await cachePut(env.CACHE, spendKey(chain, agent), JSON.stringify(spend), DAY_SECONDS + 3600)
   }
   return policy.dailyCap !== null ? { ...final, policy: { ...final.policy!, spendRecorded: recorded } } : final
 }
+
+const NAMED = 5
+const named = (targets: PolicyTarget[]): string => `${targets.slice(0, NAMED).map((item) => item.label.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').slice(0, 200)).join(', ')}${targets.length > NAMED ? ` and ${targets.length - NAMED} more` : ''}`
+
+/**
+ * The same rules on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. `facts` comes from policyfacts.ts, and
+ * `requestText` is the transaction as the caller sent it. Whatever could not be read counts against the transaction, as
+ * call data that cannot be decoded does on EVM chains.
+ */
+export async function applyChainPolicy<T extends CheckResponse>(env: AppEnv, chain: NonEvmChain, agent: string | null, read: () => PolicyFacts, result: T, requestText: string, spendAuth?: string | null): Promise<T> {
+  if (agent === null) return result
+  const loaded = await loadPolicy(env, chain, agent, result)
+  if ('answer' in loaded) return withPolicyText(result, loaded.answer)
+  const { policy, hash } = loaded
+  const facts = safely(read)
+  const { value } = facts
+  const { unit, symbol, decimals, name } = NON_EVM[chain]
+  const amount = (raw: bigint | string) => `${raw} ${unit} (${formatUnits(BigInt(raw), decimals)} ${symbol})`
+
+  const now = Math.floor(Date.now() / 1000)
+  const reasons: Reason[] = []
+  const add = (code: string, message: string) => reasons.push(policyReason(code, 'danger', message))
+  const listed = (target: PolicyTarget, list: string[]) => target.ids.some((id) => list.includes(id))
+  const blocked = facts.targets.filter((target) => listed(target, policy.blocklist))
+  if (blocked.length) add('POLICY_BLOCKLISTED', `On your policy blocklist: ${named(blocked)}.`)
+  if (policy.allowlist.length) {
+    const outside = facts.targets.filter((target) => !target.isBuiltin && !listed(target, policy.allowlist))
+    if (outside.length) add('POLICY_NOT_ALLOWLISTED', `Not on your allowlist: ${named(outside)}.`)
+    if (facts.opaque || facts.unread) add('POLICY_UNVERIFIED_CALLDATA', `Your policy has an allowlist, but Custos cannot decode everything in this ${name} transaction, so its recipients cannot be checked against it.`)
+  }
+  if (policy.blocklist.length && facts.unread) add('POLICY_UNVERIFIED_CALLDATA', `Your policy has a blocklist, but not every address in this ${name} transaction could be read, so it cannot be checked against it.`)
+  if (policy.maxValuePerTx !== null || policy.dailyCap !== null) {
+    if (value === null) add('POLICY_UNVERIFIED_VALUE', `Your policy limits spending, but Custos could not read how much ${symbol} this transaction moves.`)
+    else if (value === 'all') add(policy.maxValuePerTx !== null ? 'POLICY_MAX_VALUE' : 'POLICY_DAILY_CAP', `This sends the whole ${symbol} balance of the wallet, which no spending limit covers.`)
+    else if (policy.maxValuePerTx !== null && value > BigInt(policy.maxValuePerTx)) add('POLICY_MAX_VALUE', `Value ${amount(value)} is above your per-transaction limit of ${amount(policy.maxValuePerTx)}.`)
+  }
+  if (policy.denyUnlimitedApprovals && facts.unlimited) add('POLICY_UNLIMITED_APPROVAL', 'Your policy denies unlimited approvals.')
+  else if (policy.denyUnlimitedApprovals && facts.unread) add('POLICY_UNLIMITED_APPROVAL', 'Your policy denies unlimited approvals, and not every permission in this transaction could be read.')
+
+  const requestHashFull = await chainRequestHash(chain, agent, requestText)
+  const spent = typeof value === 'bigint' ? value : 0n
+  const enforced = await enforceCap(env, { chain, agent, value: spent, policy, hash, requestHashFull, now }, result, reasons, () => chainSpendAuthorized(env, chain, spendAuth, agent, requestHashFull, now))
+  return withPolicyText(result, { ...enforced, policy: { ...enforced.policy!, ...(policy.dailyCap !== null ? { requestHash: requestHashFull } : {}) } })
+}
+
+/** A transaction the check could read and the policy reader could not is one nobody can vouch for. It never skips the policy. */
+function safely(read: () => PolicyFacts): PolicyFacts {
+  try {
+    return read()
+  } catch {
+    return { value: null, targets: [], unlimited: false, opaque: true, unread: true }
+  }
+}
+
+/** What an agent signs to have a check counted: the chain, the wallet, and the transaction exactly as it was sent. */
+export async function chainRequestHash(chain: NonEvmChain, agent: string, requestText: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${chain}|${agent}|${requestText}`))
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** The part of a check body that chainRequestHash() covers: `transaction` (or `calls` on Starknet), as text or as compact JSON. */
+export function requestTextOf(body: unknown): string {
+  const { transaction, calls } = (body ?? {}) as Record<string, unknown>
+  const content = transaction ?? calls
+  return typeof content === 'string' ? content : JSON.stringify(content ?? null)
+}
+
+/** Reasons on these chains always carry an explanation, and the summary has to match a verdict that a policy raised. */
+function withPolicyText<T extends CheckResponse>(before: T, after: CheckResponse): T {
+  const added = after.reasons.slice(before.reasons.length)
+  if (added.length === 0) return { ...before, ...after }
+  const reasons = [...before.reasons, ...added.map((reason) => ({ ...reason, explanation: reason.message }))]
+  const lead = LEAD[after.verdict]
+  const summary = `${before.verdict === after.verdict ? before.summary ?? '' : (before.summary ?? '').replace(/ (?:No risk signals were found\.|Check it carefully before signing\.)/, lead)} Your spending policy: ${added.map((reason) => reason.message).join(' ')}`.trim()
+  return { ...before, ...after, reasons, summary }
+}
+const LEAD: Record<Verdict, string> = { danger: ' Danger: do not sign this.', warn: ' Check it carefully before signing.', safe: '' }
 
 function upgrade(result: CheckResponse, added: Reason[], info: { applied: boolean; hash?: string }): CheckResponse {
   let verdict = result.verdict
