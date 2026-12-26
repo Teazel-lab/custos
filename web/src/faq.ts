@@ -15,7 +15,7 @@ export const FAQ: readonly FaqEntry[] = [
   },
   {
     question: 'How does my agent use Custos?',
-    answer: 'Add the Custos skill to your agent, paste the hosted connector URL into ChatGPT or Claude, run the custosprotocol-mcp server for Cursor and any local MCP client, or call POST /check yourself with chainId, from, to, data, and value. The agent calls custos_check instead of signing blind.',
+    answer: 'Every check needs the API key of a Custos account. Add the Custos skill to your agent, connect an MCP client, or call POST /check yourself with chainId, from, to, data, and value, and the key in the Authorization header. The hosted MCP connector reads the key from the same header, so its URL alone is not enough: without the key, its check tools return an error and nothing is checked. If your client cannot send that header, run the local custosprotocol-mcp server with CUSTOS_API_KEY, which also works in Cursor and any local MCP client. The agent then gets a safe, warn, or danger verdict before it signs.',
   },
   {
     question: 'Does Custos sign or send transactions?',

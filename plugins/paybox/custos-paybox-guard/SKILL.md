@@ -80,9 +80,15 @@ WARN or any partial coverage warns; otherwise ALLOW.
 accepts `eip155:<id>` and the x402 names directly. Replace each `<placeholder>` only with a value that passed hard
 rule 8.
 
-The helper does not send a Custos API key yet. The API refuses a transaction check without one, so every command
-comes back as `unchecked`, except `swap` without `--recipient`, which only scans tokens and needs no key. For a
-transaction check, use curl or the Custos MCP tools with a key.
+The helper does not send a Custos API key yet, and the API refuses a transaction check without one. Token scans need no
+key and still run. So:
+
+- `send`, `approve`, and `tx` only make a transaction check, so they come back as `unchecked`.
+- `x402`, and `swap` with the `--recipient` of another address, also scan the token contracts. They return `block` when a
+  scan finds danger, and `unchecked` otherwise.
+- `swap` without `--recipient` only scans tokens, so it works without a key.
+
+For a transaction check, use curl or the Custos MCP tools with a key.
 
 ```bash
 # request_transfer, native coin (amount in wei)

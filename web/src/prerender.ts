@@ -63,7 +63,7 @@ const REGISTRY = 'Agent ID holders can file a report against an address. Reason 
 
 const USE_CASES: Array<[string, string, string, string]> = [
   ['Add the skill', 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar, it POSTs the transaction and follows the verdict.', '/docs#skill', 'Skill install'],
-  ['Plug in the MCP server', 'Paste the hosted connector URL into ChatGPT or Claude, or run custosprotocol-mcp for Cursor and any local MCP client. The agent calls custos_check instead of signing blind.', '/docs#mcp', 'MCP config'],
+  ['Plug in the MCP server', 'Add the hosted connector to a client that can send your Custos API key in the Authorization header, or run custosprotocol-mcp with CUSTOS_API_KEY in Cursor or any local MCP client. The agent can then call custos_check before it signs. Without a key, checks are refused.', '/docs#mcp', 'MCP config'],
   ['Call the API', 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value, with your API key in the Authorization header.', '/docs#api', 'curl and fetch'],
   ['Protect a .ai wallet', 'Agent ID owners activate protection for that wallet. The first activate checks the .ai token. Custos never asks for a key.', '/activate', 'Activate'],
   ['Check it by hand', 'Scan a token in the scanner and read the verdict and the reasons. Token scans are free and need no API key. A transaction check needs the API key of a Custos account, and the scanner page does not send one. Nothing is signed.', '/scanner', 'Open the scanner'],
@@ -180,7 +180,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
   '/docs': [
     p('Copy and use'),
     h1('Docs'),
-    p('Add the skill, paste the hosted connector URL, run the stdio server, or call the API yourself. Every path reviews the transaction before a signature. Checks need the API key of a Custos account (POST /v1/accounts, 25 free checks per UTC month). Custos never asks for a wallet key and never signs.'),
+    p('Add the skill, connect to the hosted MCP server, run the stdio server, or call the API yourself. Every path reviews the transaction before a signature. Checks need the API key of a Custos account (POST /v1/accounts, 25 free checks per UTC month): the API and the hosted server read it from the Authorization header, and the stdio server reads it from CUSTOS_API_KEY. Custos never asks for a wallet key and never signs.'),
     h2('Verdicts'),
     p('The API returns verdict safe, warn, or danger, plus complete, reasons, and providers. Map that onto one action. Danger means do not sign, even when complete is false. complete false is warn when the verdict is not danger. A provider_failed reason only means that provider did not answer. The explanation says the check is incomplete only when complete is false.'),
     ...VERDICT_RULES.flatMap((rule) => [h3(rule.title), p(rule.text)]),
@@ -199,7 +199,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     h3('ChatGPT'),
     p('Settings, then Apps & Connectors, then Advanced settings. Turn on developer mode, then Create a connector and paste the URL.'),
     h3('Claude'),
-    p('Settings, then Connectors, then Add custom connector, and paste the URL. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.'),
+    p('Settings, then Connectors, then Add custom connector, and paste the URL. For checks, also add a request header named Authorization with the value Bearer, a space, and your Custos API key. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.'),
     h2('MCP server'),
     p('custosprotocol-mcp is a stdio server for desktop clients. The same tools are hosted at the connector URL above. npx custosprotocol-mcp starts the local server. Set CUSTOS_API_KEY to the API key of your Custos account: without it checks are refused. Do not send a wallet key or a seed.'),
     h3('Any MCP client'),

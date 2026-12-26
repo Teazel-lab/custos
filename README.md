@@ -1686,6 +1686,8 @@ baw contract-call execute --requestId <requestId from preview> --json
 On chain 56, `custos_check` may add `activationHint` when `from` holds an Agent ID and is not activated. The lookup starts after the verdict, takes at most about 1.5 seconds, and cannot change the verdict. Its result stays in memory for a minute and is not written to KV. `POST /check` does not have the field.
 
 - ChatGPT: Settings → Apps & Connectors → Advanced settings → turn on Developer mode, then Create a connector and paste the URL.
-- Claude: Settings → Connectors → Add custom connector, and paste the URL. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.
+- Claude: Settings → Connectors → Add custom connector, and paste the URL. For checks, also add a request header named `Authorization` with the value `Bearer <your Custos API key>`. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.
+
+With only the URL, `custos_check` and `custos_check_signature` return an error and nothing is checked. If a client cannot send the `Authorization` header, run `custosprotocol-mcp` with `CUSTOS_API_KEY` instead.
 
 Config snippets for Claude Desktop, Claude Code, Cursor, and other MCP clients are in `mcp/README.md`. The package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp).

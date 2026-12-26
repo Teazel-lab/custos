@@ -41,7 +41,7 @@ MCP, local stdio (npm `custosprotocol-mcp`). Tools: `custos_check`, `custos_chec
 }
 ```
 
-MCP, hosted connector (Streamable HTTP, read-only, API key needed for checks): `https://api.custosprotocol.com/mcp`. Tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, `custos_get_reputation`, and for accounts and payments `custos_balance`, `custos_deposit`, `custos_plans`, `custos_subscribe`, `custos_keys` (none of them pays or signs). Its two check tools, `custos_check` and `custos_check_signature`, need the header `Authorization: Bearer custos_...`. Without it they return an error and nothing is checked. The hosted connector has no sign in and takes the key from that header only, so a client that cannot send it can use the other tools but cannot run checks: use the npm package with `CUSTOS_API_KEY` there. In Claude: Settings → Connectors → Add custom connector, and paste the URL. In ChatGPT: Settings → Apps & Connectors → Advanced settings → Developer mode, then Create a connector. Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp --header "Authorization: Bearer <your Custos API key>"`, or in `.mcp.json`:
+MCP, hosted connector (Streamable HTTP, read-only, API key needed for checks): `https://api.custosprotocol.com/mcp`. Tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, `custos_get_reputation`, and for accounts and payments `custos_balance`, `custos_deposit`, `custos_plans`, `custos_subscribe`, `custos_keys` (none of them pays or signs). Its two check tools, `custos_check` and `custos_check_signature`, need the header `Authorization: Bearer custos_...`. Without it they return an error and nothing is checked. The hosted connector has no sign in and takes the key from that header only, so a client that cannot send it can use the other tools but cannot run checks: use the npm package with `CUSTOS_API_KEY` there. In Claude: Settings → Connectors → Add custom connector, and paste the URL. For checks, also add a request header named `Authorization` with the value `Bearer <your Custos API key>`. In ChatGPT: Settings → Apps & Connectors → Advanced settings → Developer mode, then Create a connector. Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp --header "Authorization: Bearer <your Custos API key>"`, or in `.mcp.json`:
 
 ```json
 {
@@ -98,7 +98,7 @@ Public API endpoints on `https://api.custosprotocol.com`:
 
 - [custosprotocol-mcp on npm](https://www.npmjs.com/package/custosprotocol-mcp): the stdio MCP server, run with `npx -y custosprotocol-mcp`.
 - [MCP package README](https://github.com/Teazel-lab/custos/blob/main/mcp/README.md): tools and config for Claude Desktop, Claude Code, Cursor, and other clients.
-- [Hosted MCP connector](https://api.custosprotocol.com/mcp): Streamable HTTP endpoint (POST only) for ChatGPT, Claude, and other URL-based clients.
+- [Hosted MCP connector](https://api.custosprotocol.com/mcp): Streamable HTTP endpoint (POST only) for ChatGPT, Claude, and other URL-based clients. Its check tools need a Custos API key in the `Authorization` header.
 - [Agent Skill](https://github.com/Teazel-lab/custos/blob/main/skill/custos/SKILL.md): pre-sign check instructions for agents that call `POST /check` directly.
 
 ## Source

@@ -247,7 +247,7 @@ export function renderDocs(root: HTMLElement): () => void {
         el('p', { class: 'eyebrow-line', children: [el('span', { text: 'Copy and use' })] }),
         el('h1', { text: 'Docs' }),
         el('p', {
-          text: 'Add the skill, paste the hosted connector URL, run the stdio server, or call the API yourself. Every path reviews the transaction before a signature. Checks need the API key of a Custos account (POST /v1/accounts, 25 free checks per UTC month). Custos never asks for a wallet key and never signs.',
+          text: 'Add the skill, connect to the hosted MCP server, run the stdio server, or call the API yourself. Every path reviews the transaction before a signature. Checks need the API key of a Custos account (POST /v1/accounts, 25 free checks per UTC month): the API and the hosted server read it from the Authorization header, and the stdio server reads it from CUSTOS_API_KEY. Custos never asks for a wallet key and never signs.',
         }),
         networksStrip(),
       ],
@@ -299,7 +299,7 @@ export function renderDocs(root: HTMLElement): () => void {
         el('h3', { text: 'ChatGPT' }),
         el('p', { text: 'Settings, then Apps & Connectors, then Advanced settings. Turn on developer mode, then Create a connector and paste the URL.' }),
         el('h3', { text: 'Claude' }),
-        el('p', { text: 'Settings, then Connectors, then Add custom connector, and paste the URL. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.' }),
+        el('p', { text: 'Settings, then Connectors, then Add custom connector, and paste the URL. For checks, also add a request header named Authorization with the value Bearer, a space, and your Custos API key. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.' }),
         el('h3', { text: 'curl' }),
         el('pre', { text: MCP_INIT_CURL }),
       ],
@@ -1288,7 +1288,7 @@ function useCases(): HTMLElement {
     },
     {
       title: 'Plug in the MCP server',
-      body: 'Paste the hosted connector URL into ChatGPT or Claude, or run custosprotocol-mcp for Cursor and any local MCP client. The agent calls custos_check instead of signing blind.',
+      body: 'Add the hosted connector to a client that can send your Custos API key in the Authorization header, or run custosprotocol-mcp with CUSTOS_API_KEY in Cursor or any local MCP client. The agent can then call custos_check before it signs. Without a key, checks are refused.',
       href: '/docs#mcp',
       link: 'MCP config',
     },

@@ -46,7 +46,7 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
   },
   '/docs': {
     title: 'Docs — Custos',
-    description: 'Add the Custos skill, paste the hosted connector URL, run the custosprotocol-mcp server, or call POST /check yourself. Custos never asks for a wallet key and never signs.',
+    description: 'Add the Custos skill, connect the MCP server, or call POST /check yourself. Checks need the API key of a Custos account. Custos never asks for a wallet key and never signs.',
   },
   '/terms': {
     title: 'Terms of Use — Custos',

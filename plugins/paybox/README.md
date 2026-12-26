@@ -27,8 +27,9 @@ tool after a Custos WARN. It never changes, bypasses, or pre-answers a PayBox ap
    `scripts/custos-guard.mjs` (Node 18+) or curl.
 
 Custos never needs a wallet key. The Custos API refuses transaction checks without the API key of a Custos account.
-The MCP server sends the key in `CUSTOS_API_KEY`. `scripts/custos-guard.mjs` does not send one yet, so its transaction
-checks come back as unchecked. Token scans need no key.
+The local MCP server takes the key from `CUSTOS_API_KEY`. The hosted connector needs it in the `Authorization` header, so
+its URL alone is not enough for checks. `scripts/custos-guard.mjs` does not send a key yet, so its transaction checks
+come back as unchecked. Token scans need no key.
 
 ## Coverage
 
