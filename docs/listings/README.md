@@ -19,7 +19,7 @@ Suggested order: npm 0.7.0 → Official MCP Registry 0.7.0 → Glama → awesome
 
 - **Name:** Custos
 - **npm package:** `custosprotocol-mcp` (stdio, `npx -y custosprotocol-mcp`)
-- **Hosted connector:** `https://api.custosprotocol.com/mcp` (Streamable HTTP, keyless)
+- **Hosted connector:** `https://api.custosprotocol.com/mcp` (Streamable HTTP; the check tools need a Custos API key as `Authorization: Bearer custos_...`, the lookup tools need none)
 - **Repository:** https://github.com/Teazel-lab/custos (MCP server in `mcp/`)
 - **Website:** https://custosprotocol.com
 - **Short description (96 chars):** Pre-sign transaction checks for AI agents: EVM, Solana, Starknet, Sui, Tron, TON, NEAR, Stellar.

@@ -70,6 +70,8 @@ If the chain is not one of those fourteen, Solana, Starknet, Sui, Tron, TON, NEA
 
 `Content-Type: application/json`
 
+`Authorization: Bearer <Custos API key>`. A check without it is refused with a `401`: see **Accounts, prepaid checks and plans** below.
+
 Body, and only these fields:
 
 ```json
@@ -197,6 +199,7 @@ On warn, show the owner the reasons and wait for a clear yes before the wallet c
 ```bash
 curl -s -X POST https://api.custosprotocol.com/check \
   -H 'content-type: application/json' \
+  -H "authorization: Bearer $CUSTOS_API_KEY" \
   -d '{"chainId":97,"from":"0x0000000000000000000000000000000000000001","to":"0x0000000000000000000000000000000000000002","data":"0x","value":"0"}'
 ```
 
@@ -205,7 +208,7 @@ curl -s -X POST https://api.custosprotocol.com/check \
 ```ts
 const response = await fetch("https://api.custosprotocol.com/check", {
   method: "POST",
-  headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill" },
+  headers: { "content-type": "application/json", "X-Custos-Client": "custos-skill", authorization: `Bearer ${process.env.CUSTOS_API_KEY}` },
   body: JSON.stringify({
     chainId: 56,
     from: "0x0000000000000000000000000000000000000001",
@@ -237,17 +240,17 @@ From this skill folder:
 node scripts/check.mjs --chain 56 --from 0x0000000000000000000000000000000000000001 --to 0x0000000000000000000000000000000000000002 --data 0x --value 0
 ```
 
-The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` is allow, `2` is warn, `3` is block, and `1` is a failed check. A failed check means the transaction is unchecked: do not sign. `CUSTOS_API_URL` overrides the API base. The default is `https://api.custosprotocol.com`. It must be https, or http on `localhost`. `CUSTOS_API_KEY` is optional and is sent with the check when set.
+The script prints `{ action, verdict, complete, reasons, providers }`. Exit `0` is allow, `2` is warn, `3` is block, and `1` is a failed check. A failed check means the transaction is unchecked: do not sign. `CUSTOS_API_URL` overrides the API base. The default is `https://api.custosprotocol.com`. It must be https, or http on `localhost`. Set `CUSTOS_API_KEY` to the API key of the owner's Custos account. It is sent with the check, and without it the check is refused and exits `1`.
 
 ## MCP
 
-The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. The hosted connector has eight tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, and the read-only `custos_get_reputation`. The npm package has those and two more read-only tools: `custos_scan_token` and `custos_get_policy`. For accounts and payments, the hosted connector also has `custos_balance`, `custos_deposit`, `custos_plans`, `custos_subscribe` and `custos_keys`. The npm package adds them when `CUSTOS_API_KEY` is set.
+The same check is published as the npm package `custosprotocol-mcp`. Start it with `npx -y custosprotocol-mcp`. Set `CUSTOS_API_KEY` in its environment. ChatGPT and Claude can also add the hosted connector at `https://api.custosprotocol.com/mcp`. Its check tools need the API key in the `Authorization` header, so a client that cannot send that header cannot run checks there. The hosted connector has eight tools: `custos_check`, `custos_check_signature`, `custos_report`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_list_approvals`, and the read-only `custos_get_reputation`. The npm package has those and two more read-only tools: `custos_scan_token` and `custos_get_policy`. For accounts and payments, the hosted connector also has `custos_balance`, `custos_deposit`, `custos_plans`, `custos_subscribe` and `custos_keys`. The npm package adds them when `CUSTOS_API_KEY` is set.
 
 On chain `56`, `custos_check` may add `activationHint`. It is separate from the verdict. Follow the verdict table first, with or without the hint.
 
 ## Accounts, prepaid checks and plans
 
-Billing is on. Custos meters checks per account, and each account gets 25 free checks per UTC month. Checks without an API key are still allowed for now, free and unmetered, during the transition to accounts. A check with an API key is metered. Never create an account, deposit or pay for a plan unless the owner asks, or a check fails with `api_key_required` or `checks_exhausted`.
+Billing is on. Custos meters checks per account, and each account gets 25 free checks per UTC month. Every transaction and signature check needs the API key of an account. A check without one is refused with `401` `api_key_required`, and the request is unchecked. Do not sign it. Never create an account, deposit or pay for a plan unless the owner asks, or a check fails with `api_key_required` or `checks_exhausted`.
 
 - **Account:** `POST https://api.custosprotocol.com/v1/accounts` returns `accountId` and `apiKey`. The key is shown once, so the owner must save it. Send it as `Authorization: Bearer <apiKey>`, or set `CUSTOS_API_KEY` for the helper and the npm package. It is not a wallet key. Never put a private key or seed phrase there.
 - **Price:** 25 free checks per UTC month, then $0.005 per check, or a plan. Transaction checks and signature checks cost the same and share one balance. Plan checks are used first, then free ones, then prepaid ones.

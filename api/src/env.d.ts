@@ -100,7 +100,7 @@ declare global {
     BILLING_DB?: D1Database
     /** `true` or `1` turns on accounts, deposits and metering. Unset: the API is free and unmetered. */
     BILLING_ENABLED?: string
-    /** With billing on, `true` or `1` still answers checks without an API key, unmetered. */
+    /** With billing on, `true` or `1` still answers checks without an API key, unmetered. Anything else, as in wrangler.jsonc: they get a 401. */
     BILLING_ALLOW_KEYLESS?: string
     /** x402 facilitator base URL, https. Empty keeps deposits closed. */
     X402_FACILITATOR_URL?: string

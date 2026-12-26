@@ -1,7 +1,7 @@
 # Custos pre-sign rules for BNB Chain MCP (paste into your agent's system prompt or project instructions)
 
 You have two MCP servers: `bnbchain-mcp` (`@bnb-chain/mcp`, which can sign and send) and `custos`
-(`custosprotocol-mcp`, which only checks). Custos never signs, never sends, and needs no key. Using Custos means
+(`custosprotocol-mcp`, which only checks). Custos never signs, never sends, and needs no wallet key. Using Custos means
 accepting its Terms of Use: https://custosprotocol.com/terms
 
 ## Rules

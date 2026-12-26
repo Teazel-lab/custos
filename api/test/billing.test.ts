@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { sameHash } from '../src/billing/accounts'
-import { billingEnabled, checksFor, parseUsd, PAY_TO, USDC_BASE, usd } from '../src/billing/config'
+import { billingEnabled, checksFor, keylessAllowed, parseUsd, PAY_TO, USDC_BASE, usd } from '../src/billing/config'
 import { METER_MS } from '../src/billing/meter'
 import { REMINDER_BATCH, remindersScheduled, runReminders, type ReminderHook } from '../src/billing/reminders'
 import { claimDeposit, closeDeposit, findDeposit, STALE_SETTLING_MS, type BillingDb } from '../src/billing/store'
@@ -63,7 +63,7 @@ describe('billing constants and config', () => {
     expect([0, 5_000, 1_000_000, 1_500_000, 1_234_567].map(usd)).toEqual(['0.00', '0.005', '1.00', '1.50', '1.234567'])
   })
 
-  it('leaves wrangler.jsonc deployable: billing on, with the real D1 database and the Coinbase CDP facilitator', () => {
+  it('leaves wrangler.jsonc deployable: billing on, API keys required, with the real D1 database and the Coinbase CDP facilitator', () => {
     const raw = readFileSync('wrangler.jsonc', 'utf8')
     const config = JSON.parse(raw.replace(/^\s*\/\/.*$/gm, '')) as Json
     expect(config.d1_databases).toEqual([
@@ -73,8 +73,9 @@ describe('billing constants and config', () => {
     // The exact list also keeps secrets such as the CDP key out of the file.
     expect(Object.keys(config.vars)).toEqual(['LLM_BASE_URL', 'LLM_MODEL', 'X402_FACILITATOR_URL', 'BILLING_ALLOW_KEYLESS', 'BILLING_ENABLED'])
     expect(config.vars).toMatchObject({
-      X402_FACILITATOR_URL: 'https://api.cdp.coinbase.com/platform/v2/x402', BILLING_ALLOW_KEYLESS: 'true', BILLING_ENABLED: 'true',
+      X402_FACILITATOR_URL: 'https://api.cdp.coinbase.com/platform/v2/x402', BILLING_ALLOW_KEYLESS: 'false', BILLING_ENABLED: 'true',
     })
+    expect(keylessAllowed(env(config.vars))).toBe(false)
     const ids = config.ratelimits.map((item: Json) => item.namespace_id)
     expect(new Set(ids).size).toBe(ids.length)
   })
@@ -232,6 +233,15 @@ describe.each(METERED)('metering %s', (_name, run) => {
       expect(refused.ok).toBe(false)
       expect(refused.message).toContain('This request is unchecked. Do not sign it.')
     }
+  })
+
+  it('refuses a request without a key with BILLING_ALLOW_KEYLESS "false", as deployed, and still answers one with a key', async () => {
+    const deployed = env({ BILLING_ALLOW_KEYLESS: 'false' })
+    const refused = await run(undefined, { env: deployed })
+    expect(refused.ok).toBe(false)
+    expect(refused.message).toContain('An API key is required.')
+    const { key } = await newAccount()
+    expect((await run(key, { env: deployed })).billing?.source).toBe('free')
   })
 
   it('answers without a key when BILLING_ALLOW_KEYLESS is on, unmetered, but still refuses a bad key', async () => {

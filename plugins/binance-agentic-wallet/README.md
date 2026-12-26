@@ -18,6 +18,9 @@ On ALLOW and WARN, every normal confirmation stays in place: the `binance-agenti
 `contract-call preview` → explicit yes → `execute`, and confirmations in the Binance App. Custos never signs, never
 runs `baw`, and never asks for keys, seed phrases, or pairing codes.
 
+The Custos API refuses transaction checks without the API key of a Custos account. `scripts/custos-guard.mjs` does not
+send one yet, so its transaction checks come back as unchecked. Token scans need no key.
+
 ### Coverage by command
 
 | baw command | Custos check | Coverage |

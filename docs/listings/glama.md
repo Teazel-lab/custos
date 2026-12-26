@@ -31,5 +31,5 @@ Glama also lists remote connectors. If you submit one, use:
 
 - **Name:** Custos
 - **URL:** https://api.custosprotocol.com/mcp
-- **Transport:** Streamable HTTP, no authentication
+- **Transport:** Streamable HTTP. Connecting needs no authentication, and the check tools need a Custos API key as `Authorization: Bearer custos_...`
 - **Description:** Pre-sign transaction checks for AI agents: EVM, Solana, Starknet, Sui, Tron, TON, NEAR, Stellar.

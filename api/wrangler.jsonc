@@ -21,7 +21,7 @@
     "LLM_BASE_URL": "https://api.openai.com/v1",
     "LLM_MODEL": "gpt-4o-mini",
     "X402_FACILITATOR_URL": "https://api.cdp.coinbase.com/platform/v2/x402",
-    "BILLING_ALLOW_KEYLESS": "true",
+    "BILLING_ALLOW_KEYLESS": "false",
     "BILLING_ENABLED": "true"
   },
   // Refreshes the stored GET /stats body.
@@ -38,7 +38,7 @@
   // Billing: accounts, balances, plans and x402 payments (src/billing). ON, with the Coinbase CDP facilitator, which
   // settles USDC on Base mainnet. See README, Prepaid checks and plans. The settings are in "vars" above:
   //   X402_FACILITATOR_URL   the Coinbase CDP facilitator. Unset: no deposits and no plans.
-  //   BILLING_ALLOW_KEYLESS  "true" keeps checks without an API key free during the rollout. Unset: they get a 401.
+  //   BILLING_ALLOW_KEYLESS  "false": a check without an API key gets a 401. Only "true" or "1" would answer it, free and unmetered.
   //   BILLING_ENABLED        "true" turns accounts, payments and metering on. Unset: free, keyless, unmetered.
   // The secrets CDP_API_KEY_ID and CDP_API_KEY_SECRET are already set on the Worker. Keep both: with only one, or an
   // invalid key, there are no deposits and no plans.

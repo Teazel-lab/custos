@@ -247,7 +247,7 @@ export function renderDocs(root: HTMLElement): () => void {
         el('p', { class: 'eyebrow-line', children: [el('span', { text: 'Copy and use' })] }),
         el('h1', { text: 'Docs' }),
         el('p', {
-          text: 'Add the skill, paste the hosted connector URL, run the stdio server, or call the API yourself. Every path reviews the transaction before a signature. Custos never asks for a key and never signs.',
+          text: 'Add the skill, paste the hosted connector URL, run the stdio server, or call the API yourself. Every path reviews the transaction before a signature. Checks need the API key of a Custos account (POST /v1/accounts, 25 free checks per UTC month). Custos never asks for a wallet key and never signs.',
         }),
         networksStrip(),
       ],
@@ -284,7 +284,7 @@ export function renderDocs(root: HTMLElement): () => void {
         el('h2', { text: 'Automatic pre-sign protection' }),
         el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
         el('h3', { text: 'Claude Code hook' }),
-        el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, stops the command on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It never signs and never reads a key.' }),
+        el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, stops the command on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It does not send a Custos API key, so the hosted API refuses its checks and every command counts as unchecked. It never signs and never reads a wallet key.' }),
         el('pre', { text: HOOK_SETTINGS }),
         externalLink(`${GITHUB_URL}/tree/main/hooks`, 'hooks on GitHub', 'button ghost'),
       ],
@@ -294,7 +294,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'connectors' },
       children: [
         el('h2', { text: 'Add to ChatGPT / Claude' }),
-        el('p', { text: 'ChatGPT and Claude can add Custos by URL. The connector is public and read-only. It does not ask for a key, and it does not sign. Tools are custos_check, custos_report, custos_status, custos_activate, and custos_log_check. custos_activate and custos_log_check (which records a check on-chain from an activated wallet, BNB Smart Chain only) return an unsigned transaction. Value is always 0, only gas is spent, and nothing may be executed without your explicit yes.' }),
+        el('p', { text: 'ChatGPT and Claude can add Custos by URL. The connector is read-only, and it does not sign. custos_check needs the API key of a Custos account in the Authorization header. A client that cannot send that header can use the other tools, but its checks are refused: run custosprotocol-mcp with CUSTOS_API_KEY there. Tools are custos_check, custos_report, custos_status, custos_activate, and custos_log_check. custos_activate and custos_log_check (which records a check on-chain from an activated wallet, BNB Smart Chain only) return an unsigned transaction. Value is always 0, only gas is spent, and nothing may be executed without your explicit yes.' }),
         el('pre', { text: MCP_REMOTE_URL }),
         el('h3', { text: 'ChatGPT' }),
         el('p', { text: 'Settings, then Apps & Connectors, then Advanced settings. Turn on developer mode, then Create a connector and paste the URL.' }),
@@ -309,7 +309,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'mcp' },
       children: [
         el('h2', { text: 'MCP server' }),
-        el('p', { text: 'custosprotocol-mcp is a stdio server for desktop clients. The same tools are hosted at the connector URL above. npx custosprotocol-mcp starts the local server. Do not send a key or a seed.' }),
+        el('p', { text: 'custosprotocol-mcp is a stdio server for desktop clients. The same tools are hosted at the connector URL above. npx custosprotocol-mcp starts the local server. Set CUSTOS_API_KEY to the API key of your Custos account: without it checks are refused. Do not send a wallet key or a seed.' }),
         el('h3', { text: 'Claude Desktop' }),
         el('p', { class: 'muted', text: 'claude_desktop_config.json. macOS: ~/Library/Application Support/Claude/. Linux: ~/.config/Claude/.' }),
         el('pre', { text: MCP_CLAUDE_DESKTOP }),
@@ -320,7 +320,7 @@ export function renderDocs(root: HTMLElement): () => void {
         el('p', { class: 'muted', text: '.cursor/mcp.json, or Cursor Settings, MCP.' }),
         el('pre', { text: MCP_CURSOR }),
         el('h3', { text: 'Any MCP client' }),
-        el('p', { class: 'muted', text: 'Launch the stdio command npx -y custosprotocol-mcp. The env block is optional.' }),
+        el('p', { class: 'muted', text: 'Launch the stdio command npx -y custosprotocol-mcp. CUSTOS_API_KEY is needed for checks. CUSTOS_API_URL is optional.' }),
         el('pre', { text: MCP_GENERIC }),
       ],
     }),
@@ -329,7 +329,7 @@ export function renderDocs(root: HTMLElement): () => void {
       attrs: { id: 'api' },
       children: [
         el('h2', { text: 'API' }),
-        el('p', { text: 'POST /check with chainId, from, to, data, and value. Unknown fields are rejected, including a key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. For Solana, send chain "solana" with transaction and signer instead. For Starknet, send chain "starknet" with account and calls. For Sui, send chain "sui" with transaction and sender. For Tron, send chain "tron" with transaction and, if you like, owner. For TON, send chain "ton" with transaction and wallet. For NEAR, send chain "near" with transaction and signerId. For Stellar, send chain "stellar" with transaction and signer. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar have no registry.' }),
+        el('p', { text: 'POST /check with chainId, from, to, data, and value, and send the API key of your account as Authorization: Bearer custos_... A check without it gets a 401 and is unchecked. Unknown fields are rejected, including a wallet key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. For Solana, send chain "solana" with transaction and signer instead. For Starknet, send chain "starknet" with account and calls. For Sui, send chain "sui" with transaction and sender. For Tron, send chain "tron" with transaction and, if you like, owner. For TON, send chain "ton" with transaction and wallet. For NEAR, send chain "near" with transaction and signerId. For Stellar, send chain "stellar" with transaction and signer. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar have no registry.' }),
         el('h3', { text: 'curl' }),
         el('pre', { text: CHECK_CURL }),
         el('h3', { text: 'fetch' }),

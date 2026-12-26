@@ -10,7 +10,7 @@ By using this package you agree to the Custos [Terms of Use](https://custosproto
 - `CUSTOS_SAFETY` provider: the pre-sign rules, as static text for the model. It makes no request.
 - Optional guard mode: wraps other actions so they run only after a Custos check.
 
-Custos never signs, sends, or broadcasts anything, and needs no key. This package has no runtime dependencies and only calls the Custos API.
+Custos never signs, sends, or broadcasts anything, and needs no wallet key. This package has no runtime dependencies and only calls the Custos API. The Custos API refuses transaction and signature checks without a Custos API key, and this package does not send one yet, so those checks come back as UNCHECKED on the hosted API. Token scans need no key.
 
 ## Supported versions
 
@@ -151,7 +151,7 @@ Requests send `User-Agent: custosprotocol-elizaos-plugin/<version>` and `X-Custo
 
 ## Safety rules
 
-1. Custos never signs, sends, or broadcasts, and needs no key.
+1. Custos never signs, sends, or broadcasts, and needs no wallet key.
 2. BLOCK stops. `danger` means the action is not started, even when `complete` is false.
 3. WARN asks. `warn`, `complete: false`, or an unknown verdict needs the user's explicit yes.
 4. ALLOW still goes through the wallet's own confirmation. Nothing here bypasses or turns off a confirmation.
