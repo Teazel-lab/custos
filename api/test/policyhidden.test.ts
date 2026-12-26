@@ -9,6 +9,7 @@ import { OP } from '../src/ton/body'
 import { Builder } from '../src/ton/cell'
 import { resetTonRpcCache, TONCENTER } from '../src/ton/rpc'
 import { USDT } from '../src/ton/tokens'
+import { tronAddress } from '../src/tron/address'
 import { resetTronRpcCache } from '../src/tron/rpc'
 import type { AppEnv, CheckResponse } from '../src/types'
 import * as C from './chain-harness'
@@ -101,9 +102,9 @@ describe.each(WAYS)('TON: %s', (_name, ask) => {
 
   it.each([198, 199, 200, 201, 250])('reads %i transactions, or says that it did not', async (count) => {
     const isRead = count <= 200
-    G.install({ trace: long(count, STRANGER) })
     // The payment comes one before the end, so it is still read when only the end is missing.
     const found = isRead ? [LISTED] : count === 201 ? [LISTED, CALLDATA] : [CALLDATA]
+    G.install({ trace: long(count, STRANGER) })
     expect(await check(listed, G.connect([call]))).toEqual(found)
     G.install({ trace: long(count, FRIEND) })
     expect(await check({ ...listed, denyUnlimitedApprovals: true }, G.connect([call]))).toEqual(isRead ? [] : [CALLDATA, UNLIMITED])
@@ -369,10 +370,12 @@ describe.each(WAYS)('Tron: %s', (_name, ask) => {
   })
 
   it.each(UPGRADES)('does the same for %s', async (_what, build) => {
+    // One of them names the proxy as well.
+    const allowlist = [T.TOKEN, T.APP, tronAddress(TOKEN)]
     expect(await check([], { blocklist: [T.STRANGER] }, build(own, app, hex(evil)))).toEqual([LISTED])
     expect(await check([], { blocklist: [T.STRANGER] }, build(own, app, hex(friend)))).toEqual([])
-    expect(await check([], { allowlist: [T.TOKEN, T.APP] }, build(own, app, hex(friend)))).toEqual([CALLDATA])
-    expect(await check([], { allowlist: [T.TOKEN, T.APP] }, build(own, app, ''))).toEqual([])
+    expect(await check([], { allowlist }, build(own, app, hex(friend)))).toEqual([CALLDATA])
+    expect(await check([], { allowlist }, build(own, app, ''))).toEqual([])
   })
 })
 

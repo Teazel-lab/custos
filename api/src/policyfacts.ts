@@ -246,6 +246,7 @@ export function tronFacts({ tx }: ParsedTron, result: Simulated & { reasons: { c
   for (const address of said.parties.keys()) targets.add(address)
   for (const token of said.tokens) targets.add(token)
   const approvals = result.simulation.approvals.filter((item) => item.owner === owner)
+  for (const proxy of said.call?.proxies ?? []) targets.add(proxy)
   for (const approval of approvals) {
     targets.add(approval.spender)
     targets.add(approval.token)

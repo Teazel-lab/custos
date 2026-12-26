@@ -466,7 +466,7 @@ export async function applyPolicy(env: AppEnv, tx: Tx, result: CheckResponse, re
   const now = Math.floor(Date.now() / 1000)
   const reasons: Reason[] = []
   const decoded = decodeCalldata(tx)
-  const targets = unique([tx.to, ...decoded.spenders, ...result.simulation.approvals.map((a) => a.spender)])
+  const targets = unique([tx.to, ...decoded.spenders, ...decoded.proxies, ...result.simulation.approvals.map((a) => a.spender)])
   const tokens = unique([...decoded.tokens, ...result.simulation.approvals.map((a) => a.token)])
   const touched = unique([...targets, ...tokens])
 

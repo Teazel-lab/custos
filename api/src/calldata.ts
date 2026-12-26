@@ -111,6 +111,8 @@ export interface DecodedCall {
   reasons: Reason[]
   tokens: string[]
   spenders: string[]
+  /** Contracts that the call changes and names in an argument, as a ProxyAdmin does with its proxies. Only a policy looks at them. */
+  proxies: string[]
   approvals: Approval[]
 }
 
@@ -312,6 +314,7 @@ export function decodeCalldata(tx: Tx): DecodedCall {
 
   const control = CONTROL_RULES.get(selector)
   if (control) decodeControl(tx, control, reasons, spenders)
+  const proxy = control?.target === undefined ? null : addressAt(tx.data, control.target)
 
   // Looked up like a spender. What is said about them depends on their code (delegation.ts).
   for (const { address } of tx.authorizations ?? []) if (address !== ZERO) spenders.add(address)
@@ -320,6 +323,7 @@ export function decodeCalldata(tx: Tx): DecodedCall {
     reasons,
     tokens: [...tokens],
     spenders: [...spenders],
+    proxies: proxy === null || proxy === ZERO ? [] : [proxy],
     approvals,
   }
 }

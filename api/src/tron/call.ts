@@ -38,6 +38,8 @@ export interface TronCall {
   movements: Movement[]
   /** Who gets a right that is not an allowance, such as the ownership of a contract. */
   receivers: string[]
+  /** Contracts that the call changes and names in an argument. Only a policy looks at them. */
+  proxies: string[]
   /** Findings about who controls a contract or an account on it. */
   reasons: Reason[]
   /** Who the call takes an allowance or a right from. The zero address when it gives one to nobody. */
@@ -77,7 +79,7 @@ const tron = (hex: string) => addressFromEvm(hex) as string
 export function readCall(owner: string, contract: string, data: string, callValue = 0n): TronCall {
   const selector = selectorOf(data)
   const known = selector === INCREASE_APPROVAL ? INCREASE_ALLOWANCE + data.slice(8) : data
-  const out: TronCall = { name: NAMES.get(selector) ?? null, selector, decoded: false, carries: false, rest: strip0x(data), approvals: [], movements: [], receivers: [], reasons: [], revokes: null, lowers: false, wraps: false }
+  const out: TronCall = { name: NAMES.get(selector) ?? null, selector, decoded: false, carries: false, rest: strip0x(data), approvals: [], movements: [], receivers: [], proxies: [], reasons: [], revokes: null, lowers: false, wraps: false }
   if (DECREASE.has(selector)) {
     const spender = addressAt(data, 0)
     if (spender && wordAt(data, 1) !== null) return { ...out, decoded: true, rest: '', revokes: tron(spender), lowers: true }
@@ -107,6 +109,7 @@ export function readCall(owner: string, contract: string, data: string, callValu
     if (spenderAt !== undefined && addressAt(data, spenderAt) === `0x${'0'.repeat(40)}`) out.revokes = BLACK_HOLE
     out.movements = transfers(owner, contract, selector, data)
     const seen = new Set([...out.approvals.map((item) => item.spender), ...out.movements.map((item) => item.to)])
+    out.proxies = read.proxies.map(tron)
     out.receivers = read.spenders.map(tron).filter((address) => !seen.has(address))
   }
   out.reasons = read.reasons.filter((reason) => KEPT.has(reason.code)).map((reason) => ({ ...reason, message: tronText(reason.message) }))
