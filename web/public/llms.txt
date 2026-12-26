@@ -88,7 +88,7 @@ Public API endpoints on `https://api.custosprotocol.com`:
 - [Full LLM context](https://custosprotocol.com/llms-full.txt): this file with tool descriptions, the verdict table, and request and response shapes inlined.
 - [Custos website](https://custosprotocol.com): overview of the pre-sign check.
 - [Docs](https://custosprotocol.com/docs): website documentation for the API, the MCP connector, and the npm package.
-- [Scanner](https://custosprotocol.com/scanner): check a transaction or scan a token in the browser.
+- [Scanner](https://custosprotocol.com/scanner): scan a token in the browser, free and without an API key. A transaction check needs an API key, and this page does not send one.
 - [Revoke](https://custosprotocol.com/revoke): approval kill switch; the user signs each revoke in their own wallet.
 - [Policies](https://custosprotocol.com/policies): set an owner-signed spending policy.
 - [Activate](https://custosprotocol.com/activate): activate an Agent ID wallet on CustosHub (BNB Smart Chain).

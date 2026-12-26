@@ -109,7 +109,7 @@ describe('prerendered noscript content', () => {
   it('has the main copy of each page', () => {
     const expected: Record<string, string> = {
       '/activate': 'Custos reads your Agent ID',
-      '/scanner': 'POST a transaction to the live /check API',
+      '/scanner': 'Token scans are free and need no API key. A transaction check needs the API key of a Custos account',
       '/report': 'Agent ID holders can file one community report.',
       '/dashboard': 'Agent ID wallets that activated on CustosHub',
       '/stats': 'how many Custos flagged',

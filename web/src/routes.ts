@@ -22,7 +22,7 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
   },
   '/scanner': {
     title: 'Scanner — Custos',
-    description: 'Paste a transaction or a token and read the Custos verdict, the reasons, and the registry counts. This page does not connect a wallet and does not send a transaction.',
+    description: 'Scan a token for free, with no API key, and read the verdict and the reasons. A transaction check needs the API key of a Custos account, and this page does not send one.',
   },
   '/report': {
     title: 'Report — Custos',

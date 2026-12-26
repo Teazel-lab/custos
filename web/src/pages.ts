@@ -90,7 +90,7 @@ export function renderLanding(root: HTMLElement): () => void {
   const contracts = contractList()
   const headline = el('h1')
   headline.append(document.createTextNode('Check before'), el('span', { class: 'grad', text: 'Your Agent Signs' }))
-  const primary = routeLink('/scanner', 'Run a free check', 'button')
+  const primary = routeLink('/scanner', 'Scan a token for free', 'button')
   primary.append(arrowIcon())
   const secondary = routeLink('/#how', 'See how it works', 'play-link')
   secondary.prepend(playButton())
@@ -426,7 +426,7 @@ export function renderScanner(root: HTMLElement): () => void {
       class: 'page-head',
       children: [
         el('h1', { text: 'Check' }),
-        el('p', { text: 'POST a transaction to the live /check API, and read the community registry for the target address. This page does not connect a wallet and does not send a transaction.' }),
+        el('p', { text: 'Token scans are free and need no API key. A transaction check needs the API key of a Custos account, and this page does not send one, so the API refuses it and the transaction is unchecked. To check a transaction, use the API, the skill or the custosprotocol-mcp server with your key. The transaction form still reads the community registry for the target address. This page does not connect a wallet and does not send a transaction.' }),
       ],
     }),
     el('form', {
@@ -1245,7 +1245,7 @@ function owlCallout(): HTMLElement {
 
 function heroRail(): HTMLElement {
   const links: Array<[string, string, Array<[string, Record<string, string>]>]> = [
-    ['/scanner', 'Run a free check', [['circle', { cx: '11', cy: '11', r: '5.5' }], ['path', { d: 'M15.5 15.5L20 20' }]]],
+    ['/scanner', 'Scan a token for free', [['circle', { cx: '11', cy: '11', r: '5.5' }], ['path', { d: 'M15.5 15.5L20 20' }]]],
     ['/docs', 'Read the docs', [['path', { d: 'M6 5.5h8.5A3.5 3.5 0 0 1 18 9v9.5H8.2A2.2 2.2 0 0 0 6 20.7z' }], ['path', { d: 'M6 5.5v15.2' }]]],
     ['/report', 'File a report', [['path', { d: 'M7 4.5h8l2 2V19.5H7z' }], ['path', { d: 'M9.5 11h5M9.5 14.5h5' }]]],
   ]
@@ -1294,7 +1294,7 @@ function useCases(): HTMLElement {
     },
     {
       title: 'Call the API',
-      body: 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value. Nothing else.',
+      body: 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value, with your API key in the Authorization header.',
       href: '/docs#api',
       link: 'curl and fetch',
       code: CHECK_CARD,
@@ -1307,7 +1307,7 @@ function useCases(): HTMLElement {
     },
     {
       title: 'Check it by hand',
-      body: 'Paste a transaction or a token in the scanner and read the verdict, the reasons, and the registry counts. Nothing is signed.',
+      body: 'Scan a token in the scanner and read the verdict and the reasons. Token scans are free and need no API key. A transaction check needs the API key of a Custos account, and the scanner page does not send one. Nothing is signed.',
       href: '/scanner',
       link: 'Open the scanner',
     },
@@ -1325,7 +1325,7 @@ function useCases(): HTMLElement {
         class: 'section-head',
         children: [
           el('h2', { attrs: { id: 'use-cases-title' }, text: 'Use cases' }),
-          el('p', { text: 'Same check, six ways in. The agent, the MCP client, a direct call, an Agent ID wallet, the scanner, or a bot.' }),
+          el('p', { text: 'Six ways in. The agent, the MCP client, a direct call, an Agent ID wallet, the scanner, or a bot. Every transaction check needs the API key of a Custos account.' }),
           networksStrip(),
         ],
       }),

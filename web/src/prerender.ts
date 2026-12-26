@@ -64,9 +64,9 @@ const REGISTRY = 'Agent ID holders can file a report against an address. Reason 
 const USE_CASES: Array<[string, string, string, string]> = [
   ['Add the skill', 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar, it POSTs the transaction and follows the verdict.', '/docs#skill', 'Skill install'],
   ['Plug in the MCP server', 'Paste the hosted connector URL into ChatGPT or Claude, or run custosprotocol-mcp for Cursor and any local MCP client. The agent calls custos_check instead of signing blind.', '/docs#mcp', 'MCP config'],
-  ['Call the API', 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value. Nothing else.', '/docs#api', 'curl and fetch'],
+  ['Call the API', 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value, with your API key in the Authorization header.', '/docs#api', 'curl and fetch'],
   ['Protect a .ai wallet', 'Agent ID owners activate protection for that wallet. The first activate checks the .ai token. Custos never asks for a key.', '/activate', 'Activate'],
-  ['Check it by hand', 'Paste a transaction or a token in the scanner and read the verdict, the reasons, and the registry counts. Nothing is signed.', '/scanner', 'Open the scanner'],
+  ['Check it by hand', 'Scan a token in the scanner and read the verdict and the reasons. Token scans are free and need no API key. A transaction check needs the API key of a Custos account, and the scanner page does not send one. Nothing is signed.', '/scanner', 'Open the scanner'],
   ['Stop a bad swap', 'Trading and DeFi bots refuse honeypots and malicious approvals. Danger means do not sign, even when the check is incomplete. Warn, or an incomplete check that is not danger, stops for the owner.', '/docs#verdicts', 'Verdict rules'],
 ]
 
@@ -93,7 +93,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     h1('Check before Your Agent Signs'),
     p("When money is involved, trust isn't optional."),
     p('Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron or TON, reads every one on NEAR, which has no simulation, and on Stellar, where it simulates contract calls, and flags drainers, unlimited approvals and scam addresses before any funds move.'),
-    p(a('/scanner', 'Run a free check'), ' · ', a('/docs', 'Read the docs'), ' · ', a('/report', 'File a report')),
+    p(a('/scanner', 'Scan a token for free'), ' · ', a('/docs', 'Read the docs'), ' · ', a('/report', 'File a report')),
     h2('Safe'),
     p('Reputation checks finished and no warn or danger signal fired. If ScamSniffer fails, or neither GoPlus nor Honeypot.is covers a token, complete is false and the verdict is warn.'),
     h2('Warn'),
@@ -109,7 +109,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
       ],
     },
     h2('Use cases'),
-    p('Same check, six ways in. The agent, the MCP client, a direct call, an Agent ID wallet, the scanner, or a bot.'),
+    p('Six ways in. The agent, the MCP client, a direct call, an Agent ID wallet, the scanner, or a bot. Every transaction check needs the API key of a Custos account.'),
     ...USE_CASES.flatMap(([title, body, href, link]) => [h3(title), p(body), p(a(href, link))]),
     h2('Community registry'),
     p(REGISTRY),
@@ -132,7 +132,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
   ],
   '/scanner': [
     h1('Check'),
-    p('POST a transaction to the live /check API, and read the community registry for the target address. This page does not connect a wallet and does not send a transaction.'),
+    p('Token scans are free and need no API key. A transaction check needs the API key of a Custos account, and this page does not send one, so the API refuses it and the transaction is unchecked. To check a transaction, use the API, the skill or the custosprotocol-mcp server with your key. The transaction form still reads the community registry for the target address. This page does not connect a wallet and does not send a transaction.'),
     h2('Token scan'),
     p('Looks for honeypots, high taxes, owner privileges, upgradeable code, thin or unlocked liquidity, and Custos registry reports. Free data only; a source that is down is shown, not guessed.'),
   ],

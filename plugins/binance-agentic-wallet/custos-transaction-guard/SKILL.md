@@ -9,7 +9,7 @@ description: |
   ALLOW, WARN, or BLOCK. BLOCK stops the action. WARN needs the user's explicit yes. ALLOW and WARN still
   go through the normal baw flow and every Binance App confirmation. Other fund-moving baw commands (defi,
   prediction, wallet speed-up/cancel, token launch) are not covered and must be reported as unchecked by Custos.
-  Custos never signs and never handles keys.
+  Custos never signs and never handles wallet keys. A transaction check needs a Custos API key.
 version: 0.1.0
 metadata:
   version: 0.1.0
@@ -91,11 +91,15 @@ with the user about what was checked.
 
 ## How to run the check
 
-### Option A: the helper script (recommended)
+### Option A: the helper script
 
 `scripts/custos-guard.mjs` needs only Node 18+. It calls the Custos API and prints one JSON result. It never runs
 `baw`, never signs, and refuses any key or seed flag. Replace each `<placeholder>` only with a value that passed
 hard rule 8; do not substitute anything else into these commands.
+
+The helper does not send a Custos API key yet. The API refuses a transaction check without one, so every
+command comes back as `unchecked`, except `swap` without `--recipient`, which only scans tokens and needs no key. For a
+transaction check, use Option B or Option C with a key.
 
 ```bash
 # wallet send, native coin (amount in human units; 18 decimals for BNB and ETH)
@@ -146,10 +150,15 @@ Same rule: only substitute values that passed hard rule 8 into the URL or the JS
 ```bash
 curl -s -X POST https://api.custosprotocol.com/check \
   -H 'content-type: application/json' \
+  -H "authorization: Bearer $CUSTOS_API_KEY" \
   -d '{"chainId":56,"from":"<wallet>","to":"<to>","data":"0x","value":"0"}'
 
 curl -s https://api.custosprotocol.com/token/56/<tokenAddress>
 ```
+
+`POST /check` requires the API key of a Custos account in the `Authorization` header. Set it in the `CUSTOS_API_KEY`
+environment variable. Without it the API answers `401` `api_key_required` and the action is unchecked. A Custos API key
+is not a wallet key. `GET /token` needs no key.
 
 `POST /check` takes exactly `chainId` (number 56, 97, or 8453), `from`, `to`, `data` (even-length hex, `0x` when
 empty), and `value` (wei, decimal or hex string). Unknown fields are rejected. It returns `verdict`
@@ -164,7 +173,8 @@ Use the API values in your logic (`safe`, `warn`, `danger`). Show them to the us
 ### Option C: the Custos MCP server
 
 If the `custosprotocol-mcp` tools are connected, `custos_check` is the same as `POST /check` and
-`custos_scan_token` is the same as `GET /token`.
+`custos_scan_token` is the same as `GET /token`. The server needs `CUSTOS_API_KEY` in its environment: without it
+`custos_check` is refused and the action is unchecked.
 
 ## Flow
 
