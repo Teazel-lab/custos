@@ -15,7 +15,8 @@ never sends, and needs no private key.
 
 We wrote a short guide for running it next to `@bnb-chain/mcp`, and wanted to offer it upstream if it is useful:
 
-- Both servers in one `mcpServers` config. Custos needs no key or environment variables.
+- Both servers in one `mcpServers` config. Custos needs no wallet key, only a Custos API key in
+  `CUSTOS_API_KEY` (free account, 25 checks a month).
 - Agent instructions: call `custos_check` before `transfer_native_token`, `transfer_erc20`,
   `approve_token_spending`, `transfer_nft`, `transfer_erc1155`, and `write_contract`, and re-check before
   `confirm_transfer` if the preview changed.

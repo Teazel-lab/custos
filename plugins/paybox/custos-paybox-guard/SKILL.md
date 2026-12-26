@@ -1,12 +1,12 @@
 ---
 name: custos-paybox-guard
-description: Run a Custos pre-sign check before PayBox moves money on BNB Smart Chain (eip155:56), BSC testnet (eip155:97), or Base (eip155:8453). Use before request_swap, request_transfer, pay_x402, use_service, and request_wallet_sign. BLOCK stops the request; WARN needs the user's explicit yes; PayBox's own approval mode and signing window always still apply. Custos never signs and never handles keys.
+description: Run a Custos pre-sign check before PayBox moves money on BNB Smart Chain (eip155:56), BSC testnet (eip155:97), or Base (eip155:8453). Use before request_swap, request_transfer, pay_x402, use_service, and request_wallet_sign. BLOCK stops the request; WARN needs the user's explicit yes; PayBox's own approval mode and signing window always still apply. Custos never signs and never handles wallet keys. A transaction check needs a Custos API key.
 license: MIT
 ---
 
 # Custos check before PayBox spends
 
-Custos is a read-only pre-sign checker. It never signs, never sends, and never needs a key, seed phrase,
+Custos is a read-only pre-sign checker. It never signs, never sends, and never needs a wallet key, seed phrase,
 passphrase, or pairing code. PayBox still does all signing, in its own signing window, under the credential's
 approval mode. This skill adds one step before a PayBox money request: a Custos check, and a rule for its result.
 
@@ -80,6 +80,16 @@ WARN or any partial coverage warns; otherwise ALLOW.
 accepts `eip155:<id>` and the x402 names directly. Replace each `<placeholder>` only with a value that passed hard
 rule 8.
 
+The helper does not send a Custos API key yet, and the API refuses a transaction check without one. Token scans need no
+key and still run. So:
+
+- `send`, `approve`, and `tx` only make a transaction check, so they come back as `unchecked`.
+- `x402`, and `swap` with the `--recipient` of another address, also scan the token contracts. They return `block` when a
+  scan finds danger, and `unchecked` otherwise.
+- `swap` without `--recipient` only scans tokens, so it works without a key.
+
+For a transaction check, use curl or the Custos MCP tools with a key.
+
 ```bash
 # request_transfer, native coin (amount in wei)
 node scripts/custos-guard.mjs send --chain eip155:8453 --from <wallet> --recipient <to> --token native --raw-amount <amount>
@@ -123,10 +133,16 @@ including quotes and shell syntax. Never put it in a command line. Either:
 Same rule: only substitute values that passed hard rule 8 into the URL or the JSON body.
 
 ```bash
-curl -s -X POST https://api.custosprotocol.com/check -H 'content-type: application/json' \
+curl -s -X POST https://api.custosprotocol.com/check \
+  -H 'content-type: application/json' \
+  -H "authorization: Bearer $CUSTOS_API_KEY" \
   -d '{"chainId":8453,"from":"<wallet>","to":"<to>","data":"0x","value":"0"}'
 curl -s https://api.custosprotocol.com/token/8453/<tokenAddress>
 ```
+
+`POST /check` requires the API key of a Custos account in the `Authorization` header. Set it in the `CUSTOS_API_KEY`
+environment variable, also for the `custosprotocol-mcp` server. Without it the check is refused (`401`
+`api_key_required`) and the action is unchecked. A Custos API key is not a wallet key. `GET /token` needs no key.
 
 `POST /check` takes exactly `chainId`, `from`, `to`, `data`, `value` and returns `verdict` (`safe`/`warn`/`danger`),
 `complete`, `reasons`, `providers`. `GET /token/{chainId}/{address}` returns `verdict`, `score`, `reasons`,

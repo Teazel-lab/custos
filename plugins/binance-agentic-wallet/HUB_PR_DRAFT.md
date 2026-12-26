@@ -26,13 +26,14 @@ Custos Terms of Use: https://custosprotocol.com/terms
 
 HTTP Info | Description | Required Parameters | Optional Parameters | Authentication
 --------- | ----------- | ------------------- | ------------------- | -------------
-POST https://api.custosprotocol.com/check | Checks one EVM transaction before signing. Returns `verdict` (`safe`/`warn`/`danger`), `complete`, `reasons`, `providers`. | JSON body `chainId` (56, 97, 8453), `from`, `to`, `data`, `value` | None (unknown fields are rejected) | No
+POST https://api.custosprotocol.com/check | Checks one EVM transaction before signing. Returns `verdict` (`safe`/`warn`/`danger`), `complete`, `reasons`, `providers`. | JSON body `chainId` (56, 97, 8453), `from`, `to`, `data`, `value` | None (unknown fields are rejected) | Yes: the API key of a Custos account is required, as `Authorization: Bearer <Custos API key>`
 GET https://api.custosprotocol.com/token/{chainId}/{address} | Read-only token risk scan. Returns `verdict`, `score` (0–100, higher is riskier), `reasons`, `signals`, `sources`. Used for swap tokens and x402 assets. | `chainId`, `address` in the path | None | No
 
 # Binaries Used
 
 - `node` (18+): runs the optional zero-dependency helper `scripts/custos-guard.mjs` and its `node:test` tests.
-- `curl`: optional alternative to the helper for calling the two endpoints above.
+- `curl`: alternative to the helper for calling the two endpoints above. It sends the Custos API key from
+  `CUSTOS_API_KEY` with `POST /check`.
 - `baw`: not called by this skill. The `binance-agentic-wallet` skill runs it, after the Custos check.
 
 # How it works
@@ -61,12 +62,14 @@ GET https://api.custosprotocol.com/token/{chainId}/{address} | Read-only token r
    Binance App.
 
 Data sent to Custos: chain id, the wallet's public address, the target address, calldata, and value (or a token
-address). Never keys or seeds. The helper refuses any key-like flag before it makes a request.
+address), and with `POST /check` the Custos API key. Never wallet keys or seeds. The helper refuses any key-like flag
+before it makes a request.
 
 The helper `scripts/custos-guard.mjs` is optional. It has no dependencies, needs no root access, and is covered by
 `node --test scripts/*.test.mjs` (the tests use a local fake API, not the live one). Exit codes: `0` allow (full
 coverage only), `2` warn (including partial coverage), `3` block, `1` unchecked (failed check), `4` unchecked (chain
-not covered).
+not covered). It does not send a Custos API key yet, so its transaction checks come back as unchecked. Its token scans
+need no key.
 
 **Frontmatter note for reviewers.** To satisfy all three documented formats, `SKILL.md` carries both `name` and
 `title`, and the version both at the top level and as `metadata.version`. If the hub's validator is strict and

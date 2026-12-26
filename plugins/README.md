@@ -11,15 +11,22 @@ Custos Terms of Use: https://custosprotocol.com/terms. Using any of these integr
 | [`binance-agentic-wallet/`](binance-agentic-wallet/) | Binance Agentic Wallet CLI (`baw`) | Hub-format skill `custos-transaction-guard`, helper script and tests, draft hub PR | Draft PR not submitted |
 | [`bnbchain-mcp/`](bnbchain-mcp/) | BNB Chain MCP (`@bnb-chain/mcp`) | Two-server MCP config, agent instructions, helper script and tests, draft upstream issue | Draft issue not submitted |
 | [`paybox/`](paybox/) | PayBox plugin (MoonPay) | PayBox-format skill `custos-paybox-guard`, helper script and tests | — |
-| [`elizaos/`](elizaos/) | ElizaOS agents (`@elizaos/core` 1.7.x and 2.0.x) | npm package `custosprotocol-elizaos-plugin`: `CUSTOS_CHECK`, `CUSTOS_CHECK_SIGNATURE` and `CUSTOS_SCAN_TOKEN` actions, safety provider, optional guard for the actions you wrap, tests | Not published |
-| [`goat/`](goat/) | GOAT SDK (`@goat-sdk/core` 0.5.x) | npm package `custosprotocol-goat-plugin`: transaction check, signature check and token scan tools, optional EVM wallet guard (on `sendTransaction`, smart-wallet batches, `signTypedData` and `signMessage` only; see its README for what it does not cover), tests | Not published |
-| [`agentkit/`](agentkit/) | Coinbase AgentKit (`@coinbase/agentkit` 0.10.x) | npm package `custosprotocol-agentkit`: action provider with transaction check, signature check and token scan, optional wallet provider guard (on `sendTransaction`, `signTransaction`, `nativeTransfer`, `signTypedData` and `signMessage` only; some built-in AgentKit actions bypass it, see its README), tests | Not published |
+| [`elizaos/`](elizaos/) | ElizaOS agents (`@elizaos/core` 1.7.x and 2.0.x) | npm package `custosprotocol-elizaos-plugin`: `CUSTOS_CHECK`, `CUSTOS_CHECK_SIGNATURE` and `CUSTOS_SCAN_TOKEN` actions, safety provider, optional guard for the actions you wrap, tests | Published on npm (0.1.0) |
+| [`goat/`](goat/) | GOAT SDK (`@goat-sdk/core` 0.5.x) | npm package `custosprotocol-goat-plugin`: transaction check, signature check and token scan tools, optional EVM wallet guard (on `sendTransaction`, smart-wallet batches, `signTypedData` and `signMessage` only; see its README for what it does not cover), tests | Published on npm (0.1.0) |
+| [`agentkit/`](agentkit/) | Coinbase AgentKit (`@coinbase/agentkit` 0.10.x) | npm package `custosprotocol-agentkit`: action provider with transaction check, signature check and token scan, optional wallet provider guard (on `sendTransaction`, `signTransaction`, `nativeTransfer`, `signTypedData` and `signMessage` only; some built-in AgentKit actions bypass it, see its README), tests | Published on npm (0.1.0) |
+
+## API keys
+
+The Custos API refuses a transaction or signature check without the API key of a Custos account (`401`
+`api_key_required`). The helper script and the ElizaOS, GOAT and AgentKit packages do not send one yet, so with the
+hosted API their checks come back as unchecked. Token scans need no key and still work. The `custosprotocol-mcp` server
+sends the key in `CUSTOS_API_KEY`. A Custos API key is not a wallet key.
 
 ## Shared safety rules
 
 Every integration follows the same rules:
 
-1. **Custos never signs.** It never sends, broadcasts, or runs a wallet command, and it needs no key.
+1. **Custos never signs.** It never sends, broadcasts, or runs a wallet command, and it needs no wallet key.
 2. **BLOCK stops.** `verdict: "danger"` (even with `complete: false`) means the wallet action is not started.
    The agent tells the user the reasons.
 3. **WARN asks.** `verdict: "warn"`, `complete: false`, or any other verdict means the agent shows the reasons and

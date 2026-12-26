@@ -469,7 +469,7 @@ export function renderPolicies(root: HTMLElement): () => void {
 
 /** Also in prerender.ts, for readers without JavaScript. */
 export const POLICIES_INTRO =
-  'Set spending limits for an agent wallet. It works on every EVM chain Custos covers and on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy as a message in your own wallet (personal_sign on EVM chains). Custos never asks for a key, a seed phrase, or a pairing code, and signing sends nothing on-chain.'
+  'Set spending limits for an agent wallet. It works on every EVM chain Custos covers and on Solana, Starknet, Sui, Tron, TON, NEAR and Stellar. POST /check enforces them on top of the threat check, and only ever makes a verdict stricter. You sign the policy as a message in your own wallet (personal_sign on EVM chains). Custos never asks for a wallet key, a seed phrase, or a pairing code, and signing sends nothing on-chain.'
 
 function renderView(view: PolicyView): HTMLElement {
   const chain = view.chain ?? view.chainId!

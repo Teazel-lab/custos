@@ -18,11 +18,11 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
   },
   '/activate': {
     title: 'Activate — Custos',
-    description: 'Agent ID owners activate Custos protection for their wallet. Custos reads your Agent ID and sends activate only when you press the button. It never asks for a key.',
+    description: 'Agent ID owners activate Custos protection for their wallet. Custos reads your Agent ID and sends activate only when you press the button. It never asks for a wallet key.',
   },
   '/scanner': {
     title: 'Scanner — Custos',
-    description: 'Paste a transaction or a token and read the Custos verdict, the reasons, and the registry counts. This page does not connect a wallet and does not send a transaction.',
+    description: 'Scan a token for free, with no API key, and read the verdict and the reasons. A transaction check needs the API key of a Custos account, and this page does not send one.',
   },
   '/report': {
     title: 'Report — Custos',
@@ -46,7 +46,7 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
   },
   '/docs': {
     title: 'Docs — Custos',
-    description: 'Add the Custos skill, paste the hosted connector URL, run the custosprotocol-mcp server, or call POST /check yourself. Custos never asks for a key and never signs.',
+    description: 'Add the Custos skill, connect the MCP server, or call POST /check yourself. Checks need the API key of a Custos account. Custos never asks for a wallet key and never signs.',
   },
   '/terms': {
     title: 'Terms of Use — Custos',

@@ -10,7 +10,7 @@ Custos Terms of Use: https://custosprotocol.com/terms. Using Custos means accept
 
 | Server | Role | Needs a key |
 | --- | --- | --- |
-| `custos` (`npx -y custosprotocol-mcp`) | Checks a transaction before signing. Tools: `custos_check`, `custos_scan_token`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_report`, `custos_get_policy`. | **No.** Custos never signs or sends. |
+| `custos` (`npx -y custosprotocol-mcp`) | Checks a transaction before signing. Tools: `custos_check`, `custos_scan_token`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, `custos_log_check`, `custos_report`, `custos_get_policy`. | No wallet key: Custos never signs or sends. `custos_check` needs a Custos API key in `CUSTOS_API_KEY`. |
 | `bnbchain-mcp` (`npx -y @bnb-chain/mcp@latest`) | Reads chain data and signs/sends transactions. | Yes, for write tools: `PRIVATE_KEY` in its environment. |
 
 MCP servers cannot call each other, so the agent does the ordering. `instructions.md` holds the rules to paste into
@@ -26,7 +26,10 @@ Claude Desktop (`claude_desktop_config.json`), Cursor, and other clients that us
   "mcpServers": {
     "custos": {
       "command": "npx",
-      "args": ["-y", "custosprotocol-mcp"]
+      "args": ["-y", "custosprotocol-mcp"],
+      "env": {
+        "CUSTOS_API_KEY": "<your Custos API key>"
+      }
     },
     "bnbchain-mcp": {
       "command": "npx",
@@ -40,7 +43,9 @@ Claude Desktop (`claude_desktop_config.json`), Cursor, and other clients that us
 }
 ```
 
-- `custos` needs no key and no environment variables. (`CUSTOS_API_URL` is optional and only overrides the API base.)
+- `custos` needs no wallet key. Set `CUSTOS_API_KEY` to the API key of a Custos account: without it `custos_check` is
+  refused and the action is unchecked. (`CUSTOS_API_URL` is optional and only overrides the API base.) The helper script
+  `scripts/custos-guard.mjs` does not send an API key yet, so its transaction checks come back as unchecked.
 - Keep `BNBCHAIN_MCP_SKIP_TRANSFER_CONFIRMATION` at `"false"` (its default). With `"true"`, every transfer and
   payment tool in `bnbchain-mcp` executes immediately with no preview, so there is no step where the user sees what
   will be signed.
@@ -48,8 +53,9 @@ Claude Desktop (`claude_desktop_config.json`), Cursor, and other clients that us
   text in the client's config file. Its own README asks you to prefer the environment over tool parameters, because
   tool parameters can end up in conversation or request logs. Consider a dedicated wallet that holds only what the
   agent needs. Never give the key to the agent, and never put it in a Custos call.
-- Claude Code: `claude mcp add custos -- npx -y custosprotocol-mcp` (or the hosted connector
-  `https://api.custosprotocol.com/mcp`, which has seven of the nine tools, including `custos_check`).
+- Claude Code: `claude mcp add custos --env CUSTOS_API_KEY=custos_... -- npx -y custosprotocol-mcp` (or the hosted connector
+  `https://api.custosprotocol.com/mcp`, which has seven of the nine tools, including `custos_check`; its checks
+  need the API key in the `Authorization` header).
 
 ## What the agent does
 
@@ -84,10 +90,11 @@ the action as unchecked.
 selectors, and how to convert amounts with the token's decimals.
 
 If the agent can run Node, `scripts/custos-guard.mjs` builds the same calldata and runs the check for it (no
-dependencies, never signs, refuses key-like flags). Before putting a value into one of these commands, check it:
-addresses must match `^0x[0-9a-fA-F]{40}$`, calldata `^0x([0-9a-fA-F]{2})*$`, raw amounts and token ids `^[0-9]+$`,
-and `--chain` must be one of `bsc`, `bsc-testnet`, `base`, `56`, `97`, `8453`. Refuse anything else; never paste
-other text into a shell command.
+dependencies, never signs, refuses key-like flags). It does not send a Custos API key yet, so on the hosted API the
+commands below come back as unchecked: use `custos_check` to get a verdict. Before putting a value into one of these
+commands, check it: addresses must match `^0x[0-9a-fA-F]{40}$`, calldata `^0x([0-9a-fA-F]{2})*$`, raw amounts and token
+ids `^[0-9]+$`, and `--chain` must be one of `bsc`, `bsc-testnet`, `base`, `56`, `97`, `8453`. Refuse anything else;
+never paste other text into a shell command.
 
 ```bash
 node scripts/custos-guard.mjs send    --chain bsc --from <wallet> --recipient <toAddress> --token <tokenAddress> --amount 10 --decimals 18

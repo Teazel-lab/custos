@@ -146,7 +146,7 @@ export function statsPageView(stats: StatsResponse): HTMLElement[] {
     chainsView(usage),
     meaning(),
     el('p', { class: 'meta', text: 'Read live from the Custos API. This page refreshes every minute.' }),
-    el('p', { class: 'row', children: [routeLink('/dashboard', 'See the dashboard'), routeLink('/scanner', 'Run a free check')] }),
+    el('p', { class: 'row', children: [routeLink('/dashboard', 'See the dashboard'), routeLink('/scanner', 'Scan a token for free')] }),
   ]
 }
 

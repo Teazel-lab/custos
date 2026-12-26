@@ -4,19 +4,21 @@ Entry: [`server.json`](server.json), name `io.github.Teazel-lab/custos`, version
 
 > **Status (16 Dec 2026):** Custos is already published to the Official MCP Registry as `io.github.Teazel-lab/custos` **0.4.0**, listing only the remote endpoint `https://api.custosprotocol.com/mcp` (no npm package).
 >
-> **Update (26 Dec 2026):** `custosprotocol-mcp` 0.4.1, 0.5.0 and 0.6.0 have since been published to npm (with `mcpName`) and to the registry, which lists 0.4.0, 0.4.1, 0.5.0 and 0.6.0, with 0.6.0 the latest (checked 26 Dec 2026). The next release is **0.7.0** (adds Starknet, Sui, Tron, TON, NEAR and Stellar mainnet, signature checks, billing tools that are off by default, and spending policies and revoke on every supported chain): publish it to npm, then publish the `server.json` here (npm package + remote) as **0.7.0**.
+> **Update (26 Dec 2026):** `custosprotocol-mcp` 0.4.1, 0.5.0, 0.6.0 and 0.7.0 have since been published to npm (with `mcpName`) and to the registry, which lists 0.4.0, 0.4.1, 0.5.0, 0.6.0 and 0.7.0, with 0.7.0 the latest (checked 26 Dec 2026). 0.7.0 adds Starknet, Sui, Tron, TON, NEAR and Stellar mainnet, signature checks, billing tools that are listed only when `CUSTOS_API_KEY` is set, and spending policies and revoke on every supported chain.
+>
+> The 0.7.0 registry entry was published before `server.json` declared `CUSTOS_API_KEY` and the remote `Authorization` header, so registry clients do not ask for the key yet. The registry does not accept the same version twice: the two declarations go out with the next release.
 
-The registry verifies an npm package by reading `mcpName` from the **published** package.json. 0.4.0 on npm does not have `mcpName`; the current npm release does. The next publish is 0.7.0: `mcp/package.json` is at 0.7.0 with `mcpName` set, and `mcp/test/package.test.ts` asserts 0.7.0.
+The registry verifies an npm package by reading `mcpName` from the **published** package.json. 0.4.0 on npm does not have `mcpName`; every later release does. `mcp/package.json` is at 0.7.0 with `mcpName` set, and `mcp/test/package.test.ts` asserts 0.7.0.
 
 ## Steps
 
-1. **Publish `custosprotocol-mcp` 0.7.0** with `"mcpName": "io.github.Teazel-lab/custos"`.
+1. **Publish the next `custosprotocol-mcp` release** with `"mcpName": "io.github.Teazel-lab/custos"`. First set the new version in `mcp/package.json`, in `mcp/test/package.test.ts`, and in both `version` fields of `server.json`.
 
    ```bash
    cd mcp
    npm ci
    npm publish          # prepublishOnly runs the build and the tests
-   npm view custosprotocol-mcp@0.7.0 mcpName   # should print io.github.Teazel-lab/custos
+   npm view custosprotocol-mcp mcpName   # should print io.github.Teazel-lab/custos
    ```
 
 2. **Install `mcp-publisher`.**
@@ -59,5 +61,5 @@ The registry verifies an npm package by reading `mcpName` from the **published**
 ## Notes
 
 - `version` in `server.json` must match the npm version. Bump both for each later release, and publish a new registry version after each npm release that should be listed.
-- `remotes` lists the hosted connector `https://api.custosprotocol.com/mcp` as `streamable-http`. `api/src/mcp.ts` serves MCP JSON-RPC over `POST` with a JSON or `text/event-stream` reply, accepts the `MCP-Protocol-Version` header, and answers `GET` with 405. That is stateless Streamable HTTP. The hosted server reports its own version (`custos-hosted` 1.0.0), separate from the npm version in `server.json`.
+- `remotes` lists the hosted connector `https://api.custosprotocol.com/mcp` as `streamable-http`. `api/src/mcp.ts` serves MCP JSON-RPC over `POST` with a JSON or `text/event-stream` reply, accepts the `MCP-Protocol-Version` header, and answers `GET` with 405. That is stateless Streamable HTTP. Its check tools, `custos_check` and `custos_check_signature`, need a Custos API key in the `Authorization` header and return an error without one. The npm package reads the key from `CUSTOS_API_KEY`. The hosted server reports its own version (`custos-hosted` 1.0.0), separate from the npm version in `server.json`.
 - The icon URL is `web/public/icon-512.png` as served by the website.

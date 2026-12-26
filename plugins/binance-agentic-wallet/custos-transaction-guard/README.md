@@ -18,6 +18,8 @@ Using Custos means accepting the Custos Terms of Use: https://custosprotocol.com
 - Needs Node 18 or newer. No dependencies, no install step, no root access.
 - Calls only `POST https://api.custosprotocol.com/check` and `GET https://api.custosprotocol.com/token/{chainId}/{address}`.
   `CUSTOS_API_URL` overrides the base URL.
+- Does not send a Custos API key yet. The API requires one for `POST /check`, so transaction checks from the helper come
+  back as `unchecked`. Token scans need no key. `SKILL.md` shows how to run a check with a key.
 - Never runs `baw`, never signs, never sends a transaction, and refuses any flag that looks like a private key, seed
   phrase, mnemonic, keystore, or pairing code.
 - Exit codes: `0` allow (full coverage only), `2` warn (including partial coverage), `3` block (any `danger`), `1`

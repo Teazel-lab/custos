@@ -6,7 +6,7 @@
  * before Bash runs it. No dependencies. Node 18 or newer.
  *
  * It only reads the command text and calls POST /check. It never runs the command, never
- * signs or sends anything, never spawns a process, never writes a file, and never reads a key.
+ * signs or sends anything, never spawns a process, never writes a file, and never reads a wallet key.
  * It never answers permissionDecision "allow", so it cannot skip a confirmation.
  *
  *   danger                  exit 2, the reason goes to stderr, Claude Code blocks the call
@@ -19,6 +19,9 @@
  *   not https
  *   safe and complete       exit 0, no output
  *   could not check         exit 0 with a stderr warning, or exit 2 with CUSTOS_FAIL_CLOSED=1
+ *
+ * It does not send a Custos API key. The hosted API answers 401 without one, which counts as
+ * "could not check".
  *
  * Heuristic. It reads literal text, so variables, aliases, scripts, and other wallets are
  * not seen. Recognized:

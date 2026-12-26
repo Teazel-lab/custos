@@ -250,7 +250,7 @@ Signals run together under one deadline of about 10 seconds. A provider that tim
 
 **peaq.** peaq, an EVM L1 for the machine economy, is chain 3338 (`eth_chainId` `0xd0a`; public RPC `https://peaq-rpc.publicnode.com`, also `https://peaq.api.onfinality.io/public` and `https://quicknode.peaq.xyz`; explorer Subscan, `https://peaq.subscan.io`). PEAQ is the native gas token. Not the agung testnet (9990). GoPlus `supported_chains` (checked 17 Dec 2026) does not list 3338 for token security, address security or approvals, and Honeypot.is answers `Invalid chain`. Like on Elysium and HyperEVM, any token, approval spender or contract `to` in a peaq transaction is a coverage gap: the info reason `token_data_unavailable` is added, `complete` is false and a would-be `safe` becomes `warn`. Danger still means do not sign. No token addresses are on the known list yet. The only known spender is Uniswap Permit2 (`0x000000000022D473030F116dDEE9F6B43aC78BA3`, contract code checked on peaq). No registry. None of the public RPCs support `eth_simulateV1` or `debug_traceCall`, so the check uses `eth_call` and is never `safe` and complete. With a policy that has a blocklist or `denyUnlimitedApprovals`, a call that is not decoded, such as a swap, is then always `danger`: see [Chains that cannot simulate](#chains-that-cannot-simulate). Alchemy lists a `peaq-mainnet` network, but it is not enabled for the Custos Alchemy app, so enable it in the Alchemy dashboard before pointing `RPC_URL_3338` at it. `GET /token/3338/:address` is never `safe`, and `GET /approvals/3338/:owner` lists approvals from recent logs only and is `partial: true`.
 
-Results are cached in KV. Cache errors are ignored. The check cache is about 60 seconds, and it skips responses that include `provider_failed`. Code lookups are about 10 minutes, so an EIP-7702 delegation (`0xef0100`) is not treated as a contract for a day. The ScamSniffer list is stored in shards by the first address byte, and a failed download is remembered for about 5 minutes. Requests are limited to 60 per minute by the Workers Rate Limiting binding (`CHECK_LIMIT`). IPv6 clients share a key on the /64 prefix. Billing is on: a check with an account API key in `Authorization` is metered, and a check without a key is still answered for now, unmetered, while `BILLING_ALLOW_KEYLESS` is on (see [Prepaid checks and plans](#prepaid-checks-and-plans)). `authorize()` rejects nothing. `api/src/billing` reads the API keys.
+Results are cached in KV. Cache errors are ignored. The check cache is about 60 seconds, and it skips responses that include `provider_failed`. Code lookups are about 10 minutes, so an EIP-7702 delegation (`0xef0100`) is not treated as a contract for a day. The ScamSniffer list is stored in shards by the first address byte, and a failed download is remembered for about 5 minutes. Requests are limited to 60 per minute by the Workers Rate Limiting binding (`CHECK_LIMIT`). IPv6 clients share a key on the /64 prefix. Billing is on: a check with an account API key in `Authorization` is metered, and a check without a key gets a `401`, because `BILLING_ALLOW_KEYLESS` is `"false"` (see [Prepaid checks and plans](#prepaid-checks-and-plans)). `authorize()` rejects nothing. `api/src/billing` reads the API keys.
 
 Browser calls are allowed from `https://custosprotocol.com` and `https://www.custosprotocol.com`. `GET /reputation` and its badge are the exception: any origin may read them (see Agent reputation). `http://localhost`, `http://127.0.0.1`, and `http://[::1]` (any port) are allowed only when `ALLOW_DEV_ORIGINS=1`. Set that in `.dev.vars` for `wrangler dev`. Leave it unset in production.
 
@@ -850,7 +850,7 @@ An address in call data that is not decoded counts at any byte of it, so also in
 
 The policy is looked up by the check's `from`. When one applies, the response carries `policy: { applied: true, hash }`. If the policy store cannot be read, the check still answers with a `warn` reason `POLICY_UNAVAILABLE` and `policy: { applied: false }`. The threat check and its 60 second cache are unchanged; policies are read fresh on every `/check`. Hosted `/mcp` `custos_check` applies the same policy and returns `policy` in its result.
 
-**Daily cap counts only authenticated checks.** `/check` has no API key and anyone can name any `from`, so spend is never recorded from an anonymous request: a third party could otherwise use up a victim's cap. A check adds to the cap only when it carries `X-Custos-Agent-Auth: <expiry>.<signature>`, where the signature is an EIP-191 `personal_sign` by the `from` wallet over
+**Daily cap counts only authenticated checks.** The API key on `/check` names an account, not the `from` wallet, and anyone can name any `from`, so spend is never recorded from a request without proof from that wallet: a third party could otherwise use up a victim's cap. A check adds to the cap only when it carries `X-Custos-Agent-Auth: <expiry>.<signature>`, where the signature is an EIP-191 `personal_sign` by the `from` wallet over
 
 ```
 Custos check authorization
@@ -1140,9 +1140,9 @@ The cron and the client list fit the Free limit at about 570 writes a day when n
 
 ### Prepaid checks and plans
 
-**Billing is on.** `api/wrangler.jsonc` sets `BILLING_ENABLED` to `"true"`, so the deployed API has accounts, payments and metering. It also sets `BILLING_ALLOW_KEYLESS` to `"true"`: during the transition to accounts, checks without an API key are still answered, free and unmetered.
+**Billing is on.** `api/wrangler.jsonc` sets `BILLING_ENABLED` to `"true"`, so the deployed API has accounts, payments and metering. It also sets `BILLING_ALLOW_KEYLESS` to `"false"`: every check needs an API key, and one without a key gets a `401` `api_key_required` and is unchecked.
 
-The flag decides all of it. In a deployment where `BILLING_ENABLED` is unset, the API is free, keyless and unmetered, an `Authorization` header is ignored, and the routes and tools in this section do not exist. This holds for callers with a key too: nobody is metered while the flag is off.
+`BILLING_ENABLED` decides all of it. In a deployment where `BILLING_ENABLED` is unset, the API is free, keyless and unmetered, an `Authorization` header is ignored, and the routes and tools in this section do not exist. This holds for callers with a key too: nobody is metered while the flag is off.
 
 With the flag on, each account gets 25 free checks per UTC calendar month. After those, a check costs $0.005 from a prepaid balance. An account can also pay for a plan: a 30-day pass with its own checks. Free checks that are not used do not carry over. Prepaid checks never expire. An account is identified by its API key only, never by IP address.
 
@@ -1179,7 +1179,7 @@ curl -s -X POST http://localhost:8787/v1/account/keys -H "authorization: Bearer 
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| 401 | `api_key_required` | No API key. With `BILLING_ALLOW_KEYLESS` on, the check runs for free instead. |
+| 401 | `api_key_required` | No API key. Only a deployment with `BILLING_ALLOW_KEYLESS` on runs the check for free instead. |
 | 401 | `invalid_api_key` | The `Authorization` header is not a valid Custos API key. |
 | 403 | `api_key_paused` | An extra API key that no active plan covers. The primary key still works. |
 | 402 | `checks_exhausted` | No plan, free or prepaid checks left. The body has `freeResetsAt`, where to deposit, and `plansUrl`. When the account has or had a plan, it also has `planChecksRemaining` (`0`), and the text names the plans too. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. While the account has an open deposit, the body has `openDeposit` instead, and nothing in the answer says to deposit or to pay for a plan. |
@@ -1266,7 +1266,14 @@ To set it up again, for example in another Cloudflare account:
 
 One api test pins this config: "leaves wrangler.jsonc deployable" in `api/test/billing.test.ts`. It expects the exact D1 binding with its `database_id`, the exact list of names in `vars`, and the values of the three billing variables. So it fails when one of them changes, or when a secret is put in `vars`. When the change is intended, update that test in the same change.
 
-Keep `BILLING_ALLOW_KEYLESS` at `"true"` during the transition. The website, the hook, and the plugins and guard scripts do not send an API key, so without it every one of their checks is refused with a `401`. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
+`BILLING_ALLOW_KEYLESS` is `"false"`, so every caller of the two check routes and the two hosted check tools needs an API key. These callers do not send one, so each of their checks is refused with a `401`:
+
+- The transaction check on the website's `/scanner` page. It shows the text of the refusal. The token scan, `/policies`, `/revoke`, `/dashboard`, `/stats` and the wallet pages use free routes and are not affected.
+- The Claude Code hook. It counts a refusal as a check it could not make, so by default it lets the command through with a warning on stderr. With `CUSTOS_FAIL_CLOSED=1` it stops the command.
+- The plugins and the guard scripts in `plugins/`. They report the action as unchecked. Their token scans still work.
+- Hosted MCP clients that cannot send an `Authorization` header. `custos_check` and `custos_check_signature` return an error there, and the other tools that need no key still work.
+
+The skill helper and the npm package send a key when `CUSTOS_API_KEY` is set. To answer checks without a key again, set the variable to `"true"` and deploy. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
 
 **Do not roll back to the Worker of PR #55 once a plan payment exists**, in any status. That Worker has deposits but no plans, and does not read `deposits.plan`:
 
@@ -1447,7 +1454,7 @@ When something is wrong, remove `BILLING_ENABLED` and deploy this version again,
 
    Never change `plan`, `plan_checks` or `plan_expires_at` with a statement of your own. Close and reopen a plan payment with step 5.
 
-For local work, the D1 binding and the variables come from `api/wrangler.jsonc`, so `npx wrangler dev` starts with billing on. Run `npx wrangler d1 migrations apply custos-billing --local` first: the local database is separate and starts empty. A value in `api/.dev.vars` overrides the one in `vars`, so `BILLING_ENABLED=false` there turns billing off locally. The facilitator is the real one: with CDP keys in `api/.dev.vars`, a local payment moves real USDC on Base.
+For local work, the D1 binding and the variables come from `api/wrangler.jsonc`, so `npx wrangler dev` starts with billing on. Run `npx wrangler d1 migrations apply custos-billing --local` first: the local database is separate and starts empty. A value in `api/.dev.vars` overrides the one in `vars`, so `BILLING_ENABLED=false` there turns billing off locally, and `BILLING_ALLOW_KEYLESS=true` answers local checks without an API key. The facilitator is the real one: with CDP keys in `api/.dev.vars`, a local payment moves real USDC on Base.
 
 ### Setup
 
@@ -1510,7 +1517,7 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `COINGECKO_API_KEY` | Recommended | Secret. CoinGecko Demo key for USD prices, sent only as the `x-cg-demo-api-key` header. If empty, the public API without a key is used. Never logged. |
 | `COINGECKO_PRO_API_KEY` | No | Secret. CoinGecko Pro key, sent only as the `x-cg-pro-api-key` header to `pro-api.coingecko.com`. Used instead of the Demo key. Never logged. |
 | `BILLING_ENABLED` | No | Worker var. `true` or `1` turns on accounts, payments, plans and metering (see Prepaid checks and plans). Set to `true` in `api/wrangler.jsonc`, so billing is on in the deployed API. Only a deployment where it is empty is free, keyless and unmetered. |
-| `BILLING_ALLOW_KEYLESS` | No | Worker var, used only with billing on. `true` or `1` still answers checks without an API key, unmetered. Set to `true` in `api/wrangler.jsonc` during the transition to accounts. If empty, they get a `401`. |
+| `BILLING_ALLOW_KEYLESS` | No | Worker var, used only with billing on. `true` or `1` still answers checks without an API key, unmetered. Set to `false` in `api/wrangler.jsonc`, so they get a `401`, as they do when it is empty. |
 | `X402_FACILITATOR_URL` | For payments | Worker var. The https base URL of an x402 facilitator that settles USDC on Base mainnet. `api/wrangler.jsonc` sets the Coinbase CDP facilitator. The code has no default. If empty, `POST /v1/deposit` and `POST /v1/subscribe` answer `503` and ask for no payment. |
 | `X402_FACILITATOR_TOKEN` | No | Secret. A static bearer token for that facilitator. Not used when the two CDP secrets are set. Never logged. |
 | `CDP_API_KEY_ID` | For the Coinbase CDP facilitator | Secret. The id of a Coinbase Developer Platform Secret API Key. Must be set together with `CDP_API_KEY_SECRET`. Both take precedence over `X402_FACILITATOR_TOKEN`. With only one of them, or an invalid key, deposits and plans are closed (`503`) and nothing is sent to the facilitator. |
@@ -1539,6 +1546,7 @@ curl -s http://localhost:8787/report/0x0000000000000000000000000000000000000002?
 
 curl -s -X POST http://localhost:8787/check \
   -H 'content-type: application/json' \
+  -H "authorization: Bearer $CUSTOS_API_KEY" \
   -d '{"chainId":97,"from":"0x0000000000000000000000000000000000000001","to":"0x0000000000000000000000000000000000000002","data":"0x","value":"0"}'
 
 curl -s -X POST http://localhost:8787/mcp \
@@ -1551,15 +1559,15 @@ Set `RPC_URL_56` and `RPC_URL_97` separately. A mainnet Alchemy URL will not ans
 
 ## Website
 
-`web/` is the static site for custosprotocol.com. It calls this API from the browser and asks the user's own wallet to confirm `activate` or `report`. It does not take a key. `/wallet/<address>` is a read-only audit trail of one wallet (see Wallet audit trail). The dashboard links each verified user there by address and has a search box that accepts only a 0x address, not an Agent ID handle. Local dev and Cloudflare deploy steps are in `web/README.md`.
+`web/` is the static site for custosprotocol.com. It calls this API from the browser and asks the user's own wallet to confirm `activate` or `report`. It does not take a wallet key, and it does not send a Custos API key, so a transaction check on `/scanner` is refused. `/wallet/<address>` is a read-only audit trail of one wallet (see Wallet audit trail). The dashboard links each verified user there by address and has a search box that accepts only a 0x address, not an Agent ID handle. Local dev and Cloudflare deploy steps are in `web/README.md`.
 
 ## Skill
 
-`skill/custos/SKILL.md` is an Agent Skill. An agent that loads it POSTs to `https://api.custosprotocol.com/check` before signing on chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. `danger` is block even when `complete` is false: do not sign, and tell the owner. `warn`, or `complete: false` on any other verdict, stops and asks the owner to confirm. `safe` with `complete: true` may go to the owner's wallet, which still confirms it. `skill/custos/scripts/check.mjs` prints that action. It does not take a key.
+`skill/custos/SKILL.md` is an Agent Skill. An agent that loads it POSTs to `https://api.custosprotocol.com/check` before signing on chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. `danger` is block even when `complete` is false: do not sign, and tell the owner. `warn`, or `complete: false` on any other verdict, stops and asks the owner to confirm. `safe` with `complete: true` may go to the owner's wallet, which still confirms it. `skill/custos/scripts/check.mjs` prints that action. It never takes a wallet key. Set `CUSTOS_API_KEY` to the API key of a Custos account and it sends that key with the check. Without it the API refuses the check with a `401`, the script prints the error and exits `1`, and the transaction is unchecked.
 
 ## Automatic Pre-Sign Protection
 
-Three layers make an agent check a BSC (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) transaction before it is signed. Custos only returns a verdict. None of these layers signs, sends, or asks for a key, and none replaces the wallet confirmation.
+Three layers make an agent check a BSC (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), or peaq (3338) transaction before it is signed. Custos only returns a verdict. None of these layers signs, sends, or asks for a wallet key, and none replaces the wallet confirmation. A check needs the API key of a Custos account. The MCP servers and the skill can use one. The Claude Code hook does not send one, so the deployed API refuses its checks and it does not get a verdict (see the table below).
 
 ### MCP instructions and the skill (soft)
 
@@ -1616,7 +1624,7 @@ Add it to `.claude/settings.json` in a project, or to `~/.claude/settings.json` 
 | `warn`, or `complete: false` | **Asks** you to confirm (`permissionDecision: "ask"`). |
 | `safe` and `complete: true` | Nothing. Your normal permission rules still apply. It never answers `allow`. |
 | The chain cannot be told from the command, the command does not name your wallet, it carries an EIP-7702 authorization, there are more than 8 targets, or `CUSTOS_API_URL` is not https | **Asks** you to confirm. With `CUSTOS_FAIL_CLOSED=1` it stops the command. |
-| Could not otherwise check, in whole or in part | Lets the command through with an `UNCHECKED` warning on stderr, which Claude Code does not show to the model (a `warn` on the part that was checked still asks). With `CUSTOS_FAIL_CLOSED=1` it stops the command. |
+| Could not otherwise check, in whole or in part | Lets the command through with an `UNCHECKED` warning on stderr, which Claude Code does not show to the model (a `warn` on the part that was checked still asks). With `CUSTOS_FAIL_CLOSED=1` it stops the command. The hook does not send a Custos API key, so the deployed API refuses its checks with a `401`, and every command it recognizes ends up here or in the row above. |
 | Anything it does not recognize, or another chain | Ignored: no request and no output. |
 
 It recognizes `baw` (`wallet send`, `market-order swap`, `limit-order buy` and `sell`, `contract-call preview` and `execute`, `defi deposit`, `redeem`, `lp-add`, `lp-remove`, and `claim`, `wallet speed-up`, `sign-message execute`, `x402-payment sign`, `prediction trade place-order` and `redeem`, and generic `send`, `transfer`, `approve`, and `swap` layouts) and `cast` (`send`, `mktx`, `publish`, `erc20-token`, `batch-send`, `batch-mktx`, `rpc eth_send*` or `eth_sign*`, and `wallet sign-auth`). `approvals revoke`, `wallet cancel`, and `limit-order cancel` pass, so you can always take something back. `baw` is also recognized as `@binance/agentic-wallet` or `baw@<version>` through `npx`, `bunx`, `pnpm dlx`, `pnpm exec`, or `yarn dlx`.
@@ -1649,7 +1657,7 @@ Tests: `cd hooks && npm test`.
 
 ## MCP
 
-`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is read-only, and only `tools/call` counts against its rate limit. It works without an API key for now. With one in the `Authorization` header, its two check tools are metered.
+`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is read-only, and only `tools/call` counts against its rate limit. Its two check tools need an API key in the `Authorization` header and are metered. Without one they return an error and nothing is checked. It has no OAuth or other sign in, so a client that cannot send the header can only use the other tools.
 
 `custos_check_signature` calls `POST /check-signature` (see Signature requests) before a message or typed data is signed. It is both in the package and hosted.
 
@@ -1678,6 +1686,8 @@ baw contract-call execute --requestId <requestId from preview> --json
 On chain 56, `custos_check` may add `activationHint` when `from` holds an Agent ID and is not activated. The lookup starts after the verdict, takes at most about 1.5 seconds, and cannot change the verdict. Its result stays in memory for a minute and is not written to KV. `POST /check` does not have the field.
 
 - ChatGPT: Settings → Apps & Connectors → Advanced settings → turn on Developer mode, then Create a connector and paste the URL.
-- Claude: Settings → Connectors → Add custom connector, and paste the URL. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.
+- Claude: Settings → Connectors → Add custom connector, and paste the URL. For checks, also add a request header named `Authorization` with the value `Bearer <your Custos API key>`. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.
+
+With only the URL, `custos_check` and `custos_check_signature` return an error and nothing is checked. If a client cannot send the `Authorization` header, run `custosprotocol-mcp` with `CUSTOS_API_KEY` instead.
 
 Config snippets for Claude Desktop, Claude Code, Cursor, and other MCP clients are in `mcp/README.md`. The package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp).

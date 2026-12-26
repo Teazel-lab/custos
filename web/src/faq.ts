@@ -15,7 +15,7 @@ export const FAQ: readonly FaqEntry[] = [
   },
   {
     question: 'How does my agent use Custos?',
-    answer: 'Add the Custos skill to your agent, paste the hosted connector URL into ChatGPT or Claude, run the custosprotocol-mcp server for Cursor and any local MCP client, or call POST /check yourself with chainId, from, to, data, and value. The agent calls custos_check instead of signing blind.',
+    answer: 'Every check needs the API key of a Custos account. Add the Custos skill to your agent, connect an MCP client, or call POST /check yourself with chainId, from, to, data, and value, and the key in the Authorization header. The hosted MCP connector reads the key from the same header, so its URL alone is not enough: without the key, its check tools return an error and nothing is checked. If your client cannot send that header, run the local custosprotocol-mcp server with CUSTOS_API_KEY, which also works in Cursor and any local MCP client. The agent then gets a safe, warn, or danger verdict before it signs.',
   },
   {
     question: 'Does Custos sign or send transactions?',
@@ -27,7 +27,7 @@ export const FAQ: readonly FaqEntry[] = [
   },
   {
     question: 'How much does Custos cost?',
-    answer: 'Each Custos API account gets 25 free checks per UTC calendar month. After that, a check costs $0.005 from a prepaid balance, which you fund with USDC on Base through x402. The minimum deposit is $1, which buys 200 checks, and prepaid checks never expire. There are also monthly plans, paid once for 30 days with no automatic renewal: Starter is $29 for 6,000 checks, Team is $109 for 23,000 checks and Company is $229 for 47,000 checks. Checks without an API key, such as those in the scanner, are still allowed for now, free of charge, during the transition to accounts. On-chain actions, such as activating protection or recording a check with logCheck, are transactions from your own wallet and cost the normal network gas, which you pay.',
+    answer: 'Each Custos API account gets 25 free checks per UTC calendar month. After that, a check costs $0.005 from a prepaid balance, which you fund with USDC on Base through x402. The minimum deposit is $1, which buys 200 checks, and prepaid checks never expire. There are also monthly plans, paid once for 30 days with no automatic renewal: Starter is $29 for 6,000 checks, Team is $109 for 23,000 checks and Company is $229 for 47,000 checks. Every transaction and signature check needs the API key of an account, and one without a key is refused. The transaction check on the scanner page does not send a key, so use the API, the skill or the custosprotocol-mcp server with your key instead. Token scans, approval lists and stats are free and need no key. On-chain actions, such as activating protection or recording a check with logCheck, are transactions from your own wallet and cost the normal network gas, which you pay.',
   },
 ]
 

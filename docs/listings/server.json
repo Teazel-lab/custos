@@ -26,13 +26,39 @@
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "CUSTOS_API_KEY",
+          "description": "API key of a Custos account. custos_check and custos_check_signature are refused without it. This is not a wallet key.",
+          "isRequired": true,
+          "isSecret": true,
+          "placeholder": "custos_..."
+        }
+      ]
     }
   ],
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://api.custosprotocol.com/mcp"
+      "url": "https://api.custosprotocol.com/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "API key of a Custos account, as a bearer token. custos_check and custos_check_signature return an error without it.",
+          "isRequired": true,
+          "isSecret": true,
+          "value": "Bearer {custos_api_key}",
+          "variables": {
+            "custos_api_key": {
+              "description": "API key of a Custos account. This is not a wallet key.",
+              "isRequired": true,
+              "isSecret": true,
+              "placeholder": "custos_..."
+            }
+          }
+        }
+      ]
     }
   ]
 }

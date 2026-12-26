@@ -4,7 +4,7 @@
 
 This is the long version of https://custosprotocol.com/llms.txt. It inlines what an agent needs to use Custos without fetching more pages. The source of truth is the repository README at https://github.com/Teazel-lab/custos.
 
-**Accounts and prices.** Billing is on. An API account (`POST /v1/accounts`) gets 25 free checks per UTC calendar month. After that, a check costs $0.005 from a prepaid balance, funded with USDC on Base mainnet through x402 (minimum $1, which buys 200 checks; prepaid checks never expire). Monthly plans last 30 days, are paid once the same way, and do not renew automatically: `starter` $29 for 6,000 checks and 1 API key, `team` $109 for 23,000 checks, up to 10 API keys and higher rate limits, `company` $229 for 47,000 checks, up to 50 API keys and the highest rate limits. Plan checks are used first, then free checks, then the prepaid balance. Checks without an API key are still allowed for now, free and unmetered, during the transition to accounts. Payments go only to `0x46812349266F3D638871080CdF10e8502DC57d03`, and never without the owner's explicit yes to the amount and the recipient. Send the API key as `Authorization: Bearer custos_...`. It is not a wallet key.
+**Accounts and prices.** Billing is on. An API account (`POST /v1/accounts`) gets 25 free checks per UTC calendar month. After that, a check costs $0.005 from a prepaid balance, funded with USDC on Base mainnet through x402 (minimum $1, which buys 200 checks; prepaid checks never expire). Monthly plans last 30 days, are paid once the same way, and do not renew automatically: `starter` $29 for 6,000 checks and 1 API key, `team` $109 for 23,000 checks, up to 10 API keys and higher rate limits, `company` $229 for 47,000 checks, up to 50 API keys and the highest rate limits. Plan checks are used first, then free checks, then the prepaid balance. Every transaction and signature check needs an API key. A check without one is refused with `401` `api_key_required`, and the request is unchecked. Every other endpoint that is not about an account needs no key and costs no check. Payments go only to `0x46812349266F3D638871080CdF10e8502DC57d03`, and never without the owner's explicit yes to the amount and the recipient. Send the API key as `Authorization: Bearer custos_...`. It is not a wallet key.
 
 **Terms.** Using the API, the hosted MCP connector, or the npm package `custosprotocol-mcp` means you agree to the Terms of Use (https://custosprotocol.com/terms) and the Privacy Policy (https://custosprotocol.com/privacy). Every API response carries `Link: <https://custosprotocol.com/terms>; rel="terms-of-service"`.
 
@@ -66,20 +66,7 @@ A `provider_failed` reason only means one provider did not answer. It does not m
 
 **Contracts (BSC testnet, 97).** CustosHub `0x062D0452187094C1B2dd546B6a793A50eBDBfd06`. CustosRegistry `0x14df99CEa96C8f0980cA0aF46CB5d30de782353A`. MockAgentID (test only) `0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945`. The addresses overlap with chain 56 because the deployer nonce matched; the roles differ.
 
-**MCP: local stdio server.** npm package `custosprotocol-mcp`, Node 18 or newer. Start it with `npx -y custosprotocol-mcp`. It calls `https://api.custosprotocol.com`; `CUSTOS_API_URL` overrides that. The same block works in Claude Desktop (`claude_desktop_config.json`; macOS `~/Library/Application Support/Claude/`, Linux `~/.config/Claude/`), Claude Code (`.mcp.json` or the user config), and Cursor (`.cursor/mcp.json` or Cursor Settings → MCP):
-
-```json
-{
-  "mcpServers": {
-    "custos": {
-      "command": "npx",
-      "args": ["-y", "custosprotocol-mcp"]
-    }
-  }
-}
-```
-
-With the optional environment variable:
+**MCP: local stdio server.** npm package `custosprotocol-mcp`, Node 18 or newer. Start it with `npx -y custosprotocol-mcp`. It calls `https://api.custosprotocol.com`; `CUSTOS_API_URL` overrides that. `CUSTOS_API_KEY` is the API key of a Custos account: without it `custos_check` and `custos_check_signature` are refused, and the other tools still work. The same block works in Claude Desktop (`claude_desktop_config.json`; macOS `~/Library/Application Support/Claude/`, Linux `~/.config/Claude/`), Claude Code (`.mcp.json` or the user config), and Cursor (`.cursor/mcp.json` or Cursor Settings → MCP):
 
 ```json
 {
@@ -88,6 +75,23 @@ With the optional environment variable:
       "command": "npx",
       "args": ["-y", "custosprotocol-mcp"],
       "env": {
+        "CUSTOS_API_KEY": "<your Custos API key>"
+      }
+    }
+  }
+}
+```
+
+With the optional API base too:
+
+```json
+{
+  "mcpServers": {
+    "custos": {
+      "command": "npx",
+      "args": ["-y", "custosprotocol-mcp"],
+      "env": {
+        "CUSTOS_API_KEY": "<your Custos API key>",
         "CUSTOS_API_URL": "https://api.custosprotocol.com"
       }
     }
@@ -95,18 +99,21 @@ With the optional environment variable:
 }
 ```
 
-**MCP: hosted connector.** `https://api.custosprotocol.com/mcp`. Streamable HTTP, stateless: `POST` only (other methods get 405), JSON-RPC 2.0, one message per request (no batching), replies as `application/json` or as `text/event-stream` when the client accepts only that. Protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. Server name `custos-hosted`, versioned separately from the npm package. Read-only, and the API key is optional for now. Only `tools/call` counts against its rate limit (600 per minute per IP; some tools have their own limit too).
+**MCP: hosted connector.** `https://api.custosprotocol.com/mcp`. Streamable HTTP, stateless: `POST` only (other methods get 405), JSON-RPC 2.0, one message per request (no batching), replies as `application/json` or as `text/event-stream` when the client accepts only that. Protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. Server name `custos-hosted`, versioned separately from the npm package. Read-only. Its two check tools, `custos_check` and `custos_check_signature`, need the header `Authorization: Bearer custos_...`. Without it they return an error and nothing is checked. The hosted connector has no sign in and takes the key from that header only, so a client that cannot send it can use the other tools but cannot run checks: use the npm package with `CUSTOS_API_KEY` there. Only `tools/call` counts against its rate limit (600 per minute per IP; some tools have their own limit too).
 
-- Claude: Settings → Connectors → Add custom connector, paste the URL.
+- Claude: Settings → Connectors → Add custom connector, paste the URL. For checks, also add a request header named `Authorization` with the value `Bearer <your Custos API key>`.
 - ChatGPT: Settings → Apps & Connectors → Advanced settings → Developer mode, then Create a connector and paste the URL.
-- Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp`, or in `.mcp.json`:
+- Claude Code: `claude mcp add --transport http custos https://api.custosprotocol.com/mcp --header "Authorization: Bearer <your Custos API key>"`, or in `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "custos": {
       "type": "http",
-      "url": "https://api.custosprotocol.com/mcp"
+      "url": "https://api.custosprotocol.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <your Custos API key>"
+      }
     }
   }
 }
@@ -130,7 +137,7 @@ With the optional environment variable:
 
 **API base.** `https://api.custosprotocol.com`. JSON bodies need `Content-Type: application/json` (415 otherwise). Unknown fields are rejected on `/check`. Errors are `{ "error": "..." }` with a 4xx or 5xx status; 429 means rate limited. Browser calls are allowed only from custosprotocol.com, except `/reputation` and its badge, which allow any origin; call other endpoints from a server. An optional `X-Custos-Client: <name>` header names your client in public stats; never put a secret or personal data in it. Rate limits per IP per minute: `/check`, `/check-signature`, `/report`, and policy writes 60; `/token` 20; `/approvals` 20; `/status`, `/stats`, `/v1/*`, `/log-check`, `GET /policy`, and `/policy/message` 60; `/reputation` 30 (fresh computations only).
 
-**`POST /check`.** Request:
+**`POST /check`.** Needs `Authorization: Bearer custos_...`. Request:
 
 ```json
 { "chainId": 56, "from": "0x…", "to": "0x…", "data": "0x", "value": "0" }
@@ -256,7 +263,7 @@ Deterministic, no model involved. Starts at 50; positive points add up to 50. Ti
 
 **`GET /status/:address`.** Chain 56. Returns `{ address, chainId, hasAgentId, handle, isProtected, checkCount, degraded, nextStep }`. `null` means unreadable. Not cached.
 
-**`POST /check-signature`.** Checks a request that is waiting to be signed, on the same EVM chains as `/check` (Solana, Starknet, Sui, Tron, TON, NEAR and Stellar get a 400). Request:
+**`POST /check-signature`.** Needs `Authorization: Bearer custos_...`. Checks a request that is waiting to be signed, on the same EVM chains as `/check` (Solana, Starknet, Sui, Tron, TON, NEAR and Stellar get a 400). Request:
 
 ```json
 { "chainId": 1, "from": "0x…", "method": "eth_signTypedData_v4", "typedData": { "types": {}, "domain": {}, "primaryType": "Permit", "message": {} } }
@@ -274,16 +281,16 @@ Deterministic, no model involved. Starts at 50; positive points add up to 50. Ti
 
 **`GET /health`.** Returns `{ "ok": true }`.
 
-**Agent Skill.** `skill/custos/SKILL.md` in the repository tells an agent to `POST /check` before signing and to obey the verdict table above. Its helper `node scripts/check.mjs --chain 56 --from 0x… --to 0x… --data 0x --value 0` exits `0` allow, `2` warn, `3` block, `1` failed check.
+**Agent Skill.** `skill/custos/SKILL.md` in the repository tells an agent to `POST /check` before signing and to obey the verdict table above. Its helper `node scripts/check.mjs --chain 56 --from 0x… --to 0x… --data 0x --value 0` exits `0` allow, `2` warn, `3` block, `1` failed check. Set `CUSTOS_API_KEY` for it: without the key the check is refused.
 
-**Claude Code hook.** `hooks/custos-pre-sign.mjs` is a `PreToolUse` hook for Bash that checks recognized `baw` and `cast` commands on chains 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480 and 3338: it stops the command on `danger` and asks on `warn` or `complete: false`. It fails open by default; set `CUSTOS_FAIL_CLOSED=1` to stop the command when it cannot check.
+**Claude Code hook.** `hooks/custos-pre-sign.mjs` is a `PreToolUse` hook for Bash that checks recognized `baw` and `cast` commands on chains 56, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480 and 3338: it stops the command on `danger` and asks on `warn` or `complete: false`. It fails open by default; set `CUSTOS_FAIL_CLOSED=1` to stop the command when it cannot check. It does not send a Custos API key, so the hosted API refuses its checks with `401` and every command it recognizes counts as unchecked: by default the command goes through with an `UNCHECKED` warning on stderr (a few cases, such as a chain it cannot tell, still ask), and with `CUSTOS_FAIL_CLOSED=1` it is stopped. For a check that gets a verdict, use `custos_check`, the skill, or `POST /check` with an API key.
 
 ## Docs
 
 - [Short LLM context](https://custosprotocol.com/llms.txt): the summary version of this file.
 - [Custos website](https://custosprotocol.com): overview of the pre-sign check.
 - [Docs](https://custosprotocol.com/docs): website documentation for the API, the MCP connector, and the npm package.
-- [Scanner](https://custosprotocol.com/scanner): check a transaction or scan a token in the browser.
+- [Scanner](https://custosprotocol.com/scanner): scan a token in the browser, free and without an API key. A transaction check needs an API key, and this page does not send one.
 - [Revoke](https://custosprotocol.com/revoke): approval kill switch; the user signs each revoke in their own wallet.
 - [Policies](https://custosprotocol.com/policies): set an owner-signed spending policy.
 - [Activate](https://custosprotocol.com/activate): activate an Agent ID wallet on CustosHub (BNB Smart Chain).
@@ -293,7 +300,7 @@ Deterministic, no model involved. Starts at 50; positive points add up to 50. Ti
 
 - [custosprotocol-mcp on npm](https://www.npmjs.com/package/custosprotocol-mcp): the stdio MCP server, run with `npx -y custosprotocol-mcp`.
 - [MCP package README](https://github.com/Teazel-lab/custos/blob/main/mcp/README.md): tools and config for Claude Desktop, Claude Code, Cursor, and other clients.
-- [Hosted MCP connector](https://api.custosprotocol.com/mcp): Streamable HTTP endpoint (POST only) for ChatGPT, Claude, and other URL-based clients.
+- [Hosted MCP connector](https://api.custosprotocol.com/mcp): Streamable HTTP endpoint (POST only) for ChatGPT, Claude, and other URL-based clients. Its check tools need a Custos API key in the `Authorization` header.
 - [Agent Skill](https://github.com/Teazel-lab/custos/blob/main/skill/custos/SKILL.md): pre-sign check instructions for agents that call `POST /check` directly.
 
 ## Source

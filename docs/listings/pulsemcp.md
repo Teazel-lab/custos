@@ -9,6 +9,6 @@
 - **Category:** Security (alternative: Finance)
 - **Repository:** https://github.com/Teazel-lab/custos (server in `mcp/`)
 - **npm / stdio:** `custosprotocol-mcp`, `npx -y custosprotocol-mcp`
-- **Remote URL:** https://api.custosprotocol.com/mcp (Streamable HTTP, no auth)
+- **Remote URL:** https://api.custosprotocol.com/mcp (Streamable HTTP; the check tools need a Custos API key as `Authorization: Bearer custos_...`)
 - **Website:** https://custosprotocol.com
 - **Official MCP Registry name:** `io.github.Teazel-lab/custos`

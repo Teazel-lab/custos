@@ -88,6 +88,9 @@ describe('prerendered noscript content', () => {
     expect(body).toContain('Check before Your Agent Signs')
     expect(body).toContain("When money is involved, trust isn't optional.")
     expect(body).toContain('How it works')
+    const mcpCard = 'Add the hosted connector to a client that can send your Custos API key in the Authorization header, or run custosprotocol-mcp with CUSTOS_API_KEY'
+    expect(body).toContain(mcpCard)
+    expect(readFileSync(new URL('../src/pages.ts', import.meta.url), 'utf8')).toContain(mcpCard)
     for (const entry of FAQ) {
       expect(body).toContain(entry.question)
       expect(body).toContain(entry.answer)
@@ -109,13 +112,13 @@ describe('prerendered noscript content', () => {
   it('has the main copy of each page', () => {
     const expected: Record<string, string> = {
       '/activate': 'Custos reads your Agent ID',
-      '/scanner': 'POST a transaction to the live /check API',
+      '/scanner': 'Token scans are free and need no API key. A transaction check needs the API key of a Custos account',
       '/report': 'Agent ID holders can file one community report.',
       '/dashboard': 'Agent ID wallets that activated on CustosHub',
       '/stats': 'how many Custos flagged',
       '/policies': 'Set spending limits for an agent wallet.',
       '/revoke': 'See which tokens and collections a wallet has approved',
-      '/docs': 'Add the skill, paste the hosted connector URL',
+      '/docs': 'Add the skill, connect to the hosted MCP server',
     }
     for (const [path, phrase] of Object.entries(expected)) expect(text(noscriptHtml(path)), path).toContain(phrase)
     expect(text(noscriptHtml('/docs'))).toContain(snippets.MCP_REMOTE_URL)

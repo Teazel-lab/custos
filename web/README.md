@@ -9,7 +9,7 @@ Pages:
 - `/` — hero, how a check works, use cases, a curl example, contract links, FAQ
 - `/docs` — skill install, automatic pre-sign protection, MCP config, curl and fetch, verdict rules
 - `/activate` — Agents: connect an injected wallet, read Agent ID, read `isProtected`, call `CustosHub.activate`
-- `/scanner` — Check: `POST /check` and `GET /report/<address>`
+- `/scanner`: Check. The token scan (`GET /token/<chainId>/<address>`) and the registry lookup (`GET /report/<address>`) need no API key. The transaction form calls `POST /check` without a key, so the API refuses it with a `401`
 - `/dashboard` — activations, connected agents, and check counts from `GET /stats`, refreshed each minute, no wallet
 - `/wallet/<address>` — one wallet's audit trail: Agent ID and activation, every recorded API check (`GET /v1/wallets/<address>/checks`), flagged contracts (`GET /v1/wallets/<address>/verdicts`), and the on-chain `logCheck` count. Lookup by 0x address only, no wallet. Against an API without `/checks` the page says the check log did not load
 - `/report` — Agent ID holders call `CustosRegistry.report`

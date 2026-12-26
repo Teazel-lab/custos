@@ -18,6 +18,9 @@ On ALLOW and WARN, every normal confirmation stays in place: the `binance-agenti
 `contract-call preview` → explicit yes → `execute`, and confirmations in the Binance App. Custos never signs, never
 runs `baw`, and never asks for keys, seed phrases, or pairing codes.
 
+The Custos API refuses transaction checks without the API key of a Custos account. `scripts/custos-guard.mjs` does not
+send one yet, so its transaction checks come back as unchecked. Token scans need no key.
+
 ### Coverage by command
 
 | baw command | Custos check | Coverage |
@@ -43,7 +46,7 @@ Install it next to the official `binance-agentic-wallet` skill, which does the a
   `npx skills add https://github.com/binance/binance-skills-hub`
 
 Optional: the Custos MCP server (`npx -y custosprotocol-mcp`) provides `custos_check` and `custos_scan_token`, which
-the skill can use instead of the helper or curl.
+the skill can use instead of the helper or curl. `custos_check` needs `CUSTOS_API_KEY` in the server's environment.
 
 ## Tests
 

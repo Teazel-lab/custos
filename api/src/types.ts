@@ -133,7 +133,7 @@ export interface AppEnv {
   COINGECKO_PRO_API_KEY?: string
   /** `true` or `1` turns on accounts, deposits and metering (billing/). Unset: the API is free and unmetered. */
   BILLING_ENABLED?: string
-  /** With billing on, `true` or `1` still answers checks without an API key, unmetered. Unset: they get a 401. */
+  /** With billing on, `true` or `1` still answers checks without an API key, unmetered. Anything else, as in wrangler.jsonc: they get a 401. */
   BILLING_ALLOW_KEYLESS?: string
   /** D1 database for accounts, balances, plans, payments and API keys. Needs every file in migrations/. */
   BILLING_DB?: BillingDb

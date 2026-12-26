@@ -214,6 +214,14 @@ describe('FAQ', () => {
     expect(text).toMatch(/custosprotocol-mcp/)
   })
 
+  it('says that a check needs an API key, and that the hosted connector URL alone is not enough', () => {
+    const answer = FAQ.find((f) => f.question === 'How does my agent use Custos?')!.answer
+    expect(answer).toContain('Every check needs the API key of a Custos account.')
+    expect(answer).toContain('its URL alone is not enough')
+    expect(answer).toContain('run the local custosprotocol-mcp server with CUSTOS_API_KEY')
+    expect(answer).not.toContain('paste the hosted connector URL')
+  })
+
   it('cannot break out of the data block', () => {
     expect(faqJsonLd([{ question: '</script><script>alert(1)</script>', answer: 'x' }])).not.toContain('<')
   })

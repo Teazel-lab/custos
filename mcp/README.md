@@ -6,7 +6,7 @@ By using this package you agree to the [Terms of Use](https://custosprotocol.com
 
 `custos_check` posts `{ chainId, from, to, data, value }` to `POST /check` and returns `verdict`, `complete`, `reasons`, `providers`, and `explanation`. `chainId` is `56` (BNB Smart Chain), `97` (BSC testnet), `8453` (Base), `1` (Ethereum), `42161` (Arbitrum One), `137` (Polygon), `5042` (Arc), `99901` (Elysium), `4663` (Robinhood Chain), `999` (HyperEVM), `43114` (Avalanche), `10` (Optimism), `480` (World Chain), or `3338` (peaq). On Arc and World Chain, GoPlus checks token risk, but GoPlus address security and Honeypot.is do not cover them, so a check there that touches a spender or contract comes back with `complete: false`. On Robinhood Chain (`4663`), Avalanche (`43114`) and Optimism (`10`), GoPlus covers token and spender risk and Honeypot.is is skipped. On Elysium (`99901`), HyperEVM (`999`) and peaq (`3338`), GoPlus and Honeypot.is do not cover the chain, so a check there that touches a token, spender or contract comes back with `complete: false`.
 
-The server sends `instructions` on `initialize` telling the model to call `custos_check` before it prepares, signs, or broadcasts a BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar transaction, approval, or swap. Models usually comply, but that is not guaranteed. `custosprotocol-mcp` sends them starting with 0.2.1 (0.2.0 does not). For enforcement in Claude Code, see Automatic Pre-Sign Protection in the repository README.
+The server sends `instructions` on `initialize` telling the model to call `custos_check` before it prepares, signs, or broadcasts a BNB Smart Chain (BSC, 56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar transaction, approval, or swap. Models usually comply, but that is not guaranteed. `custosprotocol-mcp` sends them starting with 0.2.1 (0.2.0 does not). The repository README describes a Claude Code hook under Automatic Pre-Sign Protection. That hook does not send a Custos API key, so the hosted API refuses its checks and the commands it recognizes count as unchecked.
 
 `custos_check` also accepts Solana mainnet: send `{ chain: "solana", transaction, signer }` (base64 serialized transaction, base58 signer key) instead of the EVM fields. Custos simulates it and uses GoPlus only (ScamSniffer, Honeypot.is and the Custos registry do not cover Solana). `custos_list_approvals` and `custos_get_policy` take `chain: "solana"` as well, and the same goes for every chain below. Every other tool is EVM only and rejects Solana with a plain message.
 
@@ -73,7 +73,7 @@ A `provider_failed` reason means that provider did not answer. It does not mean 
 
 `CUSTOS_API_URL` overrides the API base. Leave it unset to use `https://api.custosprotocol.com`. It must be https, or http on `localhost`; with anything else every tool returns an error and sends nothing.
 
-`CUSTOS_API_KEY` is optional: the API key of a Custos account (`custos_...`). The Custos API meters checks sent with a key: 25 free ones per UTC month, then plan or prepaid checks. Checks without a key are still allowed for now, free and unmetered, during the transition to accounts. The key is sent only with `custos_check`, `custos_check_signature`, and the tools below. It is not a wallet key. A value that is not a Custos API key is never sent, and a check with one fails. With the key set there are five more tools:
+`CUSTOS_API_KEY` is the API key of a Custos account (`custos_...`). `custos_check` and `custos_check_signature` need it: without it the Custos API refuses the check, the tool returns an error, and the request is unchecked. The other tools work without it. Create an account with `POST https://api.custosprotocol.com/v1/accounts`, which shows the key once. Each account gets 25 free checks per UTC month, then uses prepaid checks or a plan. The key is sent only with `custos_check`, `custos_check_signature`, and the tools below. It is not a wallet key. A value that is not a Custos API key is never sent, and a check with one fails. With the key set there are five more tools:
 
 - `custos_balance` reads the checks left: those of the active plan, 25 free ones per UTC month, and prepaid ones, which never expire. It also shows the plan and when it ends. Tell the user about a `balanceReminder` once. While `openDeposit` is present, an earlier payment is still being confirmed, so do not sign a new payment yet.
 - `custos_deposit` returns instructions for a prepaid deposit over x402: USDC on Base, at least $1, $0.005 per check, so $1 buys 200 checks. It does not pay or sign, and it needs the primary API key. While an earlier deposit is still being confirmed, it returns an error that says so and gives no instructions. It refuses terms that name any wallet other than `0x46812349266F3D638871080CdF10e8502DC57d03`.
@@ -83,7 +83,7 @@ A `provider_failed` reason means that provider did not answer. It does not mean 
 
 A metered check has a `billing` field with what is left. It never changes the verdict. When no checks are left, the tool returns an error and the request is unchecked: do not sign it. If `CUSTOS_API_URL` points to an API where billing is off, checks there are free and need no key, and these tools say so.
 
-This package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp). Clients start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can add the hosted connector at `https://api.custosprotocol.com/mcp` instead of running this process. To work from this repository instead:
+This package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp). Clients start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can add the hosted connector at `https://api.custosprotocol.com/mcp` instead of running this process. Its check tools need the API key in the `Authorization` header, so a client that cannot send that header cannot run checks there. To work from this repository instead:
 
 ```bash
 cd mcp
@@ -103,7 +103,10 @@ node dist/index.js
   "mcpServers": {
     "custos": {
       "command": "npx",
-      "args": ["-y", "custosprotocol-mcp"]
+      "args": ["-y", "custosprotocol-mcp"],
+      "env": {
+        "CUSTOS_API_KEY": "<your Custos API key>"
+      }
     }
   }
 }
@@ -118,7 +121,10 @@ node dist/index.js
   "mcpServers": {
     "custos": {
       "command": "npx",
-      "args": ["-y", "custosprotocol-mcp"]
+      "args": ["-y", "custosprotocol-mcp"],
+      "env": {
+        "CUSTOS_API_KEY": "<your Custos API key>"
+      }
     }
   }
 }
@@ -133,7 +139,10 @@ node dist/index.js
   "mcpServers": {
     "custos": {
       "command": "npx",
-      "args": ["-y", "custosprotocol-mcp"]
+      "args": ["-y", "custosprotocol-mcp"],
+      "env": {
+        "CUSTOS_API_KEY": "<your Custos API key>"
+      }
     }
   }
 }
@@ -141,7 +150,7 @@ node dist/index.js
 
 ## Any MCP client
 
-Launch the stdio server with `npx -y custosprotocol-mcp`. A local build uses `node` and the `dist/index.js` path instead of `npx`. Optional environment:
+Launch the stdio server with `npx -y custosprotocol-mcp`. A local build uses `node` and the `dist/index.js` path instead of `npx`. `CUSTOS_API_URL` is optional:
 
 ```json
 {
@@ -150,6 +159,7 @@ Launch the stdio server with `npx -y custosprotocol-mcp`. A local build uses `no
       "command": "npx",
       "args": ["-y", "custosprotocol-mcp"],
       "env": {
+        "CUSTOS_API_KEY": "<your Custos API key>",
         "CUSTOS_API_URL": "https://api.custosprotocol.com"
       }
     }
