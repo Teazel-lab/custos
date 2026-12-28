@@ -28,4 +28,10 @@ describe('legal pages', () => {
     expect(text(PRIVACY)).not.toMatch(/no localStorage/)
     expect(text(PRIVACY)).toMatch(/never collects private keys, seed phrases/)
   })
+
+  it('names the email address that a sign in stores, and who delivers the code', () => {
+    expect(text(PRIVACY)).not.toMatch(/stores no email address/)
+    expect(text(PRIVACY)).toMatch(/If you sign in with email: your email address/)
+    expect(text(PRIVACY)).toMatch(/Resend receives your email address/)
+  })
 })

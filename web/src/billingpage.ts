@@ -1,6 +1,6 @@
 import type { Address } from 'viem'
 import {
-  BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, createAccount, createKey, createPayments, DEPOSIT_INTRO, depositMicros, dollars, fetchAccount, fetchKeys,
+  APPS_INTRO, BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, createAccount, createKey, createPayments, DEPOSIT_INTRO, depositMicros, disconnectApps, dollars, fetchAccount, fetchKeys,
   fetchPlans, KEY_MEMORY_NOTE, logout, NO_GAS_NOTE, NO_KEYS_NOTE, number, PAY_TO, pastedKey, PLANS_INTRO, readUsdc, revokeKey, TERMS_CHECK_NOTE, txUrl, USDC_BASE, usdcText,
   type AccountView, type KeyView, type Outcome, type PlanView, type Signer, type Step,
 } from './billing'
@@ -17,7 +17,7 @@ const QUICK_AMOUNTS = [1, 5, 10, 25]
 
 type Tone = 'muted' | 'error' | 'safe' | 'warn'
 interface Note { tone: Tone; text: string; txHash?: string | null }
-type Slot = 'account' | 'wallet' | 'deposit' | 'plan' | 'keys'
+type Slot = 'account' | 'wallet' | 'deposit' | 'plan' | 'keys' | 'apps'
 
 interface Session {
   /** What the requests carry: an API key, or the token of a sign in with email. */
@@ -240,7 +240,7 @@ export function renderBilling(root: HTMLElement): () => void {
   const gates = createGateScope()
   const connectGates = createGateScope()
   const live = () => el('div', { attrs: { 'aria-live': 'polite' } })
-  const slots: Record<Slot, HTMLElement> = { account: live(), wallet: live(), deposit: live(), plan: live(), keys: live() }
+  const slots: Record<Slot, HTMLElement> = { account: live(), wallet: live(), deposit: live(), plan: live(), keys: live(), apps: live() }
 
   const drawSlots = (Object.keys(slots) as Slot[]).map((slot) => [slot, onChange((note: Note | undefined) => drawNote(slots[slot], note))] as const)
 
@@ -310,6 +310,7 @@ export function renderBilling(root: HTMLElement): () => void {
 
   // API keys
   const keysNote = el('p', { class: 'muted' })
+  const disconnect = button('Disconnect all apps', true)
   const createdSlot = el('div', { class: 'stack' })
   const keyList = el('ul', { class: 'contracts' })
   const keyName = input({ placeholder: 'agent 1' })
@@ -474,6 +475,7 @@ export function renderBilling(root: HTMLElement): () => void {
           : `${number(account.keys.length)} of ${number(account.maxKeys)} API keys in use, with the primary key counted. All keys share the checks of the account.${isFull ? ' Revoke one to add another.' : ''}`
     if (isOwner && session.email !== null) keysNote.textContent += ' A key is shown once, when it is made, so this page cannot show the primary key again. An app that supports MCP sign in needs no key.'
 
+    disconnect.disabled = busy || !isOwner
     email.setDisabled(busy)
     for (const item of [create, loadKey, saved, refresh, signOut, toBase, readBalance, resendDeposit, resendPlan, loadPlans, ...revokeButtons]) item.disabled = busy
     for (const [slot, drawSlot] of drawSlots) drawSlot(notes[slot])
@@ -556,6 +558,14 @@ export function renderBilling(root: HTMLElement): () => void {
     await reloadKeys()
   }))
 
+  disconnect.addEventListener('click', () => {
+    if (!window.confirm('Disconnect every app from this account? Each one stops working at once, until you approve it again.')) return
+    void act('apps', async () => {
+      const ended = await disconnectApps(session.key!)
+      say('apps', 'safe', ended === 0 ? 'No app was connected.' : `Disconnected ${number(ended)} ${ended === 1 ? 'app' : 'apps'}.`)
+    })
+  })
+
   const readPlans = async () => { session.plans = await fetchPlans() }
   loadPlans.addEventListener('click', () => void act('plan', readPlans))
 
@@ -582,6 +592,7 @@ export function renderBilling(root: HTMLElement): () => void {
       ]),
       section('30 day plans', [el('p', { text: PLANS_INTRO }), planGrid, el('div', { class: 'row', children: [loadPlans, resendPlan] }), planHold, slots.plan]),
       section('API keys', [keysNote, createdSlot, keyList, addForm, slots.keys]),
+      section('Connected apps', [el('p', { text: APPS_INTRO }), el('div', { class: 'row', children: [disconnect] }), slots.apps]),
       section('Security and gas', [
         el('p', { text: NO_GAS_NOTE }),
         el('p', { text: NO_KEYS_NOTE }),

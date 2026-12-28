@@ -2,7 +2,7 @@ import { HttpError, json, readLimitedBody } from '../http'
 import type { AppEnv } from '../types'
 import { ACCESS_PREFIX, BillingError, hashKey, randomHex, requireDb, requirePrimary, sameHash } from './accounts'
 import {
-  ACCESS_TTL_MS, at, consumeAuthCode, findAuthCode, findByRefresh, findClient, insertAuthCode, insertClient, insertTokens, REUSE_GRACE_MS, revokeGrant, revokeToken, rotateTokens,
+  ACCESS_TTL_MS, at, consumeAuthCode, endReplayedCode, findByRefresh, findClient, insertAuthCode, insertClient, insertTokens, REUSE_GRACE_MS, revokeConnections, revokeGrant, revokeToken, rotateTokens,
   type OAuthClient,
 } from './authstore'
 import { API_ORIGIN, MCP_RESOURCE } from './challenge'
@@ -14,6 +14,8 @@ import type { BillingDb } from './store'
 const SCOPE = 'mcp:tools'
 const GRANT_TYPES = ['authorization_code', 'refresh_token']
 const MAX_REDIRECT_URIS = 10
+/** All of them together. Anybody can register, so this bounds what one registration stores. */
+const MAX_REDIRECT_URIS_LENGTH = 4_096
 const MAX_CLIENT_NAME = 100
 const MAX_STATE = 4_096
 const MAX_SCOPE = 1_024
@@ -84,6 +86,9 @@ export async function register(request: Request, env: AppEnv): Promise<Response>
       'invalid_redirect_uri',
       `redirect_uris must be 1 to ${MAX_REDIRECT_URIS} URLs with https, or with http on localhost, 127.0.0.1 or [::1], without a wildcard, a fragment, a user name or a password.`,
     )
+  }
+  if (uris.join('').length > MAX_REDIRECT_URIS_LENGTH) {
+    throw oauthError('invalid_redirect_uri', `redirect_uris must have at most ${MAX_REDIRECT_URIS_LENGTH} characters together.`)
   }
   const id = `custos_client_${randomHex(16)}`
   const now = Date.now()
@@ -205,8 +210,7 @@ async function exchangeCode(db: BillingDb, params: Record<string, string | undef
   const row = await consumeAuthCode(db, hash, now)
   if (!row) {
     // A code that comes back may have been stolen, and either of the two could be the thief. OAuth 2.1, section 4.1.3.
-    const used = await findAuthCode(db, hash)
-    if (used) await revokeGrant(db, used.client_id, used.account_id, now)
+    await endReplayedCode(db, hash, now)
     throw badGrant()
   }
   const valid = row.expires_at > at(now) && row.client_id === clientId && row.redirect_uri === redirectUri && row.code_challenge_method === 'S256' &&
@@ -214,7 +218,7 @@ async function exchangeCode(db: BillingDb, params: Record<string, string | undef
   if (!valid) throw badGrant()
   if (row.resource !== null && resource !== null && row.resource !== resource) throw oauthError('invalid_target', 'resource is not the one that was approved.')
   const tokens = await newTokens()
-  await insertTokens(db, tokens.hashes, row, now)
+  if (!(await insertTokens(db, tokens.hashes, hash, now))) throw badGrant()
   return tokenView(tokens, row.scope)
 }
 
@@ -226,18 +230,18 @@ async function challengeOf(verifier: string): Promise<string> {
 
 async function refresh(db: BillingDb, params: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const { refresh_token: old, client_id: clientId } = params
-  if (!old) throw oauthError('invalid_request', 'refresh_token is required.')
+  if (!old || !clientId) throw oauthError('invalid_request', 'refresh_token and client_id are required.')
   // There is one resource, so a request for it cannot ask for more than was approved.
   resourceOf(params.resource)
   if (!REFRESH.test(old)) throw badGrant()
   const now = Date.now()
   const hash = await hashKey(old)
   const tokens = await newTokens()
-  const next = await rotateTokens(db, hash, clientId ?? null, tokens.hashes, now)
+  const next = await rotateTokens(db, hash, clientId, tokens.hashes, now)
   if (next) return tokenView(tokens, next.scope)
   // A token that was replaced a while ago comes back only when somebody else has it too. OAuth 2.1, section 4.3.1.
   const row = await findByRefresh(db, hash)
-  if (row?.revoked_at && row.revoked_at < at(now - REUSE_GRACE_MS)) await revokeGrant(db, row.client_id, row.account_id, now)
+  if (row?.revoked_at && row.revoked_at < at(now - REUSE_GRACE_MS)) await revokeGrant(db, row.grant_id, now)
   throw badGrant()
 }
 
@@ -249,4 +253,10 @@ export async function revoke(request: Request, env: AppEnv): Promise<Record<stri
   })
   if (value && ANY_TOKEN.test(value)) await revokeToken(requireDb(env, request), await hashKey(value), Date.now())
   return {}
+}
+
+/** DELETE /v1/account/connections. The owner ends every connected app at once, for example one that was approved by mistake. */
+export async function disconnectApps(request: Request, env: AppEnv): Promise<Record<string, unknown>> {
+  const caller = await signIn(request, env)
+  return { disconnected: await revokeConnections(caller.db, requirePrimary(caller).id, Date.now()) }
 }

@@ -17,7 +17,7 @@ export const CONNECT_NEVER = [
   'Signing or sending transactions. You confirm those in your own wallet.',
   'Paying, changing your plan, or seeing and managing your API keys.',
 ] as const
-export const CONNECT_ENDS = 'The connection ends when you disconnect Custos in the app, or after 30 days without use.'
+export const CONNECT_ENDS = 'The connection ends when you disconnect Custos in the app, when you disconnect all apps on the Billing page, or after 30 days without use.'
 export const CONNECT_MEMORY = 'This page keeps your sign in or API key in memory only. The app never gets it: it gets its own access, which ends without changing your key.'
 
 export interface ConnectRequest {

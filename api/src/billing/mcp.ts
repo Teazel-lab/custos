@@ -1,4 +1,5 @@
 import { HttpError } from '../http'
+import { allowRequest } from '../ratelimit'
 import type { AppEnv } from '../types'
 import { withTimeout } from '../time'
 import { apiKeyOf, BillingError, callerOf, depositUnconfirmed, isAccessToken, openDepositOf, requirePrimary, unavailable } from './accounts'
@@ -198,13 +199,15 @@ const KEYS_TOOL = {
  * Refuses an OAuth token that does not work, on the methods and tools of hosted MCP that would not look at it:
  * the 401 is what makes a client refresh its token, and without it the client would go on as if it were signed in. No
  * header at all passes here, and so does an API key: the tools that need an account check both themselves, as before
- * OAuth. A database that does not answer passes too, because the metered tools have their own rule for that.
+ * OAuth. A database that does not answer passes too, because the metered tools have their own rule for that. So does an
+ * address over COMPANY_LIMIT, which bounds the lookups that made up tokens can cause, as in limits.ts.
  */
 export async function requireLiveToken(request: Request, env: AppEnv): Promise<void> {
   const header = request.headers.get('Authorization') ?? ''
   const key = /^Bearer +(\S+)$/i.exec(header.trim())?.[1] ?? ''
   const db = env.BILLING_DB
   if (!isAccessToken(key) || !db || !billingEnabled(env)) return
+  if (!(await allowRequest(env.COMPANY_LIMIT, request))) return
   try {
     await withTimeout(() => callerOf(db, key, Date.now()), METER_MS, 'token')
   } catch (err) {

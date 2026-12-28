@@ -1156,6 +1156,7 @@ With the flag on, each account gets 25 free checks per UTC calendar month. After
 | `GET /v1/account/keys` | Primary | The API keys of the account: `id`, `name`, `primary`, `status` (`active` or `paused`), `createdAt`. Never a key. |
 | `POST /v1/account/keys` | Primary | Adds an API key. Optional body: `{"name":"agent 1"}`. The key is shown once. |
 | `DELETE /v1/account/keys/:id` | Primary | Revokes an extra key for good. |
+| `DELETE /v1/account/connections` | Primary | Ends the access of every app connected with OAuth. Returns `{ disconnected }`. |
 
 The sign in and OAuth routes are in [Sign in with email and OAuth](#sign-in-with-email-and-oauth). A sign in with email works wherever this table asks for a key.
 
@@ -1472,23 +1473,23 @@ Both need billing on. In a deployment with billing off these routes answer `404`
 | `POST /v1/auth/logout` | Ends the session in the `Authorization` header. |
 | `GET /.well-known/oauth-protected-resource` (also with `/mcp`) | RFC 9728 metadata of `https://api.custosprotocol.com/mcp`. |
 | `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. |
-| `POST /oauth/register` | RFC 7591 registration of a public client. `redirect_uris` must be `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`. |
+| `POST /oauth/register` | RFC 7591 registration of a public client. `redirect_uris` must be `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`, at most 4096 characters together. A client that no user approves is deleted after 7 days. |
 | `GET /oauth/client?client_id=` | Name and redirect URIs of a client, for the `/connect` page. |
 | `POST /oauth/approve` | Sent by `/connect` when the user approves. Returns `{ redirectUrl }` with a code that lasts 5 minutes. |
-| `POST /oauth/token` | `authorization_code` with PKCE `S256`, and `refresh_token`. Form or JSON. |
-| `POST /oauth/revoke` | RFC 7009. Always `200`. |
+| `POST /oauth/token` | `authorization_code` with PKCE `S256`, and `refresh_token`. Both need `client_id`. Form or JSON. |
+| `POST /oauth/revoke` | RFC 7009. Ends the whole connection of a token, also of one that was replaced. `200` for an unknown token too. |
 
 | Credential | Lasts | Can do |
 | --- | --- | --- |
 | Primary API key `custos_...` | For good | Everything. |
 | Extra API key `custos_...` | Until revoked | Checks and the balance. |
-| Website session `custos_web_...` | 7 days | Everything on `/v1/account`, `/v1/account/keys`, `/v1/deposit`, `/v1/subscribe` and `/oauth/approve`. No checks and no hosted MCP. |
+| Website session `custos_web_...` | 7 days | Everything on `/v1/account`, `/v1/account/keys`, `/v1/account/connections`, `/v1/deposit`, `/v1/subscribe` and `/oauth/approve`. No checks and no hosted MCP. |
 | OAuth access token `custos_oat_...` | 1 hour | Checks and the balance, over REST and hosted MCP. |
 | OAuth refresh token `custos_ort_...` | 30 days, replaced on each use | A new access token. |
 
 - **Linking.** With `existingApiKey`, the address is linked to the account of that key. `409` `email_already_linked` when it belongs to another account. Only the primary key can link, and only the owner (primary key or session) can approve an app. Otherwise a leaked extra key could make itself an owner, or leave a connection behind that outlives it.
 - **The key of an account made with email** is not returned, because the answer has no field for it. Its owner uses the session, connects apps with OAuth, or adds extra keys on a plan that allows them.
-- **Reuse.** A code or a refresh token works once. When a used code comes back, or a replaced refresh token more than a minute after it was replaced, every token of that client for the account is revoked.
+- **Reuse.** A code or a refresh token works once. When a used code comes back, or a replaced refresh token more than a minute after it was replaced, every token of that connection is revoked. Other connections of the same app go on.
 
 **When hosted MCP asks for a sign in.** `initialize`, `ping`, `tools/list` and the tools that need no account answer without a credential, as before. `custos_check`, `custos_check_signature`, `custos_balance` and `custos_keys` answer a `tools/call` without a valid credential with HTTP `401` and `WWW-Authenticate: Bearer resource_metadata="https://api.custosprotocol.com/.well-known/oauth-protected-resource"`. That is what makes a client start OAuth. The body is still a tool error with the reason. An OAuth token that has expired or was revoked gets the `401` on every method, with `error="invalid_token"`, so the client refreshes it. Every other refusal stays a tool error with HTTP `200`.
 

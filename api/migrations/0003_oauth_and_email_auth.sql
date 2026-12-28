@@ -39,8 +39,12 @@ CREATE TABLE oauth_clients (
   -- JSON array. An authorization goes only to one of these, compared as exact text.
   redirect_uris TEXT NOT NULL,
   token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+  -- When a user first approved it. Anybody can register, so a client that nobody approved is deleted after a week.
+  approved_at TEXT,
   created_at TEXT NOT NULL
 ) STRICT;
+
+CREATE INDEX oauth_clients_unapproved ON oauth_clients (created_at) WHERE approved_at IS NULL;
 
 CREATE TABLE oauth_auth_codes (
   -- SHA-256 of the authorization code.
@@ -66,6 +70,8 @@ CREATE TABLE oauth_tokens (
   token_hash TEXT PRIMARY KEY,
   -- SHA-256 of the refresh token.
   refresh_token_hash TEXT UNIQUE,
+  -- SHA-256 of the authorization code that began this connection. A refresh copies it, so a connection can be ended as a whole.
+  grant_id TEXT NOT NULL,
   client_id TEXT NOT NULL REFERENCES oauth_clients (client_id),
   account_id TEXT NOT NULL REFERENCES accounts (id),
   scope TEXT NOT NULL DEFAULT '',
@@ -77,7 +83,7 @@ CREATE TABLE oauth_tokens (
 ) STRICT;
 
 CREATE INDEX oauth_tokens_account ON oauth_tokens (account_id);
-CREATE INDEX oauth_tokens_refresh ON oauth_tokens (refresh_token_hash);
+CREATE INDEX oauth_tokens_grant ON oauth_tokens (grant_id);
 
 -- Sign ins on custosprotocol.com.
 CREATE TABLE web_sessions (

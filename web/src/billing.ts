@@ -32,6 +32,7 @@ export const TERMS_CHECK_NOTE = 'Before your wallet opens, this page compares th
 export const BILLING_INTRO = 'Create an account, add prepaid checks or a 30 day plan with USDC on Base, and manage your API keys. Custos returns a safe, warn, or danger verdict before an agent signs.'
 export const DEPOSIT_INTRO = 'A prepaid check costs $0.005, so $1 buys 200 checks. The minimum deposit is $1. Prepaid checks never expire.'
 export const PLANS_INTRO = 'You pay once for 30 days, and a plan does not renew by itself. Plan checks are used first, then the free monthly checks, then prepaid checks. Plan checks that are left when the plan ends are gone.'
+export const APPS_INTRO = 'An app that you approved, such as Claude or ChatGPT, can run checks with your account and read its usage. If you do not trust one any more, disconnect them all here, then connect the ones you want again.'
 export const KEY_MEMORY_NOTE = 'This page keeps your sign in and your API key in memory only. They are gone when you reload or close the tab.'
 
 type Json = Record<string, unknown>
@@ -200,6 +201,13 @@ export async function createKey(key: string, name: string): Promise<{ name: stri
 
 export async function revokeKey(key: string, id: string): Promise<void> {
   await ask('DELETE', `/v1/account/keys/${encodeURIComponent(id)}`, { key })
+}
+
+/** Ends the access of every app the owner approved. Returns how many there were. */
+export async function disconnectApps(key: string): Promise<number> {
+  const ended = count((await ask('DELETE', '/v1/account/connections', { key })).disconnected)
+  if (ended === null) throw unexpected()
+  return ended
 }
 
 export interface PlanView {

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { isRedirectUri } from '../src/billing/redirect'
-import { handle } from '../src/index'
+import { insertTokens } from '../src/billing/authstore'
+import worker, { handle } from '../src/index'
 import {
   APP, approval, CHALLENGE, connectApp, exchange, form, mailEnv, newCodeFor, post, refresh, registerApp, RESOURCE_METADATA, sha256, signInWith, VERIFIER,
 } from './auth-harness'
@@ -79,6 +80,29 @@ describe('POST /oauth/register', () => {
     for (const name of [undefined, '', '  ', 5, 'x'.repeat(101), 'a‮b', 'a\nb']) expect((await post('/oauth/register', { client_name: name, redirect_uris: [APP] })).body.error).toBe('invalid_client_metadata')
     expect((await post('/oauth/register', [1])).status).toBe(400)
     expect((await post('/oauth/register', { client_name: 'x', redirect_uris: [APP] }, undefined, { env: env({ CHECK_LIMIT: { limit: async () => ({ success: false }) } }) })).status).toBe(429)
+  })
+
+  it('bounds what one registration stores', async () => {
+    const long = (count: number) => Array.from({ length: count }, (_, i) => `https://a.example/${i}${'x'.repeat(1_400)}`)
+    expect((await post('/oauth/register', { client_name: 'x', redirect_uris: long(2) })).status).toBe(201)
+    expect(await post('/oauth/register', { client_name: 'x', redirect_uris: long(3) })).toMatchObject({ status: 400, body: { error: 'invalid_redirect_uri' } })
+  })
+
+  it('forgets a client after a week, unless a user approved it once', async () => {
+    const [unused, approved] = [await registerApp(), await registerApp()]
+    await newCodeFor(approved, (await newAccount()).key)
+    const clean = async (time: number) => {
+      const work: Promise<unknown>[] = []
+      worker.scheduled({ scheduledTime: time } as ScheduledController, env() as unknown as Env, { waitUntil: (item: Promise<unknown>) => void work.push(item) } as unknown as ExecutionContext)
+      await Promise.all(work)
+    }
+    await clean(START + 7 * DAY)
+    expect(await rows('oauth_clients')).toHaveLength(2)
+    // The approved one stays after its code is gone too, because the app still knows its client_id.
+    await clean(START + 60 * DAY)
+    expect((await rows('oauth_clients')).map((row) => row.client_id)).toEqual([approved])
+    expect(await rows('oauth_auth_codes')).toEqual([])
+    expect((await send('GET', `/oauth/client?client_id=${unused}`)).status).toBe(404)
   })
 
   it('does not know other clients', async () => {
@@ -171,23 +195,51 @@ describe('the code exchange', () => {
     const { key } = await newAccount()
     const client = await registerApp()
     const raced = await newCodeFor(client, key)
-    expect((await Promise.all([exchange(raced, client), exchange(raced, client), exchange(raced, client)])).filter(({ status }) => status === 200)).toHaveLength(1)
+    // A code that comes back ends what it began, whichever of the requests is first.
+    const won = (await Promise.all([exchange(raced, client), exchange(raced, client), exchange(raced, client)])).filter(({ status }) => status === 200)
+    expect(won.length).toBeLessThanOrEqual(1)
+    for (const { body } of won) expect((await send('GET', '/v1/account', { key: body.access_token })).status).toBe(401)
+    expect((await rows('oauth_tokens')).filter((row) => row.revoked_at === null)).toEqual([])
+    const other = await exchange(await newCodeFor(client, key), client)
     const code = await newCodeFor(client, key)
     const { body } = await exchange(code, client)
     expect((await send('GET', '/v1/account', { key: body.access_token })).status).toBe(200)
     expect((await exchange(code, client)).body.error).toBe('invalid_grant')
     expect((await send('GET', '/v1/account', { key: body.access_token })).status).toBe(401)
+    // Another connection of the same app and account goes on.
+    expect((await send('GET', '/v1/account', { key: other.body.access_token })).status).toBe(200)
+  })
+
+  it('makes no tokens when the code came back while its exchange was still running', async () => {
+    const { key } = await newAccount()
+    const client = await registerApp()
+    const code = await newCodeFor(client, key)
+    // The first exchange has used the code up and has not stored its tokens yet.
+    await db.prepare('UPDATE oauth_auth_codes SET used_at = ?1').bind(new Date(START).toISOString()).run()
+    expect((await exchange(code, client)).body.error).toBe('invalid_grant')
+    expect(await insertTokens(db, { access: 'a', refresh: 'b' }, sha256(code), START)).toBe(false)
+    expect(await rows('oauth_tokens')).toEqual([])
   })
 
   it('answers bad requests as OAuth asks', async () => {
     const cases: [Record<string, string>, string][] = [
       [{}, 'invalid_request'], [{ grant_type: 'password' }, 'unsupported_grant_type'], [{ grant_type: 'authorization_code' }, 'invalid_request'], [{ grant_type: 'refresh_token' }, 'invalid_request'],
-      [{ grant_type: 'refresh_token', refresh_token: 'x' }, 'invalid_grant'],
+      [{ grant_type: 'refresh_token', refresh_token: 'x', client_id: 'x' }, 'invalid_grant'], [{ grant_type: 'refresh_token', refresh_token: `custos_ort_${'0'.repeat(64)}` }, 'invalid_request'],
     ]
     for (const [params, error] of cases) expect(await form('/oauth/token', params)).toMatchObject({ status: 400, body: { error, error_description: expect.any(String) } })
     const twice = await handle(new Request('https://custos.test/oauth/token', { method: 'POST', body: new URLSearchParams('grant_type=refresh_token&grant_type=password') }), env())
     expect(await twice.json()).toMatchObject({ error: 'invalid_request' })
-    expect((await form('/oauth/token', { grant_type: 'refresh_token', refresh_token: `custos_ort_${'0'.repeat(64)}` }, mailEnv({ BILLING_DB: down() }))).status).toBe(503)
+    expect((await form('/oauth/token', { grant_type: 'refresh_token', refresh_token: `custos_ort_${'0'.repeat(64)}`, client_id: 'x' }, mailEnv({ BILLING_DB: down() }))).status).toBe(503)
+  })
+
+  it('lets nothing cache an answer, also not a refusal', async () => {
+    const limited = env({ CHECK_LIMIT: { limit: async () => ({ success: false }) } })
+    const answers = [
+      await form('/oauth/token', { code: 'x'.repeat(70_000) }), await form('/oauth/token', {}, limited), await post('/oauth/approve', {}, undefined, { env: limited }),
+      await post('/v1/auth/email/start', { email: 'x' }), await post('/v1/auth/email/verify', { email: 'x' }),
+    ]
+    expect(answers.map(({ status }) => status)).toEqual([413, 429, 429, 400, 400])
+    for (const { headers } of answers) expect(headers.get('cache-control')).toBe('no-store')
   })
 })
 
@@ -252,6 +304,50 @@ describe('POST /oauth/revoke', () => {
     expect((await post('/oauth/revoke', { token: app.access })).status).toBe(200)
     expect((await send('GET', '/v1/account', { key: app.access })).status).toBe(401)
     expect((await balance(key)).accountId).toBeDefined()
+  })
+})
+
+describe('ending a connection', () => {
+  it('also works with a token that was replaced, because a thief may hold the new one', async () => {
+    const { key } = await newAccount()
+    for (const kind of ['access', 'refresh'] as const) {
+      const app = await connectApp(key)
+      const stolen = (await refresh(app.refresh)).body
+      expect((await form('/oauth/revoke', { token: app[kind] })).status).toBe(200)
+      expect((await send('GET', '/v1/account', { key: stolen.access_token })).status).toBe(401)
+      expect((await refresh(stolen.refresh_token)).status).toBe(400)
+    }
+  })
+
+  it('leaves the other connections of the same app alone', async () => {
+    const { key } = await newAccount()
+    const client = await registerApp()
+    const [one, two] = [(await exchange(await newCodeFor(client, key), client)).body, (await exchange(await newCodeFor(client, key), client)).body]
+    for (const token of [one.refresh_token, one.access_token]) await form('/oauth/revoke', { token })
+    expect((await send('GET', '/v1/account', { key: one.access_token })).status).toBe(401)
+    expect((await send('GET', '/v1/account', { key: two.access_token })).status).toBe(200)
+  })
+
+  it('lets the owner end all of them, with the codes that are still open, and nobody else', async () => {
+    const [{ id, key }, stranger] = [await newAccount(), await newAccount()]
+    await set(id, `plan = 'team', plan_checks = 10, plan_expires_at = ${START + DAY}`)
+    const extra = (await post('/v1/account/keys', {}, key)).body.apiKey as string
+    const [one, two, theirs] = [await connectApp(key), await connectApp(key), await connectApp(stranger.key)]
+    await refresh(one.refresh)
+    const code = await newCodeFor(two.clientId, key)
+    const end = (credential?: string) => send('DELETE', '/v1/account/connections', { key: credential })
+    expect((await end()).status).toBe(401)
+    for (const credential of [extra, two.access]) expect(await end(credential)).toMatchObject({ status: 403, body: { code: 'primary_key_required' } })
+    const { status, body, headers } = await end(key)
+    expect({ status, body }).toEqual({ status: 200, body: { disconnected: 2 } })
+    expect(headers.get('cache-control')).toBe('no-store')
+    expect((await send('GET', '/v1/account', { key: two.access })).status).toBe(401)
+    expect((await refresh(two.refresh)).status).toBe(400)
+    expect((await exchange(code, two.clientId)).body.error).toBe('invalid_grant')
+    expect((await send('GET', '/v1/account', { key: theirs.access })).status).toBe(200)
+    expect((await end(key)).body).toEqual({ disconnected: 0 })
+    expect((await balance(key)).accountId).toBe(id)
+    expect((await end((await signInWith()).sessionToken)).body).toEqual({ disconnected: 0 })
   })
 })
 
@@ -349,6 +445,14 @@ describe('401 and WWW-Authenticate', () => {
       method: 'POST', headers: { accept: 'text/event-stream', 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'custos_check', arguments: TX } }),
     }), env())
     expect([response.status, response.headers.get('content-type'), response.headers.get('www-authenticate')]).toEqual([401, 'text/event-stream', plain])
+  })
+
+  it('looks up only so many made up tokens of one address', async () => {
+    const prepare = vi.spyOn(db, 'prepare')
+    const made = `custos_oat_${'0'.repeat(64)}`
+    expect((await mcp('tools/list', {}, made, { env: env({ COMPANY_LIMIT: { limit: async () => ({ success: false }) } }) })).status).toBe(200)
+    expect(prepare).not.toHaveBeenCalled()
+    expect((await mcp('tools/list', {}, made, { env: env({ COMPANY_LIMIT: { limit: async () => ({ success: true }) } }) })).status).toBe(401)
   })
 
   it('lets a well formed token through when the database is down, as it does for a key', async () => {

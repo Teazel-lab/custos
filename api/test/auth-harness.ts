@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { beforeEach, expect } from 'vitest'
 import { handle } from '../src/index'
 import type { AppEnv } from '../src/types'
-import { env, send, type Json, type Options, type Sent } from './billing-harness'
+import { db, env, send, type Json, type Options, type Sent } from './billing-harness'
 
 /** Shared by the sign in and OAuth tests, on top of billing-harness.ts. Resend is a mock: `mails` is what it was sent. */
 
@@ -65,7 +65,11 @@ export async function form(path: string, params: Record<string, string>, use: Ap
 
 export const exchange = (code: string, clientId: string, extra: Record<string, string> = {}) =>
   form('/oauth/token', { grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: APP, code_verifier: VERIFIER, ...extra })
-export const refresh = (token: string, extra: Record<string, string> = {}) => form('/oauth/token', { grant_type: 'refresh_token', refresh_token: token, ...extra })
+/** With the client_id that the token belongs to, unless `extra` names another. */
+export async function refresh(token: string, extra: Record<string, string> = {}): Promise<Sent> {
+  const [row] = (await db.prepare('SELECT client_id FROM oauth_tokens WHERE refresh_token_hash = ?1').bind(sha256(token)).run<{ client_id: string }>()).results
+  return form('/oauth/token', { grant_type: 'refresh_token', refresh_token: token, ...(row ? { client_id: row.client_id } : {}), ...extra })
+}
 
 /** Register, approve and exchange. */
 export async function connectApp(credential: string): Promise<{ clientId: string; access: string; refresh: string }> {

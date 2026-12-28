@@ -269,6 +269,24 @@ describe('sign in with email', () => {
     expect(paymentHold()).toContain('Create an account')
   })
 
+  it('disconnects all apps for the owner, after a question', async () => {
+    let isYes = false
+    let left = 2
+    vi.stubGlobal('window', { ...globalThis.window, confirm: () => isYes })
+    acceptTerms()
+    const page = open({ 'DELETE /v1/account/connections': () => { const disconnected = left; left = 0; return Response.json({ disconnected }) } })
+    expect(page.button('Disconnect all apps')!.disabled).toBe(true)
+    await byEmail(page)
+    await page.click('Disconnect all apps')
+    expect(page.server.sent.some(({ path }) => path === '/v1/account/connections')).toBe(false)
+    isYes = true
+    await page.click('Disconnect all apps')
+    expect(page.server.sent.at(-1)!.headers.get('authorization')).toBe(`Bearer ${SESSION}`)
+    expect(page.text()).toContain('Disconnected 2 apps.')
+    await page.click('Disconnect all apps')
+    expect(page.text()).toContain('No app was connected.')
+  })
+
   it('sends no logout for an API key', async () => {
     const page = await ready()
     await page.click('Sign out and clear key')

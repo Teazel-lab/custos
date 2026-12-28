@@ -9,7 +9,7 @@
  * scripts, no inline styles and no event handlers, so it needs nothing from the CSP.
  */
 import { MODELS, NON_EVM_CHAINS } from '../../api/src/policychain'
-import { BILLING_INTRO, DEPOSIT_INTRO, KEY_MEMORY_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, PLANS_INTRO, TERMS_CHECK_NOTE } from './billing'
+import { APPS_INTRO, BILLING_INTRO, DEPOSIT_INTRO, KEY_MEMORY_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, PLANS_INTRO, TERMS_CHECK_NOTE } from './billing'
 import { GITHUB_URL } from './config'
 import { CONNECT_ALLOWS, CONNECT_EMPTY, CONNECT_ENDS, CONNECT_INTRO, CONNECT_MEMORY, CONNECT_NEVER } from './connect'
 import { FAQ, faqJsonLd } from './faq'
@@ -194,6 +194,8 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     p(DEPOSIT_INTRO),
     h2('30 day plans'),
     p(PLANS_INTRO),
+    h2('Connected apps'),
+    p(APPS_INTRO),
     h2('Security and gas'),
     p(NO_GAS_NOTE),
     p(NO_KEYS_NOTE),

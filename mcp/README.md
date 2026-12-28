@@ -83,7 +83,7 @@ A `provider_failed` reason means that provider did not answer. It does not mean 
 
 A metered check has a `billing` field with what is left. It never changes the verdict. When no checks are left, the tool returns an error and the request is unchecked: do not sign it. If `CUSTOS_API_URL` points to an API where billing is off, checks there are free and need no key, and these tools say so.
 
-This package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp). Clients start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can add the hosted connector at `https://api.custosprotocol.com/mcp` instead of running this process. Its check tools need the API key in the `Authorization` header, so a client that cannot send that header cannot run checks there. To work from this repository instead:
+This package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp). Clients start it with `npx -y custosprotocol-mcp`. ChatGPT and Claude can add the hosted connector at `https://api.custosprotocol.com/mcp` instead of running this process. Its check tools need a sign in (OAuth) or the API key in the `Authorization` header, so a client that supports neither cannot run checks there. To work from this repository instead:
 
 ```bash
 cd mcp

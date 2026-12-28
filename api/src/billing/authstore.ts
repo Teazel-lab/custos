@@ -16,6 +16,8 @@ export const SESSION_TTL_MS = 7 * DAY
 export const AUTH_CODE_TTL_MS = 5 * MINUTE
 export const ACCESS_TTL_MS = HOUR
 export const REFRESH_TTL_MS = 30 * DAY
+/** How long a client that nobody approved stays registered. */
+export const UNAPPROVED_CLIENT_MS = 7 * DAY
 /** Two requests of one client can refresh at the same moment. Only a reuse later than this counts as a stolen token. */
 export const REUSE_GRACE_MS = MINUTE
 
@@ -122,13 +124,17 @@ export interface AuthCode {
   used_at: string | null
 }
 
+/** Stores a code, and marks the client as approved, which keeps it registered. */
 export async function insertAuthCode(
   db: BillingDb, code: { hash: string; clientId: string; accountId: string; redirectUri: string; challenge: string; scope: string; resource: string | null }, now: number,
 ): Promise<void> {
-  await db.prepare(
-    `INSERT INTO oauth_auth_codes (code_hash, client_id, account_id, redirect_uri, code_challenge, code_challenge_method, scope, resource, expires_at, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, 'S256', ?6, ?7, ?8, ?9)`,
-  ).bind(code.hash, code.clientId, code.accountId, code.redirectUri, code.challenge, code.scope, code.resource, at(now + AUTH_CODE_TTL_MS), at(now)).run()
+  await db.batch([
+    db.prepare(
+      `INSERT INTO oauth_auth_codes (code_hash, client_id, account_id, redirect_uri, code_challenge, code_challenge_method, scope, resource, expires_at, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, 'S256', ?6, ?7, ?8, ?9)`,
+    ).bind(code.hash, code.clientId, code.accountId, code.redirectUri, code.challenge, code.scope, code.resource, at(now + AUTH_CODE_TTL_MS), at(now)),
+    db.prepare('UPDATE oauth_clients SET approved_at = ?2 WHERE client_id = ?1 AND approved_at IS NULL').bind(code.clientId, at(now)),
+  ])
 }
 
 /** Uses a code up. Of any number of requests with the same code, one gets the row and the others get null. */
@@ -136,33 +142,40 @@ export function consumeAuthCode(db: BillingDb, hash: string, now: number): Promi
   return one<AuthCode>(db.prepare('UPDATE oauth_auth_codes SET used_at = ?2 WHERE code_hash = ?1 AND used_at IS NULL RETURNING *').bind(hash, at(now)))
 }
 
-export function findAuthCode(db: BillingDb, hash: string): Promise<AuthCode | null> {
-  return one<AuthCode>(db.prepare('SELECT * FROM oauth_auth_codes WHERE code_hash = ?1').bind(hash))
+/**
+ * Ends what began with a code that came back. The code is deleted too, so an exchange of it that is still running finds
+ * nothing to make tokens from (insertTokens). Does nothing for a code that never existed.
+ */
+export async function endReplayedCode(db: BillingDb, hash: string, now: number): Promise<void> {
+  await db.batch([
+    db.prepare('UPDATE oauth_tokens SET revoked_at = ?2 WHERE grant_id = ?1 AND revoked_at IS NULL').bind(hash, at(now)),
+    db.prepare('DELETE FROM oauth_auth_codes WHERE code_hash = ?1').bind(hash),
+  ])
 }
 
-export interface OAuthToken { client_id: string; account_id: string; scope: string; resource: string | null; revoked_at: string | null }
+export interface OAuthToken { grant_id: string; client_id: string; account_id: string; scope: string; resource: string | null; revoked_at: string | null }
 export interface TokenHashes { access: string; refresh: string }
 
-export async function insertTokens(
-  db: BillingDb, hashes: TokenHashes, grant: { client_id: string; account_id: string; scope: string; resource: string | null }, now: number,
-): Promise<void> {
-  await db.prepare(
-    `INSERT INTO oauth_tokens (token_hash, refresh_token_hash, client_id, account_id, scope, resource, expires_at, refresh_expires_at, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-  ).bind(hashes.access, hashes.refresh, grant.client_id, grant.account_id, grant.scope, grant.resource, at(now + ACCESS_TTL_MS), at(now + REFRESH_TTL_MS), at(now)).run()
+/** The first tokens of a connection, copied from its code. False when the code is gone, because it came back or the owner disconnected all apps meanwhile. */
+export async function insertTokens(db: BillingDb, hashes: TokenHashes, codeHash: string, now: number): Promise<boolean> {
+  return await one(db.prepare(
+    `INSERT INTO oauth_tokens (token_hash, refresh_token_hash, grant_id, client_id, account_id, scope, resource, expires_at, refresh_expires_at, created_at)
+     SELECT ?1, ?2, code_hash, client_id, account_id, scope, resource, ?4, ?5, ?6 FROM oauth_auth_codes WHERE code_hash = ?3
+     RETURNING grant_id`,
+  ).bind(hashes.access, hashes.refresh, codeHash, at(now + ACCESS_TTL_MS), at(now + REFRESH_TTL_MS), at(now))) !== null
 }
 
 /**
- * Replaces the tokens of a refresh token that is live, and belongs to `clientId` when that is given. The new row is
+ * Replaces the tokens of a refresh token that is live and belongs to `clientId`. The new row is
  * copied from the old one while the old one is not revoked, and the old one is revoked in the same transaction, so of
  * two requests with the same refresh token only one gets new tokens. Null when there was nothing to replace.
  */
-export async function rotateTokens(db: BillingDb, refreshHash: string, clientId: string | null, next: TokenHashes, now: number): Promise<{ scope: string } | null> {
+export async function rotateTokens(db: BillingDb, refreshHash: string, clientId: string, next: TokenHashes, now: number): Promise<{ scope: string } | null> {
   const [added] = await db.batch<{ scope: string }>([
     db.prepare(
-      `INSERT INTO oauth_tokens (token_hash, refresh_token_hash, client_id, account_id, scope, resource, expires_at, refresh_expires_at, created_at)
-       SELECT ?3, ?4, client_id, account_id, scope, resource, ?5, ?6, ?7 FROM oauth_tokens
-       WHERE refresh_token_hash = ?1 AND revoked_at IS NULL AND refresh_expires_at > ?7 AND (?2 IS NULL OR client_id = ?2)
+      `INSERT INTO oauth_tokens (token_hash, refresh_token_hash, grant_id, client_id, account_id, scope, resource, expires_at, refresh_expires_at, created_at)
+       SELECT ?3, ?4, grant_id, client_id, account_id, scope, resource, ?5, ?6, ?7 FROM oauth_tokens
+       WHERE refresh_token_hash = ?1 AND revoked_at IS NULL AND refresh_expires_at > ?7 AND client_id = ?2
        RETURNING scope`,
     ).bind(refreshHash, clientId, next.access, next.refresh, at(now + ACCESS_TTL_MS), at(now + REFRESH_TTL_MS), at(now)),
     db.prepare('UPDATE oauth_tokens SET revoked_at = ?3 WHERE refresh_token_hash = ?1 AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM oauth_tokens WHERE token_hash = ?2)')
@@ -175,14 +188,26 @@ export function findByRefresh(db: BillingDb, refreshHash: string): Promise<OAuth
   return one<OAuthToken>(db.prepare('SELECT * FROM oauth_tokens WHERE refresh_token_hash = ?1').bind(refreshHash))
 }
 
-/** Ends everything a client holds for an account, after a code or a refresh token of it was used twice. */
-export async function revokeGrant(db: BillingDb, clientId: string, accountId: string, now: number): Promise<void> {
-  await db.prepare('UPDATE oauth_tokens SET revoked_at = ?3 WHERE account_id = ?2 AND client_id = ?1 AND revoked_at IS NULL').bind(clientId, accountId, at(now)).run()
+/** Ends a connection, after a refresh token of it was used twice. */
+export async function revokeGrant(db: BillingDb, grantId: string, now: number): Promise<void> {
+  await db.prepare('UPDATE oauth_tokens SET revoked_at = ?2 WHERE grant_id = ?1 AND revoked_at IS NULL').bind(grantId, at(now)).run()
 }
 
-/** By access or refresh token. Both stop working, because they share a row. */
+/** Ends the connection of an access or refresh token. Also with one that was replaced: whoever replaced it may not be the client that disconnects now. */
 export async function revokeToken(db: BillingDb, hash: string, now: number): Promise<void> {
-  await db.prepare('UPDATE oauth_tokens SET revoked_at = ?2 WHERE (token_hash = ?1 OR refresh_token_hash = ?1) AND revoked_at IS NULL').bind(hash, at(now)).run()
+  await db.prepare(
+    `UPDATE oauth_tokens SET revoked_at = ?2 WHERE revoked_at IS NULL
+       AND grant_id = (SELECT grant_id FROM oauth_tokens WHERE token_hash = ?1 OR refresh_token_hash = ?1)`,
+  ).bind(hash, at(now)).run()
+}
+
+/** Ends every connection of an account, and the codes that could still begin one. Returns how many connections were live. */
+export async function revokeConnections(db: BillingDb, accountId: string, now: number): Promise<number> {
+  const [, ended] = await db.batch<{ refresh_expires_at: string }>([
+    db.prepare('DELETE FROM oauth_auth_codes WHERE account_id = ?1').bind(accountId),
+    db.prepare('UPDATE oauth_tokens SET revoked_at = ?2 WHERE account_id = ?1 AND revoked_at IS NULL RETURNING refresh_expires_at').bind(accountId, at(now)),
+  ])
+  return (ended?.results ?? []).filter((row) => row.refresh_expires_at > at(now)).length
 }
 
 export function findTokenAccount(db: BillingDb, hash: string, now: number): Promise<Account | null> {
@@ -201,5 +226,7 @@ export async function purgeExpired(db: BillingDb, now: number): Promise<void> {
     db.prepare('DELETE FROM email_otp_codes WHERE created_at < ?1').bind(at(now - DAY)),
     db.prepare('DELETE FROM web_sessions WHERE expires_at < ?1').bind(at(now)),
     db.prepare('DELETE FROM oauth_tokens WHERE refresh_expires_at < ?1').bind(at(now)),
+    // Never approved, so no code and no token refers to it.
+    db.prepare('DELETE FROM oauth_clients WHERE approved_at IS NULL AND created_at < ?1').bind(at(now - UNAPPROVED_CLIENT_MS)),
   ])
 }
