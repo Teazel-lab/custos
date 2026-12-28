@@ -4,11 +4,12 @@
  * canonical, Open Graph, Twitter) and a <noscript> block in <body> holding the route's main content.
  *
  * Not part of the browser bundle. Every string below is quoted verbatim from the copy the client renders (pages.ts,
- * dashboard.ts, statspage.ts, policies.ts, revoke.ts, main.ts) or comes from the shared data (faq.ts, legal.ts, snippets.ts,
+ * dashboard.ts, statspage.ts, policies.ts, revoke.ts, billing.ts, main.ts) or comes from the shared data (faq.ts, legal.ts, snippets.ts,
  * routes.ts); test/prerender.test.ts checks that against the sources, so nothing here is new copy. The block has no
  * scripts, no inline styles and no event handlers, so it needs nothing from the CSP.
  */
 import { MODELS, NON_EVM_CHAINS } from '../../api/src/policychain'
+import { BILLING_INTRO, DEPOSIT_INTRO, KEY_MEMORY_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, PLANS_INTRO, TERMS_CHECK_NOTE } from './billing'
 import { GITHUB_URL } from './config'
 import { FAQ, faqJsonLd } from './faq'
 import { escapeHtml, replaceOnce, rewriteHead } from './headhtml'
@@ -46,6 +47,7 @@ export const SITE_LINKS: ReadonlyArray<[string, string]> = [
   ['/stats', 'Stats'],
   ['/policies', 'Policies'],
   ['/revoke', 'Revoke'],
+  ['/billing', 'Billing'],
   ['/docs', 'Docs'],
   ['/report', 'File a report'],
   ['/terms', 'Terms of Use'],
@@ -177,6 +179,21 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     p('See which tokens and collections a wallet has approved, which approvals look risky, and revoke them, on every EVM chain Custos covers and on the other chains that have permissions to take away. Revoking sends an on-chain transaction from your own browser wallet: you confirm each one, and Custos never holds a key, asks for a seed phrase, or sends anything for you. The risk label comes from GoPlus data where there is any, on-chain reads, and the Custos registry, and is a guide, not a guarantee.'),
     { ul: NON_EVM_CHAINS.map((chain) => [MODELS[chain]]) },
   ],
+  '/billing': [
+    h1('Billing'),
+    p(BILLING_INTRO),
+    h2('Account'),
+    p('A free account has 25 checks each month. It needs no email address and no wallet.'),
+    p(KEY_MEMORY_NOTE),
+    h2('Prepaid checks'),
+    p(DEPOSIT_INTRO),
+    h2('30 day plans'),
+    p(PLANS_INTRO),
+    h2('Security and gas'),
+    p(NO_GAS_NOTE),
+    p(NO_KEYS_NOTE),
+    p(TERMS_CHECK_NOTE),
+  ],
   '/docs': [
     p('Copy and use'),
     h1('Docs'),
@@ -206,6 +223,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     p('Launch the stdio command npx -y custosprotocol-mcp. CUSTOS_API_KEY is needed for checks. CUSTOS_API_URL is optional.'),
     h2('API'),
     p('POST /check with chainId, from, to, data, and value, and send the API key of your account as Authorization: Bearer custos_... A check without it gets a 401 and is unchecked. Unknown fields are rejected, including a wallet key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. For Solana, send chain "solana" with transaction and signer instead. For Starknet, send chain "starknet" with account and calls. For Sui, send chain "sui" with transaction and sender. For Tron, send chain "tron" with transaction and, if you like, owner. For TON, send chain "ton" with transaction and wallet. For NEAR, send chain "near" with transaction and signerId. For Stellar, send chain "stellar" with transaction and signer. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar have no registry.'),
+    p(a('/billing', 'Create an account, add checks and manage API keys')),
     h3('curl'),
     pre(CHECK_CURL),
     h3('fetch'),

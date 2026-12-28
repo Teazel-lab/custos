@@ -1186,6 +1186,8 @@ curl -s -X POST http://localhost:8787/v1/account/keys -H "authorization: Bearer 
 
 If the billing database fails, or does not answer within 2 seconds, a request with a well-formed key is still checked, is not charged, and has `billing.source` `unmetered`. A billing outage must not take the safety check down.
 
+**Website.** `/billing` does all of this in a browser: it creates or loads an account, pays with a browser wallet on Base, and manages API keys. The API lets the site's origins send `Authorization`, `PAYMENT-SIGNATURE` and `X-PAYMENT`, and read `PAYMENT-REQUIRED`, `PAYMENT-RESPONSE` and `X-PAYMENT-RESPONSE`, on every route except `/mcp`.
+
 **Depositing.** The minimum is $1, which buys 200 checks. It takes the primary API key. `POST /v1/deposit` without a payment answers `402` with the x402 terms: version 1 in the body (paid with `X-PAYMENT`) and version 2 in the `PAYMENT-REQUIRED` header (paid with `PAYMENT-SIGNATURE`). The scheme is `exact`, in USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) on Base mainnet. Deposits and plan payments go to this wallet only:
 
 ```

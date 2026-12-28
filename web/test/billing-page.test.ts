@@ -1,0 +1,434 @@
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { decide } from '../worker'
+import { paymentHold, renderBilling, resetBillingForTests } from '../src/billingpage'
+import { noscriptHtml, SITE_LINKS } from '../src/prerender'
+import { classifyPath, metaForPath, PUBLIC_ROUTES } from '../src/routes'
+import { acceptTerms, resetTermsForTests, termsModalNeeded } from '../src/terms'
+import { accountBody, credited, EXTRA_KEY, fakeApi, fakeWallet, KEY, payer, plansBody, tampered, terms402, TX, type Json, type Sent } from './billing-harness'
+import { fakeDocument, Node } from './fakedom'
+
+const NOW = Date.UTC(2026, 11, 28, 12)
+const TEAM = { id: 'team', checksRemaining: 22_990, expiresAt: '2027-01-27T12:00:00.000Z' }
+const PRIMARY = accountBody().apiKeys[0] as Json
+const EXTRA = { id: `key_${'c'.repeat(24)}`, name: 'agent 1', primary: false, status: 'active', createdAt: '2026-12-20T00:00:00.000Z' }
+
+class Storage {
+  data = new Map<string, string>()
+  getItem(key: string) { return this.data.get(key) ?? null }
+  setItem(key: string, value: string) { this.data.set(key, value) }
+}
+
+let stored: { local: Storage; session: Storage }
+let wallet: ReturnType<typeof fakeWallet>
+let account: Json
+let confirms: string[]
+let close = () => {}
+
+/** Lets every promise that is ready run to its end. */
+const settled = async () => { for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)) }
+
+beforeEach(() => {
+  resetTermsForTests()
+  resetBillingForTests()
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+  stored = { local: new Storage(), session: new Storage() }
+  wallet = fakeWallet()
+  account = accountBody()
+  confirms = []
+  vi.stubGlobal('document', fakeDocument)
+  vi.stubGlobal('localStorage', stored.local)
+  vi.stubGlobal('sessionStorage', stored.session)
+  vi.stubGlobal('window', { ethereum: wallet.provider, addEventListener() {}, dispatchEvent() {}, confirm: (text: string) => { confirms.push(text); return true } })
+})
+afterEach(() => {
+  close()
+  wallet.emit('disconnect')
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+type Routes = Parameters<typeof fakeApi>[0]
+function open(routes: Routes = {}) {
+  const server = fakeApi({
+    'GET /v1/plans': () => Response.json(plansBody),
+    'GET /v1/account': () => Response.json(account),
+    'POST /v1/accounts': () => Response.json({ accountId: account.accountId, apiKey: KEY }, { status: 201 }),
+    'POST /v1/deposit': ({ body }) => terms402(Number(body.amountUsd) * 1e6),
+    'PAID /v1/deposit': () => credited(),
+    ...routes,
+  })
+  vi.stubGlobal('fetch', server.fetch)
+  const root = new Node('main')
+  close = renderBilling(root as unknown as HTMLElement)
+  const buttons = () => root.all().filter((node) => node.tag === 'button')
+  const button = (label: string) => {
+    const found = buttons().find((node) => node.textContent === label)
+    if (!found) throw new Error(`no button ${label}`)
+    return found
+  }
+  const click = async (label: string) => {
+    button(label).dispatchEvent(new Event('click'))
+    await settled()
+  }
+  const box = (placeholder: string) => root.all().find((node) => node.tag === 'input' && node.placeholder === placeholder)!
+  return { root, server, buttons, button, click, box, text: () => visible(root) }
+}
+type Page = ReturnType<typeof open>
+
+function visible(node: Node): string {
+  if (node.hidden) return ''
+  return node.children.length === 0 ? node.textContent : node.children.map((item) => (typeof item === 'string' ? item : visible(item))).join(' ')
+}
+
+async function signIn(page: Page, key = KEY): Promise<void> {
+  page.box('custos_...').value = key
+  await page.click('Load account')
+}
+
+/** Loaded account and connected wallet: ready to pay. */
+async function ready(routes: Routes = {}): Promise<Page> {
+  acceptTerms()
+  const page = open(routes)
+  await settled()
+  await signIn(page)
+  await page.click('Connect Browser wallet')
+  return page
+}
+
+describe('the terms gate', () => {
+  it('shows the site-wide terms dialog on /billing until the terms are accepted', () => {
+    expect(termsModalNeeded('/billing', false)).toBe(true)
+    expect(termsModalNeeded('/billing', true)).toBe(false)
+  })
+
+  it('keeps every action off, and does nothing for a click that gets through', async () => {
+    const page = open()
+    await settled()
+    page.box('custos_...').value = KEY
+    const amounts = ['$1', '$5', '$10', '$25']
+    for (const item of page.buttons()) {
+      if (amounts.includes(item.textContent)) continue
+      expect(item.disabled, item.textContent).toBe(true)
+      item.dispatchEvent(new Event('click'))
+    }
+    await settled()
+    expect(page.server.sent.map(({ path }) => path)).toEqual(['/v1/plans'])
+    expect(wallet.methods).toEqual([])
+    expect(paymentHold()).toContain('Accept the Terms of Use')
+    acceptTerms()
+    expect(page.button('Create Free Account').disabled).toBe(false)
+    expect(page.button('Connect Browser wallet').disabled).toBe(false)
+    // Still no account and no wallet.
+    expect(page.button('Deposit $1').disabled).toBe(true)
+  })
+})
+
+describe('the account', () => {
+  it('creates one in one click, shows the key once, and waits until it is saved before a payment', async () => {
+    acceptTerms()
+    const page = open()
+    await page.click('Create Free Account')
+    expect(page.server.sent.find(({ path }) => path === '/v1/accounts')).toMatchObject({ method: 'POST', body: {} })
+    expect(page.server.sent.find(({ path }) => path === '/v1/account')!.headers.get('authorization')).toBe(`Bearer ${KEY}`)
+    expect(page.text()).toContain(KEY)
+    expect(page.text()).toContain('Save this key now, it is only shown once.')
+    await page.click('Connect Browser wallet')
+    expect(page.button('Deposit $1').disabled).toBe(true)
+    expect(page.text()).toContain('Save your new API key first')
+    await page.click('I saved this key')
+    expect(page.root.textContent).not.toContain(KEY)
+    expect(page.button('Deposit $1').disabled).toBe(false)
+  })
+
+  it('copies the key, and says so when the browser refuses', async () => {
+    acceptTerms()
+    const copied: string[] = []
+    vi.stubGlobal('navigator', { clipboard: { writeText: async (value: string) => void copied.push(value) } })
+    const page = open()
+    await page.click('Create Free Account')
+    await page.click('Copy key')
+    expect(copied).toEqual([KEY])
+    expect(page.text()).toContain('Copied.')
+    vi.stubGlobal('navigator', {})
+    await page.click('Copy key')
+    expect(page.text()).toContain('copy it yourself')
+  })
+
+  it('keeps every key out of storage, and wipes it on sign out', async () => {
+    account = accountBody({ plan: TEAM, maxActiveKeys: 10 })
+    const page = await ready({ 'POST /v1/account/keys': () => Response.json({ name: 'agent 1', apiKey: EXTRA_KEY }, { status: 201 }), 'GET /v1/account/keys': () => Response.json({ maxActiveKeys: 10, keys: [PRIMARY, EXTRA] }) })
+    await page.click('Create key')
+    await page.click('Deposit $1')
+    // Another page of the site and back: still signed in, from memory.
+    close()
+    const again = open()
+    await settled()
+    expect(again.text()).toContain('420')
+    expect([...stored.local.data.keys()]).toEqual(['custos_terms_v1'])
+    expect(stored.session.data.size).toBe(0)
+    expect(JSON.stringify([...stored.local.data])).not.toMatch(/custos_[0-9a-f]{24}/)
+    await again.click('Sign out and clear key')
+    expect(again.root.textContent).not.toMatch(/custos_[0-9a-f]{24}/)
+    expect(again.text()).toContain('Create Free Account')
+    expect(paymentHold()).toContain('Create an account')
+    for (const file of ['billing.ts', 'billingpage.ts']) {
+      expect(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')).not.toMatch(/(?:local|session)Storage[.[]|document\.cookie|indexedDB/)
+    }
+  })
+
+  it('shows what an existing key has', async () => {
+    acceptTerms()
+    account = accountBody({ plan: TEAM, maxActiveKeys: 10 })
+    const page = open()
+    await settled()
+    await signIn(page)
+    for (const part of ['20 of 25', '1 January 2027', '400 ($2.00)', 'Team, 22,990 checks left, ends 27 January 2027', '300 checks a minute per account', account.accountId]) expect(page.text()).toContain(part)
+    expect(page.box('custos_...').value).toBe('')
+  })
+
+  it('never sends a pasted wallet key, and shows a refusal of the API', async () => {
+    acceptTerms()
+    const page = open({ 'GET /v1/account': () => Response.json({ error: 'Invalid API key.', code: 'invalid_api_key' }, { status: 401 }) })
+    await settled()
+    await signIn(page, `0x${'1'.repeat(64)}`)
+    expect(page.text()).toContain('was not sent')
+    expect(page.server.sent).toHaveLength(1)
+    await signIn(page)
+    expect(page.text()).toContain('Invalid API key.')
+    expect(page.button('Create Free Account').disabled).toBe(false)
+  })
+})
+
+describe('the wallet', () => {
+  it('shows the address and the USDC balance, and follows account and network changes', async () => {
+    acceptTerms()
+    wallet.usdc = 12_500_000n
+    const page = open()
+    await settled()
+    await page.click('Connect Browser wallet')
+    expect(page.text()).toContain(payer.address)
+    expect(page.text()).toContain('12.5 USDC')
+    wallet.chainId = 1
+    wallet.emit('chainChanged')
+    await settled()
+    expect(page.text()).toContain('Switch to Base to see it')
+    wallet.usdc = 3_000_000n
+    await page.click('Switch to Base')
+    expect(page.text()).toContain('3 USDC')
+    wallet.accounts = ['0x2222222222222222222222222222222222222222']
+    wallet.usdc = 0n
+    wallet.emit('accountsChanged')
+    await settled()
+    expect(page.text()).not.toContain('3 USDC')
+    expect(page.text()).toContain('0 USDC')
+  })
+
+  it('adds Base to a wallet that does not have it, before a payment', async () => {
+    wallet.chainId = 1
+    wallet.knowsBase = false
+    const page = await ready()
+    await page.click('Deposit $1')
+    expect(wallet.methods).toContain('wallet_addEthereumChain')
+    expect(wallet.chainId).toBe(8453)
+    expect(page.text()).toContain('Payment confirmed.')
+  })
+
+  it('asks for no signature when the wallet has too little USDC', async () => {
+    wallet.usdc = 999_999n
+    const page = await ready()
+    await page.click('Deposit $1')
+    expect(page.text()).toContain('This wallet has 0.999999 USDC on Base, and this payment needs $1. Nothing was signed.')
+    expect(wallet.signed).toEqual([])
+    expect(page.server.sent.some(({ path }) => path === '/v1/deposit')).toBe(false)
+  })
+})
+
+describe('payments', () => {
+  it('deposits the chosen amount, links the transaction, and reads the account and the balance again', async () => {
+    const page = await ready({
+      'PAID /v1/deposit': () => {
+        account = accountBody({ prepaidChecks: 5_400, totalChecksRemaining: 5_420 })
+        wallet.usdc = 1n
+        return credited({ checks: 5_000 })
+      },
+    })
+    await page.click('$25')
+    expect(page.text()).toContain('$25 buys 5,000 checks at $0.005 per check.')
+    await page.click('Deposit $25')
+    expect(wallet.signed).toHaveLength(1)
+    expect(wallet.signed[0]!.message.value).toBe('25000000')
+    expect(page.text()).toContain('Payment confirmed.')
+    expect(page.root.all().find((node) => node.attrs.get('href') === `https://basescan.org/tx/${TX}`)).toBeDefined()
+    expect(page.text()).toContain('5,420')
+    expect(page.text()).toContain('0.000001 USDC')
+  })
+
+  it('takes no amount that the API would refuse', async () => {
+    const page = await ready()
+    const amount = page.root.all().find((node) => node.attrs.get('inputmode') === 'decimal')!
+    for (const [value, message] of [['0.5', 'The minimum deposit is $1.'], ['abc', 'Enter a dollar amount']] as const) {
+      amount.value = value
+      amount.dispatchEvent(new Event('input'))
+      expect(page.text()).toContain(message)
+      expect(page.button('Deposit').disabled).toBe(true)
+      await page.click('Deposit')
+    }
+    expect(page.server.sent.some(({ path }) => path === '/v1/deposit')).toBe(false)
+  })
+
+  it('subscribes to a plan and opens key management', async () => {
+    const page = await ready({
+      'POST /v1/subscribe': () => terms402(109_000_000),
+      'PAID /v1/subscribe': () => {
+        account = accountBody({ plan: TEAM, maxActiveKeys: 10 })
+        return Response.json({ status: 'activated', checks: 23_000, transaction: TX })
+      },
+    })
+    for (const part of ['$29', '6,000 checks', '$109', '23,000 checks', 'Up to 10 API keys', '$229', '47,000 checks', 'Up to 50 API keys']) expect(page.text()).toContain(part)
+    expect(page.text()).toContain('Your account allows 1 API key.')
+    await page.click('Subscribe to Team')
+    expect(page.text()).toContain('The Team plan is active. 23,000 checks were added.')
+    expect(page.text()).toContain('1 of 10 API keys in use')
+    expect(page.button('Create key').disabled).toBe(false)
+  })
+
+  it('refuses tampered terms in front of the user', async () => {
+    const page = await ready({ 'POST /v1/deposit': () => tampered(1_000_000, { payTo: '0x2222222222222222222222222222222222222222' }) })
+    await page.click('Deposit $1')
+    expect(page.text()).toContain('The payment terms name another recipient than the Custos wallet. Nothing was signed.')
+    expect(wallet.signed).toEqual([])
+  })
+
+  it('locks every button while a payment is running, so a second click signs nothing', async () => {
+    const page = await ready()
+    let release = () => {}
+    wallet.onSign = () => new Promise((resolve) => { release = resolve })
+    await page.click('Deposit $1')
+    expect(page.text()).toContain('Confirm the signature in your wallet.')
+    for (const label of ['Deposit $1', 'Subscribe to Starter', 'Subscribe to Team', 'Subscribe to Company', 'Sign out and clear key']) {
+      expect(page.button(label).disabled, label).toBe(true)
+      await page.click(label)
+    }
+    release()
+    await settled()
+    expect(wallet.methods.filter((method) => method === 'eth_signTypedData_v4')).toHaveLength(1)
+    expect(page.server.paid()).toHaveLength(1)
+    expect(page.button('Deposit $1').disabled).toBe(false)
+  })
+
+  it('offers to check a payment without a clear answer, and no new one, also after a visit to another page', async () => {
+    const unclear = () => Response.json({ error: 'The settlement result is unclear.', code: 'settlement_unresolved' }, { status: 502 })
+    const page = await ready({ 'PAID /v1/deposit': unclear })
+    await page.click('Deposit $1')
+    expect(page.text()).toContain('The settlement result is unclear.')
+    expect(page.button('Deposit $1').disabled).toBe(true)
+    expect(page.button('Subscribe to Team').disabled).toBe(true)
+    await page.click('Deposit $1')
+    close()
+    const again = open()
+    expect(again.text()).toContain('Check payment status')
+    expect(again.button('Deposit $1').disabled).toBe(true)
+    await again.click('Check payment status')
+    expect(again.text()).toContain('Payment confirmed.')
+    expect(wallet.signed).toHaveLength(1)
+    const header = (sent: Sent) => sent.headers.get('PAYMENT-SIGNATURE')
+    expect(header(again.server.paid()[0]!)).toBe(header(page.server.paid()[0]!))
+    expect(again.button('Deposit $1').disabled).toBe(false)
+  })
+
+  it('asks before a sign out that forgets a pending payment', async () => {
+    const page = await ready({ 'PAID /v1/deposit': () => { throw new TypeError('offline') } })
+    await page.click('Deposit $1')
+    await page.click('Sign out and clear key')
+    expect(confirms).toHaveLength(1)
+    expect(confirms[0]).toContain('forgets the signed payment')
+  })
+
+  it('shows an open payment of the account and starts no other', async () => {
+    account = accountBody({ openDeposit: { depositId: 'base:0x1:0x2', message: 'An earlier deposit of $5.00 is still being confirmed.' } })
+    const page = await ready()
+    expect(page.text()).toContain('An earlier deposit of $5.00 is still being confirmed.')
+    expect(page.button('Deposit $1').disabled).toBe(true)
+    await page.click('Deposit $1')
+    expect(page.server.sent.some(({ path }) => path === '/v1/deposit')).toBe(false)
+  })
+
+  it('lets an extra key read, but not pay or manage keys', async () => {
+    account = accountBody({ apiKeys: undefined, plan: TEAM, maxActiveKeys: 10 })
+    const page = await ready()
+    expect(page.button('Deposit $1').disabled).toBe(true)
+    expect(page.text()).toContain('Only the primary key can list, add or revoke keys.')
+    expect(page.text()).not.toContain('Create key')
+  })
+})
+
+describe('API keys', () => {
+  it('creates a labeled key, shows its secret once, and revokes it', async () => {
+    account = accountBody({ plan: TEAM, maxActiveKeys: 3 })
+    let keys: Json[] = [PRIMARY]
+    const page = await ready({
+      'POST /v1/account/keys': ({ body }) => {
+        keys = [PRIMARY, { ...EXTRA, name: body.name as string }]
+        return Response.json({ id: EXTRA.id, name: body.name, apiKey: EXTRA_KEY }, { status: 201 })
+      },
+      'GET /v1/account/keys': () => Response.json({ maxActiveKeys: 3, keys }),
+      [`DELETE /v1/account/keys/${EXTRA.id}`]: () => {
+        keys = [PRIMARY]
+        return Response.json({ id: EXTRA.id, status: 'revoked' })
+      },
+    })
+    page.box('agent 1').value = 'build bot'
+    await page.click('Create key')
+    expect(page.server.sent.find(({ method, path }) => method === 'POST' && path === '/v1/account/keys')!.body).toEqual({ name: 'build bot' })
+    expect(page.text()).toContain(EXTRA_KEY)
+    expect(page.text()).toContain('2 of 3 API keys in use')
+    await page.click('I saved this key')
+    expect(page.root.textContent).not.toContain(EXTRA_KEY)
+    await page.click('Revoke')
+    expect(confirms[0]).toContain('build bot')
+    expect(page.text()).toContain('1 of 3 API keys in use')
+    expect(page.text()).toContain('is revoked.')
+  })
+
+  it('stops at the key limit', async () => {
+    account = accountBody({ plan: TEAM, maxActiveKeys: 2, apiKeys: [PRIMARY, EXTRA] })
+    const page = await ready()
+    expect(page.button('Create key').disabled).toBe(true)
+    expect(page.text()).toContain('Revoke one to add another.')
+  })
+})
+
+describe('route and copy', () => {
+  it('is a public page with its own prerendered file and a link in the navigation', () => {
+    expect(classifyPath('/billing/')).toEqual({ kind: 'page', path: '/billing' })
+    expect(decide('GET', '/billing')).toEqual({ action: 'shell', status: 200, asset: '/_prerender/billing' })
+    expect(metaForPath('/billing').canonical).toBe('https://custosprotocol.com/billing')
+    expect(SITE_LINKS).toContainEqual(['/billing', 'Billing'])
+    const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8')
+    expect(main).toContain("routeLink('/billing', 'Billing')")
+    expect(main).toContain("'/billing': renderBilling")
+  })
+
+  it('says that no gas and no wallet key is needed', async () => {
+    const page = open()
+    await settled()
+    for (const text of [page.text(), noscriptHtml('/billing')]) {
+      expect(text).toContain('You need no Base ETH.')
+      expect(text).toContain('never asks for a private key or a seed phrase')
+    }
+  })
+
+  it('has no dashes in its prose, and claims a verdict and nothing more', async () => {
+    account = accountBody({ plan: TEAM, maxActiveKeys: 10, apiKeys: [PRIMARY, EXTRA] })
+    const page = await ready()
+    await page.click('Deposit $1')
+    const { title, description } = PUBLIC_ROUTES['/billing']!
+    const sources = ['billing.ts', 'billingpage.ts'].map((file) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'))
+    for (const text of [page.text(), title, description, ...sources]) {
+      expect(text).not.toMatch(/[‒-―]/)
+      expect(text).not.toMatch(/\bblock(?:s|ed|ing)?\b/i)
+    }
+    for (const text of [page.text(), title, description]) expect(text.replaceAll('EIP-3009', '')).not.toContain('-')
+  })
+})

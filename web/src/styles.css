@@ -82,7 +82,7 @@ body[data-page="inner"] .topbar {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 0.35rem 1.35rem;
+  gap: 0.35rem 0.9rem;
 }
 
 .nav-links a {
@@ -897,6 +897,28 @@ footer {
 .revoke-status { font-size: 0.85rem; color: var(--muted); }
 .revoke-status.error { color: #ffd0c8; }
 .revoke-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+
+/* /billing */
+.billing { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; }
+.billing .page-head { margin-bottom: 0; }
+/* Buttons, rows and callouts have a display value of their own, which would win over the hidden attribute. */
+.billing [hidden] { display: none; }
+.billing p, .billing .grid-3 { margin: 0; }
+/* An empty status line stays in the page for screen readers, but takes no gap. */
+.billing .stack > :empty { margin-top: -0.75rem; }
+.billing .callout p + a { display: inline-block; margin-top: 0.35rem; }
+.billing-facts { display: grid; grid-template-columns: minmax(8rem, 14rem) minmax(0, 1fr); gap: 0.35rem 1rem; margin: 0; }
+.billing-facts dt { color: var(--muted); }
+.billing-facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.billing-secret { overflow-wrap: anywhere; user-select: all; }
+.billing-amount { max-width: 24rem; }
+.billing-plan h3 { margin: 0; }
+.billing-plan ul { margin: 0; padding-left: 1.2rem; }
+.billing-plan .button { margin-top: auto; }
+@media (max-width: 560px) {
+  .billing-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .billing-facts dd { margin-bottom: 0.55rem; }
+}
 
 /* Terms gate */
 .terms-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 1rem; background: rgba(8, 4, 6, 0.82); }

@@ -12,6 +12,7 @@ Pages:
 - `/scanner`: Check. The token scan (`GET /token/<chainId>/<address>`) and the registry lookup (`GET /report/<address>`) need no API key. The transaction form calls `POST /check` without a key, so the API refuses it with a `401`
 - `/dashboard` — activations, connected agents, and check counts from `GET /stats`, refreshed each minute, no wallet
 - `/wallet/<address>` — one wallet's audit trail: Agent ID and activation, every recorded API check (`GET /v1/wallets/<address>/checks`), flagged contracts (`GET /v1/wallets/<address>/verdicts`), and the on-chain `logCheck` count. Lookup by 0x address only, no wallet. Against an API without `/checks` the page says the check log did not load
+- `/billing`: create or load an API account, pay for prepaid checks or a 30 day plan with USDC on Base (x402 version 2, an EIP-3009 signature, no gas), and manage API keys. The API key stays in memory. `src/billing.ts` has the recipient, token and network as constants and refuses to sign terms that differ
 - `/report` — Agent ID holders call `CustosRegistry.report`
 
 Wallet access is the browser extension already installed (MetaMask, Binance Wallet, or any other EIP-6963 / `window.ethereum` provider). There is no QR-code login and no seed phrase field. A transaction is sent only after the matching button click, and the wallet still has to confirm it.
