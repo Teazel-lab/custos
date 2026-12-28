@@ -161,6 +161,19 @@ export async function signPersonalMessage(provider: Eip1193Provider, account: Ad
   return signature
 }
 
+/**
+ * Asks the wallet for an EIP-712 signature (eth_signTypedData_v4) of data for one chain. The user reads and approves it
+ * in the wallet. A smart account can return more than 65 bytes.
+ */
+export async function signTypedData(provider: Eip1193Provider, account: Address, typedData: { domain: { chainId: number } }): Promise<string> {
+  if ((await readChainId(provider)) !== typedData.domain.chainId) throw new Error('The wallet changed its network. Switch it back, then try again. Nothing was signed.')
+  const current = firstAccount(asAccounts(await provider.request({ method: 'eth_accounts' })))
+  if (!current || current !== account) throw new Error('The wallet account changed. Connect again. Nothing was signed.')
+  const signature = await provider.request({ method: 'eth_signTypedData_v4', params: [account, JSON.stringify(typedData)] })
+  if (typeof signature !== 'string' || !/^0x(?:[0-9a-fA-F]{2}){65,}$/.test(signature)) throw new Error('The wallet did not return a signature.')
+  return signature
+}
+
 /** True when the wallet does not know the chain yet, including MetaMask's nested 4902. */
 export function shouldAddChain(err: unknown): boolean {
   return errorCode(err) === 4902 || nestedOriginalCode(err) === 4902

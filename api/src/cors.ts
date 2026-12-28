@@ -37,8 +37,10 @@ export function withCors(request: Request, response: Response, allowDev = false,
     'Access-Control-Allow-Headers',
     mcp
       ? 'Content-Type, Authorization, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, X-Custos-Client'
-      : 'Content-Type, Authorization, X-Custos-Client, X-Custos-Agent-Auth',
+      : 'Content-Type, Authorization, X-Custos-Client, X-Custos-Agent-Auth, PAYMENT-SIGNATURE, X-PAYMENT',
   )
+  // Without this a browser hides the x402 terms of a 402 and the receipt of a payment from the billing page.
+  if (!mcp) headers.set('Access-Control-Expose-Headers', 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE')
   headers.set('Access-Control-Max-Age', '86400')
   headers.set('Vary', 'Origin')
   headers.set('Link', '<https://custosprotocol.com/terms>; rel="terms-of-service"')

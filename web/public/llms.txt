@@ -90,6 +90,7 @@ Public API endpoints on `https://api.custosprotocol.com`:
 - [Docs](https://custosprotocol.com/docs): website documentation for the API, the MCP connector, and the npm package.
 - [Scanner](https://custosprotocol.com/scanner): scan a token in the browser, free and without an API key. A transaction check needs an API key, and this page does not send one.
 - [Revoke](https://custosprotocol.com/revoke): approval kill switch; the user signs each revoke in their own wallet.
+- [Billing](https://custosprotocol.com/billing): create an API account, pay for prepaid checks or a 30 day plan with USDC on Base from a browser wallet, and manage API keys.
 - [Policies](https://custosprotocol.com/policies): set an owner-signed spending policy.
 - [Activate](https://custosprotocol.com/activate): activate an Agent ID wallet on CustosHub (BNB Smart Chain).
 - [Dashboard](https://custosprotocol.com/dashboard): activated wallets and check activity.

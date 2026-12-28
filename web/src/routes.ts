@@ -44,6 +44,10 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
     title: 'Revoke approvals — Custos',
     description: 'See which approvals, delegates, access keys and signers a wallet has given out on 21 networks, which look risky, and revoke them from your own browser wallet.',
   },
+  '/billing': {
+    title: 'Billing and API keys | Custos',
+    description: 'Create a Custos account, add prepaid checks from $1 or a 30 day plan with USDC on Base, and manage your API keys. No Base ETH is needed, and Custos never asks for a wallet key.',
+  },
   '/docs': {
     title: 'Docs — Custos',
     description: 'Add the Custos skill, connect the MCP server, or call POST /check yourself. Checks need the API key of a Custos account. Custos never asks for a wallet key and never signs.',

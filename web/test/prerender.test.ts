@@ -118,6 +118,7 @@ describe('prerendered noscript content', () => {
       '/stats': 'how many Custos flagged',
       '/policies': 'Set spending limits for an agent wallet.',
       '/revoke': 'See which tokens and collections a wallet has approved',
+      '/billing': 'add prepaid checks or a 30 day plan with USDC on Base',
       '/docs': 'Add the skill, connect to the hosted MCP server',
     }
     for (const [path, phrase] of Object.entries(expected)) expect(text(noscriptHtml(path)), path).toContain(phrase)
