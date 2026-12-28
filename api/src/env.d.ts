@@ -110,6 +110,8 @@ declare global {
     CDP_API_KEY_ID?: string
     /** Optional Coinbase CDP key secret, a secret: Ed25519 as base64, or ECDSA P-256 as PEM. Signs a new JWT for each facilitator request. */
     CDP_API_KEY_SECRET?: string
+    /** Resend API key, a secret. Sends the 6 digit sign in codes. Without it, sign in with email answers 503. */
+    RESEND_API_KEY?: string
   }
 }
 

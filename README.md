@@ -1157,6 +1157,8 @@ With the flag on, each account gets 25 free checks per UTC calendar month. After
 | `POST /v1/account/keys` | Primary | Adds an API key. Optional body: `{"name":"agent 1"}`. The key is shown once. |
 | `DELETE /v1/account/keys/:id` | Primary | Revokes an extra key for good. |
 
+The sign in and OAuth routes are in [Sign in with email and OAuth](#sign-in-with-email-and-oauth). A sign in with email works wherever this table asks for a key.
+
 Send the key as `Authorization: Bearer custos_...`. It is not a wallet key. Custos never asks for a private key or seed phrase.
 
 ```bash
@@ -1181,6 +1183,7 @@ curl -s -X POST http://localhost:8787/v1/account/keys -H "authorization: Bearer 
 | --- | --- | --- |
 | 401 | `api_key_required` | No API key. Only a deployment with `BILLING_ALLOW_KEYLESS` on runs the check for free instead. |
 | 401 | `invalid_api_key` | The `Authorization` header is not a valid Custos API key. |
+| 401 | `invalid_token` | An OAuth access token that has expired or was revoked. The client refreshes it or connects again. |
 | 403 | `api_key_paused` | An extra API key that no active plan covers. The primary key still works. |
 | 402 | `checks_exhausted` | No plan, free or prepaid checks left. The body has `freeResetsAt`, where to deposit, and `plansUrl`. When the account has or had a plan, it also has `planChecksRemaining` (`0`), and the text names the plans too. It is not an x402 answer: a check is never paid for by itself, and a payment header on a check is ignored. While the account has an open deposit, the body has `openDeposit` instead, and nothing in the answer says to deposit or to pay for a plan. |
 
@@ -1235,19 +1238,19 @@ The rules:
 
 **Rate limits for checks.** The standard limit per IP address (`CHECK_LIMIT`, 60 a minute, or `MCP_LIMIT`, 600 a minute, for the hosted tools) is asked first. When it says no, a request with a key of an account on `team` or `company` still passes while `TEAM_LIMIT` or `COMPANY_LIMIT` has room for that account. All keys of the account share that room. `COMPANY_LIMIT` also limits, per IP address, how often a plan is looked up this way. If D1 does not answer, the standard limit stands.
 
-**Balance reminder.** An account that has prepaid checks and has made no check for more than 30 days gets a `balanceReminder` in its next balance or check answer, at most once per 30 days. Custos stores no contact details and sends no email. The Cron Trigger logs the number of due accounts once a day and changes nothing. `runReminders` in `api/src/billing/reminders.ts` takes a hook for a delivery channel, and none is built in.
+**Balance reminder.** An account that has prepaid checks and has made no check for more than 30 days gets a `balanceReminder` in its next balance or check answer, at most once per 30 days. Custos sends no email about it, also not to an address that is used to sign in. The Cron Trigger logs the number of due accounts once a day and changes nothing. `runReminders` in `api/src/billing/reminders.ts` takes a hook for a delivery channel, and none is built in.
 
 It is about prepaid checks only. A check that a plan paid for counts as a check.
 
 **Storage.** Accounts, balances, plans, payments and API key hashes are in D1 (`BILLING_DB`). KV is eventually consistent, so two checks could spend the same credit. In D1 each charge is one conditional `UPDATE`, and a payment is a primary key.
 
-**How it is set up.** Billing is enabled in `api/wrangler.jsonc`: `d1_databases` binds `BILLING_DB` to the database `custos-billing`, and `vars` sets `X402_FACILITATOR_URL` (the Coinbase CDP facilitator), `BILLING_ALLOW_KEYLESS` and `BILLING_ENABLED`. The database exists with both migrations applied, and the secrets `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` are set on the Worker. So every `npx wrangler deploy` with this file deploys the API with billing on. For a new file in `api/migrations`, do step 3 before the deploy.
+**How it is set up.** Billing is enabled in `api/wrangler.jsonc`: `d1_databases` binds `BILLING_DB` to the database `custos-billing`, and `vars` sets `X402_FACILITATOR_URL` (the Coinbase CDP facilitator), `BILLING_ALLOW_KEYLESS` and `BILLING_ENABLED`. The database exists with the first two migrations applied, and the secrets `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` are set on the Worker. So every `npx wrangler deploy` with this file deploys the API with billing on. For a new file in `api/migrations`, do step 3 before the deploy.
 
 To set it up again, for example in another Cloudflare account:
 
 1. `cd api && npx wrangler d1 create custos-billing`. Answer no if it offers to edit the config.
 2. In `api/wrangler.jsonc`, put the printed id in `database_id` under `d1_databases`. Wrangler does not deploy a binding whose database does not exist.
-3. `npx wrangler d1 migrations apply custos-billing --remote`. This runs every file in `api/migrations` that the database does not have yet. `0002_subscriptions.sql` only adds columns and a table, so it also fits a database with accounts in it. Always apply it before deploying a Worker that needs it.
+3. `npx wrangler d1 migrations apply custos-billing --remote`. This runs every file in `api/migrations` that the database does not have yet. `0002_subscriptions.sql` only adds columns and a table, so it also fits a database with accounts in it, and `0003_oauth_and_email_auth.sql` only adds tables. Always apply it before deploying a Worker that needs it.
 4. Set the facilitator credentials, as described next.
 5. Read the procedure for unresolved deposits below. Then check `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and `BILLING_ENABLED` in `vars` and run `npx wrangler deploy`. A variable set only in the dashboard is lost on the next deploy.
 
@@ -1273,7 +1276,7 @@ One api test pins this config: "leaves wrangler.jsonc deployable" in `api/test/b
 - The transaction check on the website's `/scanner` page. It shows the text of the refusal. The token scan, `/policies`, `/revoke`, `/dashboard`, `/stats` and the wallet pages use free routes and are not affected.
 - The Claude Code hook. It counts a refusal as a check it could not make, so by default it lets the command through with a warning on stderr. With `CUSTOS_FAIL_CLOSED=1` it stops the command.
 - The plugins and the guard scripts in `plugins/`. They report the action as unchecked. Their token scans still work.
-- Hosted MCP clients that cannot send an `Authorization` header. `custos_check` and `custos_check_signature` return an error there, and the other tools that need no key still work.
+- Hosted MCP clients that can neither sign in with OAuth nor send an `Authorization` header. `custos_check` and `custos_check_signature` return an error there, and the other tools that need no key still work.
 
 The skill helper and the npm package send a key when `CUSTOS_API_KEY` is set. To answer checks without a key again, set the variable to `"true"` and deploy. To turn billing off, remove `BILLING_ENABLED` and deploy: balances stay in D1.
 
@@ -1458,6 +1461,39 @@ When something is wrong, remove `BILLING_ENABLED` and deploy this version again,
 
 For local work, the D1 binding and the variables come from `api/wrangler.jsonc`, so `npx wrangler dev` starts with billing on. Run `npx wrangler d1 migrations apply custos-billing --local` first: the local database is separate and starts empty. A value in `api/.dev.vars` overrides the one in `vars`, so `BILLING_ENABLED=false` there turns billing off locally, and `BILLING_ALLOW_KEYLESS=true` answers local checks without an API key. The facilitator is the real one: with CDP keys in `api/.dev.vars`, a local payment moves real USDC on Base.
 
+### Sign in with email and OAuth
+
+Both need billing on. In a deployment with billing off these routes answer `404`, because hosted MCP needs no credential there. All codes and tokens are random, and D1 stores only their SHA-256 hashes (`0003_oauth_and_email_auth.sql`).
+
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/auth/email/start` | `{"email"}`. Emails a 6 digit code through Resend. It expires in 10 minutes. At most 5 codes per address in 15 minutes and 20 in a day. `503` without `RESEND_API_KEY`. |
+| `POST /v1/auth/email/verify` | `{"email","code","existingApiKey"?}`. A code works once and allows 5 tries. Returns `{ sessionToken, expiresAt, email, accountId, account }`. An address without an account gets a new free one. |
+| `POST /v1/auth/logout` | Ends the session in the `Authorization` header. |
+| `GET /.well-known/oauth-protected-resource` (also with `/mcp`) | RFC 9728 metadata of `https://api.custosprotocol.com/mcp`. |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. |
+| `POST /oauth/register` | RFC 7591 registration of a public client. `redirect_uris` must be `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`. |
+| `GET /oauth/client?client_id=` | Name and redirect URIs of a client, for the `/connect` page. |
+| `POST /oauth/approve` | Sent by `/connect` when the user approves. Returns `{ redirectUrl }` with a code that lasts 5 minutes. |
+| `POST /oauth/token` | `authorization_code` with PKCE `S256`, and `refresh_token`. Form or JSON. |
+| `POST /oauth/revoke` | RFC 7009. Always `200`. |
+
+| Credential | Lasts | Can do |
+| --- | --- | --- |
+| Primary API key `custos_...` | For good | Everything. |
+| Extra API key `custos_...` | Until revoked | Checks and the balance. |
+| Website session `custos_web_...` | 7 days | Everything on `/v1/account`, `/v1/account/keys`, `/v1/deposit`, `/v1/subscribe` and `/oauth/approve`. No checks and no hosted MCP. |
+| OAuth access token `custos_oat_...` | 1 hour | Checks and the balance, over REST and hosted MCP. |
+| OAuth refresh token `custos_ort_...` | 30 days, replaced on each use | A new access token. |
+
+- **Linking.** With `existingApiKey`, the address is linked to the account of that key. `409` `email_already_linked` when it belongs to another account. Only the primary key can link, and only the owner (primary key or session) can approve an app. Otherwise a leaked extra key could make itself an owner, or leave a connection behind that outlives it.
+- **The key of an account made with email** is not returned, because the answer has no field for it. Its owner uses the session, connects apps with OAuth, or adds extra keys on a plan that allows them.
+- **Reuse.** A code or a refresh token works once. When a used code comes back, or a replaced refresh token more than a minute after it was replaced, every token of that client for the account is revoked.
+
+**When hosted MCP asks for a sign in.** `initialize`, `ping`, `tools/list` and the tools that need no account answer without a credential, as before. `custos_check`, `custos_check_signature`, `custos_balance` and `custos_keys` answer a `tools/call` without a valid credential with HTTP `401` and `WWW-Authenticate: Bearer resource_metadata="https://api.custosprotocol.com/.well-known/oauth-protected-resource"`. That is what makes a client start OAuth. The body is still a tool error with the reason. An OAuth token that has expired or was revoked gets the `401` on every method, with `error="invalid_token"`, so the client refreshes it. Every other refusal stays a tool error with HTTP `200`.
+
+To turn email sign in on, verify `custosprotocol.com` as a sending domain in Resend, run `npx wrangler secret put RESEND_API_KEY`, apply the migrations, and then deploy the API before the website.
+
 ### Setup
 
 ```bash
@@ -1524,6 +1560,7 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `X402_FACILITATOR_TOKEN` | No | Secret. A static bearer token for that facilitator. Not used when the two CDP secrets are set. Never logged. |
 | `CDP_API_KEY_ID` | For the Coinbase CDP facilitator | Secret. The id of a Coinbase Developer Platform Secret API Key. Must be set together with `CDP_API_KEY_SECRET`. Both take precedence over `X402_FACILITATOR_TOKEN`. With only one of them, or an invalid key, deposits and plans are closed (`503`) and nothing is sent to the facilitator. |
 | `CDP_API_KEY_SECRET` | For the Coinbase CDP facilitator | Secret. The secret of that key: base64 for Ed25519 (recommended), or a PEM for ECDSA P-256. Signs a JWT for each facilitator request and is never sent itself. Never logged. |
+| `RESEND_API_KEY` | For sign in with email | Secret. Resend API key that may send from `hello@custosprotocol.com`. If empty, `POST /v1/auth/email/start` answers `503`. Never logged. |
 
 The `CACHE` binding in `api/wrangler.jsonc` already points at the existing production KV namespace `CUSTOS_CACHE` (id `e571571f8c054693888c30ba0ec9a26c`). Only create a new one for a fresh account, then replace that id:
 
@@ -1531,7 +1568,7 @@ The `CACHE` binding in `api/wrangler.jsonc` already points at the existing produ
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts`, `/v1/deposit`, `/v1/subscribe` and `/v1/account/keys` (10 requests per 60 seconds, `1007`, optional), and `TEAM_LIMIT` and `COMPANY_LIMIT` for the checks of accounts on those plans (300 and 1000 per account per 60 seconds, `1008` and `1009`, used only with billing on). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts`, `/v1/deposit`, `/v1/subscribe`, `/v1/account/keys`, `/v1/auth/email/*` and `/oauth/approve` (10 requests per 60 seconds, `1007`, optional), and `TEAM_LIMIT` and `COMPANY_LIMIT` for the checks of accounts on those plans (300 and 1000 per account per 60 seconds, `1008` and `1009`, used only with billing on). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test
@@ -1688,8 +1725,8 @@ baw contract-call execute --requestId <requestId from preview> --json
 On chain 56, `custos_check` may add `activationHint` when `from` holds an Agent ID and is not activated. The lookup starts after the verdict, takes at most about 1.5 seconds, and cannot change the verdict. Its result stays in memory for a minute and is not written to KV. `POST /check` does not have the field.
 
 - ChatGPT: Settings → Apps & Connectors → Advanced settings → turn on Developer mode, then Create a connector and paste the URL.
-- Claude: Settings → Connectors → Add custom connector, and paste the URL. For checks, also add a request header named `Authorization` with the value `Bearer <your Custos API key>`. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.
+- Claude: Settings → Connectors → Add custom connector, and paste the URL. The first check asks you to sign in to Custos (OAuth). To use an API key instead, add a request header named `Authorization` with the value `Bearer <your Custos API key>`. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.
 
-With only the URL, `custos_check` and `custos_check_signature` return an error and nothing is checked. If a client cannot send the `Authorization` header, run `custosprotocol-mcp` with `CUSTOS_API_KEY` instead.
+With only the URL and no sign in, `custos_check` and `custos_check_signature` answer `401` and nothing is checked. If a client supports neither OAuth nor the `Authorization` header, run `custosprotocol-mcp` with `CUSTOS_API_KEY` instead.
 
 Config snippets for Claude Desktop, Claude Code, Cursor, and other MCP clients are in `mcp/README.md`. The package is published on npm as `custosprotocol-mcp` (https://www.npmjs.com/package/custosprotocol-mcp).

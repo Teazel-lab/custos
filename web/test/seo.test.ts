@@ -8,7 +8,7 @@ import { canonicalUrl, classifyPath, metaForPath, normalizePath, PUBLIC_ROUTES, 
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const ADDR = '0xB35D6f2Dcf3C193a575F77B10b2b75dAc342f516'
-const PAGES = ['/', '/activate', '/scanner', '/report', '/dashboard', '/stats', '/policies', '/revoke', '/billing', '/docs', '/terms', '/privacy']
+const PAGES = ['/', '/activate', '/scanner', '/report', '/dashboard', '/stats', '/policies', '/revoke', '/billing', '/connect', '/docs', '/terms', '/privacy']
 
 describe('route classification', () => {
   it('knows every client route, with and without a trailing slash', () => {
@@ -214,10 +214,10 @@ describe('FAQ', () => {
     expect(text).toMatch(/custosprotocol-mcp/)
   })
 
-  it('says that a check needs an API key, and that the hosted connector URL alone is not enough', () => {
+  it('says that a check needs an account, and that the hosted connector needs a sign in or a key', () => {
     const answer = FAQ.find((f) => f.question === 'How does my agent use Custos?')!.answer
-    expect(answer).toContain('Every check needs the API key of a Custos account.')
-    expect(answer).toContain('its URL alone is not enough')
+    expect(answer).toContain('Every check needs a Custos account.')
+    expect(answer).toContain('without either, its check tools return an error and nothing is checked')
     expect(answer).toContain('run the local custosprotocol-mcp server with CUSTOS_API_KEY')
     expect(answer).not.toContain('paste the hosted connector URL')
   })

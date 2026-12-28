@@ -50,7 +50,9 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
-  await db.batch([db.prepare('DELETE FROM api_keys'), db.prepare('DELETE FROM deposits'), db.prepare('DELETE FROM accounts')])
+  // Children first: D1 enforces the references.
+  const tables = ['oauth_tokens', 'oauth_auth_codes', 'oauth_clients', 'web_sessions', 'email_otp_codes', 'account_emails', 'api_keys', 'deposits', 'accounts']
+  await db.batch(tables.map((table) => db.prepare(`DELETE FROM ${table}`)))
   vi.useFakeTimers({ toFake: ['Date'], now: START })
   vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})

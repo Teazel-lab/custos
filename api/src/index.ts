@@ -3,6 +3,7 @@ import { buildChainRevokes, listChainApprovals } from './chainapprovals'
 import { reputationRoute } from './agentrep'
 import { trackAudit, walletChecks } from './audit'
 import { authorize, secretField } from './auth'
+import { authRoute, authCleanupScheduled } from './billing/authroutes'
 import { billingEnabled } from './billing/config'
 import { allowCheck } from './billing/limits'
 import { meteredResponse } from './billing/meter'
@@ -70,7 +71,10 @@ export default {
   },
   scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil(refreshStatsScheduled(env))
-    if (billingEnabled(env)) ctx.waitUntil(remindersScheduled(env, controller.scheduledTime))
+    if (billingEnabled(env)) {
+      ctx.waitUntil(remindersScheduled(env, controller.scheduledTime))
+      ctx.waitUntil(authCleanupScheduled(env, controller.scheduledTime))
+    }
   },
 } satisfies ExportedHandler<Env>
 
@@ -106,7 +110,7 @@ async function route(request: Request, env: AppEnv, ctx?: Background): Promise<R
   const policy = /^\/policy\/([^/]*)\/([^/]*)$/.exec(url.pathname)
   if (request.method === 'GET' && policy) return policyRead(request, env, policy[1] ?? '', policy[2] ?? '')
   if (url.pathname === '/mcp') return handleMcp(request, env, ctx)
-  return (await billingRoute(request, env, url, ctx)) ?? json({ error: 'Not found.' }, 404)
+  return (await billingRoute(request, env, url, ctx)) ?? (await authRoute(request, env, url)) ?? json({ error: 'Not found.' }, 404)
 }
 
 async function stats(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
@@ -208,7 +212,7 @@ async function check(request: Request, env: AppEnv, ctx?: Background): Promise<R
   const access = authorize(request)
   if (!(await allowCheck(env.CHECK_LIMIT, request, env))) return json({ error: 'Rate limit exceeded.' }, 429)
   // Billing only wraps the check: with BILLING_ENABLED unset it calls through and changes nothing.
-  return billingErrors(() => meteredResponse(request, env, ctx, () => answerCheck(request, env, access.plan, ctx)))
+  return billingErrors(request, () => meteredResponse(request, env, ctx, () => answerCheck(request, env, access.plan, ctx)))
 }
 
 async function answerCheck(request: Request, env: AppEnv, plan: string, ctx?: Background): Promise<Response> {
@@ -289,7 +293,7 @@ async function signatureCheck(request: Request, env: AppEnv, ctx?: Background): 
   const access = authorize(request)
   if (!(await allowCheck(env.CHECK_LIMIT, request, env))) return json({ error: 'Rate limit exceeded.' }, 429)
   // Metered like POST /check, and like it unchanged while BILLING_ENABLED is unset.
-  return billingErrors(() => meteredResponse(request, env, ctx, () => answerSignatureCheck(request, env, access.plan, ctx)))
+  return billingErrors(request, () => meteredResponse(request, env, ctx, () => answerSignatureCheck(request, env, access.plan, ctx)))
 }
 
 async function answerSignatureCheck(request: Request, env: AppEnv, plan: string, ctx?: Background): Promise<Response> {

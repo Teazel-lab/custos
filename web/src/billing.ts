@@ -4,8 +4,8 @@ import { API_BASE } from './config'
 import type { Eip1193Provider } from './wallet'
 
 /**
- * Accounts, API keys and x402 payments for the billing page. No DOM here. The API key is only ever an argument or a
- * value in memory: nothing in this file writes to browser storage.
+ * Accounts, sign in with email, API keys and x402 payments for the billing page and /connect. No DOM here. An API key
+ * and a sign in are only ever an argument or a value in memory: nothing in this file writes to browser storage.
  */
 
 /**
@@ -32,11 +32,11 @@ export const TERMS_CHECK_NOTE = 'Before your wallet opens, this page compares th
 export const BILLING_INTRO = 'Create an account, add prepaid checks or a 30 day plan with USDC on Base, and manage your API keys. Custos returns a safe, warn, or danger verdict before an agent signs.'
 export const DEPOSIT_INTRO = 'A prepaid check costs $0.005, so $1 buys 200 checks. The minimum deposit is $1. Prepaid checks never expire.'
 export const PLANS_INTRO = 'You pay once for 30 days, and a plan does not renew by itself. Plan checks are used first, then the free monthly checks, then prepaid checks. Plan checks that are left when the plan ends are gone.'
-export const KEY_MEMORY_NOTE = 'This page keeps your API key in memory only. It is gone when you reload or close the tab.'
+export const KEY_MEMORY_NOTE = 'This page keeps your sign in and your API key in memory only. They are gone when you reload or close the tab.'
 
 type Json = Record<string, unknown>
 const record = (value: unknown): Json => (value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {})
-const text = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null)
+export const text = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null)
 const count = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null)
 const sameAddress = (value: unknown, expected: string): boolean => typeof value === 'string' && value.toLowerCase() === expected.toLowerCase()
 
@@ -52,7 +52,7 @@ export class BillingApiError extends Error {
   }
 }
 
-async function call(method: string, path: string, options: { key?: string; body?: Json; payment?: string } = {}): Promise<Answer> {
+async function call(method: string, path: string, options: { key?: string; body?: Json; payment?: string; keepalive?: boolean } = {}): Promise<Answer> {
   const response = await fetch(`${API_BASE}${path}`, {
     method,
     headers: {
@@ -65,6 +65,7 @@ async function call(method: string, path: string, options: { key?: string; body?
     credentials: 'omit',
     // The key and the payment go to the API and to no other host.
     redirect: 'error',
+    ...(options.keepalive ? { keepalive: true } : {}),
   })
   return { status: response.status, headers: response.headers, body: record(await response.json().catch(() => null)) }
 }
@@ -73,7 +74,7 @@ function failure({ status, body }: Answer): BillingApiError {
   return new BillingApiError(status, text(body.error) ?? `The Custos API answered with status ${status}.`, text(body.code), parseOpenDeposit(body.openDeposit))
 }
 
-async function ask(...args: Parameters<typeof call>): Promise<Json> {
+export async function ask(...args: Parameters<typeof call>): Promise<Json> {
   const answer = await reach(...args)
   if (answer.status !== 200 && answer.status !== 201) throw failure(answer)
   return answer.body
@@ -165,6 +166,26 @@ function newKey(body: Json): string {
 
 export const createAccount = async (): Promise<string> => newKey(await ask('POST', '/v1/accounts', { body: {} }))
 export const fetchAccount = async (key: string): Promise<AccountView> => parseAccount(await ask('GET', '/v1/account', { key }))
+
+/** A sign in on this site. The token works like the primary API key on the account routes, for seven days or until logout. */
+export interface EmailSession { token: string; email: string; expiresAt: string; account: AccountView }
+
+export async function startEmailSignIn(email: string): Promise<void> {
+  await ask('POST', '/v1/auth/email/start', { body: { email } })
+}
+
+/** `existingKey` links the address to the account of that key. */
+export async function verifyEmailCode(email: string, code: string, existingKey: string | null): Promise<EmailSession> {
+  const body = await ask('POST', '/v1/auth/email/verify', { body: { email, code, ...(existingKey ? { existingApiKey: existingKey } : {}) } })
+  const [token, address, expiresAt] = [text(body.sessionToken), text(body.email), text(body.expiresAt)]
+  if (!token || !/^custos_web_[A-Za-z0-9_-]{43,}$/.test(token) || !address || !expiresAt) throw unexpected()
+  return { token, email: address, expiresAt, account: parseAccount(record(body.account)) }
+}
+
+/** `isLeaving` lets the request finish after the page is gone. */
+export async function logout(token: string, isLeaving = false): Promise<void> {
+  await ask('POST', '/v1/auth/logout', { key: token, keepalive: isLeaving })
+}
 
 export async function fetchKeys(key: string): Promise<{ keys: KeyView[]; maxKeys: number }> {
   const body = await ask('GET', '/v1/account/keys', { key })

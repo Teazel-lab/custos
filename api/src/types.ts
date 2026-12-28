@@ -137,7 +137,7 @@ export interface AppEnv {
   BILLING_ALLOW_KEYLESS?: string
   /** D1 database for accounts, balances, plans, payments and API keys. Needs every file in migrations/. */
   BILLING_DB?: BillingDb
-  /** POST /v1/accounts, /v1/deposit, /v1/subscribe and /v1/account/keys limit. Missing falls back to CHECK_LIMIT. */
+  /** POST /v1/accounts, /v1/deposit, /v1/subscribe, /v1/account/keys, /v1/auth/email/* and /oauth/approve limit. Missing falls back to CHECK_LIMIT. */
   ACCOUNT_LIMIT?: RateLimiter
   /** Checks per account on an active team plan, on top of the standard limit (billing/limits.ts). Missing leaves the standard limit. */
   TEAM_LIMIT?: RateLimiter
@@ -151,6 +151,8 @@ export interface AppEnv {
   CDP_API_KEY_ID?: string
   /** Optional Coinbase CDP key secret, a secret: Ed25519 as base64, or ECDSA P-256 as PEM. Without `CDP_API_KEY_ID` deposits are closed (503). */
   CDP_API_KEY_SECRET?: string
+  /** Resend API key, a secret. Sends the sign in codes (billing/email.ts). Without it POST /v1/auth/email/start answers 503. */
+  RESEND_API_KEY?: string
 }
 
 export type ChainId = 1 | 10 | 56 | 97 | 137 | 480 | 999 | 3338 | 4663 | 5042 | 8453 | 42161 | 43114 | 99901

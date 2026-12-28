@@ -5,7 +5,7 @@ import { paymentHold, renderBilling, resetBillingForTests } from '../src/billing
 import { noscriptHtml, SITE_LINKS } from '../src/prerender'
 import { classifyPath, metaForPath, PUBLIC_ROUTES } from '../src/routes'
 import { acceptTerms, resetTermsForTests, termsModalNeeded } from '../src/terms'
-import { accountBody, credited, EXTRA_KEY, fakeApi, fakeWallet, KEY, payer, plansBody, tampered, terms402, TX, type Json, type Sent } from './billing-harness'
+import { accountBody, credited, EXTRA_KEY, fakeApi, fakeWallet, KEY, payer, plansBody, SESSION, sessionBody, tampered, terms402, TX, type Json, type Sent } from './billing-harness'
 import { fakeDocument, Node } from './fakedom'
 
 const NOW = Date.UTC(2026, 11, 28, 12)
@@ -56,6 +56,9 @@ function open(routes: Routes = {}) {
     'POST /v1/accounts': () => Response.json({ accountId: account.accountId, apiKey: KEY }, { status: 201 }),
     'POST /v1/deposit': ({ body }) => terms402(Number(body.amountUsd) * 1e6),
     'PAID /v1/deposit': () => credited(),
+    'POST /v1/auth/email/start': () => Response.json({ sent: true, expiresInSeconds: 600 }),
+    'POST /v1/auth/email/verify': () => Response.json(sessionBody(account)),
+    'POST /v1/auth/logout': () => Response.json({ signedOut: true }),
     ...routes,
   })
   vi.stubGlobal('fetch', server.fetch)
@@ -172,7 +175,7 @@ describe('the account', () => {
     expect(again.root.textContent).not.toMatch(/custos_[0-9a-f]{24}/)
     expect(again.text()).toContain('Create Free Account')
     expect(paymentHold()).toContain('Create an account')
-    for (const file of ['billing.ts', 'billingpage.ts']) {
+    for (const file of ['billing.ts', 'billingpage.ts', 'signin.ts']) {
       expect(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')).not.toMatch(/(?:local|session)Storage[.[]|document\.cookie|indexedDB/)
     }
   })
@@ -197,6 +200,79 @@ describe('the account', () => {
     await signIn(page)
     expect(page.text()).toContain('Invalid API key.')
     expect(page.button('Create Free Account').disabled).toBe(false)
+  })
+})
+
+describe('sign in with email', () => {
+  async function byEmail(page: Page): Promise<void> {
+    page.box('you@example.com').value = ' ada@example.com '
+    await page.click('Email me a code')
+    expect(page.text()).toContain('We sent a code to ada@example.com.')
+    page.box('123456').value = '123456'
+    await page.click('Sign in')
+  }
+
+  it('shows the account and works as its owner: usage, keys and payments', async () => {
+    acceptTerms()
+    account = accountBody({ plan: TEAM, maxActiveKeys: 10 })
+    const page = open({
+      'POST /v1/account/keys': () => Response.json({ name: 'agent 1', apiKey: EXTRA_KEY }, { status: 201 }),
+      'GET /v1/account/keys': () => Response.json({ maxActiveKeys: 10, keys: [PRIMARY, EXTRA] }),
+    })
+    await settled()
+    await byEmail(page)
+    expect(page.server.sent.find(({ path }) => path.endsWith('/verify'))!.body).toEqual({ email: 'ada@example.com', code: '123456' })
+    for (const part of ['Signed in as ada@example.com. The sign in ends on 4 January 2027.', '20 of 25', 'cannot show the primary key again']) expect(page.text()).toContain(part)
+    expect(page.text()).not.toContain('Create Free Account')
+    // The page is not left busy.
+    await page.click('Refresh account')
+    await page.click('Create key')
+    expect(page.text()).toContain(EXTRA_KEY)
+    await page.click('Connect Browser wallet')
+    await page.click('Deposit $1')
+    expect(page.text()).toContain('Payment confirmed.')
+    const signed = page.server.sent.filter(({ path }) => /account|deposit/.test(path))
+    expect(signed.map(({ path }) => path)).toEqual(expect.arrayContaining(['/v1/account', '/v1/account/keys', '/v1/deposit']))
+    for (const sent of signed) expect(sent.headers.get('authorization')).toBe(`Bearer ${SESSION}`)
+    expect([...stored.local.data.keys()]).toEqual(['custos_terms_v1'])
+    expect(stored.session.data.size).toBe(0)
+    expect(page.root.textContent).not.toContain(SESSION)
+  })
+
+  it('links the account of a key, and shows a conflict', async () => {
+    acceptTerms()
+    const page = open({ 'POST /v1/auth/email/verify': () => Response.json({ error: 'This email address belongs to another Custos account.', code: 'email_already_linked' }, { status: 409 }) })
+    page.box('custos_... (optional)').value = KEY
+    await byEmail(page)
+    expect(page.server.sent.at(-1)!.body).toEqual({ email: 'ada@example.com', code: '123456', existingApiKey: KEY })
+    expect(page.text()).toContain('belongs to another Custos account')
+    expect(paymentHold()).toContain('sign in with email')
+    await page.click('Send a new code')
+    expect(page.server.sent.at(-1)!.path).toBe('/v1/auth/email/start')
+    await page.click('Use another address')
+    expect(page.text()).toContain('Email address')
+  })
+
+  it('ends the session at the API on sign out, and says so when that fails', async () => {
+    acceptTerms()
+    const page = open()
+    await byEmail(page)
+    await page.click('Sign out')
+    expect(page.server.sent.at(-1)).toMatchObject({ method: 'POST', path: '/v1/auth/logout' })
+    expect(page.server.sent.at(-1)!.headers.get('authorization')).toBe(`Bearer ${SESSION}`)
+    expect(page.text()).toContain('You are signed out.')
+    expect(page.text()).toContain('Create Free Account')
+    page.server.routes['POST /v1/auth/logout'] = () => { throw new TypeError('offline') }
+    await byEmail(page)
+    await page.click('Sign out')
+    expect(page.text()).toContain('did not confirm it. The sign in ends by itself on 4 January 2027.')
+    expect(paymentHold()).toContain('Create an account')
+  })
+
+  it('sends no logout for an API key', async () => {
+    const page = await ready()
+    await page.click('Sign out and clear key')
+    expect(page.server.sent.some(({ path }) => path === '/v1/auth/logout')).toBe(false)
   })
 })
 
@@ -424,7 +500,7 @@ describe('route and copy', () => {
     const page = await ready()
     await page.click('Deposit $1')
     const { title, description } = PUBLIC_ROUTES['/billing']!
-    const sources = ['billing.ts', 'billingpage.ts'].map((file) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'))
+    const sources = ['billing.ts', 'billingpage.ts', 'signin.ts'].map((file) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'))
     for (const text of [page.text(), title, description, ...sources]) {
       expect(text).not.toMatch(/[‒-―]/)
       expect(text).not.toMatch(/\bblock(?:s|ed|ing)?\b/i)

@@ -7,11 +7,12 @@ import {
   apiKeyOf, balanceView, BillingError, callerOf, createAccount, missingKey, newAccountView, openDepositView, requireDb, requirePrimary, takeReminder, unavailable,
   type Caller,
 } from './accounts'
+import { challenge } from './challenge'
 import { billingEnabled, findPlan, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, PLANS, WALLET_KEY_REFUSED, type Plan } from './config'
 import { deposit } from './deposit'
 import { createKey, keyName, keyViews, listKeys, removeKey } from './keys'
 import { plansView, subscribe } from './plans'
-import { findAccountAndKeys, type BillingDb } from './store'
+import { findAccountAndKeys, type Account, type BillingDb } from './store'
 
 /** The account, payment, plan and key endpoints. Null when billing is off or the path is not one of them, so the caller answers 404 as before. */
 export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?: Background): Promise<Response | null> {
@@ -54,17 +55,23 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
 }
 
 /** Turns a BillingError into its JSON body, for the routes here and for the metered checks. */
-export async function billingErrors(run: () => Promise<Response>): Promise<Response> {
+export async function billingErrors(request: Request, run: () => Promise<Response>): Promise<Response> {
   try {
     return await run()
   } catch (err) {
-    if (err instanceof BillingError) return noStore(json(err.body, err.status))
+    if (err instanceof BillingError) {
+      const response = noStore(json(err.body, err.status))
+      // RFC 9110 asks for it on every 401. It also tells an OAuth client where to start.
+      if (err.status === 401) response.headers.set('www-authenticate', challenge(request))
+      return response
+    }
     throw err
   }
 }
 
-function guarded(request: Request, limiter: AppEnv['CHECK_LIMIT'], run: () => Promise<Response>): Promise<Response> {
-  return billingErrors(async () => {
+/** Rate limit, then `run`, with every failure turned into an answer for the caller. */
+export function guarded(request: Request, limiter: AppEnv['CHECK_LIMIT'], run: () => Promise<Response>): Promise<Response> {
+  return billingErrors(request, async () => {
     if (!(await allowRequest(limiter, request))) return json({ error: 'Rate limit exceeded.' }, 429)
     try {
       return await run()
@@ -77,10 +84,15 @@ function guarded(request: Request, limiter: AppEnv['CHECK_LIMIT'], run: () => Pr
   })
 }
 
-/** The balance of the key, with the open payment when there is one and the reminder when it is due. Only the primary key sees the list of keys. */
-export async function readBalance(request: Request, env: AppEnv): Promise<Record<string, unknown>> {
+/** The balance of the caller's account. */
+export async function readBalance(request: Request, env: AppEnv, session = true): Promise<Record<string, unknown>> {
+  const { db, account, primary } = await signIn(request, env, session)
+  return balanceOf(db, account, primary)
+}
+
+/** The balance, with the open payment when there is one and the reminder when it is due. Only the owner sees the list of keys. */
+export async function balanceOf(db: BillingDb, known: Account, primary: boolean): Promise<Record<string, unknown>> {
   const now = Date.now()
-  const { db, account: known, primary } = await signIn(request, env)
   // One transaction. Read one after the other, a credit that lands in between would show in neither place.
   const { account: read, open, keys } = await findAccountAndKeys(db, known.id)
   const found = read ?? known
@@ -96,14 +108,15 @@ export async function readBalance(request: Request, env: AppEnv): Promise<Record
   }
 }
 
-/** The keys of the account. For its primary key only. */
-export async function readKeys(request: Request, env: AppEnv): Promise<Record<string, unknown>> {
-  const caller = await signIn(request, env)
+/** The keys of the account. For its owner only: the primary key, or a sign in with email. */
+export async function readKeys(request: Request, env: AppEnv, session = true): Promise<Record<string, unknown>> {
+  const caller = await signIn(request, env, session)
   return listKeys(caller.db, requirePrimary(caller), Date.now())
 }
 
-export async function signIn(request: Request, env: AppEnv): Promise<Caller & { db: BillingDb }> {
-  const key = apiKeyOf(request)
+/** The caller of an account route. Hosted MCP passes `session` false: a website sign in is for the REST routes only. */
+export async function signIn(request: Request, env: AppEnv, session = true): Promise<Caller & { db: BillingDb }> {
+  const key = apiKeyOf(request, session)
   if (key === null) throw missingKey()
   const db = requireDb(env, request)
   return { db, ...await callerOf(db, key, Date.now()) }
@@ -115,7 +128,7 @@ export function planField(body: Record<string, unknown>): Plan {
   return plan
 }
 
-async function readFields(request: Request, allowed: string[]): Promise<Record<string, unknown>> {
+export async function readFields(request: Request, allowed: string[]): Promise<Record<string, unknown>> {
   const text = await readLimitedBody(request)
   let body: unknown
   try {
@@ -141,7 +154,7 @@ export function depositAmount(body: Record<string, unknown>): number | null {
   return amount
 }
 
-function noStore(response: Response): Response {
+export function noStore(response: Response): Response {
   response.headers.set('cache-control', 'no-store')
   return response
 }

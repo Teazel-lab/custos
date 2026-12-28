@@ -4,17 +4,19 @@
  * canonical, Open Graph, Twitter) and a <noscript> block in <body> holding the route's main content.
  *
  * Not part of the browser bundle. Every string below is quoted verbatim from the copy the client renders (pages.ts,
- * dashboard.ts, statspage.ts, policies.ts, revoke.ts, billing.ts, main.ts) or comes from the shared data (faq.ts, legal.ts, snippets.ts,
+ * dashboard.ts, statspage.ts, policies.ts, revoke.ts, billing.ts, connect.ts, signin.ts, main.ts) or comes from the shared data (faq.ts, legal.ts, snippets.ts,
  * routes.ts); test/prerender.test.ts checks that against the sources, so nothing here is new copy. The block has no
  * scripts, no inline styles and no event handlers, so it needs nothing from the CSP.
  */
 import { MODELS, NON_EVM_CHAINS } from '../../api/src/policychain'
 import { BILLING_INTRO, DEPOSIT_INTRO, KEY_MEMORY_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, PLANS_INTRO, TERMS_CHECK_NOTE } from './billing'
 import { GITHUB_URL } from './config'
+import { CONNECT_ALLOWS, CONNECT_EMPTY, CONNECT_ENDS, CONNECT_INTRO, CONNECT_MEMORY, CONNECT_NEVER } from './connect'
 import { FAQ, faqJsonLd } from './faq'
 import { escapeHtml, replaceOnce, rewriteHead } from './headhtml'
 import { ISSUES_URL, LEGAL_UPDATED, PRIVACY, TERMS, type LegalSection } from './legal'
 import { metaForPath, PUBLIC_ROUTES } from './routes'
+import { EMAIL_INTRO } from './signin'
 import { CHECK_CURL, CHECK_FETCH, CHECK_STARKNET, CHECK_SUI, CHECK_TRON, CHECK_TON, CHECK_NEAR, CHECK_STELLAR, MCP_REMOTE_URL, SKILL_INSTALL, VERDICT_RULES } from './snippets'
 
 /** Where the noscript block goes in index.html. */
@@ -183,6 +185,9 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     h1('Billing'),
     p(BILLING_INTRO),
     h2('Account'),
+    h3('Sign in with email'),
+    p(EMAIL_INTRO),
+    h3('Or create an account without email'),
     p('A free account has 25 checks each month. It needs no email address and no wallet.'),
     p(KEY_MEMORY_NOTE),
     h2('Prepaid checks'),
@@ -193,6 +198,22 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     p(NO_GAS_NOTE),
     p(NO_KEYS_NOTE),
     p(TERMS_CHECK_NOTE),
+  ],
+  '/connect': [
+    h1('Connect an app'),
+    p(CONNECT_INTRO),
+    h2('Start in your app'),
+    p(CONNECT_EMPTY),
+    pre(MCP_REMOTE_URL),
+    h2('What it gets'),
+    p('If you approve, the app can:'),
+    { ul: CONNECT_ALLOWS.map((item) => [item]) },
+    p('It never gets:'),
+    { ul: CONNECT_NEVER.map((item) => [item]) },
+    p(CONNECT_ENDS),
+    h2('Your account'),
+    p(EMAIL_INTRO),
+    p(CONNECT_MEMORY),
   ],
   '/docs': [
     p('Copy and use'),
@@ -211,12 +232,12 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     p('For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, stops the command on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It does not send a Custos API key, so the hosted API refuses its checks and every command counts as unchecked. It never signs and never reads a wallet key.'),
     p(a(`${GITHUB_URL}/tree/main/hooks`, 'hooks on GitHub')),
     h2('Add to ChatGPT / Claude'),
-    p('ChatGPT and Claude can add Custos by URL. The connector is read-only, and it does not sign. custos_check needs the API key of a Custos account in the Authorization header. A client that cannot send that header can use the other tools, but its checks are refused: run custosprotocol-mcp with CUSTOS_API_KEY there. Tools are custos_check, custos_report, custos_status, custos_activate, and custos_log_check. custos_activate and custos_log_check (which records a check on-chain from an activated wallet, BNB Smart Chain only) return an unsigned transaction. Value is always 0, only gas is spent, and nothing may be executed without your explicit yes.'),
+    p('ChatGPT and Claude can add Custos by URL. The connector is read-only, and it does not sign. custos_check needs a Custos account. A client that supports MCP sign in (OAuth) opens a Custos page where you sign in with a 6 digit email code or an API key and approve it. A client that can send headers can send your API key in the Authorization header instead. With neither, the other tools work, but checks are refused: run custosprotocol-mcp with CUSTOS_API_KEY there. Tools are custos_check, custos_report, custos_status, custos_activate, and custos_log_check. custos_activate and custos_log_check (which records a check on-chain from an activated wallet, BNB Smart Chain only) return an unsigned transaction. Value is always 0, only gas is spent, and nothing may be executed without your explicit yes.'),
     pre(MCP_REMOTE_URL),
     h3('ChatGPT'),
     p('Settings, then Apps & Connectors, then Advanced settings. Turn on developer mode, then Create a connector and paste the URL.'),
     h3('Claude'),
-    p('Settings, then Connectors, then Add custom connector, and paste the URL. For checks, also add a request header named Authorization with the value Bearer, a space, and your Custos API key. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.'),
+    p('Settings, then Connectors, then Add custom connector, and paste the URL. The first check asks you to sign in to Custos. To use an API key instead, add a request header named Authorization with the value Bearer, a space, and your Custos API key. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.'),
     h2('MCP server'),
     p('custosprotocol-mcp is a stdio server for desktop clients. The same tools are hosted at the connector URL above. npx custosprotocol-mcp starts the local server. Set CUSTOS_API_KEY to the API key of your Custos account: without it checks are refused. Do not send a wallet key or a seed.'),
     h3('Any MCP client'),
