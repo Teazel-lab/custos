@@ -10,12 +10,14 @@ const decode = (header: string | null): Json => JSON.parse(atob(header!)) as Jso
 function expectReadable(headers: Headers): void {
   expect(headers.get('Access-Control-Allow-Origin')).toBe(SITE)
   expect(headers.get('Vary')).toBe('Origin')
-  expect(list(headers, 'Access-Control-Expose-Headers')).toEqual(expect.arrayContaining(['payment-required', 'payment-response', 'x-payment-response']))
+  expect(list(headers, 'Access-Control-Expose-Headers')).toEqual(expect.arrayContaining(['payment-required', 'payment-response', 'x-payment-response', 'www-authenticate']))
 }
 
 const ROUTES: [string, string][] = [
   ['POST', '/v1/accounts'], ['GET', '/v1/account'], ['GET', '/v1/plans'], ['POST', '/v1/deposit'], ['POST', '/v1/subscribe'],
   ['GET', '/v1/account/keys'], ['POST', '/v1/account/keys'], ['DELETE', `/v1/account/keys/key_${'a'.repeat(24)}`],
+  ['POST', '/v1/auth/email/start'], ['POST', '/v1/auth/email/verify'], ['POST', '/v1/auth/logout'], ['GET', '/oauth/client'], ['POST', '/oauth/approve'], ['DELETE', '/v1/account/connections'],
+  ['GET', '/.well-known/oauth-protected-resource'], ['GET', '/.well-known/oauth-authorization-server'],
 ]
 
 describe('billing CORS', () => {
@@ -90,9 +92,17 @@ describe('billing CORS', () => {
     }
   })
 
-  it('leaves the headers of the hosted MCP endpoint as they were', async () => {
+  it('lets chat clients in a browser do their part of OAuth, and not the part of the website', async () => {
+    const allowed = async (path: string) => (await handle(new Request(`https://custos.test${path}`, { method: 'OPTIONS', headers: { Origin: 'https://claude.ai' } }), env())).headers.get('Access-Control-Allow-Origin')
+    for (const path of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-authorization-server', '/oauth/register', '/oauth/token', '/oauth/revoke']) {
+      expect(await allowed(path), path).toBe('https://claude.ai')
+    }
+    for (const path of ['/oauth/approve', '/oauth/client', '/v1/auth/email/start', '/v1/auth/email/verify', '/v1/auth/logout', '/v1/account']) expect(await allowed(path), path).toBeNull()
+  })
+
+  it('gives the hosted MCP endpoint no payment headers, and shows it where to sign in', async () => {
     const response = await handle(new Request('https://custos.test/mcp', { method: 'OPTIONS', headers: { Origin: 'https://claude.ai' } }), env())
     expect(list(response.headers, 'Access-Control-Allow-Headers')).not.toContain('payment-signature')
-    expect(response.headers.get('Access-Control-Expose-Headers')).toBeNull()
+    expect(response.headers.get('Access-Control-Expose-Headers')).toBe('WWW-Authenticate')
   })
 })

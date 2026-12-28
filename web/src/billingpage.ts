@@ -1,12 +1,13 @@
 import type { Address } from 'viem'
 import {
-  BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, createAccount, createKey, createPayments, DEPOSIT_INTRO, depositMicros, dollars, fetchAccount, fetchKeys,
-  fetchPlans, KEY_MEMORY_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, number, PAY_TO, pastedKey, PLANS_INTRO, readUsdc, revokeKey, TERMS_CHECK_NOTE, txUrl, USDC_BASE, usdcText,
+  APPS_INTRO, BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, createAccount, createKey, createPayments, DEPOSIT_INTRO, depositMicros, disconnectApps, dollars, fetchAccount, fetchKeys,
+  fetchPlans, KEY_MEMORY_NOTE, logout, NO_GAS_NOTE, NO_KEYS_NOTE, number, PAY_TO, pastedKey, PLANS_INTRO, readUsdc, revokeKey, TERMS_CHECK_NOTE, txUrl, USDC_BASE, usdcText,
   type AccountView, type KeyView, type Outcome, type PlanView, type Signer, type Step,
 } from './billing'
 import { el, externalLink, field, input } from './dom'
 import { connectButton } from './pages'
 import { routeLink } from './router'
+import { EMAIL_INTRO, emailForm } from './signin'
 import { createGateScope, hasAcceptedTerms } from './terms'
 import {
   browserWallet, discoveredProviders, refreshWallet, signTypedData, startDiscovery, subscribeDiscovery, subscribeWallet, switchNetwork, walletError, walletState,
@@ -16,10 +17,15 @@ const QUICK_AMOUNTS = [1, 5, 10, 25]
 
 type Tone = 'muted' | 'error' | 'safe' | 'warn'
 interface Note { tone: Tone; text: string; txHash?: string | null }
-type Slot = 'account' | 'wallet' | 'deposit' | 'plan' | 'keys'
+type Slot = 'account' | 'wallet' | 'deposit' | 'plan' | 'keys' | 'apps'
 
 interface Session {
+  /** What the requests carry: an API key, or the token of a sign in with email. */
   key: string | null
+  /** Set for a sign in with email. */
+  email: string | null
+  /** When that sign in ends. */
+  expiresAt: string | null
   /** The key was made on this page and its owner has not said that it is saved. */
   isUnsaved: boolean
   account: AccountView | null
@@ -32,10 +38,10 @@ interface Session {
   notes: Partial<Record<Slot, Note>>
 }
 
-const emptySession = (): Session => ({ key: null, isUnsaved: false, account: null, created: [], plans: null, usdc: null, isWorking: false, notes: {} })
+const emptySession = (): Session => ({ key: null, email: null, expiresAt: null, isUnsaved: false, account: null, created: [], plans: null, usdc: null, isWorking: false, notes: {} })
 
 /**
- * Lives as long as the tab, so a visit to another page of the site does not lose the key or a payment that is being
+ * Lives as long as the tab, so a visit to another page of the site does not lose the key, the sign in or a payment that is being
  * confirmed. It is memory only: nothing of it is written to localStorage, sessionStorage, a cookie or a URL.
  */
 let session = emptySession()
@@ -139,7 +145,7 @@ function payment(slot: 'deposit' | 'plan', run: (onStep: (step: Step) => void) =
 /** Why no payment can start now, or null. The page shows it next to the pay buttons. */
 export function paymentHold(): string | null {
   if (!hasAcceptedTerms()) return 'Accept the Terms of Use and the Privacy Policy to continue.'
-  if (!session.key) return 'Create an account or load your API key first.'
+  if (!session.key) return 'Create an account, sign in with email or load your API key first.'
   if (session.isUnsaved) return 'Save your new API key first, then press "I saved this key". Without the key, nobody can reach what you pay for.'
   if (payments.pending() || session.account?.openDeposit) return 'An earlier payment is still being confirmed. Do not sign a new one yet.'
   if (!session.account) return 'Your account is not loaded yet. Press "Refresh account".'
@@ -234,7 +240,7 @@ export function renderBilling(root: HTMLElement): () => void {
   const gates = createGateScope()
   const connectGates = createGateScope()
   const live = () => el('div', { attrs: { 'aria-live': 'polite' } })
-  const slots: Record<Slot, HTMLElement> = { account: live(), wallet: live(), deposit: live(), plan: live(), keys: live() }
+  const slots: Record<Slot, HTMLElement> = { account: live(), wallet: live(), deposit: live(), plan: live(), keys: live(), apps: live() }
 
   const drawSlots = (Object.keys(slots) as Slot[]).map((slot) => [slot, onChange((note: Note | undefined) => drawNote(slots[slot], note))] as const)
 
@@ -243,23 +249,33 @@ export function renderBilling(root: HTMLElement): () => void {
   const keyBox = input({ placeholder: 'custos_...' })
   keyBox.setAttribute('type', 'password')
   const loadKey = button('Load account', true)
+  const email = emailForm((run) => void act('account', run), ({ token, email: address, expiresAt, account }) => {
+    // The same object, because the running action still holds it.
+    Object.assign(session, { key: token, email: address, expiresAt, account })
+  })
   const signedOut = el('div', {
     class: 'stack',
     children: [
+      el('h3', { text: 'Sign in with email' }),
+      el('p', { text: EMAIL_INTRO }),
+      email.node,
+      el('h3', { text: 'Or create an account without email' }),
       el('p', { text: 'A free account has 25 checks each month. It needs no email address and no wallet.' }),
       el('div', { class: 'row', children: [create] }),
+      el('h3', { text: 'Or use an API key' }),
       field('Already have an API key?', keyBox, KEY_MEMORY_NOTE),
       el('div', { class: 'row', children: [loadKey] }),
     ],
   })
   const newKeySlot = el('div')
   const saved = button('I saved this key', true)
+  const who = el('p')
   const facts = el('div')
   const openNote = el('p', { class: 'callout warn' })
   const reminder = el('p', { class: 'callout' })
   const refresh = button('Refresh account', true)
   const signOut = button('Sign out and clear key', true)
-  const signedIn = el('div', { class: 'stack', children: [newKeySlot, openNote, reminder, facts, el('p', { class: 'muted', text: KEY_MEMORY_NOTE }), el('div', { class: 'row', children: [refresh, signOut] })] })
+  const signedIn = el('div', { class: 'stack', children: [who, newKeySlot, openNote, reminder, facts, el('p', { class: 'muted', text: KEY_MEMORY_NOTE }), el('div', { class: 'row', children: [refresh, signOut] })] })
 
   // Wallet
   const connectSlot = el('div', { class: 'row' })
@@ -294,6 +310,7 @@ export function renderBilling(root: HTMLElement): () => void {
 
   // API keys
   const keysNote = el('p', { class: 'muted' })
+  const disconnect = button('Disconnect all apps', true)
   const createdSlot = el('div', { class: 'stack' })
   const keyList = el('ul', { class: 'contracts' })
   const keyName = input({ placeholder: 'agent 1' })
@@ -418,6 +435,9 @@ export function renderBilling(root: HTMLElement): () => void {
 
     signedOut.hidden = key !== null
     signedIn.hidden = key === null
+    who.hidden = session.email === null
+    who.textContent = session.email === null ? '' : `Signed in as ${session.email}. The sign in ends on ${day(session.expiresAt ?? '')}.`
+    signOut.textContent = session.email === null ? 'Sign out and clear key' : 'Sign out'
     drawNewKey(session.isUnsaved ? key : null)
     drawFacts(account)
     openNote.hidden = !account?.openDeposit
@@ -453,7 +473,10 @@ export function renderBilling(root: HTMLElement): () => void {
         : account.maxKeys <= 1
           ? `Your account allows 1 API key. ${moreKeysText(plans)}`
           : `${number(account.keys.length)} of ${number(account.maxKeys)} API keys in use, with the primary key counted. All keys share the checks of the account.${isFull ? ' Revoke one to add another.' : ''}`
+    if (isOwner && session.email !== null) keysNote.textContent += ' A key is shown once, when it is made, so this page cannot show the primary key again. An app that supports MCP sign in needs no key.'
 
+    disconnect.disabled = busy || !isOwner
+    email.setDisabled(busy)
     for (const item of [create, loadKey, saved, refresh, signOut, toBase, readBalance, resendDeposit, resendPlan, loadPlans, ...revokeButtons]) item.disabled = busy
     for (const [slot, drawSlot] of drawSlots) drawSlot(notes[slot])
   }
@@ -493,11 +516,24 @@ export function renderBilling(root: HTMLElement): () => void {
         ? 'You have a new API key that is not marked as saved. It cannot be shown again. Sign out anyway?'
         : null
     if (warning && !window.confirm(warning)) return
+    const { key, email: address, expiresAt } = session
     payments.forget()
     session = { ...emptySession(), plans: session.plans, usdc: session.usdc }
     keyBox.value = ''
     keyName.value = ''
+    email.reset()
     paint()
+    if (!key || address === null) return
+    // Gone from this page either way. The API has to end it too, or the token would work until it expires.
+    const mine = session
+    const report = (tone: Tone, text: string) => {
+      if (session === mine && !mine.key) say('account', tone, text)
+      paint()
+    }
+    void logout(key).then(
+      () => report('muted', 'You are signed out.'),
+      () => report('warn', `You are signed out on this page, but the Custos API did not confirm it. The sign in ends by itself on ${day(expiresAt ?? '')}.`),
+    )
   })
   toBase.addEventListener('click', () => void act('wallet', async () => {
     const { provider } = walletState()
@@ -521,6 +557,14 @@ export function renderBilling(root: HTMLElement): () => void {
     paint()
     await reloadKeys()
   }))
+
+  disconnect.addEventListener('click', () => {
+    if (!window.confirm('Disconnect every app from this account? Each one stops working at once, until you approve it again.')) return
+    void act('apps', async () => {
+      const ended = await disconnectApps(session.key!)
+      say('apps', 'safe', ended === 0 ? 'No app was connected.' : `Disconnected ${number(ended)} ${ended === 1 ? 'app' : 'apps'}.`)
+    })
+  })
 
   const readPlans = async () => { session.plans = await fetchPlans() }
   loadPlans.addEventListener('click', () => void act('plan', readPlans))
@@ -548,6 +592,7 @@ export function renderBilling(root: HTMLElement): () => void {
       ]),
       section('30 day plans', [el('p', { text: PLANS_INTRO }), planGrid, el('div', { class: 'row', children: [loadPlans, resendPlan] }), planHold, slots.plan]),
       section('API keys', [keysNote, createdSlot, keyList, addForm, slots.keys]),
+      section('Connected apps', [el('p', { text: APPS_INTRO }), el('div', { class: 'row', children: [disconnect] }), slots.apps]),
       section('Security and gas', [
         el('p', { text: NO_GAS_NOTE }),
         el('p', { text: NO_KEYS_NOTE }),

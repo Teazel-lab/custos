@@ -34,6 +34,10 @@ export const accountBody = (extra: Json = {}): Json => ({
   freeResetsAt: '2027-01-01T00:00:00.000Z', prepaidChecks: 400, prepaidUsd: '2.00', totalChecksRemaining: 420,
   apiKeys: [{ id: 'primary', name: 'Primary key', primary: true, status: 'active', createdAt: '2026-12-01T00:00:00.000Z' }], ...extra,
 })
+/** A sign in with email. */
+export const SESSION = `custos_web_${'e'.repeat(64)}`
+export const sessionBody = (account: Json = accountBody()): Json =>
+  ({ sessionToken: SESSION, expiresAt: '2027-01-04T12:00:00.000Z', email: 'ada@example.com', accountId: account.accountId, account })
 export const plansBody = { plans: PLANS.map(planView) }
 export const credited = (extra: Json = {}): Response => Response.json({ status: 'credited', depositId: 'x', amountUsd: '1.00', checks: 200, transaction: TX, ...extra })
 export const paymentOf = (sent: Sent): Json => decodeHeader(sent.headers.get('PAYMENT-SIGNATURE')!)

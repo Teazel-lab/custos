@@ -5,6 +5,7 @@ import '@fontsource/plus-jakarta-sans/latin-700.css'
 import { agentFromPath, chainFromSearch, renderAgentReputation } from './agent'
 import { renderWalletAudit, walletFromPath } from './audit'
 import { renderBilling } from './billingpage'
+import { renderConnect } from './connectpage'
 import { renderDashboard } from './dashboard'
 import { renderStatsPage } from './statspage'
 import { renderPolicies } from './policies'
@@ -30,6 +31,7 @@ const pages: Record<string, (root: HTMLElement) => () => void> = {
   '/policies': renderPolicies,
   '/revoke': renderRevoke,
   '/billing': renderBilling,
+  '/connect': renderConnect,
   '/docs': renderDocs,
   '/terms': renderTerms,
   '/privacy': renderPrivacy,

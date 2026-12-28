@@ -3,6 +3,7 @@ import type { AppEnv } from '../types'
 import {
   ACCOUNTS_URL, checksFor, DEPOSIT_URL, findPlan, FREE_MAX_KEYS, FREE_MONTHLY_CHECKS, MIN_DEPOSIT_USD, PLANS_URL, PRICE_USD, TERMS_URL, usd, type Plan, type PlanId,
 } from './config'
+import { findSessionAccount, findTokenAccount } from './authstore'
 import {
   claimReminder, findAccount, findExtraKey, findOpenDeposit, insertAccount, monthOf, reminderDue, type Account, type BillingDb, type Deposit,
 } from './store'
@@ -23,6 +24,12 @@ export class BillingError extends HttpError {
 
 /** The public part names the account, or the key itself for an extra key. The rest is 256 random bits. */
 const API_KEY = /^custos_([0-9a-f]{24})_[0-9a-f]{64}$/
+/** A sign in on custosprotocol.com, and the OAuth access token of an MCP client. Both are 256 random bits after the prefix. */
+export const SESSION_PREFIX = 'custos_web_'
+export const ACCESS_PREFIX = 'custos_oat_'
+const SESSION = /^custos_web_[0-9a-f]{64}$/
+const ACCESS = /^custos_oat_[0-9a-f]{64}$/
+const SITE_BILLING = 'https://custosprotocol.com/billing'
 
 export function randomHex(bytes: number): string {
   return hex(crypto.getRandomValues(new Uint8Array(bytes)))
@@ -56,34 +63,62 @@ export async function createAccount(db: BillingDb, now: number): Promise<{ accou
   return { accountId: `acct_${id}`, apiKey }
 }
 
-/** The API key on a request, or null when there is no Authorization header. A header that is not a Custos key is a 401. */
-export function apiKeyOf(request: Request): string | null {
+/**
+ * The API key or OAuth access token on a request, or null when there is no Authorization header. Anything else in the
+ * header is a 401. That includes a website sign in, which only the account routes take (`session`), so it cannot run
+ * checks or connect to hosted MCP.
+ */
+export function apiKeyOf(request: Request, session = false): string | null {
   const header = request.headers.get('Authorization')
   if (header === null || header.trim() === '') return null
   const key = /^Bearer +(\S+)$/i.exec(header.trim())?.[1] ?? ''
-  if (!API_KEY.test(key)) throw invalidKey()
-  return key
+  if (API_KEY.test(key) || ACCESS.test(key) || (session && SESSION.test(key))) return key
+  throw invalidKey()
 }
 
-/** The caller of a request. `primary` is false for an extra key, which cannot pay for anything or manage keys. */
+/** The website sign in on a request, or null when the header holds anything else. */
+export function sessionOf(request: Request): string | null {
+  const key = /^Bearer +(\S+)$/i.exec((request.headers.get('Authorization') ?? '').trim())?.[1] ?? ''
+  return SESSION.test(key) ? key : null
+}
+
+export const isAccessToken = (key: string): boolean => ACCESS.test(key)
+export const isApiKey = (value: unknown): value is string => typeof value === 'string' && API_KEY.test(value)
+
+/**
+ * The caller of a request. `primary` is true for the owner: the primary key, or a sign in with a verified email. It is
+ * false for an extra key and for an OAuth connection, which can run checks and read the balance, but cannot pay for
+ * anything, manage keys or connect further apps.
+ */
 export interface Caller {
   account: Account
   primary: boolean
+  via: 'key' | 'session' | 'oauth'
 }
 
 /**
- * The account of a well-formed key. Unknown, wrong and revoked keys get the same answer. An extra key works only while
- * the active plan allows that many keys: the oldest ones do, and the rest are paused, not deleted.
+ * The account of a well-formed key or token. Unknown, wrong and revoked ones get the same answer. An extra key works only
+ * while the active plan allows that many keys: the oldest ones do, and the rest are paused, not deleted.
  */
 export async function callerOf(db: BillingDb, key: string, now: number): Promise<Caller> {
+  if (ACCESS.test(key)) {
+    const account = await findTokenAccount(db, await hashKey(key), now)
+    if (!account) throw new BillingError(401, 'invalid_token', 'This connection has expired or was revoked. Connect to Custos again.')
+    return { account, primary: false, via: 'oauth' }
+  }
+  if (SESSION.test(key)) {
+    const account = await findSessionAccount(db, await hashKey(key), now)
+    if (!account) throw new BillingError(401, 'invalid_session', 'Your sign in has ended. Sign in again.')
+    return { account, primary: true, via: 'session' }
+  }
   const id = API_KEY.exec(key)?.[1] ?? ''
   const own = await findAccount(db, `acct_${id}`)
   const extra = own ? null : await findExtraKey(db, `key_${id}`)
   if (!sameHash(await hashKey(key), own?.key_hash ?? extra?.key.key_hash ?? '0'.repeat(64))) throw invalidKey()
-  if (own) return { account: own, primary: true }
+  if (own) return { account: own, primary: true, via: 'key' }
   if (!extra || extra.key.revoked_at !== null) throw invalidKey()
   if (!extraKeyWorks(extra.older, extra.account, now)) throw keyPaused()
-  return { account: extra.account, primary: false }
+  return { account: extra.account, primary: false, via: 'key' }
 }
 
 /** `older` is the number of extra keys before this one. The primary key always takes one place. */
@@ -103,6 +138,9 @@ function keyPaused(): BillingError {
 /** For what only the owner of the account may do. A leaked extra key must not be able to make or revoke keys, or to open a payment. */
 export function requirePrimary(caller: Caller): Account {
   if (caller.primary) return caller.account
+  if (caller.via === 'oauth') {
+    throw new BillingError(403, 'primary_key_required', `A connected app can run checks and read the balance only. The owner of the account can do this at ${SITE_BILLING}.`)
+  }
   throw new BillingError(403, 'primary_key_required', 'Only the primary API key of the account can do this. It is the key that was shown when the account was created.')
 }
 

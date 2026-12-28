@@ -44,7 +44,9 @@ import { CHAIN_ERROR, isChainId } from './chains'
 import type { AppEnv, ChainId, CheckResponse } from './types'
 import { trackVerdict } from './verdicts'
 import { trackAudit } from './audit'
-import { BILLING_TOOL_ERRORS, METERED_TOOLS, runBillingTool, withBillingTools } from './billing/mcp'
+import { BillingError } from './billing/accounts'
+import { challenge } from './billing/challenge'
+import { BILLING_TOOL_ERRORS, METERED_TOOLS, requireLiveToken, runBillingTool, withBillingTools } from './billing/mcp'
 import { billingEnabled } from './billing/config'
 import { allowCheck } from './billing/limits'
 import { meteredTool } from './billing/meter'
@@ -700,6 +702,20 @@ const TOOL_ERRORS = new Map([
   }],
 ])
 
+/**
+ * Sign in works on demand (the "lazy" OAuth pattern of MCP). With billing on:
+ *
+ *   - No Authorization header: initialize, ping, tools/list, notifications and every tool that needs no account answer as
+ *     they always did, so a client that never signs in keeps the read-only tools.
+ *   - custos_check, custos_check_signature, custos_balance and custos_keys need an account. Without a credential, or with
+ *     one that is wrong, tools/call answers HTTP 401 with WWW-Authenticate: Bearer resource_metadata="...". A client that
+ *     knows OAuth follows it to /.well-known/oauth-protected-resource, signs the user in at custosprotocol.com/connect,
+ *     and sends the call again. The body still is the tool error with the same text, for a client that shows it.
+ *   - An OAuth token (custos_oat_...) that has expired or was revoked gets that 401 on every method, so the client
+ *     refreshes it.
+ *
+ * Only a 401 starts a sign in. No checks left (402), a paused key (403) and a rate limit stay tool errors with HTTP 200.
+ */
 export async function handleMcp(request: Request, env: AppEnv, ctx?: Background): Promise<Response> {
   if (request.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed.' }), {
@@ -737,10 +753,20 @@ export async function handleMcp(request: Request, env: AppEnv, ctx?: Background)
   if (!hasId(message.id)) return rpcError(null, -32600, 'Invalid request.', 400)
   const sse = wantsSse(request)
   try {
+    // The two metered tools refuse such a token themselves, with a text that says the request is unchecked.
+    if (!callsMetered(message)) await requireLiveToken(request, env)
     const result = await dispatch(request, env, message.method, message.params, ctx)
     return rpcResult(message.id, result, sse)
   } catch (err) {
     if (err instanceof RpcFailure) return rpcError(message.id, err.code, err.message, 200, sse)
+    if (needsSignIn(err)) {
+      const response = message.method === 'tools/call'
+        ? rpcResponse({ jsonrpc: '2.0', id: message.id, result: toolError(err.message) }, 401, sse)
+        : rpcError(message.id, -32001, err.message, 401, sse)
+      response.headers.set('www-authenticate', challenge(request))
+      response.headers.set('cache-control', 'no-store')
+      return response
+    }
     console.error(JSON.stringify({ error: 'mcp' }))
     return rpcError(message.id, -32603, 'Check failed.', 200, sse)
   }
@@ -806,7 +832,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
       structuredContent: value,
     }
   } catch (err) {
-    if (err instanceof RpcFailure) throw err
+    if (err instanceof RpcFailure || needsSignIn(err)) throw err
     if (err instanceof ReputationLimited) return toolError(errors.limited)
     // Only HttpError text is written for callers. RPC, fetch, and upstream messages stay in the Worker.
     if (err instanceof HttpError) return toolError(err.message)
@@ -1048,6 +1074,13 @@ function chainOf(value: unknown): ChainId {
   if (isChainId(value)) return value
   throw new HttpError(400, CHAIN_ERROR)
 }
+
+function callsMetered(message: Record<string, unknown>): boolean {
+  const { name } = (message.params ?? {}) as { name?: unknown }
+  return message.method === 'tools/call' && typeof name === 'string' && METERED_TOOLS.has(name)
+}
+
+const needsSignIn = (err: unknown): err is BillingError => err instanceof BillingError && err.status === 401
 
 function toolError(message: string): unknown {
   return { content: [{ type: 'text', text: message }], isError: true }

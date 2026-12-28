@@ -48,6 +48,10 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
     title: 'Billing and API keys | Custos',
     description: 'Create a Custos account, add prepaid checks from $1 or a 30 day plan with USDC on Base, and manage your API keys. No Base ETH is needed, and Custos never asks for a wallet key.',
   },
+  '/connect': {
+    title: 'Connect an app | Custos',
+    description: 'Approve an app, such as Claude or ChatGPT, to run Custos safety checks with your account. Sign in with a 6 digit email code or an API key. Custos never asks for a wallet key.',
+  },
   '/docs': {
     title: 'Docs — Custos',
     description: 'Add the Custos skill, connect the MCP server, or call POST /check yourself. Checks need the API key of a Custos account. Custos never asks for a wallet key and never signs.',

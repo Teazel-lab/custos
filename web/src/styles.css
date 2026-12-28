@@ -913,11 +913,21 @@ footer {
 .billing-secret { overflow-wrap: anywhere; user-select: all; }
 .billing-amount { max-width: 24rem; }
 .billing-plan h3 { margin: 0; }
+/* Sign in with a code, on /billing and /connect */
+.billing summary { cursor: pointer; }
+.billing details .field { margin-top: 0.75rem; }
+.billing .field { max-width: 32rem; }
+.billing .code-box { max-width: 12rem; font-size: 1.35rem; letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
+.connect { max-width: 46rem; margin: 0 auto; }
+.connect h3 { margin-bottom: 0; }
+.connect ul { margin: 0; padding-left: 1.2rem; }
+.connect pre { margin: 0; }
 .billing-plan ul { margin: 0; padding-left: 1.2rem; }
 .billing-plan .button { margin-top: auto; }
 @media (max-width: 560px) {
   .billing-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .billing-facts dd { margin-bottom: 0.55rem; }
+  .connect-actions .button { flex: 1 1 100%; }
 }
 
 /* Terms gate */

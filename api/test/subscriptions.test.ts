@@ -49,7 +49,7 @@ function noTerms({ status, body, headers }: Sent) {
 
 describe('migration 0002', () => {
   it('fits a database in use: accounts, keys, balances and deposits stay as they are and keep working', async () => {
-    expect(MIGRATIONS).toEqual(['0001_billing.sql', '0002_subscriptions.sql'])
+    expect(MIGRATIONS.slice(0, 2)).toEqual(['0001_billing.sql', '0002_subscriptions.sql'])
     const old = emptyDb()
     await migrate(old, '0001_billing.sql')
     const key = `custos_${'a1'.repeat(12)}_${'b2'.repeat(32)}`

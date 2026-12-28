@@ -1,10 +1,13 @@
 import { HttpError } from '../http'
+import { allowRequest } from '../ratelimit'
 import type { AppEnv } from '../types'
-import { apiKeyOf, depositUnconfirmed, openDepositOf, requirePrimary, unavailable } from './accounts'
+import { withTimeout } from '../time'
+import { apiKeyOf, BillingError, callerOf, depositUnconfirmed, isAccessToken, openDepositOf, requirePrimary, unavailable } from './accounts'
 import {
   ACCOUNT_URL, ACCOUNTS_URL, billingEnabled, checksFor, DEPOSIT_URL, MIN_DEPOSIT_MICROS, MIN_DEPOSIT_USD, NETWORK_V1, PAY_TO, PLAN_DAYS, PLANS, PRICE_USD,
   SUBSCRIBE_URL, usd, USDC_BASE, type Plan,
 } from './config'
+import { METER_MS } from './meter'
 import { plansView, requirePlanOpen } from './plans'
 import { depositAmount, planField, readBalance, readKeys, signIn } from './routes'
 
@@ -59,7 +62,7 @@ const BALANCE_TOOL = {
   title: 'Read the check balance',
   description:
     'Read how many Custos checks the account of this connection has left: checks of the active plan, free checks this month, and prepaid checks. ' +
-    'It also shows the plan and when it ends. The account is the API key in the Authorization header. Prepaid checks never expire. ' +
+    'It also shows the plan and when it ends. The account is the one that this connection signed in to, or the API key in the Authorization header. Prepaid checks never expire. ' +
     'When openDeposit is present, an earlier payment is still being confirmed: tell the user, and do not sign a new payment yet. ' +
     'When balanceReminder is present, tell the user once. This does not check a transaction.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -192,6 +195,27 @@ const KEYS_TOOL = {
   annotations: READ_ONLY,
 }
 
+/**
+ * Refuses an OAuth token that does not work, on the methods and tools of hosted MCP that would not look at it:
+ * the 401 is what makes a client refresh its token, and without it the client would go on as if it were signed in. No
+ * header at all passes here, and so does an API key: the tools that need an account check both themselves, as before
+ * OAuth. A database that does not answer passes too, because the metered tools have their own rule for that. So does an
+ * address over COMPANY_LIMIT, which bounds the lookups that made up tokens can cause, as in limits.ts.
+ */
+export async function requireLiveToken(request: Request, env: AppEnv): Promise<void> {
+  const header = request.headers.get('Authorization') ?? ''
+  const key = /^Bearer +(\S+)$/i.exec(header.trim())?.[1] ?? ''
+  const db = env.BILLING_DB
+  if (!isAccessToken(key) || !db || !billingEnabled(env)) return
+  if (!(await allowRequest(env.COMPANY_LIMIT, request))) return
+  try {
+    await withTimeout(() => callerOf(db, key, Date.now()), METER_MS, 'token')
+  } catch (err) {
+    if (err instanceof BillingError) throw err
+    console.error(JSON.stringify({ billing: 'token_unavailable' }))
+  }
+}
+
 const again = (name: string): string => `Rate limit exceeded. Wait a minute and retry ${name} once, then stop and tell the user.`
 
 /** The billing tools, with what the model sees when one is limited or fails. Used only while billing is on. */
@@ -224,7 +248,7 @@ export async function runBillingTool(name: string, env: AppEnv, args: object, re
       const instructions = depositInstructions(depositAmount(args as Record<string, unknown>) ?? MIN_DEPOSIT_MICROS)
       // Needs no key. With one, the account may have a deposit that is still open.
       if (apiKeyOf(request) === null) return instructions
-      const caller = await signIn(request, env)
+      const caller = await signIn(request, env, false)
       const open = await openDepositOf(caller.db, requirePrimary(caller).id)
       if (open) throw depositUnconfirmed(open)
       return instructions
@@ -234,13 +258,13 @@ export async function runBillingTool(name: string, env: AppEnv, args: object, re
       const plan = planField(args as Record<string, unknown>)
       // Needs no key. With one, the answer must hold for that account.
       if (apiKeyOf(request) !== null) {
-        const caller = await signIn(request, env)
+        const caller = await signIn(request, env, false)
         await requirePlanOpen(caller.db, requirePrimary(caller).id, plan)
       }
       return subscribeInstructions(plan)
     }
-    if (name === 'custos_keys') return await readKeys(request, env)
-    return await readBalance(request, env)
+    if (name === 'custos_keys') return await readKeys(request, env, false)
+    return await readBalance(request, env, false)
   } catch (err) {
     if (err instanceof HttpError) throw err
     throw unavailable(request)
