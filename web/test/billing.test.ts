@@ -62,6 +62,17 @@ describe('payment terms', () => {
     for (const bad of ['', '%%%', 'bm90IGpzb24=', encodeHeader([]), encodeHeader({ x402Version: 1 })]) expect(() => readTerms(bad, v2), bad).toThrow(TermsRefused)
   })
 
+  it('reads base64url and text that is not ASCII, and still compares what is inside', () => {
+    const urlSafe = (value: unknown) => encodeHeader(value).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+    const terms: Json = { ...read(terms402(1_000_000)), error: 'é漢字>>>???ÿÿ' }
+    expect(urlSafe(terms)).toMatch(/[-_]/)
+    for (const header of [encodeHeader(terms), urlSafe(terms)]) expect(readTerms(header, null)).toEqual(terms)
+    expect(verifyTerms(readTerms(urlSafe(terms), null), 1_000_000).payTo).toBe(WALLET)
+    const [offer] = terms.accepts as Json[]
+    const redirected = { ...terms, accepts: [{ ...offer, payTo: '0x2222222222222222222222222222222222222222' }] }
+    expect(() => verifyTerms(readTerms(urlSafe(redirected), null), 1_000_000)).toThrow(TermsRefused)
+  })
+
   it('ignores the case of an address, and signs for the constant', () => {
     const terms = read(tampered(1_000_000, { payTo: WALLET.toLowerCase(), asset: USDC.toUpperCase().replace('0X', '0x') }))
     expect(verifyTerms(terms, 1_000_000)).toMatchObject({ payTo: WALLET, asset: USDC })

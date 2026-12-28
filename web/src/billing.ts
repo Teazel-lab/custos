@@ -253,8 +253,10 @@ export function encodeHeader(value: unknown): string {
   return btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))))
 }
 
+/** Takes base64url too, with or without padding. What is inside is compared with the constants either way. */
 export function decodeHeader(header: string): Json {
-  return record(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(header.trim()), (char) => char.charCodeAt(0)))))
+  const base64 = header.trim().replaceAll('-', '+').replaceAll('_', '/')
+  return record(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)))))
 }
 
 /**
