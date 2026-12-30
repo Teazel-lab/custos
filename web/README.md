@@ -72,3 +72,17 @@ Point `custosprotocol.com` and `www.custosprotocol.com` at that deployment. The 
 ## Mainnet
 
 `CHAINS[56].hub` is `0xBC7e6AF6F97f2A9A56a1784D3E17d31361ed8945` and `CHAINS[56].registry` is `0x062D0452187094C1B2dd546B6a793A50eBDBfd06`. Agent ID reads use `0x60B9262456dE011F7d15a54CdD8c48bAaa8B022F` (`balanceOf`, `handleOf`). Those hub and registry addresses also appear on testnet, in different roles, because the deployer nonce matches.
+
+## Look
+
+The site is black and white, with white line drawings on the black. The styles are in `src/styles.css`. Colour is for three things only:
+
+- The Custos eye (`logoMark` in `src/dom.ts`, `public/favicon.svg`) keeps its own gradient, `#ff4d5e` to `#ff9a5a`.
+- The logos of the chains are the official files in their own colours. A chosen chain gets a thick white edge on dark grey, not a white fill, because some logos are white.
+- The three lights of a Mac window say the verdict: green for safe, yellow for warn, red for danger. A `.verdict` panel is a window with one light on. What a light says is always in words too.
+
+The drawings are original SVG files in `src/assets/doodles`, listed in `src/doodles.ts`: a one-wheeled robot agent, the scams that Custos catches, and one drawing per page (`PAGE_DOODLES`). Use `doodle(name)` to place one. They go in empty space, never behind text. `specks.svg` is the chalk dust and `rule.svg` the hand-drawn line between sections.
+
+Code blocks are Mac terminal windows: use `terminal(title, code)` from `src/dom.ts`, with the shell or the file name as the title.
+
+In the hero, the robot is about to sign and the owl (`src/assets/owl-white.webp`) watches from a terminal that is real text (`heroTerminal` in `src/pages.ts`), so it stays sharp and needs no new picture when the text changes. `public/og.png` shows the same scene for link previews.

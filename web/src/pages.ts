@@ -26,7 +26,8 @@ import {
   type ChainId,
   type ReportReason,
 } from './config'
-import { el, externalLink, field, input, shortAddress } from './dom'
+import { el, externalLink, field, input, logoMark, shortAddress, terminal } from './dom'
+import { doodle, type DoodleName } from './doodles'
 import { FAQ, faqJsonLd } from './faq'
 import { reasonLines, summaryLine } from './plain'
 import { routeLink } from './router'
@@ -35,19 +36,21 @@ import {
   CHECK_CARD,
   CHECK_CURL,
   CHECK_FETCH,
-  CHECK_STARKNET,
-  CHECK_SUI,
-  CHECK_TRON,
-  CHECK_TON,
   CHECK_NEAR,
+  CHECK_STARKNET,
   CHECK_STELLAR,
+  CHECK_SUI,
+  CHECK_TON,
+  CHECK_TRON,
   HOOK_SETTINGS,
+  MCP_CARD,
   MCP_CLAUDE_CODE,
   MCP_CLAUDE_DESKTOP,
   MCP_CURSOR,
   MCP_GENERIC,
   MCP_INIT_CURL,
   MCP_REMOTE_URL,
+  SKILL_CARD,
   SKILL_INSTALL,
   VERDICT_RULES,
 } from './snippets'
@@ -72,8 +75,7 @@ import baseMark from './assets/base-square.svg'
 import bnbMark from './assets/bnb-chain.svg'
 import ethereumMark from './assets/ethereum.svg'
 import polygonMark from './assets/polygon.svg'
-import owlJpg from './assets/owl-hero.jpg'
-import owlWebp from './assets/owl-hero.webp'
+import owlWhite from './assets/owl-white.webp'
 import {
   browserWallet,
   connectWallet,
@@ -89,58 +91,58 @@ import {
 export function renderLanding(root: HTMLElement): () => void {
   const contracts = contractList()
   const headline = el('h1')
-  headline.append(document.createTextNode('Check before'), el('span', { class: 'grad', text: 'Your Agent Signs' }))
+  headline.append(document.createTextNode('Check before'), el('span', { class: 'headline-line', text: 'Your Agent Signs' }))
   const primary = routeLink('/scanner', 'Scan a token for free', 'button')
   primary.append(arrowIcon())
   const secondary = routeLink('/#how', 'See how it works', 'play-link')
-  secondary.prepend(playButton())
-  const scroll = routeLink('/#how', 'Scroll to explore', 'scroll-hint')
-  scroll.prepend(el('span', { class: 'mouse', attrs: { 'aria-hidden': 'true' } }))
   root.append(
     el('section', {
       class: 'stage',
       attrs: { 'aria-label': 'Introduction' },
       children: [
-        heroPhoto(),
-        el('div', { class: 'stage-shade', attrs: { 'aria-hidden': 'true' } }),
         el('div', {
           class: 'stage-copy',
           children: [
-            el('article', {
-              class: 'hero-card',
+            el('p', { class: 'eyebrow-line', children: [el('span', { text: 'Pre-sign security for AI agents' })] }),
+            headline,
+            el('p', { class: 'hero-trust', text: "When money is involved, trust isn't optional." }),
+            el('p', {
+              class: 'lede',
+              text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron or TON, reads every one on NEAR, which has no simulation, and on Stellar, where it simulates contract calls, and flags drainers, unlimited approvals and scam addresses before any funds move.',
+            }),
+            el('div', { class: 'hero-actions', children: [primary, secondary] }),
+            featureRow(),
+          ],
+        }),
+        doodle('sparks', 'hero-sparks'),
+        heroScene(),
+        el('div', { class: 'stage-foot', children: [networksStrip(), comingSoonStrip()] }),
+        heroRail(),
+      ],
+    }),
+    el('section', {
+      class: 'lights',
+      attrs: { 'aria-labelledby': 'lights-title' },
+      children: [
+        el('div', {
+          class: 'lights-inner',
+          children: [
+            el('h2', { attrs: { id: 'lights-title' }, text: 'Every check ends in one of three lights' }),
+            el('div', {
+              class: 'grid-3',
               children: [
-                el('p', { class: 'eyebrow-line', children: [el('span', { text: 'Pre-sign security for AI agents' })] }),
-                headline,
-                el('p', { class: 'hero-trust', text: "When money is involved, trust isn't optional." }),
-                el('p', {
-                  class: 'lede',
-                  text: 'Custos simulates every transaction your AI agent is about to sign on BNB Chain, Base, Ethereum, Arbitrum, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron or TON, reads every one on NEAR, which has no simulation, and on Stellar, where it simulates contract calls, and flags drainers, unlimited approvals and scam addresses before any funds move.',
-                }),
-                el('div', { class: 'hero-actions', children: [primary, secondary] }),
-                featureRow(),
-                networksStrip(),
-                comingSoonStrip(),
+                verdictCard('safe', 'Safe', 'Reputation checks finished and no warn or danger signal fired. If ScamSniffer fails, or neither GoPlus nor Honeypot.is covers a token, complete is false and the verdict is warn.'),
+                verdictCard('warn', 'Warn', 'Something needs a look: an allowance, value leaving the sender, a community report, or a reputation check that did not finish.'),
+                verdictCard('danger', 'Danger', 'A stronger signal, such as a honeypot, an unlimited allowance, or a flagged address.'),
               ],
             }),
           ],
         }),
-        owlCallout(),
-        heroRail(),
-        scroll,
-        el('p', { class: 'tagline', text: 'Simulate / Verify / Protect' }),
       ],
     }),
     el('div', {
       class: 'sheet',
       children: [
-    el('section', {
-      class: 'grid-3',
-      children: [
-        verdictCard('safe', 'Safe', 'Reputation checks finished and no warn or danger signal fired. If ScamSniffer fails, or neither GoPlus nor Honeypot.is covers a token, complete is false and the verdict is warn.'),
-        verdictCard('warn', 'Warn', 'Something needs a look: an allowance, value leaving the sender, a community report, or a reputation check that did not finish.'),
-        verdictCard('danger', 'Danger', 'A stronger signal, such as a honeypot, an unlimited allowance, or a flagged address.'),
-      ],
-    }),
     el('section', {
       class: 'panel',
       attrs: { id: 'how' },
@@ -149,9 +151,9 @@ export function renderLanding(root: HTMLElement): () => void {
         el('ol', {
           class: 'steps',
           children: [
-            el('li', { children: [el('strong', { text: 'The agent builds the transaction.' }), el('span', { text: ' Chain, sender, target, value, and calldata. Custos never receives a key or a seed phrase.' })] }),
-            el('li', { children: [el('strong', { text: 'The agent POSTs it to /check.' }), el('span', { text: ' The API simulates the call and reads reputation and the community registry. It does not sign or broadcast.' })] }),
-            el('li', { children: [el('strong', { text: 'The person confirms in their wallet.' }), el('span', { text: ' The verdict is safe, warn, or danger, with reasons. The signature still happens in MetaMask or Binance Wallet.' })] }),
+            el('li', { children: [doodle('write'), el('strong', { text: 'The agent builds the transaction.' }), el('span', { text: ' Chain, sender, target, value, and calldata. Custos never receives a key or a seed phrase.' })] }),
+            el('li', { children: [doodle('plane'), el('strong', { text: 'The agent POSTs it to /check.' }), el('span', { text: ' The API simulates the call and reads reputation and the community registry. It does not sign or broadcast.' })] }),
+            el('li', { children: [doodle('sign'), el('strong', { text: 'The person confirms in their wallet.' }), el('span', { text: ' The verdict is safe, warn, or danger, with reasons. The signature still happens in MetaMask or Binance Wallet.' })] }),
           ],
         }),
       ],
@@ -168,21 +170,34 @@ export function renderLanding(root: HTMLElement): () => void {
             routeLink('/report', 'File a report', 'button ghost'),
           ],
         }),
-        el('div', {
-          class: 'panel',
-          attrs: { id: 'docs' },
-          children: [
-            el('h2', { text: 'Docs' }),
-            el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338, plus from, to, data, and value. For Solana mainnet, POST /check with chain "solana", transaction (the base64 serialized transaction) and signer (the base58 public key) instead of the EVM fields. On Solana the transaction is simulated and GoPlus is the only reputation source (ScamSniffer, Honeypot.is and the Custos registry do not cover it), so a token or address GoPlus cannot answer for makes the check incomplete. For Starknet mainnet, POST /check with chain "starknet", account (the 0x address of the account contract) and calls (each with contract_address, entrypoint and calldata). On Starknet the calls are simulated and decoded, but no reputation source covers it, so a check with an unknown token, spender, recipient or contract is incomplete. For Sui mainnet, POST /check with chain "sui", transaction (the base64 BCS TransactionData, the unsigned bytes from tx.build()) and sender (the 0x address that sends it). On Sui the commands are read and simulated and GoPlus checks the coins, but no source covers addresses or packages, so a check with a recipient or an app package is incomplete. For Tron mainnet, POST /check with chain "tron", transaction (the unsigned transaction from TronWeb, or its raw_data_hex) and optionally owner (the T... address of the wallet). On Tron the bytes are decoded, contract calls are simulated, and GoPlus checks TRC-20 tokens and addresses. A permission update that lets another address control the wallet is danger. For TON mainnet, POST /check with chain "ton", transaction (the TON Connect sendTransaction request, or a message BOC in base64 or hex) and wallet (the UQ... or EQ... address that signs). On TON every message is read, jetton wallets are confirmed with their jetton master and the request is simulated, but no source covers addresses, so a check with a recipient is incomplete. A request that hands over the wallet or sends its whole balance is danger. For NEAR mainnet, POST /check with chain "near", transaction (a transaction in base64, the { signerId, receiverId, actions } an app hands to a wallet, a list of them, or a signMessage request) and signerId (the connected account that signs). Always send signerId with JSON, because a signerId inside the JSON is only what the app claims, and without yours the check is never safe. On NEAR every action is read, also inside delegate actions, and accounts, keys and token balances are looked up, but NEAR has no simulation and no source covers its accounts, so a check with a function call or a recipient is incomplete. A full access key for somebody else, a deleted account or new contract code is danger. For Stellar mainnet, POST /check with chain "stellar", transaction (the transaction envelope in base64 XDR, also a fee bump, a web+stellar:tx link, or { xdr, networkPassphrase }) and signer (the G... address of the connected account). Always send signer, because a transaction only names the accounts it acts for, and that can be somebody else. On Stellar every operation and every contract authorization is read, accounts, signers and balances are looked up, and contract calls are simulated, but no source covers its accounts or assets, so a check with a recipient or an app contract is incomplete. An account merge, an added signer that can act alone, an unlimited approval or a drain is danger. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar have no registry. On Arc and World Chain (480), GoPlus covers token risk only (no address security, no Honeypot.is), so a check there with a spender or contract is incomplete. On Elysium (99901), HyperEVM (999) and peaq (3338), neither GoPlus nor Honeypot.is covers the chain, so a check there with a token, spender or contract is incomplete. On Robinhood Chain (4663), Avalanche (43114) and Optimism (10), GoPlus covers token and spender risk, Honeypot.is does not cover the chain, and approvals come from recent logs only. The docs page has the skill, the MCP config, and the verdict rules.' }),
-            el('pre', { text: CHECK_CURL }),
-            el('div', { class: 'row', children: [routeLink('/docs', 'Open the docs', 'button ghost'), externalLink(GITHUB_URL, 'GitHub', 'button ghost')] }),
-          ],
-        }),
+        scams(),
       ],
     }),
     el('section', {
-      class: 'panel',
+      class: 'split',
+      attrs: { id: 'docs' },
       children: [
+        el('div', {
+          class: 'panel',
+          children: [
+            el('h2', { text: 'Docs' }),
+            el('details', {
+              class: 'more',
+              children: [
+                el('summary', { text: 'What to send for each chain' }),
+                el('p', { text: 'POST /check with chainId 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338, plus from, to, data, and value. For Solana mainnet, POST /check with chain "solana", transaction (the base64 serialized transaction) and signer (the base58 public key) instead of the EVM fields. On Solana the transaction is simulated and GoPlus is the only reputation source (ScamSniffer, Honeypot.is and the Custos registry do not cover it), so a token or address GoPlus cannot answer for makes the check incomplete. For Starknet mainnet, POST /check with chain "starknet", account (the 0x address of the account contract) and calls (each with contract_address, entrypoint and calldata). On Starknet the calls are simulated and decoded, but no reputation source covers it, so a check with an unknown token, spender, recipient or contract is incomplete. For Sui mainnet, POST /check with chain "sui", transaction (the base64 BCS TransactionData, the unsigned bytes from tx.build()) and sender (the 0x address that sends it). On Sui the commands are read and simulated and GoPlus checks the coins, but no source covers addresses or packages, so a check with a recipient or an app package is incomplete. For Tron mainnet, POST /check with chain "tron", transaction (the unsigned transaction from TronWeb, or its raw_data_hex) and optionally owner (the T... address of the wallet). On Tron the bytes are decoded, contract calls are simulated, and GoPlus checks TRC-20 tokens and addresses. A permission update that lets another address control the wallet is danger. For TON mainnet, POST /check with chain "ton", transaction (the TON Connect sendTransaction request, or a message BOC in base64 or hex) and wallet (the UQ... or EQ... address that signs). On TON every message is read, jetton wallets are confirmed with their jetton master and the request is simulated, but no source covers addresses, so a check with a recipient is incomplete. A request that hands over the wallet or sends its whole balance is danger. For NEAR mainnet, POST /check with chain "near", transaction (a transaction in base64, the { signerId, receiverId, actions } an app hands to a wallet, a list of them, or a signMessage request) and signerId (the connected account that signs). Always send signerId with JSON, because a signerId inside the JSON is only what the app claims, and without yours the check is never safe. On NEAR every action is read, also inside delegate actions, and accounts, keys and token balances are looked up, but NEAR has no simulation and no source covers its accounts, so a check with a function call or a recipient is incomplete. A full access key for somebody else, a deleted account or new contract code is danger. For Stellar mainnet, POST /check with chain "stellar", transaction (the transaction envelope in base64 XDR, also a fee bump, a web+stellar:tx link, or { xdr, networkPassphrase }) and signer (the G... address of the connected account). Always send signer, because a transaction only names the accounts it acts for, and that can be somebody else. On Stellar every operation and every contract authorization is read, accounts, signers and balances are looked up, and contract calls are simulated, but no source covers its accounts or assets, so a check with a recipient or an app contract is incomplete. An account merge, an added signer that can act alone, an unlimited approval or a drain is danger. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar have no registry. On Arc and World Chain (480), GoPlus covers token risk only (no address security, no Honeypot.is), so a check there with a spender or contract is incomplete. On Elysium (99901), HyperEVM (999) and peaq (3338), neither GoPlus nor Honeypot.is covers the chain, so a check there with a token, spender or contract is incomplete. On Robinhood Chain (4663), Avalanche (43114) and Optimism (10), GoPlus covers token and spender risk, Honeypot.is does not cover the chain, and approvals come from recent logs only. The docs page has the skill, the MCP config, and the verdict rules.' }),
+              ],
+            }),
+            el('div', { class: 'row', children: [routeLink('/docs', 'Open the docs', 'button ghost'), externalLink(GITHUB_URL, 'GitHub', 'button ghost')] }),
+          ],
+        }),
+        terminal('zsh', CHECK_CURL),
+      ],
+    }),
+    el('section', {
+      class: 'panel with-doodle',
+      children: [
+        doodle('links'),
         el('h2', { text: 'Contracts' }),
         el('p', { text: 'BNB Chain and BSC testnet are live. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar have no Custos contracts. The same deployer nonce put the mainnet hub at the testnet mock address and the mainnet registry at the testnet hub address.' }),
         contracts,
@@ -222,12 +237,21 @@ function landingMotion(root: HTMLElement): () => void {
   }
 }
 
+/** Reason codes 1 to 4 of the registry, as drawings. Code 5 is anything else. */
+function scams(): HTMLElement {
+  const items: Array<[DoodleName, string]> = [['drainer', '1 Drainer'], ['honeypot', '2 Honeypot'], ['bait', '3 Phishing'], ['rug', '4 Mint or rug']]
+  return el('ul', {
+    class: 'scams',
+    children: items.map(([name, label]) => el('li', { children: [doodle(name), el('span', { text: label })] })),
+  })
+}
+
 function faqSection(): HTMLElement {
   return el('section', {
     class: 'panel',
     attrs: { id: 'faq', 'aria-labelledby': 'faq-title' },
     children: [
-      el('h2', { attrs: { id: 'faq-title' }, text: 'Frequently asked questions' }),
+      el('div', { class: 'faq-head', children: [el('h2', { attrs: { id: 'faq-title' }, text: 'Frequently asked questions' }), doodle('robot-think')] }),
       el('div', {
         class: 'faq-list',
         children: FAQ.map((entry) => el('details', {
@@ -273,7 +297,7 @@ export function renderDocs(root: HTMLElement): () => void {
       children: [
         el('h2', { text: 'Skill' }),
         el('p', { text: 'The skill tells an agent to POST the transaction to /check before it signs on chain 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338, then obey block, warn, or allow.' }),
-        el('pre', { text: SKILL_INSTALL }),
+        terminal('skills/custos', SKILL_INSTALL),
         externalLink(`${GITHUB_URL}/tree/main/skill/custos`, 'skill/custos on GitHub', 'button ghost'),
       ],
     }),
@@ -285,7 +309,7 @@ export function renderDocs(root: HTMLElement): () => void {
         el('p', { text: 'The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.' }),
         el('h3', { text: 'Claude Code hook' }),
         el('p', { text: 'For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, stops the command on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It does not send a Custos API key, so the hosted API refuses its checks and every command counts as unchecked. It never signs and never reads a wallet key.' }),
-        el('pre', { text: HOOK_SETTINGS }),
+        terminal('.claude/settings.json', HOOK_SETTINGS),
         externalLink(`${GITHUB_URL}/tree/main/hooks`, 'hooks on GitHub', 'button ghost'),
       ],
     }),
@@ -295,13 +319,13 @@ export function renderDocs(root: HTMLElement): () => void {
       children: [
         el('h2', { text: 'Add to ChatGPT / Claude' }),
         el('p', { text: 'ChatGPT and Claude can add Custos by URL. The connector is read-only, and it does not sign. custos_check needs a Custos account. A client that supports MCP sign in (OAuth) opens a Custos page where you sign in with a 6 digit email code or an API key and approve it. A client that can send headers can send your API key in the Authorization header instead. With neither, the other tools work, but checks are refused: run custosprotocol-mcp with CUSTOS_API_KEY there. Tools are custos_check, custos_report, custos_status, custos_activate, and custos_log_check. custos_activate and custos_log_check (which records a check on-chain from an activated wallet, BNB Smart Chain only) return an unsigned transaction. Value is always 0, only gas is spent, and nothing may be executed without your explicit yes.' }),
-        el('pre', { text: MCP_REMOTE_URL }),
+        terminal('Connector URL', MCP_REMOTE_URL),
         el('h3', { text: 'ChatGPT' }),
         el('p', { text: 'Settings, then Apps & Connectors, then Advanced settings. Turn on developer mode, then Create a connector and paste the URL.' }),
         el('h3', { text: 'Claude' }),
         el('p', { text: 'Settings, then Connectors, then Add custom connector, and paste the URL. The first check asks you to sign in to Custos. To use an API key instead, add a request header named Authorization with the value Bearer, a space, and your Custos API key. Claude does not let you change request headers later, so to use another key, remove the connector and add it again. On Team and Enterprise plans, an owner adds custom connectors in Admin settings. The Free plan allows one custom connector.' }),
         el('h3', { text: 'curl' }),
-        el('pre', { text: MCP_INIT_CURL }),
+        terminal('zsh', MCP_INIT_CURL),
       ],
     }),
     el('section', {
@@ -312,16 +336,16 @@ export function renderDocs(root: HTMLElement): () => void {
         el('p', { text: 'custosprotocol-mcp is a stdio server for desktop clients. The same tools are hosted at the connector URL above. npx custosprotocol-mcp starts the local server. Set CUSTOS_API_KEY to the API key of your Custos account: without it checks are refused. Do not send a wallet key or a seed.' }),
         el('h3', { text: 'Claude Desktop' }),
         el('p', { class: 'muted', text: 'claude_desktop_config.json. macOS: ~/Library/Application Support/Claude/. Linux: ~/.config/Claude/.' }),
-        el('pre', { text: MCP_CLAUDE_DESKTOP }),
+        terminal('claude_desktop_config.json', MCP_CLAUDE_DESKTOP),
         el('h3', { text: 'Claude Code' }),
         el('p', { class: 'muted', text: '.mcp.json in the project, or the user MCP config.' }),
-        el('pre', { text: MCP_CLAUDE_CODE }),
+        terminal('.mcp.json', MCP_CLAUDE_CODE),
         el('h3', { text: 'Cursor' }),
         el('p', { class: 'muted', text: '.cursor/mcp.json, or Cursor Settings, MCP.' }),
-        el('pre', { text: MCP_CURSOR }),
+        terminal('.cursor/mcp.json', MCP_CURSOR),
         el('h3', { text: 'Any MCP client' }),
         el('p', { class: 'muted', text: 'Launch the stdio command npx -y custosprotocol-mcp. CUSTOS_API_KEY is needed for checks. CUSTOS_API_URL is optional.' }),
-        el('pre', { text: MCP_GENERIC }),
+        terminal('MCP config', MCP_GENERIC),
       ],
     }),
     el('section', {
@@ -332,21 +356,21 @@ export function renderDocs(root: HTMLElement): () => void {
         el('p', { text: 'POST /check with chainId, from, to, data, and value, and send the API key of your account as Authorization: Bearer custos_... A check without it gets a 401 and is unchecked. Unknown fields are rejected, including a wallet key or a seed. GET /health returns { "ok": true }. GET /report/<address>?chainId= returns registry counts. chainId is 56, 97, 8453, 1, 42161, 137, 5042, 99901, 4663, 999, 43114, 10, 480, or 3338. For Solana, send chain "solana" with transaction and signer instead. For Starknet, send chain "starknet" with account and calls. For Sui, send chain "sui" with transaction and sender. For Tron, send chain "tron" with transaction and, if you like, owner. For TON, send chain "ton" with transaction and wallet. For NEAR, send chain "near" with transaction and signerId. For Stellar, send chain "stellar" with transaction and signer. The report route defaults to 97. Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR and Stellar have no registry.' }),
         el('p', { children: [routeLink('/billing', 'Create an account, add checks and manage API keys')] }),
         el('h3', { text: 'curl' }),
-        el('pre', { text: CHECK_CURL }),
+        terminal('zsh', CHECK_CURL),
         el('h3', { text: 'fetch' }),
-        el('pre', { text: CHECK_FETCH }),
+        terminal('check.js', CHECK_FETCH),
         el('h3', { text: 'Starknet' }),
-        el('pre', { text: CHECK_STARKNET }),
+        terminal('zsh', CHECK_STARKNET),
         el('h3', { text: 'Sui' }),
-        el('pre', { text: CHECK_SUI }),
+        terminal('zsh', CHECK_SUI),
         el('h3', { text: 'Tron' }),
-        el('pre', { text: CHECK_TRON }),
+        terminal('zsh', CHECK_TRON),
         el('h3', { text: 'TON' }),
-        el('pre', { text: CHECK_TON }),
+        terminal('zsh', CHECK_TON),
         el('h3', { text: 'NEAR' }),
-        el('pre', { text: CHECK_NEAR }),
+        terminal('zsh', CHECK_NEAR),
         el('h3', { text: 'Stellar' }),
-        el('pre', { text: CHECK_STELLAR }),
+        terminal('zsh', CHECK_STELLAR),
       ],
     }),
   )
@@ -955,34 +979,64 @@ function contractList(): HTMLElement {
   return list
 }
 
-function heroPhoto(): HTMLElement {
-  return el('picture', {
-    class: 'stage-media',
+/**
+ * The hero picture: the agent, drawn, is about to sign. The white owl sits on the Mac terminal where Custos stops it.
+ * The answer is what skill/custos/scripts/check.mjs prints for an unlimited approval, shortened. For assistive tech it
+ * is one image.
+ */
+function heroScene(): HTMLElement {
+  return el('div', {
+    class: 'stage-scene',
     children: [
-      el('source', { attrs: { srcset: owlWebp, type: 'image/webp' } }),
-      el('img', {
+      el('div', {
         attrs: {
-          src: owlJpg,
-          alt: 'A blue owl in round glasses perched on a snowy branch against a deep red night.',
-          width: '1280',
-          height: '720',
-          decoding: 'async',
-          fetchpriority: 'high',
+          role: 'img',
+          'aria-label': 'A small drawn robot is about to sign a paper, under a coin on a fishing hook. Beside it, a white owl in round glasses sits on a Mac terminal, where Custos blocks a transaction that would give a stranger unlimited access to all USDT in the wallet.',
         },
+        children: [
+          el('div', {
+            class: 'ledge',
+            children: [
+              doodle('hook', 'hero-hook'),
+              doodle('robot-sign', 'hero-robot'),
+              el('img', { class: 'owl', attrs: { src: owlWhite, alt: '', width: '840', height: '1025', decoding: 'async', fetchpriority: 'high' } }),
+            ],
+          }),
+          heroTerminal(),
+        ],
       }),
+      owlCallout(),
     ],
   })
 }
 
-function playButton(): HTMLElement {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  svg.setAttribute('viewBox', '0 0 24 24')
-  svg.setAttribute('aria-hidden', 'true')
-  svg.setAttribute('fill', 'currentColor')
-  const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  shape.setAttribute('d', 'M9 7.2v9.6l8.2-4.8L9 7.2z')
-  svg.append(shape)
-  return el('span', { class: 'play-circle', attrs: { 'aria-hidden': 'true' }, children: [svg] })
+function heroTerminal(): HTMLElement {
+  const line = (...children: Array<Node | string>) => el('span', { class: 'term-line', children })
+  const dim = (text: string) => el('span', { class: 'term-dim', text })
+  const typed = (text: string) => el('span', { class: 'term-type', text })
+  const inverse = (text: string) => el('span', { class: 'term-inverse', text })
+  return el('div', {
+    class: 'term term-hero',
+    children: [
+      el('div', { class: 'term-bar', text: 'agent — zsh' }),
+      el('pre', {
+        children: [
+          line(dim('agent@mac ~ % '), typed('node scripts/check.mjs \\')),
+          line(dim('> '), typed('--chain 56 --from 0x5636…2008 \\')),
+          line(dim('> '), typed('--to 0x55d3…7955 --data 0x095ea7b3…')),
+          line('{'),
+          line(dim('  "action": '), inverse('"block"'), dim(',')),
+          line(dim('  "verdict": '), inverse('"danger"'), dim(',')),
+          line(dim('  "reasons": [{')),
+          line(dim('    "code": '), '"unlimited_approval"', dim(',')),
+          line(dim('    "explanation": '), '"This gives 0x7fd8…202a unlimited access to all your USDT, now and in the future."'),
+          line(dim('  }]')),
+          line('}'),
+          line(dim('agent@mac ~ % '), el('span', { class: 'term-cursor' })),
+        ],
+      }),
+    ],
+  })
 }
 
 function arrowIcon(): SVGSVGElement {
@@ -1230,10 +1284,7 @@ function owlCallout(): HTMLElement {
   return el('aside', {
     class: 'owl-note',
     children: [
-      el('span', {
-        class: 'chip-icon',
-        children: [icon([['circle', { cx: '12', cy: '12', r: '3' }], ['path', { d: 'M3 12s3.2-5.5 9-5.5S21 12 21 12s-3.2 5.5-9 5.5S3 12 3 12z' }]])],
-      }),
+      logoMark('custos-mark-note'),
       el('span', {
         children: [
           el('strong', { text: 'Watching every tx' }),
@@ -1280,24 +1331,29 @@ function icon(shapes: Array<[string, Record<string, string>]>): SVGSVGElement {
 }
 
 function useCases(): HTMLElement {
-  const cards: Array<{ title: string; body: string; href: string; link: string; code?: string }> = [
+  const cards: Array<{ title: string; body: string; href: string; link: string; file?: string; code?: string }> = [
     {
       title: 'Add the skill',
       body: 'Put the Custos skill on your agent. Before it signs on BNB Chain, BSC testnet, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar, it POSTs the transaction and follows the verdict.',
       href: '/docs#skill',
       link: 'Skill install',
+      file: 'zsh',
+      code: SKILL_CARD,
     },
     {
       title: 'Plug in the MCP server',
       body: 'Add the hosted connector to a client that can send your Custos API key in the Authorization header, or run custosprotocol-mcp with CUSTOS_API_KEY in Cursor or any local MCP client. The agent can then call custos_check before it signs. Without a key, checks are refused.',
       href: '/docs#mcp',
       link: 'MCP config',
+      file: 'zsh',
+      code: MCP_CARD,
     },
     {
       title: 'Call the API',
       body: 'POST /check yourself in the line before a signature. Send chain, sender, target, calldata, and value, with your API key in the Authorization header.',
       href: '/docs#api',
       link: 'curl and fetch',
+      file: 'agent.js',
       code: CHECK_CARD,
     },
     {
@@ -1323,8 +1379,9 @@ function useCases(): HTMLElement {
     attrs: { id: 'use-cases', 'aria-labelledby': 'use-cases-title' },
     children: [
       el('div', {
-        class: 'section-head',
+        class: 'section-head with-doodle',
         children: [
+          doodle('robot-shield'),
           el('h2', { attrs: { id: 'use-cases-title' }, text: 'Use cases' }),
           el('p', { text: 'Six ways in. The agent, the MCP client, a direct call, an Agent ID wallet, the scanner, or a bot. Every transaction check needs the API key of a Custos account.' }),
           networksStrip(),
@@ -1337,7 +1394,7 @@ function useCases(): HTMLElement {
           children: [
             el('h3', { text: card.title }),
             el('p', { text: card.body }),
-            ...(card.code ? [el('pre', { text: card.code })] : []),
+            ...(card.code ? [terminal(card.file ?? 'zsh', card.code)] : []),
             routeLink(card.href, card.link, 'button ghost'),
           ],
         })),
@@ -1347,7 +1404,7 @@ function useCases(): HTMLElement {
 }
 
 function verdictCard(tone: string, title: string, body: string): HTMLElement {
-  return el('article', { class: `panel verdict verdict-${tone}`, children: [el('h2', { text: title }), el('p', { text: body })] })
+  return el('article', { class: `panel verdict verdict-${tone}`, children: [el('h3', { text: title }), el('p', { text: body })] })
 }
 
 function option(value: string, text: string): HTMLOptionElement {

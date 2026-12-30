@@ -10,7 +10,8 @@ import { renderDashboard } from './dashboard'
 import { renderStatsPage } from './statspage'
 import { renderPolicies } from './policies'
 import { renderRevoke } from './revoke'
-import { el, shortAddress } from './dom'
+import { el, logoMark, shortAddress } from './dom'
+import { pageDoodle } from './doodles'
 import { renderPrivacy, renderTerms } from './legal'
 import { renderActivate, renderDocs, renderLanding, renderMissing, renderReport, renderScanner } from './pages'
 import { applyHead } from './head'
@@ -139,6 +140,7 @@ function boot(): void {
       const render = pages[path] ?? (wallet ? (root: HTMLElement) => renderWalletAudit(root, wallet)
         : agent ? (root: HTMLElement) => renderAgentReputation(root, agent, chainFromSearch(location.search)) : renderMissing)
       cleanup = render(outlet)
+      if (path !== '/') outlet.append(pageDoodle(path))
       active = path
       outlet.focus({ preventScroll: true })
     }
@@ -160,44 +162,6 @@ function markCurrent(nav: HTMLElement, path: string): void {
     if (current) link.setAttribute('aria-current', 'page')
     else link.removeAttribute('aria-current')
   }
-}
-
-function logoMark(): SVGSVGElement {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  svg.setAttribute('viewBox', '0 0 32 32')
-  svg.setAttribute('aria-hidden', 'true')
-  svg.setAttribute('class', 'logo-mark')
-  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs')
-  const grad = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient')
-  grad.setAttribute('id', 'custos-mark')
-  grad.setAttribute('x1', '0')
-  grad.setAttribute('y1', '0')
-  grad.setAttribute('x2', '1')
-  grad.setAttribute('y2', '1')
-  for (const [offset, color] of [['0%', '#ff4d5e'], ['100%', '#ff9a5a']] as const) {
-    const stop = document.createElementNS('http://www.w3.org/2000/svg', 'stop')
-    stop.setAttribute('offset', offset)
-    stop.setAttribute('stop-color', color)
-    grad.append(stop)
-  }
-  defs.append(grad)
-  const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
-  circle.setAttribute('cx', '16')
-  circle.setAttribute('cy', '16')
-  circle.setAttribute('r', '14')
-  circle.setAttribute('fill', 'url(#custos-mark)')
-  const eye = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
-  eye.setAttribute('cx', '16')
-  eye.setAttribute('cy', '15')
-  eye.setAttribute('r', '4.2')
-  eye.setAttribute('fill', '#1a060c')
-  const glint = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
-  glint.setAttribute('cx', '17.4')
-  glint.setAttribute('cy', '13.6')
-  glint.setAttribute('r', '1.3')
-  glint.setAttribute('fill', '#fff6f4')
-  svg.append(defs, circle, eye, glint)
-  return svg
 }
 
 function arrowIcon(): SVGSVGElement {
