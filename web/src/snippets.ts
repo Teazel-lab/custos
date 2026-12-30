@@ -1,4 +1,4 @@
-import { API_BASE } from './config'
+import { API_BASE, GITHUB_URL } from './config'
 
 const FROM = '0x0000000000000000000000000000000000000001'
 const TO = '0x0000000000000000000000000000000000000002'
@@ -72,6 +72,14 @@ export const CHECK_CARD = `await fetch("${API_BASE}/check", {
   headers: { "content-type": "application/json", authorization: \`Bearer \${process.env.CUSTOS_API_KEY}\` },
   body: JSON.stringify({ chainId, from, to, data, value }),
 })`
+
+/** For Claude Code, from the folder of the project. The other clients are in SKILL_INSTALL. */
+export const SKILL_CARD = `git clone ${GITHUB_URL}
+mkdir -p .claude/skills
+cp -r custos/skill/custos .claude/skills/`
+
+export const MCP_CARD = `export CUSTOS_API_KEY=custos_...
+npx -y custosprotocol-mcp`
 
 export const SKILL_INSTALL = `Copy the skill/custos folder into the agent's skills directory.
 

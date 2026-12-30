@@ -9,7 +9,7 @@ import { gsap } from 'gsap'
 import Lenis from 'lenis'
 import { setScroller } from './scroll'
 
-const REVEAL = '.sheet > .grid-3 > *, .sheet > .panel, .split > .panel, #use-cases .section-head, .use-card'
+const REVEAL = '.lights .verdict, .sheet > .panel, .split > .panel, #use-cases .section-head, .use-grid'
 
 export function startLandingMotion(root: HTMLElement): () => void {
   const lenis = new Lenis({

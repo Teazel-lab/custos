@@ -1,7 +1,7 @@
 import { getAddress } from 'viem'
 import { searchAddress, walletPath } from './audit'
 import { API_BASE, CHAINS, type ChainId } from './config'
-import { el, shortAddress } from './dom'
+import { el, shortAddress, terminal } from './dom'
 import { routeLink } from './router'
 
 /**
@@ -243,9 +243,9 @@ export function reputationView(rep: AgentReputation): HTMLElement[] {
         el('h2', { text: 'Embed the badge' }),
         el('p', { class: 'muted', text: 'The badge is a static SVG with no scripts. It links back to this page.' }),
         el('p', { text: 'Markdown' }),
-        el('pre', { text: markdown }),
+        terminal('README.md', markdown),
         el('p', { text: 'HTML' }),
-        el('pre', { text: html }),
+        terminal('index.html', html),
       ],
     }),
     el('p', {

@@ -383,7 +383,7 @@ describe('favicons and social image', () => {
     expect(html).toContain('<link rel="icon" href="/favicon.ico" sizes="any" />')
     expect(html).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png" />')
     expect(html).toContain('<link rel="manifest" href="/site.webmanifest" />')
-    expect(html).toContain('<meta name="theme-color" content="#12030a" />')
+    expect(html).toContain('<meta name="theme-color" content="#000000" />')
     expect(html).toContain('property="og:title"')
     expect(html).toContain('property="og:description"')
     expect(html).toContain('content="https://custosprotocol.com/og.png"')
@@ -400,7 +400,7 @@ describe('favicons and social image', () => {
       theme_color: string
     }
     expect(manifest.name).toBe('Custos')
-    expect(manifest.theme_color).toBe('#12030a')
+    expect(manifest.theme_color).toBe('#000000')
     expect(pngSize(join(root, 'public', 'apple-touch-icon.png'))).toEqual([180, 180])
     expect(pngSize(join(root, 'public', 'icon-192.png'))).toEqual([192, 192])
     expect(pngSize(join(root, 'public', 'icon-512.png'))).toEqual([512, 512])
