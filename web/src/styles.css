@@ -565,9 +565,11 @@ p { margin: 0.35rem 0; }
 
 .section-head { max-width: 62rem; margin: 0 0 1.8rem; }
 
-/* A drawing in the empty corner of a section, and beside the title of a page. */
-.with-doodle { position: relative; max-width: none; }
-.with-doodle > :not(.doodle):not(.contracts) { max-width: 50rem; }
+/* A drawing in the empty corner of a section, and beside the title of a page. The words stop before it: --room is the
+   width of the drawing and the space on both sides of it. */
+.with-doodle { --room: 13.5rem; position: relative; max-width: none; }
+.panel.with-doodle { --room: 16.5rem; }
+.with-doodle > :not(.doodle):not(.contracts) { max-width: min(50rem, calc(100% - var(--room))); }
 .with-doodle > .doodle { position: absolute; right: 1.5rem; top: 0; width: 11rem; }
 .panel.with-doodle > .doodle { top: 4.6rem; width: 14rem; }
 .page-wrap { position: relative; }
@@ -867,21 +869,26 @@ footer {
   .stage { display: flex; flex-direction: column; align-items: stretch; gap: 0; padding: 5.4rem 0 2.4rem; }
   .stage-copy { display: contents; }
   .stage h1 { font-size: clamp(2rem, 10.4vw, 3.6rem); margin: 0.5rem 0 0.8rem; }
-  .stage-scene { order: 1; width: 100%; margin: 0.4rem 0 2.6rem; }
+  .stage-scene { order: 1; width: 100%; margin: 0.9rem 0 2.6rem; }
   .lede, .hero-actions, .feature-row { order: 2; }
   .stage-foot { order: 3; margin-top: 1.6rem; }
-  .ledge { --owl: 13.4rem; padding-left: 0; }
-  .hero-robot { width: 6.1rem; margin: 0 -1.4rem -0.1rem -0.5rem; }
-  .hero-hook { left: 3.4rem; top: -1.5rem; width: 3.7rem; }
-  .hero-sparks { width: 5.4rem; top: 5.9rem; right: 0.2rem; }
+  /* Below 358px all of this shrinks: the sparks stay beside the words, and the claws, which start at 0.69 of the owl,
+     stay off the title of the window. */
+  .ledge { --owl: min(13.4rem, calc((100% - 10.4rem) / 0.69)); padding-left: 0; }
+  .hero-robot { width: calc(var(--owl) * 0.455); margin: 0 -1.4rem -0.1rem -0.5rem; }
+  .hero-hook { left: calc(var(--owl) * 0.254); top: -1.5rem; width: calc(var(--owl) * 0.276); }
+  .hero-sparks { width: min(5.4rem, calc(100% - 14.2rem)); top: 5.9rem; right: 0.2rem; }
   .owl { margin-right: 0; }
   .term-hero .term-bar { justify-content: flex-start; padding-left: 5.2rem; }
   .owl-note { right: 0.7rem; bottom: -1rem; }
   .term-hero pre { min-height: 0; padding: 0.7rem 0.85rem 0.9rem; font-size: 0.7rem; }
   .feature-row { grid-template-columns: minmax(0, 1fr); }
   .page-doodle { top: 5.6rem; right: 0; height: 5.4rem; }
+  /* Without a line above the title, the introduction starts higher. The drawing ends before it. */
+  .page-wrap:has(h1:first-child + p) .page-doodle { height: 4.2rem; }
   .page-head { max-width: none; }
   .page-head h1, .page-head .eyebrow-line { padding-right: 6.4rem; }
+  .with-doodle, .panel.with-doodle { --room: 0rem; }
   .with-doodle > .doodle { position: static; width: 8rem; margin-bottom: 1.2rem; }
   .panel.with-doodle > .doodle { width: 9rem; }
   #how .steps .doodle { height: 6.2rem; }
@@ -889,6 +896,19 @@ footer {
   .scams .doodle { height: 6.8rem; }
   .contracts li { grid-template-columns: auto minmax(0, 1fr); }
   .contracts strong, .contracts code { grid-column: 1 / -1; }
+}
+
+/* Small phones: the button makes room for the name of the site. */
+@media (max-width: 370px) {
+  .topbar-inner { column-gap: 0.7rem; }
+  .cta { padding-inline: 0.6rem; white-space: normal; text-align: center; line-height: 1.15; }
+  .cta .arrow { display: none; }
+}
+
+/* The smallest ones: a title of one long word ends before the drawing. */
+@media (max-width: 350px) {
+  .page-wrap h1 { font-size: 2.35rem; }
+  .page-wrap .page-doodle, .page-wrap:has(h1:first-child + p) .page-doodle { height: 3.8rem; }
 }
 
 /* The one moving moment: the command is typed, Custos answers, and the note slides in. It plays once, in 4 seconds. */
@@ -993,6 +1013,10 @@ footer {
 .billing .field { max-width: 32rem; }
 .billing .code-box { max-width: 12rem; font-size: 1.35rem; letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
 .connect { max-width: 46rem; margin: 0 auto; }
+/* This column is narrow and the plug is the widest drawing, so the introduction stops earlier than on other pages. */
+@media (min-width: 768px) {
+  .connect .page-head { max-width: calc(100% - 12.4rem); }
+}
 .connect h3 { margin-bottom: 0; }
 .connect ul { margin: 0; padding-left: 1.2rem; }
 .connect pre { margin: 0; }

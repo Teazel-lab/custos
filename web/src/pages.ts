@@ -980,9 +980,10 @@ function contractList(): HTMLElement {
 }
 
 /**
- * The hero picture: the agent, drawn, is about to sign. The white owl sits on the Mac terminal where Custos stops it.
- * The answer is what skill/custos/scripts/check.mjs prints for an unlimited approval, shortened. For assistive tech it
- * is one image.
+ * The hero picture: the agent, drawn, is about to sign. The white owl sits on the Mac terminal where Custos returns a
+ * danger verdict. The answer is what skill/custos/scripts/check.mjs prints for an unlimited approval, shortened. Its
+ * action line stays out: that is advice from the script to the agent, and Custos itself only returns safe, warn or
+ * danger. For assistive tech it is one image.
  */
 function heroScene(): HTMLElement {
   return el('div', {
@@ -991,7 +992,7 @@ function heroScene(): HTMLElement {
       el('div', {
         attrs: {
           role: 'img',
-          'aria-label': 'A small drawn robot is about to sign a paper, under a coin on a fishing hook. Beside it, a white owl in round glasses sits on a Mac terminal, where Custos blocks a transaction that would give a stranger unlimited access to all USDT in the wallet.',
+          'aria-label': 'A small drawn robot is about to sign a paper, under a coin on a fishing hook. Beside it, a white owl in round glasses sits on a Mac terminal, where Custos returns a danger verdict for a transaction that would give a stranger unlimited access to all USDT in the wallet.',
         },
         children: [
           el('div', {
@@ -1025,7 +1026,6 @@ function heroTerminal(): HTMLElement {
           line(dim('> '), typed('--chain 56 --from 0x5636…2008 \\')),
           line(dim('> '), typed('--to 0x55d3…7955 --data 0x095ea7b3…')),
           line('{'),
-          line(dim('  "action": '), inverse('"block"'), dim(',')),
           line(dim('  "verdict": '), inverse('"danger"'), dim(',')),
           line(dim('  "reasons": [{')),
           line(dim('    "code": '), '"unlimited_approval"', dim(',')),
