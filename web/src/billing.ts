@@ -1,11 +1,12 @@
 import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, isAddress, type Address } from 'viem'
-import { checksFor, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, usd } from '../../api/src/billing/config'
+import { checksFor, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, TRANSFER_CONFIRMATIONS, usd } from '../../api/src/billing/config'
+import { proofMessage } from '../../api/src/billing/proof'
 import { API_BASE } from './config'
-import type { Eip1193Provider } from './wallet'
+import { walletError, type Eip1193Provider } from './wallet'
 
 /**
- * Accounts, sign in with email, API keys and x402 payments for the billing page and /connect. No DOM here. An API key
- * and a sign in are only ever an argument or a value in memory: nothing in this file writes to browser storage.
+ * Accounts, sign in with email, API keys and payments for the billing page and /connect. No DOM here. An API key and a
+ * sign in are only ever an argument or a value in memory: nothing in this file writes to browser storage.
  */
 
 /**
@@ -26,9 +27,10 @@ const BACKDATE_SECONDS = 600
 /** A signature with less time left than this is not sent, because it could expire on the way. */
 const MIN_LEFT_SECONDS = 10
 
-export const NO_GAS_NOTE = 'You need no Base ETH. You sign one USDC authorization (EIP-3009) for the exact amount, and Coinbase CDP sends it to Base and pays the gas.'
+export const NO_GAS_NOTE = 'With a signed payment, which is the default, you sign one USDC authorization (EIP-3009) for the exact amount, and Coinbase CDP sends it to Base and pays the gas. You need no Base ETH.'
+export const TRANSFER_NOTE = 'A smart wallet pays with a normal USDC transfer instead, and every other wallet can choose that too. You sign a message that proves the wallet is yours, then you confirm the transfer in your wallet and pay a small network fee in ETH on Base. This page never sends anything by itself. Custos adds your checks when Base has confirmed the transfer.'
 export const NO_KEYS_NOTE = 'Custos never asks for a private key or a seed phrase. A Custos API key is not a wallet key: it cannot sign or move funds.'
-export const TERMS_CHECK_NOTE = 'Before your wallet opens, this page compares the recipient, the token and the network with values that are built into it, and the exact amount with what you chose. If anything differs, it stops and nothing is signed.'
+export const TERMS_CHECK_NOTE = 'Before your wallet asks you to pay, this page compares the recipient, the token and the network with values that are built into it, and the exact amount with what you chose. If anything differs, it stops and nothing is paid.'
 export const BILLING_INTRO = 'Create an account, add prepaid checks or a 30 day plan with USDC on Base, and manage your API keys. Custos returns a safe, warn, or danger verdict before an agent signs.'
 export const DEPOSIT_INTRO = 'A prepaid check costs $0.005, so $1 buys 200 checks. The minimum deposit is $1. Prepaid checks never expire.'
 export const PLANS_INTRO = 'You pay once for 30 days, and a plan does not renew by itself. Plan checks are used first, then the free monthly checks, then prepaid checks. Plan checks that are left when the plan ends are gone.'
@@ -270,10 +272,10 @@ export async function readUsdc(provider: Eip1193Provider, account: Address): Pro
 
 // ---------------------------------------------------------------- x402 version 2
 
-/** The terms are not the ones this page may sign. */
+/** The terms are not the ones this page may pay. `nothing` says what did not happen. */
 export class TermsRefused extends Error {
-  constructor(what: string) {
-    super(`${what} Nothing was signed. Do not pay, and contact Custos if this happens again.`)
+  constructor(what: string, nothing = 'Nothing was signed.') {
+    super(`${what} ${nothing} Do not pay, and contact Custos if this happens again.`)
     this.name = 'TermsRefused'
   }
 }
@@ -315,17 +317,22 @@ export interface Requirement {
   extra: { name: string; version: string }
 }
 
-/** Compares the terms with the constants above and with what the user chose. The result is built from the constants. */
+/** Compares where the money goes with the constants above, and how much it is with what the user chose. */
+function compareTerms({ network, asset, payTo, amount }: Json, expectedMicros: number, nothing?: string): void {
+  if (network !== BASE_NETWORK) throw new TermsRefused('The payment terms name another network than Base.', nothing)
+  if (!sameAddress(asset, USDC_BASE)) throw new TermsRefused('The payment terms name another token than USDC on Base.', nothing)
+  if (!sameAddress(payTo, PAY_TO)) throw new TermsRefused('The payment terms name another recipient than the Custos wallet.', nothing)
+  if (!Number.isSafeInteger(expectedMicros) || expectedMicros < MIN_DEPOSIT_MICROS || amount !== String(expectedMicros)) {
+    throw new TermsRefused(`The payment terms do not ask for exactly ${dollars(expectedMicros)}.`, nothing)
+  }
+}
+
+/** Checks the terms of a 402. The result is built from the constants. */
 export function verifyTerms(terms: Json, expectedMicros: number): Requirement {
   if (!Array.isArray(terms.accepts) || terms.accepts.length !== 1) throw new TermsRefused('The payment terms do not name exactly one way to pay.')
   const offer = record(terms.accepts[0])
   if (offer.scheme !== 'exact') throw new TermsRefused('The payment terms use another payment scheme.')
-  if (offer.network !== BASE_NETWORK) throw new TermsRefused('The payment terms name another network than Base.')
-  if (!sameAddress(offer.asset, USDC_BASE)) throw new TermsRefused('The payment terms name another token than USDC on Base.')
-  if (!sameAddress(offer.payTo, PAY_TO)) throw new TermsRefused('The payment terms name another recipient than the Custos wallet.')
-  if (!Number.isSafeInteger(expectedMicros) || expectedMicros < MIN_DEPOSIT_MICROS || offer.amount !== String(expectedMicros)) {
-    throw new TermsRefused(`The payment terms do not ask for exactly ${dollars(expectedMicros)}.`)
-  }
+  compareTerms(offer, expectedMicros)
   const { name = USDC_DOMAIN.name, version = USDC_DOMAIN.version } = record(offer.extra)
   if (name !== USDC_DOMAIN.name || version !== USDC_DOMAIN.version) throw new TermsRefused('The payment terms name another signing domain than USDC on Base.')
   const seconds = offer.maxTimeoutSeconds
@@ -386,52 +393,113 @@ export function paymentHeader(accepted: Requirement, authorization: Authorizatio
   return encodeHeader({ x402Version: 2, ...(resource ? { resource } : {}), accepted, payload: { signature, authorization } })
 }
 
+// ---------------------------------------------------------------- direct transfers
+
+/** The fields of a claim that show whose wallet it is. The API builds the text again and checks the signature. */
+type Proof = { from: Address; nonce: string; issuedAt: string; signature: string }
+
+/** The API is ready to credit the transfer, and means the same transfer as this page. Throws before the wallet is asked to pay. */
+export function verifyTransferTerms(terms: Json, expectedMicros: number): void {
+  if (terms.status !== 'ready') throw unexpected()
+  compareTerms({ ...terms, amount: terms.amountAtomic }, expectedMicros, 'Nothing was paid.')
+}
+
+/** The calldata of transfer(address,uint256), to the constant above. */
+export const transferData = (micros: number): string =>
+  encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [PAY_TO, BigInt(micros)] })
+
+/**
+ * The transaction hash in the pasted link of an explorer. A hash alone is refused here and never sent, because a private
+ * key looks exactly the same.
+ */
+export function pastedTransaction(raw: string): string {
+  const hash = /^https?:\/\/\S+\/tx\/(0x[0-9a-fA-F]{64})(?:[/?#]\S*)?$/.exec(raw.trim())?.[1]
+  if (!hash) throw new Error('Paste the link of the transfer on BaseScan. It starts with https://basescan.org/tx/. Nothing was sent to Custos.')
+  return hash.toLowerCase()
+}
+
 // ---------------------------------------------------------------- payments
 
 export type Order = { kind: 'deposit'; micros: number } | { kind: 'plan'; plan: PlanView }
+/** How an order is paid: with a signature that Coinbase CDP settles (x402), or with a transfer that the wallet itself sends. */
+export type Method = 'signed' | 'transfer'
 
 const orderMicros = (order: Order): number => (order.kind === 'plan' ? order.plan.priceMicros : order.micros)
 const orderRequest = (order: Order): [string, Json] =>
   order.kind === 'plan' ? ['/v1/subscribe', { plan: order.plan.id }] : ['/v1/deposit', { amountUsd: usd(order.micros) }]
 
 export type Outcome =
-  | { state: 'paid'; order: Order; checks: number | null; txHash: string | null }
-  /** A clear no. This payment is over, and a new one may be signed. */
-  | { state: 'refused'; order: Order; message: string }
-  /** It may have gone through. No new signature until the API gives a clear answer about this one. */
-  | { state: 'pending'; order: Order; message: string }
+  /** `isOld`: a transfer that was credited before this question. */
+  | { state: 'paid'; order: Order; checks: number | null; txHash: string | null; isOld?: boolean }
+  /**
+   * A clear no. This payment is over, and a new one may be made. `isSignature`: the signature of this wallet was not
+   * accepted. `txHash` is there for a transfer, and `isUnclaimed` when it moved USDC that is not credited.
+   */
+  | { state: 'refused'; order: Order; message: string; isSignature?: boolean; txHash?: string; isUnclaimed?: boolean }
+  /** It may have gone through. No new payment until the API gives a clear answer about this one. */
+  | { state: 'pending'; order: Order; message: string; txHash?: string }
   /** Another payment of the account is not confirmed yet. */
   | { state: 'open'; order: Order; message: string; openDeposit: OpenDeposit }
 
-export type Step = 'wallet' | 'terms' | 'sign' | 'settle'
+export type Step = 'wallet' | 'terms' | 'sign' | 'settle' | 'prove' | 'ready' | 'send' | 'confirm'
+/** How far Base is with a transfer. Only for the step `confirm`. */
+export interface Progress { txHash: string; confirmations: number; needed: number }
+type OnStep = (step: Step, progress?: Progress) => void
 
 /** The wallet as the payment flow needs it. */
 export interface Signer {
   /** Puts the wallet on Base and checks that it holds enough USDC. Returns the account that will sign. */
   prepare(micros: number): Promise<Address>
   sign(account: Address, typedData: ReturnType<typeof transferTypedData>): Promise<string>
+  /** Signs a text that proves whose wallet it is. It moves nothing. */
+  prove(account: Address, message: string): Promise<string>
+  /** Sends a transaction with this calldata to the USDC contract, which the user confirms in the wallet. Returns its hash. */
+  send(account: Address, data: string): Promise<string>
 }
 
-interface Sent { order: Order; key: string; header: string; depositId: string }
+interface SignedPayment { order: Order; key: string; header: string; depositId: string; txHash?: undefined }
+interface SentTransfer { order: Order; key: string; proof: Proof; txHash: string }
 
 export interface Payments {
   busy(): boolean
-  /** The payment that was signed and sent and has no clear answer yet. */
-  pending(): { order: Order } | null
-  pay(order: Order, key: string, onStep?: (step: Step) => void): Promise<Outcome>
-  /** Sends the pending payment again, with the same signature. It cannot be charged twice. */
-  resend(onStep?: (step: Step) => void): Promise<Outcome>
+  /** The payment that was sent and has no clear answer yet. `txHash` is there for a transfer, which can be claimed later too. */
+  pending(): { order: Order; txHash?: string } | null
+  /** Pays with a signature (x402). */
+  pay(order: Order, key: string, onStep?: OnStep): Promise<Outcome>
+  /** Pays with a normal USDC transfer, for `accountId`, which is the account of `key`. */
+  transfer(order: Order, key: string, accountId: string, onStep?: OnStep): Promise<Outcome>
+  /** Claims a transfer that was sent before, by its link. Takes the place of a pending transfer. */
+  claim(order: Order, key: string, accountId: string, link: string, onStep?: OnStep): Promise<Outcome>
+  /** Asks again about the pending payment: with the same signature, or for the same transfer. It cannot be charged twice. */
+  resend(onStep?: OnStep): Promise<Outcome>
   /** Forgets the pending payment, for a user who signs out. */
   forget(): void
 }
 
+export const CLAIM_TITLE = 'Already sent a USDC transfer?'
 const RESEND_NOTE = 'Do not sign a new payment. This page still has the one you signed: wait a minute, then press "Check payment status" to send it again. One signature can never be charged twice.'
+const RECLAIM_NOTE = 'Do not send another transfer. This page still has the one you sent: wait a minute, then press "Check payment status".'
+const UNSURE_NOTE = `If your wallet shows the transfer as sent, do not send it again. Claim it under "${CLAIM_TITLE}".`
+const LOST = 'The connection was lost, so the state of this payment is unknown.'
+/** For a 404: an API from before direct transfers. */
+const NOT_THERE = 'The Custos API does not take USDC transfers right now.'
 
-export function createPayments(signer: Signer, accepted: () => boolean): Payments {
+/**
+ * When the page asks the API about a transfer. The confirmations take about 20 seconds, and the API takes 10 payment
+ * requests a minute from one address.
+ */
+const FIRST_LOOK_MS = 15_000
+const NEXT_LOOK_MS = 7_000
+const LOOKS = 20
+
+const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
+
+/** `wait` is for tests. */
+export function createPayments(signer: Signer, accepted: () => boolean, wait = sleep): Payments {
   let busy = false
-  let pending: Sent | null = null
+  let pending: SignedPayment | SentTransfer | null = null
 
-  /** Taken before the first await, so a double click cannot start a second signature. */
+  /** Taken before the first await, so a double click cannot start a second payment. */
   const locked = async (run: () => Promise<Outcome>): Promise<Outcome> => {
     if (busy) throw new Error('A payment is already in progress. Finish it first.')
     busy = true
@@ -442,7 +510,21 @@ export function createPayments(signer: Signer, accepted: () => boolean): Payment
     }
   }
 
-  const send = async (sent: Sent): Promise<Outcome> => {
+  const requireFree = (isFree: boolean) => {
+    if (!accepted()) throw new Error('Accept the Terms of Use and the Privacy Policy first.')
+    if (!isFree) throw new Error('Your last payment is not confirmed yet. Do not sign a new one.')
+  }
+
+  const readyWallet = async (micros: number, onStep: OnStep): Promise<Address> => {
+    onStep('wallet')
+    const account = await signer.prepare(micros)
+    if (!isAddress(account)) throw new Error('The wallet did not return an account.')
+    return getAddress(account)
+  }
+
+  const isCredited = ({ status, body }: Answer): boolean => status === 200 && /^(?:already_)?(?:credited|activated)$/.test(text(body.status) ?? '')
+
+  const settle = async (sent: SignedPayment): Promise<Outcome> => {
     const { order } = sent
     const [path, body] = orderRequest(order)
     const unclear = (message: string): Outcome => ({ state: 'pending', order, message: `${message} ${RESEND_NOTE}` })
@@ -450,9 +532,9 @@ export function createPayments(signer: Signer, accepted: () => boolean): Payment
     try {
       answer = await call('POST', path, { key: sent.key, body, payment: sent.header })
     } catch {
-      return unclear('The connection was lost, so the state of this payment is unknown.')
+      return unclear(LOST)
     }
-    if (answer.status === 200 && /^(?:already_)?(?:credited|activated)$/.test(text(answer.body.status) ?? '')) {
+    if (isCredited(answer)) {
       pending = null
       return { state: 'paid', order, checks: count(answer.body.checks), txHash: receiptHash(answer) }
     }
@@ -460,7 +542,7 @@ export function createPayments(signer: Signer, accepted: () => boolean): Payment
     // The API answers 402 to a payment only when it moved no money, and never while another one is open.
     if (answer.status === 402) {
       pending = null
-      return { state: 'refused', order, message: `${error.message} This payment was not taken.` }
+      return { state: 'refused', order, message: `${error.message} This payment was not taken.`, ...(isSignatureRefusal(error.message) ? { isSignature: true } : {}) }
     }
     // These name a payment that was not sent to be settled, or that is on record for something else.
     if (error.code === 'plan_change_not_allowed' || error.code === 'payment_already_used') {
@@ -475,18 +557,55 @@ export function createPayments(signer: Signer, accepted: () => boolean): Payment
     return unclear(error.message)
   }
 
+  const prove = async (account: Address, accountId: string, onStep: OnStep): Promise<Proof> => {
+    onStep('prove')
+    const nonce = bytesToHex(crypto.getRandomValues(new Uint8Array(16))).slice(2)
+    const issuedAt = new Date().toISOString()
+    return { from: account, nonce, issuedAt, signature: await signer.prove(account, proofMessage({ domain: location.host, address: account, accountId, nonce, issuedAt })) }
+  }
+
+  /** Asks until the API has credited the transfer or says no. The USDC has moved, so no other answer ends it. */
+  const collect = async (sent: SentTransfer, onStep: OnStep): Promise<Outcome> => {
+    const { order, txHash } = sent
+    const [path, body] = orderRequest(order)
+    for (let look = 1; ; look += 1) {
+      const answer = await call('POST', `${path}/transfer`, { key: sent.key, body: { ...body, ...sent.proof, txHash } }).catch(() => null)
+      let message = LOST
+      if (answer) {
+        if (isCredited(answer)) {
+          pending = null
+          return { state: 'paid', order, checks: count(answer.body.checks), txHash, ...(/^already_/.test(text(answer.body.status) ?? '') ? { isOld: true } : {}) }
+        }
+        if (answer.status === 202) {
+          const [confirmations, needed] = [count(answer.body.confirmations) ?? 0, count(answer.body.confirmationsNeeded) ?? TRANSFER_CONFIRMATIONS]
+          message = answer.body.code === 'transfer_not_found'
+            ? `Base does not know this transaction yet. If your wallet shows the transfer with another hash, for example because it was sped up, claim that one under "${CLAIM_TITLE}".`
+            : `Base has confirmed this transfer ${confirmations} of ${needed} times so far.`
+          onStep('confirm', { txHash, confirmations, needed })
+        } else {
+          const error = failure(answer)
+          // A clear no. A rate limit, an outage, a missing route or an answer this page cannot read is none.
+          if (answer.status >= 400 && answer.status < 500 && answer.status !== 404 && answer.status !== 429) {
+            pending = null
+            return { state: 'refused', order, message: error.message, txHash, isUnclaimed: error.code !== 'transfer_failed' && error.code !== 'payment_already_used' }
+          }
+          message = answer.status === 404 ? NOT_THERE : error.message
+        }
+      }
+      if (look === LOOKS) return { state: 'pending', order, message: `${message} ${RECLAIM_NOTE}`, txHash }
+      await wait(NEXT_LOOK_MS)
+    }
+  }
+
   return {
     busy: () => busy,
-    pending: () => pending && { order: pending.order },
+    pending: () => pending && { order: pending.order, txHash: pending.txHash },
     forget() { pending = null },
     pay: (order, key, onStep = () => {}) => locked(async () => {
-      if (!accepted()) throw new Error('Accept the Terms of Use and the Privacy Policy first.')
-      if (pending) throw new Error('Your last payment is not confirmed yet. Do not sign a new one.')
+      requireFree(!pending)
       const micros = orderMicros(order)
       const [path, body] = orderRequest(order)
-      onStep('wallet')
-      const account = await signer.prepare(micros)
-      if (!isAddress(account)) throw new Error('The wallet did not return an account.')
+      const account = await readyWallet(micros, onStep)
       onStep('terms')
       const answer = await reach('POST', path, { key, body })
       if (answer.status !== 402) {
@@ -502,22 +621,69 @@ export function createPayments(signer: Signer, accepted: () => boolean): Payment
       if (Number(authorization.validBefore) - Date.now() / 1000 < MIN_LEFT_SECONDS) {
         throw new Error('The signature took too long and has expired. It was not sent, and nothing was charged. Try again.')
       }
-      pending = {
+      const sent: SignedPayment = {
         order,
         key,
         header: paymentHeader(requirement, authorization, signature, terms.resource),
         depositId: `base:${authorization.from}:${authorization.nonce}`.toLowerCase(),
       }
+      pending = sent
       onStep('settle')
-      return send(pending)
+      return settle(sent)
+    }),
+    transfer: (order, key, accountId, onStep = () => {}) => locked(async () => {
+      requireFree(!pending)
+      const micros = orderMicros(order)
+      const [path, body] = orderRequest(order)
+      const account = await readyWallet(micros, onStep)
+      const proof = await prove(account, accountId, onStep)
+      // A transfer cannot be taken back, so the API first says that it could credit this one.
+      onStep('ready')
+      const answer = await reach('POST', `${path}/transfer`, { key, body: { ...body, ...proof } })
+      if (answer.status !== 200) {
+        const error = failure(answer)
+        if (error.openDeposit) return { state: 'open', order, message: error.message, openDeposit: error.openDeposit }
+        throw answer.status === 404 ? new Error(`${NOT_THERE} Nothing was charged. Try again later.`) : error
+      }
+      verifyTransferTerms(answer.body, micros)
+      onStep('send')
+      const txHash = await signer.send(account, transferData(micros)).catch((err: unknown) => {
+        // Only a closed prompt, or a stop before it, is sure. After any other error the wallet may have sent it.
+        const message = walletError(err)
+        throw new Error(message.includes('Nothing was sent.') ? message : `${message} ${UNSURE_NOTE}`)
+      })
+      const sent: SentTransfer = { order, key, proof, txHash: txHash.toLowerCase() }
+      pending = sent
+      onStep('confirm', { txHash: sent.txHash, confirmations: 0, needed: TRANSFER_CONFIRMATIONS })
+      await wait(FIRST_LOOK_MS)
+      return collect(sent, onStep)
+    }),
+    claim: (order, key, accountId, link, onStep = () => {}) => locked(async () => {
+      requireFree(!pending || pending.txHash !== undefined)
+      const txHash = pastedTransaction(link)
+      const proof = await prove(await readyWallet(0, onStep), accountId, onStep)
+      const sent: SentTransfer = { order, key, proof, txHash }
+      pending = sent
+      onStep('confirm', { txHash, confirmations: 0, needed: TRANSFER_CONFIRMATIONS })
+      return collect(sent, onStep)
     }),
     resend: (onStep = () => {}) => locked(async () => {
       if (!pending) throw new Error('There is no payment to check.')
+      if (pending.txHash !== undefined) {
+        onStep('confirm', { txHash: pending.txHash, confirmations: 0, needed: TRANSFER_CONFIRMATIONS })
+        return collect(pending, onStep)
+      }
       onStep('settle')
-      return send(pending)
+      return settle(pending)
     }),
   }
 }
+
+/**
+ * Whether the facilitator refused the signature itself, such as invalid_exact_evm_payload_signature. That is how a smart
+ * wallet fails that looked like a plain one. The API puts the reason of the facilitator in brackets.
+ */
+const isSignatureRefusal = (message: string): boolean => /\([a-z0-9_]*(?:signature|smart_wallet)[a-z0-9_]*\)/i.test(message)
 
 /** The transaction hash of a settled payment, from the body or else from the receipt header. */
 function receiptHash({ body, headers }: Answer): string | null {

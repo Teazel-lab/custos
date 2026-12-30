@@ -21,7 +21,7 @@ TRACE_RPC_URL_56=
 # debug_traceCall for chain 97. Empty skips the trace tier on testnet.
 TRACE_RPC_URL_97=
 
-# Plain JSON-RPC for Base (chain 8453). Alchemy looks like https://base-mainnet.g.alchemy.com/v2/<key>
+# Plain JSON-RPC for Base (chain 8453), for checks and for reading direct USDC payments. Alchemy looks like https://base-mainnet.g.alchemy.com/v2/<key>
 # Empty falls back to https://mainnet.base.org. Never used for chain 56 or 97.
 RPC_URL_8453=
 

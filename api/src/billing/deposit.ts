@@ -11,7 +11,7 @@ import {
   type Payment, type Resource,
 } from './x402'
 
-const CREDIT_TRIES = 3
+export const CREDIT_TRIES = 3
 
 /** What a request pays for. Deposits and plans take the same way through this file, so the money rules are the same. */
 export interface Order {
@@ -183,24 +183,31 @@ async function credit(db: BillingDb, payment: Payment, order: Order, txHash: str
 async function credited(
   db: BillingDb, accountId: string, payment: Payment, order: Order, quota: number | null, txHash: string, already: boolean,
 ): Promise<Response> {
-  // The credit is recorded. A failed read of the new balance must not look like a failed payment.
-  const balance = await findAccount(db, accountId).then((row) => (row ? balanceView(row, Date.now()) : null)).catch(() => null)
-  const done = order.plan ? 'activated' : 'credited'
-  const response = json({
-    status: already ? `already_${done}` : done,
-    depositId: payment.id,
-    ...(order.plan ? { plan: order.plan.id } : {}),
-    amountUsd: usd(payment.amount),
-    checks: order.plan ? quota ?? order.plan.checks : checksFor(payment.amount),
-    transaction: txHash,
-    ...(balance ? { balance } : {}),
-  })
+  const response = json(await creditedBody(db, accountId, { id: payment.id, amount: payment.amount, plan: order.plan, quota, txHash }, already))
   response.headers.set('cache-control', 'no-store')
   response.headers.set(...receiptHeader(payment, txHash))
   return response
 }
 
-function alreadyUsed(): BillingError {
+/** The answer to a payment that is credited, x402 or transfer. `quota` is null when the payment has none on record yet. */
+export async function creditedBody(
+  db: BillingDb, accountId: string, paid: { id: string; amount: number; plan: Plan | null; quota: number | null; txHash: string }, already: boolean,
+): Promise<Record<string, unknown>> {
+  // The credit is recorded. A failed read of the new balance must not look like a failed payment.
+  const balance = await findAccount(db, accountId).then((row) => (row ? balanceView(row, Date.now()) : null)).catch(() => null)
+  const done = paid.plan ? 'activated' : 'credited'
+  return {
+    status: already ? `already_${done}` : done,
+    depositId: paid.id,
+    ...(paid.plan ? { plan: paid.plan.id } : {}),
+    amountUsd: usd(paid.amount),
+    checks: paid.plan ? paid.quota ?? paid.plan.checks : checksFor(paid.amount),
+    transaction: paid.txHash,
+    ...(balance ? { balance } : {}),
+  }
+}
+
+export function alreadyUsed(): BillingError {
   return new BillingError(409, 'payment_already_used', 'This payment was already used. Nothing was credited.')
 }
 

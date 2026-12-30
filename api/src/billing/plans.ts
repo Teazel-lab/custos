@@ -31,11 +31,16 @@ export async function requirePlanOpen(db: BillingDb, accountId: string, plan: Pl
   if (account && !planAllowed(account, plan, now)) throw planRefused(account, plan, now, why.refusal ?? unsent)
 }
 
-function planRefused(account: Account, plan: Plan, now: number, paid?: string): BillingError {
+/** When `plan` can start next to the active one: a larger one from its last 30 days on, a smaller one after its end. */
+export function planOpens(account: Account, plan: Plan, now: number): { larger: boolean; expiresAt: string; availableFrom: string } {
   const current = activePlan(account, now)
   const larger = current !== null && PLANS.indexOf(plan) > PLANS.indexOf(current)
   const expiresAt = iso(account.plan_expires_at)!
-  const availableFrom = larger ? iso(account.plan_expires_at - PLAN_MS)! : expiresAt
+  return { larger, expiresAt, availableFrom: larger ? iso(account.plan_expires_at - PLAN_MS)! : expiresAt }
+}
+
+function planRefused(account: Account, plan: Plan, now: number, paid?: string): BillingError {
+  const { larger, expiresAt, availableFrom } = planOpens(account, plan, now)
   const until = `${paid ? `${paid} ` : ''}The ${account.plan} plan is active until ${expiresAt.slice(0, 10)}`
   return new BillingError(
     409,

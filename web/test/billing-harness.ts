@@ -1,4 +1,4 @@
-import { hexToBigInt } from 'viem'
+import { hexToBigInt, hexToString } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { PLANS } from '../../api/src/billing/config'
 import { planView } from '../../api/src/billing/plans'
@@ -12,6 +12,8 @@ export const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
 export const KEY = `custos_${'a'.repeat(24)}_${'b'.repeat(64)}`
 export const EXTRA_KEY = `custos_${'c'.repeat(24)}_${'d'.repeat(64)}`
 export const TX = `0x${'ab'.repeat(32)}`
+/** The code of the wallet that failed in the live test: a delegation to a smart account (EIP-7702). */
+export const DELEGATED = '0xef010069007702764179f14f51cdce752f4f775d74e139'
 /** A throwaway key for tests only. */
 export const payer = privateKeyToAccount(`0x${'11'.repeat(32)}`)
 
@@ -41,11 +43,25 @@ export const sessionBody = (account: Json = accountBody()): Json =>
 export const plansBody = { plans: PLANS.map(planView) }
 export const credited = (extra: Json = {}): Response => Response.json({ status: 'credited', depositId: 'x', amountUsd: '1.00', checks: 200, transaction: TX, ...extra })
 export const paymentOf = (sent: Sent): Json => decodeHeader(sent.headers.get('PAYMENT-SIGNATURE')!)
+/** The 402 for a payment that the facilitator refused, with its reason in the text as the API writes it. */
+export const notVerified = (reason: string, micros = 1_000_000): Response => paymentRequired(micros, resource, `The payment did not verify (${reason}).`)
+/** What the API says before a direct transfer, and while Base confirms it. */
+export const ready = (micros: number, change: Json = {}): Response =>
+  Response.json({ status: 'ready', payTo: WALLET, asset: USDC, network: 'eip155:8453', amountAtomic: String(micros), confirmationsNeeded: 10, ...change })
+export const waiting = (confirmations: number, code = 'transfer_pending'): Response =>
+  Response.json({ status: 'pending', code, confirmations, confirmationsNeeded: 10, message: 'For programs.' }, { status: 202 })
 
-/** Answers by "METHOD /path", and records every request. A payment asks for "PAID /path". */
+/** Answers by "METHOD /path", and records every request. A payment asks for "PAID /path". `base` is the public RPC of Base. */
 export function fakeApi(routes: Record<string, (sent: Sent) => Response | Promise<Response>>) {
   const sent: Sent[] = []
+  /** The code it reports for every address. Null: it is down. */
+  const base = { code: null as string | null, asked: [] as Json[] }
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+    if (url === 'https://mainnet.base.org') {
+      base.asked.push(JSON.parse(String(init.body)) as Json)
+      if (base.code === null) throw new TypeError('Failed to fetch')
+      return Response.json({ jsonrpc: '2.0', id: 1, result: base.code })
+    }
     const request: Sent = {
       method: init.method!, path: new URL(url).pathname, headers: new Headers(init.headers), body: init.body ? JSON.parse(String(init.body)) as Json : {},
     }
@@ -55,10 +71,10 @@ export function fakeApi(routes: Record<string, (sent: Sent) => Response | Promis
     if (!route) throw new Error(`no route for ${request.method} ${request.path}`)
     return route(request)
   }
-  return { fetch, sent, routes, paid: () => sent.filter((item) => item.headers.has('PAYMENT-SIGNATURE')) }
+  return { fetch, sent, routes, base, paid: () => sent.filter((item) => item.headers.has('PAYMENT-SIGNATURE')) }
 }
 
-/** An injected wallet that really signs. */
+/** An injected wallet that really signs. It sends nothing anywhere: a transaction only gets the hash that `onSend` returns. */
 export function fakeWallet(options: { chainId?: number; usdc?: bigint; knowsBase?: boolean } = {}) {
   const wallet = {
     chainId: options.chainId ?? 8453,
@@ -70,6 +86,13 @@ export function fakeWallet(options: { chainId?: number; usdc?: bigint; knowsBase
     calls: [] as Json[],
     /** Runs before each signature. Throw to reject it. */
     onSign: async (): Promise<void> => {},
+    /** The code at its address, on the chain it is on. Null: the wallet does not say. */
+    code: '0x' as string | null,
+    /** The messages it signed (personal_sign), and the transactions it was asked to send and accepted. */
+    messages: [] as string[],
+    sent: [] as Json[],
+    onProve: async (): Promise<void> => {},
+    onSend: async (): Promise<unknown> => TX,
     listeners: new Map<string, Set<() => void>>(),
     emit(event: string) { for (const listener of wallet.listeners.get(event) ?? []) listener() },
     provider: {} as Eip1193Provider,
@@ -99,6 +122,20 @@ export function fakeWallet(options: { chainId?: number; usdc?: bigint; knowsBase
           wallet.signed.push(typed)
           const { EIP712Domain: _, ...types } = typed.types
           return payer.signTypedData({ domain: typed.domain, types, primaryType: typed.primaryType, message: typed.message } as never)
+        }
+        case 'eth_getCode':
+          if (wallet.code === null) throw Object.assign(new Error('The method is not supported.'), { code: 4200 })
+          return wallet.code
+        case 'personal_sign': {
+          await wallet.onProve()
+          const message = hexToString(first)
+          wallet.messages.push(message)
+          return payer.signMessage({ message })
+        }
+        case 'eth_sendTransaction': {
+          const hash = await wallet.onSend()
+          wallet.sent.push(first)
+          return hash
         }
         default: throw new Error(`unexpected method ${method}`)
       }

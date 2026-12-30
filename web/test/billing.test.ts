@@ -1,19 +1,28 @@
 import { readFileSync } from 'node:fs'
-import { hashTypedData, keccak256, recoverTypedDataAddress, stringToBytes, type Address } from 'viem'
+import { decodeFunctionData, erc20Abi, hashTypedData, keccak256, recoverMessageAddress, recoverTypedDataAddress, stringToBytes, type Address } from 'viem'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../../api/src/billing/config'
+import type { Account, BillingDb, BillingStatement } from '../../api/src/billing/store'
+import { claimTransfer, parseClaim } from '../../api/src/billing/transfer'
 import { checkTimes, encode, readPayment } from '../../api/src/billing/x402'
 import {
   BASE_CHAIN_ID, BASE_NETWORK, buildAuthorization, checksText, createPayments, decodeHeader, depositMicros, dollars, encodeHeader, fetchPlans, parseAccount,
-  parsePlans, pastedKey, PAY_TO, paymentHeader, readTerms, readUsdc, TermsRefused, transferTypedData, txUrl, USDC_BASE, verifyTerms, type Signer,
+  parsePlans, pastedKey, pastedTransaction, PAY_TO, paymentHeader, readTerms, readUsdc, TermsRefused, transferData, transferTypedData, txUrl, USDC_BASE, verifyTerms, type Progress, type Signer,
 } from '../src/billing'
-import { accountBody, credited, fakeApi, fakeWallet, KEY, payer, paymentOf, plansBody, tampered, terms402, TX, USDC, WALLET, type Json } from './billing-harness'
+import { TERMS } from '../src/legal'
+import { sendTransaction, signPersonalMessage } from '../src/wallet'
+import {
+  accountBody, credited, fakeApi, fakeWallet, KEY, notVerified, payer, paymentOf, plansBody, ready, tampered, terms402, TX, USDC, waiting, WALLET, type Json, type Sent,
+} from './billing-harness'
 
 const NOW = Date.UTC(2026, 11, 28, 12)
 const FIVE = { kind: 'deposit', micros: 5_000_000 } as const
 const read = (response: Response) => readTerms(response.headers.get('PAYMENT-REQUIRED'), null)
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: NOW }) })
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+  vi.stubGlobal('location', { host: 'custosprotocol.com' })
+})
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -23,6 +32,9 @@ describe('constants', () => {
   it('are the confirmed wallet, USDC on Base and Base mainnet, and match the API', () => {
     expect([PAY_TO, USDC_BASE, BASE_NETWORK, BASE_CHAIN_ID]).toEqual([WALLET, USDC, 'eip155:8453', 8453])
     expect([api.PAY_TO, api.USDC_BASE, api.NETWORK_V2]).toEqual([PAY_TO, USDC_BASE, BASE_NETWORK])
+    // The claim form, the Terms and the README name both numbers.
+    expect([api.TRANSFER_CONFIRMATIONS, api.TRANSFER_MAX_AGE_MS / 86_400_000]).toEqual([10, 7])
+    expect(TERMS.flatMap(({ blocks }) => blocks.flat()).join(' ')).toContain('only when the wallet that sent it claims it there within 7 days')
     // Literals in this file, not imports, so an API change cannot move them.
     const source = readFileSync(new URL('../src/billing.ts', import.meta.url), 'utf8')
     expect(source).toContain(`export const PAY_TO = '${WALLET}'`)
@@ -166,13 +178,22 @@ describe('what is signed', () => {
 /** A payment flow over the fake API and a wallet that really signs. */
 function setup(routes: Parameters<typeof fakeApi>[0], accepted = () => true) {
   const wallet = fakeWallet()
-  const server = fakeApi({ 'POST /v1/deposit': () => terms402(5_000_000), 'PAID /v1/deposit': () => credited(), ...routes })
+  const server = fakeApi({
+    'POST /v1/deposit': () => terms402(5_000_000),
+    'PAID /v1/deposit': () => credited(),
+    // Without a hash the question before the transfer, with one the claim after it.
+    'POST /v1/deposit/transfer': ({ body }) => (body.txHash ? credited() : ready(5_000_000)),
+    ...routes,
+  })
   vi.stubGlobal('fetch', server.fetch)
   const signer: Signer = {
     prepare: vi.fn(async () => payer.address as Address),
     sign: (account, typed) => wallet.provider.request({ method: 'eth_signTypedData_v4', params: [account, JSON.stringify(typed)] }) as Promise<string>,
+    prove: (account, message) => signPersonalMessage(wallet.provider, account, message, true),
+    send: (account, data) => sendTransaction(wallet.provider, account, USDC, data, 8453),
   }
-  return { wallet, server, signer, payments: createPayments(signer, accepted) }
+  const waits: number[] = []
+  return { wallet, server, signer, waits, payments: createPayments(signer, accepted, async (ms) => void waits.push(ms)) }
 }
 
 describe('a payment', () => {
@@ -315,6 +336,257 @@ describe('a payment without a clear answer', () => {
 
   it('has nothing to send again when nothing is pending', async () => {
     await expect(setup({}).payments.resend()).rejects.toThrow('There is no payment to check.')
+  })
+})
+
+const ACCOUNT = `acct_${'a'.repeat(24)}`
+const answer = (status: number, body: Json) => () => Response.json(body, { status })
+/** The requests about transfers: before one is sent, and after. */
+const asked = (server: ReturnType<typeof fakeApi>) => {
+  const all = server.sent.filter(({ path }) => path.endsWith('/transfer'))
+  return { before: all.filter(({ body }) => body.txHash === undefined), after: all.filter(({ body }) => body.txHash !== undefined) }
+}
+
+describe('a payment by transfer', () => {
+  it('proves the wallet, asks the API, sends exactly one USDC transfer, and claims it', async () => {
+    const { wallet, server, signer, payments, waits } = setup({})
+    const steps: string[] = []
+    expect(await payments.transfer(FIVE, KEY, ACCOUNT, (step) => steps.push(step))).toEqual({ state: 'paid', order: FIVE, checks: 200, txHash: TX })
+    expect(steps).toEqual(['wallet', 'prove', 'ready', 'send', 'confirm'])
+    expect(signer.prepare).toHaveBeenCalledWith(5_000_000)
+
+    // A normal ERC-20 transfer to the USDC contract, on Base and with no ETH in it.
+    expect(wallet.sent).toEqual([{ from: payer.address, to: USDC, value: '0x0', chainId: '0x2105', data: transferData(5_000_000) }])
+    expect(decodeFunctionData({ abi: erc20Abi, data: wallet.sent[0]!.data })).toEqual({ functionName: 'transfer', args: [WALLET, 5_000_000n] })
+    expect(wallet.sent[0]!.data).toHaveLength(2 + 8 + 128)
+    // No EIP-712 signature, which is what a smart wallet cannot give and what MetaMask warns about.
+    expect(wallet.signed).toEqual([])
+    expect(server.paid()).toEqual([])
+
+    const { before, after } = asked(server)
+    expect([before.length, after.length]).toEqual([1, 1])
+    const { nonce, issuedAt, signature } = before[0]!.body
+    expect(before[0]!.body).toEqual({ amountUsd: '5.00', from: payer.address, nonce, issuedAt: new Date(NOW).toISOString(), signature })
+    expect(after[0]!.body).toEqual({ ...before[0]!.body, txHash: TX })
+    for (const { headers, path } of [...before, ...after]) expect([path, headers.get('authorization')]).toEqual(['/v1/deposit/transfer', `Bearer ${KEY}`])
+    expect(nonce).toMatch(/^[0-9a-f]{32}$/)
+    expect(await recoverMessageAddress({ message: wallet.messages[0]!, signature })).toBe(payer.address)
+    for (const line of [`custosprotocol.com wants you to sign in with your Ethereum account:\n${payer.address}`, `Nonce: ${nonce}\nIssued At: ${issuedAt}\nRequest ID: ${'a'.repeat(24)}`]) expect(wallet.messages[0]).toContain(line)
+    expect(waits).toEqual([15_000])
+    expect([payments.busy(), payments.pending()]).toEqual([false, null])
+  })
+
+  it('pays the exact price of a plan', async () => {
+    const team = parsePlans(plansBody).find((plan) => plan.id === 'team')!
+    const { wallet, server, payments } = setup({
+      'POST /v1/subscribe/transfer': ({ body }) => (body.txHash ? Response.json({ status: 'activated', plan: 'team', checks: 23_000, transaction: TX }) : ready(109_000_000)),
+    })
+    expect(await payments.transfer({ kind: 'plan', plan: team }, KEY, ACCOUNT)).toMatchObject({ state: 'paid', checks: 23_000, txHash: TX })
+    expect(wallet.sent[0]!.data).toBe(transferData(109_000_000))
+    expect(asked(server).after[0]!.body).toMatchObject({ plan: 'team', txHash: TX })
+  })
+
+  it('makes a proof and a transaction that the real API takes', async () => {
+    const row = { id: ACCOUNT, plan: null, plan_checks: 0, plan_expires_at: 0, plan_payment_id: null, free_month: '', free_used: 0, prepaid_micros: 5_000_000, last_check_at: null, last_reminder_at: null } as unknown as Account
+    // Only the account is there. The second statement of a credit returns it, and nothing else is found.
+    const statement: BillingStatement = { bind: () => statement, run: async () => ({ results: [] }) }
+    const db: BillingDb = { prepare: () => statement, batch: async <T>(all: BillingStatement[]) => all.map((_, i) => ({ results: (i === 1 ? [row] : []) as T[] })) }
+    const env = { RPC_URL_8453: 'https://base.test/' } as Parameters<typeof claimTransfer>[1]
+    const handle = async ({ headers, body }: Sent) => {
+      const { amountUsd, ...fields } = body
+      const request = new Request('https://api.custosprotocol.com/v1/deposit/transfer', { headers: { ...Object.fromEntries(headers), Origin: 'https://custosprotocol.com' } })
+      return claimTransfer(request, env, db, row, { plan: null, amount: api.parseUsd(amountUsd)! }, parseClaim(fields))
+    }
+    const { wallet, server, payments } = setup({ 'POST /v1/deposit/transfer': handle })
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      if (url !== 'https://base.test/') return server.fetch(url, init)
+      const { method } = JSON.parse(String(init.body)) as { method: string }
+      const { from, to, data } = wallet.sent[0] ?? {}
+      const word = (hex: string) => `0x${hex.slice(2).toLowerCase().padStart(64, '0')}`
+      const result = {
+        eth_chainId: '0x2105', eth_blockNumber: '0x64',
+        // The event that this very calldata makes USDC emit.
+        eth_getTransactionReceipt: from && { transactionHash: TX, status: '0x1', blockNumber: '0x50', blockHash: '0xb1', logs: [{ address: to, topics: [keccak256(stringToBytes('Transfer(address,address,uint256)')), word(from), `0x${data.slice(10, 74)}`], data: `0x${data.slice(74)}` }] },
+        eth_getBlockByNumber: { hash: '0xb1', timestamp: `0x${(NOW / 1000).toString(16)}` },
+      }[method]
+      return Response.json({ jsonrpc: '2.0', id: 1, result })
+    })
+    expect(await payments.transfer(FIVE, KEY, ACCOUNT)).toEqual({ state: 'paid', order: FIVE, checks: 1_000, txHash: TX })
+    expect(asked(server).before).toHaveLength(1)
+  })
+
+  it('asks again while Base confirms it, and says how far it is', async () => {
+    const answers = [() => waiting(0, 'transfer_not_found'), () => waiting(4), answer(502, { error: 'Base could not be read.', code: 'base_unavailable' }), answer(429, { error: 'Rate limit exceeded.' }), () => { throw new TypeError('offline') }, () => waiting(9), () => credited()]
+    const { wallet, server, payments, waits } = setup({ 'POST /v1/deposit/transfer': ({ body }) => (body.txHash ? answers.shift()!() : ready(5_000_000)) })
+    const seen: (Progress | undefined)[] = []
+    expect(await payments.transfer(FIVE, KEY, ACCOUNT, (step, progress) => { if (step === 'confirm') seen.push(progress) })).toMatchObject({ state: 'paid' })
+    expect(seen).toEqual([0, 0, 4, 9].map((confirmations) => ({ txHash: TX, confirmations, needed: 10 })))
+    expect(waits).toEqual([15_000, ...Array<number>(6).fill(7_000)])
+    // Always the same claim, and only one transaction.
+    expect(new Set(asked(server).after.map(({ body }) => JSON.stringify(body))).size).toBe(1)
+    expect(wallet.sent).toHaveLength(1)
+    // 10 payment requests a minute is what the API takes from one address.
+    let time = 0
+    const times = waits.map((ms) => (time += ms))
+    expect(times.filter((at) => at < 60_000).length + 1).toBeLessThanOrEqual(9)
+  })
+
+  const other = '0x2222222222222222222222222222222222222222'
+  it.each<[string, Json, RegExp]>([
+    ['another recipient', { payTo: other }, /recipient/], ['another token', { asset: other }, /token/], ['another network', { network: 'eip155:1' }, /network/],
+    ['another amount', { amountAtomic: '5000001' }, /exactly \$5\./], ['a number for an amount', { amountAtomic: 5_000_000 }, /exactly \$5\./], ['no terms', { payTo: undefined }, /recipient/],
+  ])('asks the wallet for no payment when the API names %s', async (_name, change, message) => {
+    const { wallet, payments } = setup({ 'POST /v1/deposit/transfer': () => ready(5_000_000, change) })
+    const run = payments.transfer(FIVE, KEY, ACCOUNT)
+    await expect(run).rejects.toThrow(TermsRefused)
+    await expect(run).rejects.toThrow(message)
+    await expect(run).rejects.toThrow('Nothing was paid.')
+    expect(wallet.methods).not.toContain('eth_sendTransaction')
+    expect([payments.busy(), payments.pending()]).toEqual([false, null])
+  })
+
+  it.each<[string, () => Response, string | RegExp]>([
+    ['the proof is not accepted', answer(403, { error: 'The signed message does not prove it.', code: 'wallet_proof_invalid' }), 'does not prove it'],
+    ['the plan cannot start', answer(409, { error: 'The team plan is active.', code: 'plan_change_not_allowed' }), 'The team plan is active.'],
+    ['Base cannot be read', answer(502, { error: 'Base could not be read right now.', code: 'base_unavailable' }), 'Base could not be read'],
+    ['the API does not know the route yet', answer(404, { error: 'Not found.' }), 'does not take USDC transfers right now. Nothing was charged.'],
+    ['the connection fails', () => { throw new TypeError('offline') }, 'could not be reached'],
+    ['the answer makes no sense', answer(200, { status: 'credited' }), 'does not understand'],
+  ])('asks the wallet for no payment when %s', async (_name, reply, message) => {
+    const { wallet, payments } = setup({ 'POST /v1/deposit/transfer': reply })
+    await expect(payments.transfer(FIVE, KEY, ACCOUNT)).rejects.toThrow(message)
+    expect(wallet.sent).toEqual([])
+    expect(payments.pending()).toBeNull()
+  })
+
+  it('asks the wallet for no payment while another one is open', async () => {
+    const openDeposit = { depositId: 'base:0x1:0x2', message: 'An earlier deposit of $5.00 is still being confirmed.' }
+    const { wallet, payments } = setup({ 'POST /v1/deposit/transfer': answer(409, { error: openDeposit.message, code: 'deposit_unconfirmed', openDeposit }) })
+    expect(await payments.transfer(FIVE, KEY, ACCOUNT)).toMatchObject({ state: 'open', openDeposit })
+    expect(wallet.sent).toEqual([])
+  })
+
+  it('stops at a closed prompt, with nothing asked or sent after it', async () => {
+    const closed = () => { throw Object.assign(new Error('rejected'), { code: 4001 }) }
+    const { wallet, server, payments } = setup({})
+    wallet.onProve = async () => closed()
+    await expect(payments.transfer(FIVE, KEY, ACCOUNT)).rejects.toThrow('rejected')
+    expect(server.sent).toEqual([])
+    wallet.onProve = async () => {}
+    wallet.onSend = async () => closed()
+    // Sure that nothing was sent, so there is no word about a transfer that might be.
+    await expect(payments.transfer(FIVE, KEY, ACCOUNT)).rejects.toThrow(/^The wallet request was closed\. Nothing was sent\.$/)
+    expect(asked(server).after).toEqual([])
+    expect([payments.busy(), payments.pending()]).toEqual([false, null])
+  })
+
+  it('does not say that nothing was sent when the wallet fails in another way', async () => {
+    const { wallet, payments } = setup({})
+    for (const fail of [async () => { throw new Error('Request timed out.') }, async () => null, async () => '0x12']) {
+      wallet.onSend = fail
+      const run = payments.transfer(FIVE, KEY, ACCOUNT)
+      await expect(run).rejects.toThrow('If your wallet shows the transfer as sent, do not send it again. Claim it under')
+      await expect(run).rejects.not.toThrow('Nothing was sent.')
+    }
+    // The checks of the page just before the transaction are sure.
+    wallet.onSend = async () => TX
+    wallet.onProve = async () => { wallet.chainId = 1 }
+    await expect(payments.transfer(FIVE, KEY, ACCOUNT)).rejects.toThrow(/Nothing was sent\.$/)
+  })
+
+  it('keeps a transfer without a clear answer, sends no second one, and asks for the same again', async () => {
+    for (const reply of [() => waiting(3), answer(503, { error: 'Billing is not available.', code: 'billing_unavailable' }), answer(404, { error: 'Not found.' }), answer(200, {}), () => { throw new TypeError('offline') }]) {
+      const { wallet, server, payments } = setup({ 'POST /v1/deposit/transfer': ({ body }) => (body.txHash ? reply() : ready(5_000_000)) })
+      const outcome = await payments.transfer(FIVE, KEY, ACCOUNT)
+      expect(outcome).toMatchObject({ state: 'pending', txHash: TX, message: expect.stringContaining('Do not send another transfer.') })
+      expect(asked(server).after).toHaveLength(20)
+      expect(payments.pending()).toEqual({ order: FIVE, txHash: TX })
+      await expect(payments.transfer(FIVE, KEY, ACCOUNT)).rejects.toThrow('not confirmed yet')
+      await expect(payments.pay(FIVE, KEY)).rejects.toThrow('not confirmed yet')
+      server.routes['POST /v1/deposit/transfer'] = () => credited({ status: 'already_credited' })
+      expect(await payments.resend()).toMatchObject({ state: 'paid', txHash: TX, isOld: true })
+      const { after } = asked(server)
+      expect(after.at(-1)!.body).toEqual(after[0]!.body)
+      expect(wallet.sent).toHaveLength(1)
+      expect(payments.pending()).toBeNull()
+    }
+  })
+
+  it('ends with a clear no, and says whether USDC moved that is not credited', async () => {
+    for (const [status, code, isUnclaimed] of [[422, 'transfer_mismatch', true], [409, 'plan_change_not_allowed', true], [403, 'wallet_proof_expired', true], [401, 'invalid_session', true], [409, 'payment_already_used', false], [422, 'transfer_failed', false]] as const) {
+      const { payments } = setup({ 'POST /v1/deposit/transfer': ({ body }) => (body.txHash ? Response.json({ error: 'The reason.', code }, { status }) : ready(5_000_000)) })
+      expect(await payments.transfer(FIVE, KEY, ACCOUNT), code).toEqual({ state: 'refused', order: FIVE, message: 'The reason.', txHash: TX, isUnclaimed })
+      expect(payments.pending()).toBeNull()
+    }
+  })
+
+  it('runs one payment at a time, whatever way it is paid, and none before the terms of use', async () => {
+    const { payments, wallet, server } = setup({})
+    const first = payments.transfer(FIVE, KEY, ACCOUNT)
+    for (const run of [() => payments.transfer(FIVE, KEY, ACCOUNT), () => payments.pay(FIVE, KEY), () => payments.claim(FIVE, KEY, ACCOUNT, txUrl(TX)), () => payments.resend()]) await expect(run()).rejects.toThrow('already in progress')
+    expect(await first).toMatchObject({ state: 'paid' })
+    expect([wallet.sent.length, wallet.messages.length, server.sent.length]).toEqual([1, 1, 2])
+    const closed = setup({}, () => false)
+    for (const run of [() => closed.payments.transfer(FIVE, KEY, ACCOUNT), () => closed.payments.claim(FIVE, KEY, ACCOUNT, txUrl(TX))]) await expect(run()).rejects.toThrow('Accept the Terms of Use')
+    expect([closed.server.sent, closed.wallet.methods]).toEqual([[], []])
+  })
+})
+
+describe('a signed message', () => {
+  it('can be longer than the signature of a key only where that is allowed, so not for a policy', async () => {
+    const provider = (signature: unknown) => ({ request: async ({ method }: { method: string }) => (method === 'personal_sign' ? signature : [payer.address]) })
+    const [short, long] = [`0x${'5a'.repeat(65)}`, `0x${'5a'.repeat(200)}`]
+    const sign = (signature: unknown, isLongFine?: boolean) => signPersonalMessage(provider(signature), payer.address, 'text', isLongFine)
+    expect([await sign(short), await sign(short, true), await sign(long, true)]).toEqual([short, short, long])
+    for (const [signature, isLongFine] of [[long, undefined], [long, false], ['0x12', true], [`${long}5`, true], [null, true]] as const) await expect(sign(signature, isLongFine)).rejects.toThrow('The wallet did not return a signature.')
+  })
+})
+
+describe('a claim for a transfer that was sent before', () => {
+  it('proves the wallet and claims the hash, and sends nothing', async () => {
+    const { wallet, server, signer, payments, waits } = setup({})
+    expect(await payments.claim(FIVE, KEY, ACCOUNT, ` https://basescan.org/tx/${TX.toUpperCase().replace('0X', '0x')} `)).toMatchObject({ state: 'paid', txHash: TX })
+    expect(signer.prepare).toHaveBeenCalledWith(0)
+    expect([wallet.sent, waits]).toEqual([[], []])
+    expect(asked(server)).toMatchObject({ before: [], after: [{ body: { amountUsd: '5.00', from: payer.address, txHash: TX } }] })
+  })
+
+  it('takes the link of an explorer only, so that a private key, which looks like a hash, never leaves the page', async () => {
+    for (const good of [txUrl(TX), `${txUrl(TX)}#eventlog`, `https://base.blockscout.com/tx/${TX}?tab=logs`]) expect(pastedTransaction(good), good).toBe(TX)
+    const { payments, wallet, server } = setup({})
+    const privateKey = `0x${'11'.repeat(32)}`
+    for (const bad of ['', privateKey, privateKey.slice(2), TX, `${txUrl(TX)}ab`, 'twelve words of a seed phrase', `https://basescan.org/address/${WALLET}`]) await expect(payments.claim(FIVE, KEY, ACCOUNT, bad), bad).rejects.toThrow('Paste the link of the transfer on BaseScan.')
+    expect([wallet.methods, server.sent, payments.pending()]).toEqual([[], [], null])
+  })
+
+  it('takes the place of a pending transfer, whose hash can change, and never of a signed payment', async () => {
+    const sped = `0x${'cd'.repeat(32)}`
+    const { payments } = setup({ 'POST /v1/deposit/transfer': ({ body }) => (body.txHash === sped ? credited({ transaction: sped }) : body.txHash ? waiting(0, 'transfer_not_found') : ready(5_000_000)) })
+    expect(await payments.transfer(FIVE, KEY, ACCOUNT)).toMatchObject({ state: 'pending', message: expect.stringContaining('because it was sped up, claim that one') })
+    expect(await payments.claim(FIVE, KEY, ACCOUNT, txUrl(sped))).toMatchObject({ state: 'paid', txHash: sped })
+    expect(payments.pending()).toBeNull()
+    const signed = setup({ 'PAID /v1/deposit': answer(502, { error: 'Unclear.', code: 'settlement_unresolved' }) })
+    await signed.payments.pay(FIVE, KEY)
+    await expect(signed.payments.claim(FIVE, KEY, ACCOUNT, txUrl(TX))).rejects.toThrow('not confirmed yet')
+    expect(signed.payments.pending()).toEqual({ order: FIVE })
+  })
+})
+
+describe('a signature that is refused', () => {
+  it.each(['invalid_exact_evm_payload_signature', 'invalid_exact_evm_signature', 'invalid_exact_evm_payload_undeployed_smart_wallet'])('is told apart for %s, so that the page can offer a transfer', async (reason) => {
+    const { payments } = setup({ 'PAID /v1/deposit': () => notVerified(reason, 5_000_000) })
+    expect(await payments.pay(FIVE, KEY)).toEqual({ state: 'refused', order: FIVE, message: `The payment did not verify (${reason}). This payment was not taken.`, isSignature: true })
+    expect(payments.pending()).toBeNull()
+  })
+
+  it('is not what any other refusal is', async () => {
+    for (const reason of ['insufficient_funds', 'invalid_exact_evm_payload_authorization_valid_before', 'kyt_risk_detected']) {
+      const { payments } = setup({ 'PAID /v1/deposit': () => notVerified(reason, 5_000_000) })
+      expect(await payments.pay(FIVE, KEY)).not.toHaveProperty('isSignature')
+    }
+    // Words in a sentence are not a reason of the facilitator.
+    const { payments } = setup({ 'PAID /v1/deposit': answer(402, { error: 'The signature is missing (see the docs).' }) })
+    expect(await payments.pay(FIVE, KEY)).not.toHaveProperty('isSignature')
   })
 })
 

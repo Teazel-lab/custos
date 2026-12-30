@@ -108,7 +108,7 @@
       }
     },
     {
-      // POST /v1/accounts, /v1/deposit, /v1/subscribe, /v1/account/keys, /v1/auth/email/* and /oauth/approve (billing only). A new account is a D1 write. Optional: without it, CHECK_LIMIT applies.
+      // POST /v1/accounts, /v1/deposit, /v1/subscribe, /v1/deposit/transfer, /v1/subscribe/transfer, /v1/account/keys, /v1/auth/email/* and /oauth/approve (billing only). A new account is a D1 write. Optional: without it, CHECK_LIMIT applies.
       "name": "ACCOUNT_LIMIT",
       "namespace_id": "1007",
       "simple": {
