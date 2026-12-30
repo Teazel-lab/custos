@@ -57,15 +57,15 @@ export function terminal(title: string, code: string): HTMLElement {
   return el('figure', { class: 'term', children: [el('figcaption', { class: 'term-bar', text: title }), el('pre', { text: code })] })
 }
 
-/** The Custos eye, the one thing on the site that keeps its own colour. Each copy on a page needs its own gradient id. */
-export function logoMark(id = 'custos-mark'): SVGSVGElement {
+/** The Custos eye, the one thing on the site that keeps its own colour. */
+export function logoMark(): SVGSVGElement {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   svg.setAttribute('viewBox', '0 0 32 32')
   svg.setAttribute('aria-hidden', 'true')
   svg.setAttribute('class', 'logo-mark')
   const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs')
   const grad = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient')
-  grad.setAttribute('id', id)
+  grad.setAttribute('id', 'custos-mark')
   grad.setAttribute('x1', '0')
   grad.setAttribute('y1', '0')
   grad.setAttribute('x2', '1')
@@ -81,7 +81,7 @@ export function logoMark(id = 'custos-mark'): SVGSVGElement {
   circle.setAttribute('cx', '16')
   circle.setAttribute('cy', '16')
   circle.setAttribute('r', '14')
-  circle.setAttribute('fill', `url(#${id})`)
+  circle.setAttribute('fill', 'url(#custos-mark)')
   const eye = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
   eye.setAttribute('cx', '16')
   eye.setAttribute('cy', '15')

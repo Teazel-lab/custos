@@ -26,7 +26,7 @@ import {
   type ChainId,
   type ReportReason,
 } from './config'
-import { el, externalLink, field, input, logoMark, shortAddress, terminal } from './dom'
+import { el, externalLink, field, input, shortAddress, terminal } from './dom'
 import { doodle, type DoodleName } from './doodles'
 import { FAQ, faqJsonLd } from './faq'
 import { reasonLines, summaryLine } from './plain'
@@ -988,25 +988,20 @@ function contractList(): HTMLElement {
 function heroScene(): HTMLElement {
   return el('div', {
     class: 'stage-scene',
+    attrs: {
+      role: 'img',
+      'aria-label': 'A small drawn robot is about to sign a paper, under a coin on a fishing hook. Beside it, a white owl in round glasses sits on a Mac terminal, where Custos returns a danger verdict for a transaction that would give a stranger unlimited access to all USDT in the wallet.',
+    },
     children: [
       el('div', {
-        attrs: {
-          role: 'img',
-          'aria-label': 'A small drawn robot is about to sign a paper, under a coin on a fishing hook. Beside it, a white owl in round glasses sits on a Mac terminal, where Custos returns a danger verdict for a transaction that would give a stranger unlimited access to all USDT in the wallet.',
-        },
+        class: 'ledge',
         children: [
-          el('div', {
-            class: 'ledge',
-            children: [
-              doodle('hook', 'hero-hook'),
-              doodle('robot-sign', 'hero-robot'),
-              el('img', { class: 'owl', attrs: { src: owlWhite, alt: '', width: '840', height: '1025', decoding: 'async', fetchpriority: 'high' } }),
-            ],
-          }),
-          heroTerminal(),
+          doodle('hook', 'hero-hook'),
+          doodle('robot-sign', 'hero-robot'),
+          el('img', { class: 'owl', attrs: { src: owlWhite, alt: '', width: '840', height: '1025', decoding: 'async', fetchpriority: 'high' } }),
         ],
       }),
-      owlCallout(),
+      heroTerminal(),
     ],
   })
 }
@@ -1277,21 +1272,6 @@ function featureRow(): HTMLElement {
         el('span', { children: [el('strong', { text: title }), el('small', { text: subtitle })] }),
       ],
     })),
-  })
-}
-
-function owlCallout(): HTMLElement {
-  return el('aside', {
-    class: 'owl-note',
-    children: [
-      logoMark('custos-mark-note'),
-      el('span', {
-        children: [
-          el('strong', { text: 'Watching every tx' }),
-          el('small', { text: "Before it's signed" }),
-        ],
-      }),
-    ],
   })
 }
 
