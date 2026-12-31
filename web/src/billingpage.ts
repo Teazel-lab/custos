@@ -1,8 +1,9 @@
-import type { Address } from 'viem'
+import { getAddress, type Address } from 'viem'
+import { usd } from '../../api/src/billing/config'
 import {
-  APPS_INTRO, BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, createAccount, createKey, createPayments, DEPOSIT_INTRO, depositMicros, disconnectApps, dollars, fetchAccount, fetchKeys,
-  fetchPlans, KEY_MEMORY_NOTE, logout, NO_GAS_NOTE, NO_KEYS_NOTE, number, PAY_TO, pastedKey, PLANS_INTRO, readUsdc, revokeKey, TERMS_CHECK_NOTE, txUrl, USDC_BASE, usdcText,
-  type AccountView, type KeyView, type Outcome, type PlanView, type Signer, type Step,
+  APPS_INTRO, BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, CLAIM_TITLE, createAccount, createKey, createPayments, DEPOSIT_INTRO, depositMicros, disconnectApps, dollars, fetchAccount, fetchKeys,
+  fetchPlans, FORGET_LABEL, KEY_MEMORY_NOTE, logout, NO_GAS_NOTE, NO_KEYS_NOTE, number, PAY_AGAIN, PAY_TO, pastedKey, PLANS_INTRO, prepaidQuestion, readUsdc, revokeKey, TERMS_CHECK_NOTE, TRANSFER_NOTE, txUrl,
+  USDC_BASE, usdcText, type AccountView, type KeyView, type Method, type Order, type Outcome, type PlanView, type Progress, type Signer, type Step, type Unclaimed,
 } from './billing'
 import { el, externalLink, field, input } from './dom'
 import { connectButton } from './pages'
@@ -10,14 +11,16 @@ import { routeLink } from './router'
 import { EMAIL_INTRO, emailForm } from './signin'
 import { createGateScope, hasAcceptedTerms } from './terms'
 import {
-  browserWallet, discoveredProviders, refreshWallet, signTypedData, startDiscovery, subscribeDiscovery, subscribeWallet, switchNetwork, walletError, walletState,
+  browserWallet, discoveredProviders, refreshWallet, sendTransaction, signPersonalMessage, signTypedData, startDiscovery, subscribeDiscovery, subscribeWallet, switchNetwork, walletError, walletState,
+  type Eip1193Provider,
 } from './wallet'
+import { needsTransfer, readWalletKind, type WalletKind } from './walletkind'
 
 const QUICK_AMOUNTS = [1, 5, 10, 25]
 
 type Tone = 'muted' | 'error' | 'safe' | 'warn'
 interface Note { tone: Tone; text: string; txHash?: string | null }
-type Slot = 'account' | 'wallet' | 'deposit' | 'plan' | 'keys' | 'apps'
+type Slot = 'account' | 'wallet' | 'deposit' | 'plan' | 'claim' | 'keys' | 'apps'
 
 interface Session {
   /** What the requests carry: an API key, or the token of a sign in with email. */
@@ -33,12 +36,22 @@ interface Session {
   created: { name: string; apiKey: string }[]
   plans: PlanView[] | null
   usdc: { account: Address; micros: bigint } | null
+  /** What the connected address is on Base. Null while that is being read. */
+  kind: { account: Address; value: WalletKind | null } | null
+  /** The way to pay that was picked for an address, by its owner or because its signature was refused. */
+  choice: { account: Address; method: Method } | null
+  /** The order whose signature was refused, so that the page can offer a transfer for it. */
+  offer: Order | null
+  /** The transfer without a credit that the user was asked about before a new payment. Once is enough. */
+  asked: Unclaimed | null
   /** One user action at a time, so nothing is created or paid twice. */
   isWorking: boolean
   notes: Partial<Record<Slot, Note>>
 }
 
-const emptySession = (): Session => ({ key: null, email: null, expiresAt: null, isUnsaved: false, account: null, created: [], plans: null, usdc: null, isWorking: false, notes: {} })
+const emptySession = (): Session => ({
+  key: null, email: null, expiresAt: null, isUnsaved: false, account: null, created: [], plans: null, usdc: null, kind: null, choice: null, offer: null, asked: null, isWorking: false, notes: {},
+})
 
 /**
  * Lives as long as the tab, so a visit to another page of the site does not lose the key, the sign in or a payment that is being
@@ -50,11 +63,18 @@ let payments = createPayments(walletSigner(), hasAcceptedTerms)
 let paint = () => {}
 let isGuarded = false
 
-/** Test helper: a new tab. */
-export function resetBillingForTests(): void {
+/** Test helper: a new tab. `wait` takes the place of the pauses between two questions about a transfer. */
+export function resetBillingForTests(wait?: (ms: number) => Promise<void>): void {
   session = emptySession()
-  payments = createPayments(walletSigner(), hasAcceptedTerms)
+  payments = createPayments(walletSigner(), hasAcceptedTerms, wait)
   paint = () => {}
+  isGuarded = false
+}
+
+function connectedWallet(): Eip1193Provider {
+  const { provider } = walletState()
+  if (!provider) throw new Error('Connect a browser wallet first.')
+  return provider
 }
 
 function walletSigner(): Signer {
@@ -72,16 +92,14 @@ function walletSigner(): Signer {
       if (balance < BigInt(micros)) throw new Error(`This wallet has ${usdcText(balance)} on Base, and this payment needs ${dollars(micros)}. Nothing was signed.`)
       return account
     },
-    sign(account, typedData) {
-      const { provider } = walletState()
-      if (!provider) throw new Error('Connect a browser wallet first.')
-      return signTypedData(provider, account, typedData)
-    },
+    sign: async (account, typedData) => signTypedData(connectedWallet(), account, typedData),
+    prove: async (account, message) => signPersonalMessage(connectedWallet(), account, message, true),
+    send: async (account, data) => sendTransaction(connectedWallet(), account, getAddress(USDC_BASE), data, BASE_CHAIN_ID),
   }
 }
 
 const say = (slot: Slot, tone: Tone, text: string, txHash?: string | null) => { session.notes[slot] = { tone, text, txHash } }
-const messageOf = (err: unknown): string => walletError(err).replace('Nothing was sent.', 'Nothing was signed or charged.')
+const messageOf = (err: unknown): string => walletError(err).replace('Nothing was sent.', 'Nothing was charged.')
 
 async function act(slot: Slot, run: () => Promise<void>): Promise<void> {
   if (session.isWorking || !hasAcceptedTerms()) return
@@ -114,43 +132,111 @@ async function reloadUsdc(): Promise<void> {
   if (walletState().account === account) session.usdc = { account, micros }
 }
 
+/** Reads what the connected address is on Base. A read that fails does not take away what was known. */
+async function reloadKind(): Promise<void> {
+  const { provider, account, chainId } = walletState()
+  if (!provider || !account) return
+  if (session.kind?.account !== account) session.kind = { account, value: null }
+  const value = await readWalletKind(provider, account, chainId === BASE_CHAIN_ID)
+  if (session.kind?.account === account && (value !== 'unknown' || session.kind.value === null)) session.kind = { account, value }
+}
+
+/** Null while it is being read. */
+function walletKind(): WalletKind | null {
+  const { account } = walletState()
+  return account && session.kind?.account === account ? session.kind.value : null
+}
+
+/** How the connected wallet pays. A smart wallet has only one way. */
+function payMethod(): Method {
+  const { account } = walletState()
+  if (needsTransfer(walletKind())) return 'transfer'
+  return account && session.choice?.account === account ? session.choice.method : 'signed'
+}
+
+function choose(method: Method): void {
+  const { account } = walletState()
+  if (account) session.choice = { account, method }
+}
+
 const quietly = (work: Promise<void>): Promise<void> => work.catch(() => {})
 
-const STEPS: Record<Step, string> = {
+const STEPS: Record<Exclude<Step, 'confirm'>, string> = {
   wallet: 'Checking the wallet and its USDC balance on Base.',
   terms: 'Getting the payment terms and comparing them.',
   sign: 'Confirm the signature in your wallet. If no window opens, open the wallet yourself.',
   settle: 'Payment sent. Waiting for Base to confirm it. Keep this page open.',
+  prove: 'Sign the message in your wallet. It proves that this wallet is yours, and it moves nothing. If no window opens, open the wallet yourself.',
+  ready: 'Custos checks the message and the payment terms.',
+  send: 'Now confirm the USDC transfer in your wallet. Send it once.',
+  recheck: 'Asking Base about this transfer once more.',
 }
+const stepText = (step: Step, progress?: Progress): string =>
+  step === 'confirm' ? `Transfer sent. Base has confirmed it ${progress?.confirmations ?? 0} of ${progress?.needed ?? 0} times. Keep this page open until your checks are here.` : STEPS[step]
 
-function payment(slot: 'deposit' | 'plan', run: (onStep: (step: Step) => void) => Promise<Outcome>): Promise<void> {
+type OnStep = (step: Step, progress?: Progress) => void
+
+const FALLBACK_NOTE = 'This wallet cannot use the signed payment. You can pay with a normal USDC transfer instead, and this page now does that for this wallet.'
+
+function payment(slot: 'deposit' | 'plan' | 'claim', run: (onStep: OnStep) => Promise<Outcome>): Promise<void> {
   return act(slot, async () => {
-    const outcome = await run((step) => {
-      say(slot, 'muted', STEPS[step])
+    session.offer = null
+    const outcome = await run((step, progress) => {
+      say(slot, 'muted', stepText(step, progress), progress?.txHash)
       paint()
     })
     if (outcome.state === 'paid') {
       const { order, checks, txHash } = outcome
       const added = checks === null ? 'Your checks were added.' : `${number(checks)} checks were added.`
-      say(slot, 'safe', `Payment confirmed. ${order.kind === 'plan' ? `The ${order.plan.name} plan is active. ` : ''}${added}`, txHash)
+      // A claim can be for a transfer that was credited long ago. Then nothing was added now.
+      say(slot, 'safe', slot === 'claim' && outcome.isOld
+        ? `This transfer was credited before${checks === null ? '' : `, with ${number(checks)} checks`}. It counts once.`
+        : `Payment confirmed. ${order.kind === 'plan' ? `The ${order.plan.name} plan is active. ` : ''}${added}`, txHash)
     } else {
-      say(slot, outcome.state === 'refused' ? 'error' : 'warn', outcome.message)
+      const isFallback = outcome.state === 'refused' && outcome.isSignature === true
+      say(slot, outcome.state === 'refused' ? 'error' : 'warn', isFallback ? `${outcome.message} ${FALLBACK_NOTE}` : outcome.message, 'txHash' in outcome ? outcome.txHash : null)
       if (outcome.state === 'open' && session.account) session.account = { ...session.account, openDeposit: outcome.openDeposit }
+      if (isFallback) {
+        choose('transfer')
+        session.offer = outcome.order
+      }
     }
     paint()
     await Promise.all([quietly(reloadAccount()), quietly(reloadUsdc())])
   })
 }
 
-/** Why no payment can start now, or null. The page shows it next to the pay buttons. */
-export function paymentHold(): string | null {
+/** The newest transfer that is not credited, for the claim form. */
+const lastUnclaimed = (): Unclaimed | null => payments.unclaimed().at(-1) ?? null
+
+/** Whether the user still has to be asked about that one before a new payment. It may have been sent. */
+const isOwed = (): boolean => lastUnclaimed() !== null && lastUnclaimed() !== session.asked
+
+/** Pays for `order` the way this wallet can, or the way that was picked. */
+function pay(slot: 'deposit' | 'plan', order: Order, method = payMethod()): void {
+  const { key, account } = session
+  if (session.isWorking || paymentHold() !== null || !key || !account) return
+  if (isOwed()) {
+    if (!window.confirm(PAY_AGAIN)) return
+    session.asked = lastUnclaimed()
+  }
+  void payment(slot, (onStep) => (method === 'transfer' ? payments.transfer(order, key, account.accountId, onStep) : payments.pay(order, key, onStep)))
+}
+
+/**
+ * Why no payment can start now, or null. The page shows it next to the pay buttons. `isClaim` asks about a transfer that
+ * was sent already: it counts also while another payment of the account is open, and takes the place of a pending transfer.
+ */
+export function paymentHold(isClaim = false): string | null {
+  const pending = payments.pending()
   if (!hasAcceptedTerms()) return 'Accept the Terms of Use and the Privacy Policy to continue.'
   if (!session.key) return 'Create an account, sign in with email or load your API key first.'
   if (session.isUnsaved) return 'Save your new API key first, then press "I saved this key". Without the key, nobody can reach what you pay for.'
-  if (payments.pending() || session.account?.openDeposit) return 'An earlier payment is still being confirmed. Do not sign a new one yet.'
+  if (isClaim ? pending && pending.txHash === undefined : pending || session.account?.openDeposit) return 'An earlier payment is still being confirmed. Do not sign a new one yet.'
   if (!session.account) return 'Your account is not loaded yet. Press "Refresh account".'
   if (!session.account.primary) return 'This is an extra API key. Only the primary key, the one from when the account was created, can pay.'
   if (!walletState().account) return 'Connect a browser wallet first.'
+  if (!isClaim && walletKind() === null) return 'Checking how this wallet can pay.'
   return null
 }
 
@@ -214,8 +300,21 @@ function drawNote(slot: HTMLElement, note: Note | undefined): void {
   const boxed = note.tone === 'safe' || note.tone === 'warn'
   const line = el('p', { class: boxed ? '' : note.tone, text: note.text })
   const link = note.txHash ? [externalLink(txUrl(note.txHash), 'View the transaction on BaseScan')] : []
-  slot.append(boxed ? el('div', { class: `callout ${note.tone}`, children: [line, ...link] }) : line)
+  slot.append(...(boxed ? [el('div', { class: `callout ${note.tone}`, children: [line, ...link] })] : [line, ...link]))
 }
+
+const KIND_NAMES: Record<WalletKind, string> = { plain: 'Standard wallet', delegated: 'Smart wallet', contract: 'Smart contract wallet', unknown: 'Could not be read' }
+const SMART_NOTE = 'This is a smart wallet. The signed payment does not work with every smart wallet, so here you pay with a normal USDC transfer instead: you confirm it in this wallet, and Custos adds your checks when Base has confirmed it.'
+const UNKNOWN_NOTE = 'This page could not read whether this is a smart wallet. If its signature is refused, nothing is charged, and you can pay with a USDC transfer instead.'
+const WAYS: Record<Method, { name: string; text: string }> = {
+  signed: { name: 'Signed payment', text: 'You sign one message and need no Base ETH. Coinbase CDP sends the USDC and pays the gas.' },
+  transfer: { name: 'USDC transfer', text: 'Your wallet asks twice: first to sign a message that proves the wallet is yours, then to confirm a normal USDC transfer. You pay a small network fee in ETH on Base.' },
+}
+const TRANSFER_LINE = 'You pay with a normal USDC transfer from this wallet.'
+const CLAIM_INTRO = 'Use this when your wallet sent the transfer and your checks or your plan are not here, for example because this page was closed. Connect the wallet that sent it. This works for 7 days after the transfer.'
+const LINK_NOTE = 'Open the transfer in your wallet, view it on BaseScan and copy the link of that page. This page does not take the hash alone, because a private key looks the same. Never paste a private key here.'
+const PAID_FOR_NOTE = 'A claim cannot be changed later. If you paid for a plan, choose that plan. Claimed as prepaid checks, the transfer gives you no plan.'
+const CHOOSE = 'Choose what the transfer paid for.'
 
 /** Runs `draw` only when `value` is not the one of last time, so a repaint keeps the focus and the text selection. */
 function onChange<T>(draw: (value: T) => void): (value: T) => void {
@@ -227,12 +326,12 @@ function onChange<T>(draw: (value: T) => void): (value: T) => void {
   }
 }
 
-/** Asks before the tab closes while a key is not saved or a payment has no clear answer. */
+/** Asks before the tab closes while a key is not saved, a payment has no clear answer or a transfer is not credited. */
 function guardUnload(): void {
   if (isGuarded || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
   isGuarded = true
   window.addEventListener('beforeunload', (event) => {
-    if (session.isUnsaved || session.created.length > 0 || payments.busy() || payments.pending()) event.preventDefault()
+    if (session.isUnsaved || session.created.length > 0 || payments.busy() || payments.pending() || isOwed()) event.preventDefault()
   })
 }
 
@@ -240,7 +339,7 @@ export function renderBilling(root: HTMLElement): () => void {
   const gates = createGateScope()
   const connectGates = createGateScope()
   const live = () => el('div', { attrs: { 'aria-live': 'polite' } })
-  const slots: Record<Slot, HTMLElement> = { account: live(), wallet: live(), deposit: live(), plan: live(), keys: live(), apps: live() }
+  const slots: Record<Slot, HTMLElement> = { account: live(), wallet: live(), deposit: live(), plan: live(), claim: live(), keys: live(), apps: live() }
 
   const drawSlots = (Object.keys(slots) as Slot[]).map((slot) => [slot, onChange((note: Note | undefined) => drawNote(slots[slot], note))] as const)
 
@@ -284,6 +383,18 @@ export function renderBilling(root: HTMLElement): () => void {
   const toBase = button('Switch to Base', true)
   const readBalance = button('Refresh balance', true)
   const walletRow = el('div', { class: 'row', children: [toBase, readBalance] })
+  const ways = (Object.keys(WAYS) as Method[]).map((method) => {
+    const pick = button(WAYS[method].name)
+    pick.addEventListener('click', () => {
+      choose(method)
+      paint()
+    })
+    return [method, pick] as const
+  })
+  const wayRow = el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'How to pay' }, children: ways.map(([, pick]) => pick) })
+  const smartNote = el('p', { class: 'callout', text: SMART_NOTE })
+  const wayNote = el('p', { class: 'muted' })
+  const wayBox = el('div', { class: 'stack', children: [el('h3', { text: 'How to pay' }), smartNote, wayRow, wayNote] })
 
   // Prepaid checks
   const amount = input({ value: '1' })
@@ -299,14 +410,51 @@ export function renderBilling(root: HTMLElement): () => void {
   })
   const deposit = button('Deposit')
   const depositHold = el('p', { class: 'muted' })
-  const resendDeposit = button('Check payment status')
+  /** What can be done about a payment that is pending, next to the line about it. */
+  const waitButtons = (slot: 'deposit' | 'plan' | 'claim') => {
+    const [resend, forget] = [button('Check payment status'), button(FORGET_LABEL, true)]
+    resend.addEventListener('click', () => void payment(slot, (onStep) => payments.resend(onStep)))
+    forget.addEventListener('click', () => void payment(slot, (onStep) => payments.drop(onStep)))
+    return { resend, forget }
+  }
+  const waits = { deposit: waitButtons('deposit'), plan: waitButtons('plan'), claim: waitButtons('claim') }
+  /** Shown when the signature of the wallet was refused, for the same order. */
+  const offerButton = (slot: 'deposit' | 'plan') => {
+    const offer = button('Pay with a USDC transfer instead')
+    offer.addEventListener('click', () => { if (session.offer) pay(slot, session.offer, 'transfer') })
+    return offer
+  }
+  const offerDeposit = offerButton('deposit')
 
   // Plans
   const planGrid = el('div', { class: 'grid-3' })
   const planHold = el('p', { class: 'muted' })
-  const resendPlan = button('Check payment status')
+  const offerPlan = offerButton('plan')
   const loadPlans = button('Load plans', true)
   let subscribeButtons: HTMLButtonElement[] = []
+
+  // A transfer that was sent before. It has a panel of its own, because it can have paid for either.
+  const linkBox = input({ placeholder: 'https://basescan.org/tx/...' })
+  // The first option is no product, and it can be chosen: a claim is final, so the form never starts with a guess.
+  const paidBasics = [el('option', { text: 'Choose what it paid for', attrs: { value: '' } }), el('option', { text: 'Prepaid checks', attrs: { value: 'deposit' } })]
+  const paidFor = el('select', { children: paidBasics })
+  const sentAmount = input({ placeholder: '25.00' })
+  sentAmount.setAttribute('inputmode', 'decimal')
+  const sentField = field('Amount that you sent, in dollars', sentAmount, 'It has to be exactly the amount of the transfer.')
+  const claimTransfer = button('Claim transfer', true)
+  const claimHold = el('p', { class: 'muted' })
+  const claimBox = el('details', {
+    children: [
+      el('summary', { text: CLAIM_TITLE }),
+      el('div', {
+        class: 'stack billing-claim',
+        children: [
+          el('p', { text: CLAIM_INTRO }), field('BaseScan link of the transfer', linkBox, LINK_NOTE), field('What it paid for', paidFor, PAID_FOR_NOTE), sentField,
+          el('div', { class: 'row', children: [claimTransfer, waits.claim.resend, waits.claim.forget] }), claimHold, slots.claim,
+        ],
+      }),
+    ],
+  })
 
   // API keys
   const keysNote = el('p', { class: 'muted' })
@@ -323,13 +471,24 @@ export function renderBilling(root: HTMLElement): () => void {
   })
   const drawFacts = (account: AccountView | null) => facts.replaceChildren(...(account ? [accountFacts(account)] : []))
 
+  /** Starts the claim form with what is known about a transfer. What it paid for stays open when this page does not know it. */
+  const fillClaim = (item: Unclaimed | null) => {
+    const order = item?.order ?? null
+    linkBox.value = item?.txHash ? txUrl(item.txHash) : ''
+    paidFor.value = order === null ? '' : order.kind === 'plan' ? order.plan.id : 'deposit'
+    sentAmount.value = order?.kind === 'deposit' ? usd(order.micros) : ''
+    if (item) claimBox.open = true
+  }
+  const drawUnclaimed = onChange(fillClaim)
+
   const drawPlans = onChange((plans: PlanView[] | null) => {
     subscribeButtons = []
+    const chosen = paidFor.value
+    paidFor.replaceChildren(...paidBasics, ...(plans ?? []).map((plan) => el('option', { text: `The ${plan.name} plan for ${dollars(plan.priceMicros)}`, attrs: { value: plan.id } })))
+    paidFor.value = chosen
     planGrid.replaceChildren(...(plans ?? []).map((plan) => {
       const subscribe = button(`Subscribe to ${plan.name}`)
-      subscribe.addEventListener('click', () => {
-        if (paymentHold() === null) void payment('plan', (onStep) => payments.pay({ kind: 'plan', plan }, session.key!, onStep))
-      })
+      subscribe.addEventListener('click', () => pay('plan', { kind: 'plan', plan }))
       subscribeButtons.push(subscribe)
       return el('article', {
         class: 'panel stack billing-plan',
@@ -407,8 +566,24 @@ export function renderBilling(root: HTMLElement): () => void {
       return
     }
     const usdc = session.usdc?.account === account && onBase ? usdcText(session.usdc.micros) : onBase ? 'Not read yet' : 'Switch to Base to see it'
-    const rows: [string, string][] = [['Wallet', name || 'Browser wallet'], ['Address', account], ['Network', onBase ? 'Base' : 'Another network'], ['USDC on Base', usdc]]
+    const kind = walletKind()
+    const rows: [string, string][] = [
+      ['Wallet', name || 'Browser wallet'], ['Address', account], ['Wallet type', kind ? KIND_NAMES[kind] : 'Checking'], ['Network', onBase ? 'Base' : 'Another network'], ['USDC on Base', usdc],
+    ]
     walletFacts.replaceChildren(el('dl', { class: 'billing-facts', children: rows.flatMap(([label, value]) => [el('dt', { text: label }), el('dd', { text: value })]) }))
+  }
+
+  const drawWays = () => {
+    const [kind, method] = [walletKind(), payMethod()]
+    const isSmart = needsTransfer(kind)
+    wayBox.hidden = kind === null
+    smartNote.hidden = !isSmart
+    wayRow.hidden = isSmart
+    wayNote.textContent = kind === 'unknown' && method === 'signed' ? UNKNOWN_NOTE : WAYS[method].text
+    for (const [way, pick] of ways) {
+      pick.className = way === method ? 'button chain-choice' : 'button ghost chain-choice'
+      pick.setAttribute('aria-pressed', String(way === method))
+    }
   }
 
   /** What the amount field holds, in micro USD, or null when it is not a deposit the API takes. */
@@ -425,6 +600,20 @@ export function renderBilling(root: HTMLElement): () => void {
       deposit.textContent = 'Deposit'
       return null
     }
+  }
+
+  /** What the claim form says the transfer paid for, or what is missing. Only what was chosen counts, and nothing stands in for it. */
+  const claimed = (): { order: Order } | { missing: string } => {
+    if (paidFor.value === 'deposit') {
+      try {
+        return { order: { kind: 'deposit', micros: depositMicros(sentAmount.value) } }
+      } catch (err) {
+        return { missing: messageOf(err) }
+      }
+    }
+    const plan = session.plans?.find((item) => item.id === paidFor.value)
+    if (plan) return { order: { kind: 'plan', plan } }
+    return { missing: session.plans ? CHOOSE : `${CHOOSE} The plans are not loaded. If it paid for a plan, press "Load plans" first.` }
   }
 
   const draw = () => {
@@ -446,17 +635,34 @@ export function renderBilling(root: HTMLElement): () => void {
     reminder.textContent = account?.reminder ?? ''
 
     drawWallet()
+    drawWays()
+    drawPlans(plans)
+    // After the plans, because it chooses one of them. Not while a payment runs, which can be the claim in the form.
+    if (!payments.busy()) drawUnclaimed(lastUnclaimed())
 
     const micros = chosenAmount()
     deposit.disabled = busy || hold !== null || micros === null
+    // While a payment runs, its own line says how far it is.
+    const line = payments.busy() ? '' : hold ?? (payMethod() === 'transfer' ? TRANSFER_LINE : '')
     for (const text of [depositHold, planHold]) {
-      text.hidden = hold === null
-      text.textContent = hold ?? ''
+      text.hidden = line === ''
+      text.textContent = line
     }
-    resendDeposit.hidden = pending?.order.kind !== 'deposit'
-    resendPlan.hidden = pending?.order.kind !== 'plan'
+    for (const [slot, { resend, forget }] of Object.entries(waits)) {
+      resend.hidden = slot !== (pending?.isClaim ? 'claim' : pending?.order.kind)
+      // Only a transfer can be cancelled in the wallet. A signed payment is out of its hands.
+      forget.hidden = resend.hidden || pending?.txHash === undefined
+    }
+    offerDeposit.hidden = session.offer?.kind !== 'deposit'
+    offerPlan.hidden = session.offer?.kind !== 'plan'
 
-    drawPlans(plans)
+    const claim = claimed()
+    const claimLine = paymentHold(true) ?? ('missing' in claim ? claim.missing : null)
+    sentField.hidden = paidFor.value !== 'deposit'
+    claimTransfer.disabled = busy || claimLine !== null
+    claimHold.hidden = claimLine === null || payments.busy()
+    claimHold.textContent = claimLine ?? ''
+
     loadPlans.hidden = plans !== null
     for (const item of subscribeButtons) item.disabled = busy || hold !== null
 
@@ -477,7 +683,8 @@ export function renderBilling(root: HTMLElement): () => void {
 
     disconnect.disabled = busy || !isOwner
     email.setDisabled(busy)
-    for (const item of [create, loadKey, saved, refresh, signOut, toBase, readBalance, resendDeposit, resendPlan, loadPlans, ...revokeButtons]) item.disabled = busy
+    for (const item of [create, loadKey, saved, refresh, signOut, toBase, readBalance, loadPlans, ...Object.values(waits).flatMap(({ resend, forget }) => [resend, forget]), ...ways.map(([, pick]) => pick), ...revokeButtons]) item.disabled = busy
+    for (const item of [offerDeposit, offerPlan]) item.disabled = busy || hold !== null
     for (const [slot, drawSlot] of drawSlots) drawSlot(notes[slot])
   }
   paint = draw
@@ -510,15 +717,20 @@ export function renderBilling(root: HTMLElement): () => void {
   refresh.addEventListener('click', () => void act('account', reloadAccount))
   signOut.addEventListener('click', () => {
     if (session.isWorking) return
-    const warning = payments.pending()
-      ? 'Your last payment is not confirmed yet. If you sign out, this page forgets the signed payment and cannot check it again. Sign out anyway?'
+    const pending = payments.pending()
+    const warning = pending
+      ? pending.txHash
+        ? 'Your transfer is not credited yet. If you sign out, this page stops asking for it. You can claim it later with its BaseScan link. Sign out anyway?'
+        : 'Your last payment is not confirmed yet. If you sign out, this page forgets the signed payment and cannot check it again. Sign out anyway?'
       : session.isUnsaved || session.created.length > 0
         ? 'You have a new API key that is not marked as saved. It cannot be shown again. Sign out anyway?'
         : null
     if (warning && !window.confirm(warning)) return
     const { key, email: address, expiresAt } = session
     payments.forget()
-    session = { ...emptySession(), plans: session.plans, usdc: session.usdc }
+    // What is about the wallet stays: it is still connected. So do the transfers without a credit, which are in `payments`.
+    const { plans, usdc, kind, choice } = session
+    session = { ...emptySession(), plans, usdc, kind, choice }
     keyBox.value = ''
     keyName.value = ''
     email.reset()
@@ -545,11 +757,23 @@ export function renderBilling(root: HTMLElement): () => void {
   amount.addEventListener('input', () => paint())
   deposit.addEventListener('click', () => {
     const micros = chosenAmount()
-    if (micros === null || paymentHold() !== null) return
-    void payment('deposit', (onStep) => payments.pay({ kind: 'deposit', micros }, session.key!, onStep))
+    if (micros !== null) pay('deposit', { kind: 'deposit', micros })
   })
-  resendDeposit.addEventListener('click', () => void payment('deposit', (onStep) => payments.resend(onStep)))
-  resendPlan.addEventListener('click', () => void payment('plan', (onStep) => payments.resend(onStep)))
+  paidFor.addEventListener('change', () => paint())
+  sentAmount.addEventListener('input', () => paint())
+  claimTransfer.addEventListener('click', () => {
+    const { key, account } = session
+    const claim = claimed()
+    if (session.isWorking || paymentHold(true) !== null || 'missing' in claim || !key || !account) return
+    const { order } = claim
+    const question = prepaidQuestion(order, session.plans)
+    if (question !== null && !window.confirm(question)) return
+    void payment('claim', (onStep) => payments.claim(order, key, account.accountId, linkBox.value, onStep)).then(() => {
+      if (session.notes.claim?.tone !== 'safe') return
+      fillClaim(lastUnclaimed())
+      paint()
+    })
+  })
   addKey.addEventListener('click', () => void act('keys', async () => {
     const created = await createKey(session.key!, keyName.value)
     session.created = [...session.created, created]
@@ -569,10 +793,11 @@ export function renderBilling(root: HTMLElement): () => void {
   const readPlans = async () => { session.plans = await fetchPlans() }
   loadPlans.addEventListener('click', () => void act('plan', readPlans))
 
-  /** A new account or network. The old balance is not shown for it, because it carries its account. */
+  /** A new account or network. The old balance is not shown for it, because it carries its account. So does the wallet type. */
   function onWallet(): void {
     paint()
     void quietly(reloadUsdc()).then(() => paint())
+    void reloadKind().then(() => paint())
   }
 
   const section = (title: string, children: HTMLElement[]) => el('section', { class: 'panel stack', children: [el('h2', { text: title }), ...children] })
@@ -581,20 +806,22 @@ export function renderBilling(root: HTMLElement): () => void {
     children: [
       el('section', { class: 'page-head', children: [el('h1', { text: 'Billing' }), el('p', { text: BILLING_INTRO })] }),
       section('Account', [signedOut, signedIn, slots.account]),
-      section('Wallet', [el('p', { text: 'Payments are in USDC on Base mainnet. Connect the browser wallet that holds it.' }), connectSlot, connectError, walletFacts, walletRow, slots.wallet]),
+      section('Wallet', [el('p', { text: 'Payments are in USDC on Base mainnet. Connect the browser wallet that holds it.' }), connectSlot, connectError, walletFacts, walletRow, slots.wallet, wayBox]),
       section('Prepaid checks', [
         el('p', { text: DEPOSIT_INTRO }),
         el('div', { class: 'row', attrs: { role: 'group', 'aria-label': 'Quick amounts' }, children: quick }),
         el('label', { class: 'field billing-amount', children: [el('span', { text: 'Amount in dollars' }), amount, amountHint] }),
-        el('div', { class: 'row', children: [deposit, resendDeposit] }),
+        el('div', { class: 'row', children: [deposit, waits.deposit.resend, waits.deposit.forget, offerDeposit] }),
         depositHold,
         slots.deposit,
       ]),
-      section('30 day plans', [el('p', { text: PLANS_INTRO }), planGrid, el('div', { class: 'row', children: [loadPlans, resendPlan] }), planHold, slots.plan]),
+      section('30 day plans', [el('p', { text: PLANS_INTRO }), planGrid, el('div', { class: 'row', children: [loadPlans, waits.plan.resend, waits.plan.forget, offerPlan] }), planHold, slots.plan]),
+      el('section', { class: 'panel stack', children: [claimBox] }),
       section('API keys', [keysNote, createdSlot, keyList, addForm, slots.keys]),
       section('Connected apps', [el('p', { text: APPS_INTRO }), el('div', { class: 'row', children: [disconnect] }), slots.apps]),
       section('Security and gas', [
         el('p', { text: NO_GAS_NOTE }),
+        el('p', { text: TRANSFER_NOTE }),
         el('p', { text: NO_KEYS_NOTE }),
         el('p', { text: TERMS_CHECK_NOTE }),
         el('dl', {
@@ -602,7 +829,7 @@ export function renderBilling(root: HTMLElement): () => void {
           children: ([['Recipient', PAY_TO], ['Token', `USDC, ${USDC_BASE}`], ['Network', `Base, ${BASE_NETWORK}`]] as const)
             .flatMap(([name, value]) => [el('dt', { text: name }), el('dd', { text: value })]),
         }),
-        el('p', { children: ['A plain transfer to that address is not credited. Read the ', routeLink('/terms', 'Terms of Use'), ' and the ', routeLink('/docs', 'Docs'), '.'] }),
+        el('p', { children: [`A USDC transfer that was sent outside this page is not credited by itself. The wallet that sent it can claim it under "${CLAIM_TITLE}". Read the `, routeLink('/terms', 'Terms of Use'), ' and the ', routeLink('/docs', 'Docs'), '.'] }),
       ]),
     ],
   }))

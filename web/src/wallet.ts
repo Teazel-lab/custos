@@ -151,13 +151,14 @@ export async function sendTransaction(
 
 /**
  * Asks the wallet for an EIP-191 personal_sign of `message`. The user reads and approves it in the wallet.
- * No key leaves the wallet, and nothing is sent on-chain.
+ * No key leaves the wallet, and nothing is sent on-chain. A smart wallet can return more than the 65 bytes of a key, which
+ * is an error unless `isLongFine`.
  */
-export async function signPersonalMessage(provider: Eip1193Provider, account: Address, message: string): Promise<string> {
+export async function signPersonalMessage(provider: Eip1193Provider, account: Address, message: string, isLongFine = false): Promise<string> {
   const current = firstAccount(asAccounts(await provider.request({ method: 'eth_accounts' })))
   if (!current || current !== account) throw new Error('The wallet account changed. Connect again. Nothing was signed.')
   const signature = await provider.request({ method: 'personal_sign', params: [stringToHex(message), account] })
-  if (typeof signature !== 'string' || !/^0x[0-9a-fA-F]{130}$/.test(signature)) throw new Error('The wallet did not return a signature.')
+  if (typeof signature !== 'string' || !(isLongFine ? /^0x(?:[0-9a-fA-F]{2}){65,}$/ : /^0x[0-9a-fA-F]{130}$/).test(signature)) throw new Error('The wallet did not return a signature.')
   return signature
 }
 

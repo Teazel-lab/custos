@@ -1153,6 +1153,7 @@ With the flag on, each account gets 25 free checks per UTC calendar month. After
 | `POST /v1/deposit` | Primary | Adds prepaid checks with an [x402](https://www.x402.org) payment. |
 | `GET /v1/plans` | No | The plans with price, checks, key cap and rate limit, the wallet, and the rules. |
 | `POST /v1/subscribe` | Primary | Pays for a plan with an x402 payment. Body: `{"plan":"starter"}`, `"team"` or `"company"`. |
+| `POST /v1/deposit/transfer`, `POST /v1/subscribe/transfer` | Primary | The same two with a normal USDC transfer, for wallets whose x402 signature USDC may refuse. See **Direct transfers** below. |
 | `GET /v1/account/keys` | Primary | The API keys of the account: `id`, `name`, `primary`, `status` (`active` or `paused`), `createdAt`. Never a key. |
 | `POST /v1/account/keys` | Primary | Adds an API key. Optional body: `{"name":"agent 1"}`. The key is shown once. |
 | `DELETE /v1/account/keys/:id` | Primary | Revokes an extra key for good. |
@@ -1198,7 +1199,7 @@ If the billing database fails, or does not answer within 2 seconds, a request wi
 0x46812349266F3D638871080CdF10e8502DC57d03
 ```
 
-The address is a constant in the code, so no setting can redirect a payment. A plain transfer to it is not credited: a payment must go through its endpoint, which is how Custos knows the account.
+The address is a constant in the code, so no setting can redirect a payment. A plain transfer to it is not credited by itself: a payment must go through its endpoint, or be claimed as a direct transfer (below), which is how Custos knows the account.
 
 - Recipient, network, asset, amount and dates are compared first. Then the facilitator verifies the signature, the payment is reserved in D1, the facilitator settles it, and the account is credited. Any error, timeout or mismatch means no credit.
 - One payment (payer and EIP-3009 nonce) is credited at most once, to one account, also when it is sent many times at once. Sending a credited payment again returns `already_credited`.
@@ -1231,6 +1232,37 @@ The rules:
 - **A smaller plan** can start when the current one has ended. Until then the answer is the same `409`.
 - **Two payments at once.** A plan payment is reserved only while the account has no other open payment and its plan allows the change, in one D1 statement. The other payment is not settled.
 
+**Direct transfers.** When there is code at the address of the payer, USDC on Base asks that code about the signature. So x402 can fail with `invalid_exact_evm_payload_signature` for a wallet with an EIP-7702 delegation, as Phantom sets up, and for a contract wallet. `POST /v1/deposit/transfer` and `POST /v1/subscribe/transfer` take a normal ERC-20 `transfer` instead, which the buyer sends from their own wallet. `/billing` uses them for every wallet that has code at its address. Some of those could sign too, because their code accepts the signature, as the smart accounts of MetaMask do, but the page does not tell them apart. Agents and plain wallets keep using x402, which has not changed.
+
+The body has `amountUsd` or `plan`, and a proof that the wallet belongs to the account: `from`, `nonce`, `issuedAt` and `signature`. The wallet signs the Sign-In with Ethereum message that `proofMessage` in `api/src/billing/proof.ts` builds (`personal_sign`, or ERC-1271 for a contract wallet). Everybody can see a transfer on the chain, and this message names the account, so nobody can claim the transfer of somebody else.
+
+1. Without `txHash`, the request checks the proof, the order and the connection to Base. It answers `ready` with `payTo`, `asset`, `network` and `amountAtomic`, and writes nothing. Do this first, because a transfer cannot be taken back.
+2. Send the transfer, then the same request with its `txHash`. The answer is `202` `pending` until the transfer has 100 confirmations, about 20 seconds with the 200 ms blocks of Base, and then `credited` or `activated` with the same credit as x402.
+
+A transfer counts when all of this is true:
+
+- `eth_chainId` of the RPC (`RPC_URL_8453`) is 8453, the receipt has status 1, and its block has 100 confirmations and is still part of the chain.
+- The USDC contract itself emitted a `Transfer` from `from` to the wallet above of exactly the amount or the price. Events of other contracts are ignored, and two transfers are not added up. One that a contract made with `transferFrom` counts too.
+- The transaction is not the settlement of an x402 payment (`AuthorizationUsed`), which its own request credits, and it is at most 7 days old.
+- Its hash was not used before. `tx_hash` is unique, and the transfer is written and credited in one D1 transaction, so copies that race credit it once. The same request again gets `already_credited` or `already_activated`. Another account, amount or plan gets `409` `payment_already_used`.
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| 202 | `transfer_pending`, `transfer_not_found` | Not confirmed often enough, or not known to Base yet. Send the same request again in about 10 seconds. |
+| 403 | `wallet_proof_invalid`, `wallet_proof_expired` | The proof is not by the wallet in `from`, or `issuedAt` is more than 2 days away. Sign a new one. |
+| 409 | `plan_change_not_allowed`, `transfer_waiting` | The plan cannot start now, or an earlier plan payment is not finished. |
+| 422 | `transfer_mismatch`, `transfer_failed`, `transfer_too_old`, `signed_payment` | The transaction does not pay for this order. The text says why. |
+| 502, 503 | `base_unavailable`, `billing_unavailable` | Base or D1 did not answer. Send the same request again later, and no second transfer. |
+
+A refused transfer is not on record, so it can still be claimed for the order that it fits. What nobody can claim needs support: see **Unmatched transfers** below.
+
+A claim is final. A transfer of $109 can be a payment for `team` or a deposit, and only its owner knows which. Claimed as a deposit it gives prepaid checks and no plan, and its hash is used up. Only an operator can still correct that, while the balance is there (step 6 of **Unmatched transfers**). So nothing may lead the buyer of a plan to a deposit:
+
+- When a transfer of exactly the price of a plan is refused, the answer names that plan first, and a deposit only for those who want no plan.
+- On `/billing`, the form for a transfer that was sent before starts without a choice. The page fills in what it paid for only when the page itself sent it. It asks once more before it claims the price of a plan as prepaid checks.
+
+When Base does not know a transfer, for example because it was cancelled in the wallet, `/billing` can forget it without a reload. It asks Base once more first, and keeps waiting when Base has it or cannot be read. The link stays in the form, because the transfer can still arrive, and the page asks before the next payment.
+
 **API keys.** The key from `POST /v1/accounts` is the primary key. It always works, it cannot be revoked, and only it can deposit, pay for plans and list, add or revoke keys. With an extra key those routes answer `403` `primary_key_required`, and a payment on the request is neither verified nor settled. So a leaked extra key cannot make or revoke keys, and cannot leave a payment open that would close the account for new ones. Extra keys can run checks and read the balance. All keys share the plan, the free checks and the prepaid balance of the account. Custos stores only the SHA-256 hash of a key.
 
 - The cap counts the primary key and every extra key that is not revoked. At the cap, `POST /v1/account/keys` answers `409` `key_limit_reached`. Without a plan, and on `starter`, the cap is 1.
@@ -1251,7 +1283,7 @@ To set it up again, for example in another Cloudflare account:
 
 1. `cd api && npx wrangler d1 create custos-billing`. Answer no if it offers to edit the config.
 2. In `api/wrangler.jsonc`, put the printed id in `database_id` under `d1_databases`. Wrangler does not deploy a binding whose database does not exist.
-3. `npx wrangler d1 migrations apply custos-billing --remote`. This runs every file in `api/migrations` that the database does not have yet. `0002_subscriptions.sql` only adds columns and a table, so it also fits a database with accounts in it, and `0003_oauth_and_email_auth.sql` only adds tables. Always apply it before deploying a Worker that needs it.
+3. `npx wrangler d1 migrations apply custos-billing --remote`. This runs every file in `api/migrations` that the database does not have yet. `0002_subscriptions.sql` only adds columns and a table, so it also fits a database with accounts in it, and `0003_oauth_and_email_auth.sql` only adds tables. `0004_direct_transfers.sql` only adds the columns `method` and `payer` to `deposits`. Without it x402 works, and the two transfer routes answer `503` before anybody is asked to pay. Always apply a new file before deploying a Worker that needs it.
 4. Set the facilitator credentials, as described next.
 5. Read the procedure for unresolved deposits below. Then check `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and `BILLING_ENABLED` in `vars` and run `npx wrangler deploy`. A variable set only in the dashboard is lost on the next deploy.
 
@@ -1298,6 +1330,8 @@ When something is wrong, remove `BILLING_ENABLED` and deploy this version again,
    WHERE status <> 'credited' AND status IN ('settling', 'unresolved')
    ORDER BY updated_at LIMIT 100;
    ```
+
+   A `payment_id` that starts with `base:tx:` is a direct transfer that was put on record by hand and is not credited yet. The steps here do not fit it: go to step 5 of **Unmatched transfers** below.
 
    A row that has been `settling` for more than 10 minutes was left behind by a request that died. Make it `unresolved` first. No row in the answer means that it has changed in the meantime: start again.
 
@@ -1354,7 +1388,7 @@ When something is wrong, remove `BILLING_ENABLED` and deploy this version again,
    - The next log is a `Transfer` from the same USDC contract, from the payer, to `0x46812349266F3D638871080CdF10e8502DC57d03`. Compare every character.
    - The value of that `Transfer` is exactly `amount_micros` (one USDC atomic unit is one micro-USD). The receipt shows it in hex: `cast to-dec <data>`.
 
-   A USDC transfer of the right amount without the matching nonce is not proof. It can belong to another deposit, or be a plain transfer, which is not credited.
+   A USDC transfer of the right amount without the matching nonce is not proof. It can belong to another deposit, or be a direct transfer, which is a payment of its own.
 
 4. Credit it. When step 1 shows a `plan`, go to step 8 instead: the statements here change nothing for a plan payment. Run both statements together, in one command. The first one marks the deposit as credited, only while it is still `unresolved`. The second one brings the balance up to date: `credited_micros` is the total that was ever added to this account, and only what it lacks compared with the credited deposits is added, to both columns at once. Once the two are equal it adds nothing, so the command credits once, however often it is run. `tx_hash` is unique, so one transaction cannot pay for two deposits.
 
@@ -1460,6 +1494,119 @@ When something is wrong, remove `BILLING_ENABLED` and deploy this version again,
 
    Never change `plan`, `plan_checks` or `plan_expires_at` with a statement of your own. Close and reopen a plan payment with step 5.
 
+**Unmatched transfers (operator procedure).** This is for a normal USDC transfer that reached the wallet above and that its owner cannot claim. The API and `/billing` send these people to hello@custosprotocol.com with the transaction hash. When it can still be claimed, let its owner do that: with the wallet that sent it, for exactly the amount or the plan that it paid for, at most 7 days after it was sent. The rest is done by hand, one transfer at a time, with the same tools as above.
+
+| What happened | What to do |
+| --- | --- |
+| It is more than 7 days old (`transfer_too_old`), its plan could not start in time (`plan_change_not_allowed`), or it is next to a signed payment (`signed_payment`) | Steps 1 to 5. |
+| It came from an exchange, or from a wallet that cannot sign | Steps 1 to 5. Step 3 decides. |
+| Another transfer of the same transaction was credited (`payment_already_used`) | Steps 1 to 5, with the log index from step 2. |
+| It was credited as prepaid checks, and it paid for a plan | Step 1, then step 6. |
+| It is less than $1 | It cannot be credited. The table takes no deposit under $1, so there can be no row that stops a second credit. Do not change that rule for it, and do not add the amount to a balance. |
+| It is another token, or on another network | It is not a payment, and it cannot be credited. |
+
+Never credit a transfer that is not on record. The row in `deposits` is what stops a second credit, by you or by its owner, who can claim it on the page at the same time. In the statements below, `<tx>` is the transaction hash. `<id>` is the same hash, except in the case that step 2 describes.
+
+1. Check whether the transaction is on record, as a transfer or as an x402 payment.
+
+   ```sql
+   SELECT payment_id, account_id, amount_micros, plan, status, method, payer, tx_hash
+   FROM deposits
+   WHERE instr(tx_hash, lower('<tx>')) = 1 OR instr(payment_id, 'base:tx:' || lower('<tx>')) = 1;
+   ```
+
+   - No row: go on with step 2.
+   - A `credited` row with the sender (`payer`) and the amount of this transfer: it was credited already, to `account_id`, for `plan` or, without one, as prepaid checks. Do not credit it again. When that is the wrong product, go to step 6.
+   - A `credited` row for something else: the transaction has several transfers. Go on with step 2, and note the log index there.
+   - An `unresolved` row: a credit by hand was not finished. Go to step 5.
+   - A `failed` row: it was closed and never credited, and it stands in the way of every claim. Take it back with the second statement of step 4, then start again.
+
+2. Read the transaction on Base.
+
+   ```bash
+   RPC=<Base RPC URL>
+   cast chain-id --rpc-url "$RPC"
+   cast block finalized --field number --rpc-url "$RPC"
+   cast receipt <tx> --rpc-url "$RPC"
+   ```
+
+   The first command must print `8453`. Go on only when all of this is true in the receipt:
+
+   - `status` is 1, and `blockNumber` is not above the number that the second command prints, so the transaction is final.
+   - One of its logs is a `Transfer` of the USDC contract `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`. Its topics are `0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef`, the sender, and `0x46812349266F3D638871080CdF10e8502DC57d03`. Compare every character.
+   - The log before it is not an `AuthorizationUsed` (`0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5`) of the same sender. That is an x402 payment: use the procedure for unresolved deposits.
+
+   Note the sender as `<from>`, the value as `<amount_micros>` (`cast to-dec <data>`), and the `logIndex`. When step 1 shows a row for another transfer of this transaction, `<id>` is the hash, a colon and the `logIndex` exactly as the receipt shows it, such as `0x12ab...:0x183`. In every other case `<id>` is the hash alone, because with the long form its owner could still claim the hash on the page and be credited twice. Step 4 refuses the long form while the hash is free.
+
+3. Make sure whose transfer it is and what it paid for. Everybody can see it on the chain, so an email with the right hash proves nothing. And only its owner knows what it was for: ask, and never decide it from the amount.
+
+   **Its owner has the wallet in `<from>`.** Ask them to sign exactly this text with it, for example with the Verified Signatures tool of BaseScan, and to send you the signature. They do not have to publish it there. The account id is on `/billing`. Never ask for a private key or a seed phrase.
+
+   ```text
+   Credit transaction <tx> to Custos account <account_id> as <prepaid checks, the starter plan, the team plan or the company plan>.
+   ```
+
+   The first command checks it for a wallet with a key, also for one with an EIP-7702 delegation. The second one is for a contract wallet and must print `0x1626ba7e`.
+
+   ```bash
+   cast wallet verify --address <from> "<text>" <signature>
+   cast call <from> 'isValidSignature(bytes32,bytes)(bytes4)' "$(cast hash-message "<text>")" <signature> --rpc-url "$RPC"
+   ```
+
+   **It came from an exchange.** Then `<from>` belongs to the exchange, nobody else can sign with it, and there is no proof on the chain. Ask for the record of the withdrawal, with the transaction hash, the amount and the time. It can be forged, so the decision is yours. Wait until the transfer is 7 days old, so that somebody with a better claim can write too. Credit nothing when two people ask for the same transfer, or when you are in doubt. Do not send USDC back to `<from>`, because it would not reach the customer.
+
+4. Put it on record. `<product>` is `deposit`, `starter`, `team` or `company`. A plan needs exactly its price, and every other amount can only be a deposit.
+
+   ```sql
+   INSERT INTO deposits (payment_id, account_id, amount_micros, status, created_at, updated_at, plan, plan_quota, method, payer)
+   SELECT 'base:tx:' || lower('<id>'), a.id, p.price, 'unresolved', unixepoch() * 1000, unixepoch() * 1000, p.plan, p.checks, 'transfer', lower('<from>')
+   FROM accounts AS a, (
+     SELECT 'deposit' AS product, NULL AS plan, NULL AS checks, <amount_micros> AS price
+     UNION ALL SELECT 'starter', 'starter', 6000, 29000000
+     UNION ALL SELECT 'team', 'team', 23000, 109000000
+     UNION ALL SELECT 'company', 'company', 47000, 229000000
+   ) AS p
+   WHERE a.id = '<account_id>' AND p.product = '<product>' AND p.price = <amount_micros>
+     AND NOT EXISTS (SELECT 1 FROM deposits WHERE tx_hash = lower('<id>'))
+     AND (lower('<id>') = lower('<tx>') OR EXISTS (SELECT 1 FROM deposits WHERE tx_hash = lower('<tx>')))
+   ON CONFLICT DO NOTHING
+   RETURNING payment_id, account_id, amount_micros, plan, plan_quota;
+   ```
+
+   It returns one row. No row means that nothing was written: the account does not exist, the amount is not the price of that plan, or the transaction is on record. Go back to step 1 then.
+
+   Nothing is credited yet. From here on the page and the API credit nothing for this transaction, and the account gets no new payment terms until step 5 is done. Compare the row with what its owner signed. When the account or the product is wrong, take it back and start again. This is the only row of `deposits` that may be deleted, and only while nothing was credited for it:
+
+   ```sql
+   DELETE FROM deposits
+   WHERE payment_id = 'base:tx:' || lower('<id>') AND method = 'transfer' AND status IN ('unresolved', 'failed') AND tx_hash IS NULL
+     AND NOT EXISTS (SELECT 1 FROM accounts WHERE id = deposits.account_id AND plan_payment_id = deposits.payment_id)
+   RETURNING payment_id, account_id;
+   ```
+
+5. Credit it with the command of step 4 for unresolved deposits above, or of step 8 for a plan. There, `<payment_id>` is `base:tx:<id>` in lower case, and `<tx>` is `<id>`. Both commands credit once, however often they are run. They do not ask how old the transfer is, and the plan starts at once. Read the result as described there, tell the owner, and keep the signature with your own records.
+
+6. A transfer that paid for a plan and was claimed as prepaid checks can still be turned into that plan, while the account has at least that much prepaid balance. It has to be exactly the price of the plan. Prove with step 3 that its owner wants this, then run both statements together, in one command. `<payment_id>` is the one from step 1, and `<plan>` is `starter`, `team` or `company`. The first statement takes the amount off the balance. The second one makes the deposit an open payment for the plan, only when the first one has been applied.
+
+   ```sql
+   UPDATE accounts SET prepaid_micros = accounts.prepaid_micros - d.amount_micros, credited_micros = accounts.credited_micros - d.amount_micros
+   FROM deposits AS d
+   WHERE d.payment_id = '<payment_id>' AND d.status = 'credited' AND d.method = 'transfer' AND d.plan IS NULL AND accounts.id = d.account_id
+     AND d.amount_micros = CASE '<plan>' WHEN 'starter' THEN 29000000 WHEN 'team' THEN 109000000 WHEN 'company' THEN 229000000 END
+     AND accounts.prepaid_micros >= d.amount_micros
+     AND accounts.credited_micros = (SELECT SUM(amount_micros) FROM deposits WHERE account_id = accounts.id AND status = 'credited' AND plan IS NULL)
+   RETURNING id, prepaid_micros, credited_micros;
+   UPDATE deposits SET status = 'unresolved', tx_hash = NULL, updated_at = unixepoch() * 1000, plan = '<plan>',
+     plan_quota = CASE '<plan>' WHEN 'starter' THEN 6000 WHEN 'team' THEN 23000 WHEN 'company' THEN 47000 END
+   WHERE payment_id = '<payment_id>' AND status = 'credited' AND method = 'transfer' AND plan IS NULL
+     AND amount_micros = CASE '<plan>' WHEN 'starter' THEN 29000000 WHEN 'team' THEN 109000000 WHEN 'company' THEN 229000000 END
+     AND amount_micros = (SELECT SUM(o.amount_micros) FROM deposits AS o WHERE o.account_id = deposits.account_id AND o.status = 'credited' AND o.plan IS NULL)
+       - (SELECT credited_micros FROM accounts WHERE id = deposits.account_id)
+   RETURNING payment_id, status, plan, plan_quota;
+   ```
+
+   Each statement returns one row. If the command ends in an error, or only the first statement returned a row, run exactly the same command again. If neither returns a row, nothing was changed: the amount is not the price of the plan, or the account has less than that left. Its owner can deposit what is missing first. Then start the plan with step 8 for unresolved deposits, with the same `<payment_id>` and the `tx_hash` from step 1 as `<tx>`. There is no way back from a plan to prepaid checks, because its checks and its days are one with what the account had before.
+
 For local work, the D1 binding and the variables come from `api/wrangler.jsonc`, so `npx wrangler dev` starts with billing on. Run `npx wrangler d1 migrations apply custos-billing --local` first: the local database is separate and starts empty. A value in `api/.dev.vars` overrides the one in `vars`, so `BILLING_ENABLED=false` there turns billing off locally, and `BILLING_ALLOW_KEYLESS=true` answers local checks without an API key. The facilitator is the real one: with CDP keys in `api/.dev.vars`, a local payment moves real USDC on Base.
 
 ### Sign in with email and OAuth
@@ -1483,7 +1630,7 @@ Both need billing on. In a deployment with billing off these routes answer `404`
 | --- | --- | --- |
 | Primary API key `custos_...` | For good | Everything. |
 | Extra API key `custos_...` | Until revoked | Checks and the balance. |
-| Website session `custos_web_...` | 7 days | Everything on `/v1/account`, `/v1/account/keys`, `/v1/account/connections`, `/v1/deposit`, `/v1/subscribe` and `/oauth/approve`. No checks and no hosted MCP. |
+| Website session `custos_web_...` | 7 days | Everything on `/v1/account`, `/v1/account/keys`, `/v1/account/connections`, `/v1/deposit`, `/v1/subscribe`, their `/transfer` routes and `/oauth/approve`. No checks and no hosted MCP. |
 | OAuth access token `custos_oat_...` | 1 hour | Checks and the balance, over REST and hosted MCP. |
 | OAuth refresh token `custos_ort_...` | 30 days, replaced on each use | A new access token. |
 
@@ -1511,7 +1658,7 @@ Put secrets in `.dev.vars` for local dev, or in production with `wrangler secret
 | `RPC_URL_97` | Recommended | Plain JSON-RPC for chain 97. Alchemy testnet looks like `https://bnb-testnet.g.alchemy.com/v2/<key>`. If empty, chain 97 uses `https://bsc-testnet.publicnode.com`. |
 | `TRACE_RPC_URL_56` | Recommended on mainnet | `debug_traceCall` with `callTracer` and `withLog`. Primary path on mainnet. Alchemy Pay As You Go on bnb-mainnet answers it. If this is empty or the call errors, the check uses `eth_simulateV1` on `RPC_URL_56`, then `eth_call`. |
 | `TRACE_RPC_URL_97` | No | Same trace call for chain 97. |
-| `RPC_URL_8453` | Recommended for Base | Plain JSON-RPC for chain 8453. Alchemy looks like `https://base-mainnet.g.alchemy.com/v2/<key>`. If empty, Base uses `https://mainnet.base.org`. |
+| `RPC_URL_8453` | Recommended for Base | Plain JSON-RPC for chain 8453, for checks and for reading direct USDC payments. Alchemy looks like `https://base-mainnet.g.alchemy.com/v2/<key>`. If empty, Base uses `https://mainnet.base.org`. |
 | `TRACE_RPC_URL_8453` | No | `debug_traceCall` for Base. If empty, the check uses `eth_simulateV1` on `RPC_URL_8453`, then `eth_call`. |
 | `RPC_URL_1` | Recommended for Ethereum | Plain JSON-RPC for chain 1. If empty, Ethereum uses `https://ethereum-rpc.publicnode.com`. |
 | `TRACE_RPC_URL_1` | No | `debug_traceCall` for Ethereum. If empty, the check uses `eth_simulateV1` on `RPC_URL_1`, then `eth_call`. |
@@ -1569,7 +1716,7 @@ The `CACHE` binding in `api/wrangler.jsonc` already points at the existing produ
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts`, `/v1/deposit`, `/v1/subscribe`, `/v1/account/keys`, `/v1/auth/email/*` and `/oauth/approve` (10 requests per 60 seconds, `1007`, optional), and `TEAM_LIMIT` and `COMPANY_LIMIT` for the checks of accounts on those plans (300 and 1000 per account per 60 seconds, `1008` and `1009`, used only with billing on). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts`, `/v1/deposit`, `/v1/subscribe` (also with `/transfer`), `/v1/account/keys`, `/v1/auth/email/*` and `/oauth/approve` (10 requests per 60 seconds, `1007`, optional), and `TEAM_LIMIT` and `COMPANY_LIMIT` for the checks of accounts on those plans (300 and 1000 per account per 60 seconds, `1008` and `1009`, used only with billing on). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test

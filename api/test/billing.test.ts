@@ -39,7 +39,7 @@ describe('billing constants and config', () => {
     }
     expect(checked).toBeGreaterThan(100)
     // The scan covers the plan code, its migration and its tests.
-    for (const file of ['src/billing/plans.ts', 'src/billing/keys.ts', 'src/billing/limits.ts', 'migrations/0002_subscriptions.sql', 'test/subscriptions.test.ts', 'test/billing-harness.ts']) {
+    for (const file of ['src/billing/plans.ts', 'src/billing/keys.ts', 'src/billing/limits.ts', 'src/billing/transfer.ts', 'migrations/0002_subscriptions.sql', 'test/subscriptions.test.ts', 'test/billing-harness.ts']) {
       expect(files).toContain(file)
     }
     for (const file of ['src/billing/config.ts', '../mcp/src/billing.ts', '../README.md', '../mcp/README.md', '../skill/custos/SKILL.md']) {
@@ -103,6 +103,7 @@ describe('billing off', () => {
 
   it('has no account, balance or deposit route', async () => {
     for (const [method, path] of [['POST', '/v1/accounts'], ['GET', '/v1/account'], ['GET', '/v1/balance'], ['POST', '/v1/deposit'], ['GET', '/v1/plans'], ['POST', '/v1/subscribe'],
+      ['POST', '/v1/deposit/transfer'], ['POST', '/v1/subscribe/transfer'],
       ['GET', '/v1/account/keys'], ['POST', '/v1/account/keys'], ['DELETE', '/v1/account/keys/primary']] as const) {
       const { status, body } = await send(method, path, { env: off({ BILLING_DB: down() }) })
       expect({ status, body }).toEqual({ status: 404, body: { error: 'Not found.' } })

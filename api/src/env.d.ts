@@ -8,7 +8,7 @@ declare global {
     TRACE_RPC_URL_56?: string
     /** debug_traceCall for chain 97. */
     TRACE_RPC_URL_97?: string
-    /** Plain JSON-RPC for Base (chain 8453). Never used for chain 56 or 97. */
+    /** Plain JSON-RPC for Base (chain 8453), also for reading direct USDC payments. Never used for chain 56 or 97. */
     RPC_URL_8453?: string
     /** debug_traceCall for Base. Empty skips the trace tier. */
     TRACE_RPC_URL_8453?: string
