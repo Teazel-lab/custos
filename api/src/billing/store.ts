@@ -38,7 +38,7 @@ export interface Account {
 }
 
 export type DepositStatus = 'settling' | 'failed' | 'unresolved' | 'credited'
-/** One x402 payment: a prepaid deposit, or the payment for a plan when `plan` is set. */
+/** One payment: a prepaid deposit, or the payment for a plan when `plan` is set. */
 export interface Deposit {
   payment_id: string
   account_id: string
@@ -50,6 +50,13 @@ export interface Deposit {
   plan: PlanId | null
   /** The checks this payment buys. Set exactly when `plan` is. */
   plan_quota: number | null
+  /**
+   * Not there before migration 0004. `transfer` is a normal USDC transfer, which the Worker puts on record only when it
+   * credits it (creditTransfer). One without a credit was written by hand (README, "Unmatched transfers").
+   */
+  method?: 'x402' | 'transfer'
+  /** The wallet that sent a transfer. Null for x402. */
+  payer?: string | null
 }
 
 /** An API key next to the primary one, which is `accounts.key_hash`. */
@@ -170,6 +177,11 @@ export function findDeposit(db: BillingDb, paymentId: string): Promise<Deposit |
   return one<Deposit>(db.prepare('SELECT * FROM deposits WHERE payment_id = ?1').bind(paymentId))
 }
 
+/** The payment that a transaction on Base paid for, x402 or transfer. */
+export function findDepositByTx(db: BillingDb, txHash: string): Promise<Deposit | null> {
+  return one<Deposit>(db.prepare('SELECT * FROM deposits WHERE tx_hash = ?1').bind(txHash))
+}
+
 const selectOpenDeposit = (db: BillingDb, accountId: string) =>
   db.prepare("SELECT * FROM deposits WHERE account_id = ?1 AND status IN ('settling', 'unresolved') ORDER BY created_at, payment_id LIMIT 1").bind(accountId)
 
@@ -234,18 +246,20 @@ export async function closeDeposit(db: BillingDb, paymentId: string, status: 'fa
  * transaction, so running this twice credits once. Null when there was nothing to credit.
  */
 export async function creditDeposit(db: BillingDb, paymentId: string, txHash: string, now: number): Promise<Account | null> {
-  const [credited] = await db.batch<Account>([
-    // A first deposit starts the 30 days. An account that has made a check keeps counting from that check.
-    db.prepare(
-      `UPDATE accounts SET prepaid_micros = prepaid_micros + (SELECT amount_micros FROM deposits WHERE payment_id = ?1),
-         credited_micros = credited_micros + (SELECT amount_micros FROM deposits WHERE payment_id = ?1),
-         remind_after = CASE WHEN last_check_at IS NULL THEN ?2 ELSE remind_after END
-       WHERE id = (SELECT account_id FROM deposits WHERE payment_id = ?1 AND status = 'settling' AND plan IS NULL) RETURNING *`,
-    ).bind(paymentId, now + REMINDER_MS),
-    db.prepare("UPDATE deposits SET status = 'credited', tx_hash = ?2, updated_at = ?3 WHERE payment_id = ?1 AND status = 'settling' AND plan IS NULL").bind(paymentId, txHash, now),
-  ])
+  const [credited] = await db.batch<Account>(depositCredit(db, paymentId, txHash, now))
   return credited?.results[0] ?? null
 }
+
+const depositCredit = (db: BillingDb, paymentId: string, txHash: string, now: number): BillingStatement[] => [
+  // A first deposit starts the 30 days. An account that has made a check keeps counting from that check.
+  db.prepare(
+    `UPDATE accounts SET prepaid_micros = prepaid_micros + (SELECT amount_micros FROM deposits WHERE payment_id = ?1),
+       credited_micros = credited_micros + (SELECT amount_micros FROM deposits WHERE payment_id = ?1),
+       remind_after = CASE WHEN last_check_at IS NULL THEN ?2 ELSE remind_after END
+     WHERE id = (SELECT account_id FROM deposits WHERE payment_id = ?1 AND status = 'settling' AND plan IS NULL) RETURNING *`,
+  ).bind(paymentId, now + REMINDER_MS),
+  db.prepare("UPDATE deposits SET status = 'credited', tx_hash = ?2, updated_at = ?3 WHERE payment_id = ?1 AND status = 'settling' AND plan IS NULL").bind(paymentId, txHash, now),
+]
 
 /**
  * Applies a settled plan payment. Always gives the whole quota, whatever happened since the payment was reserved:
@@ -258,25 +272,65 @@ export async function creditDeposit(db: BillingDb, paymentId: string, txHash: st
  * the same statements for an operator. Null when there was nothing to apply.
  */
 export async function creditPlan(db: BillingDb, paymentId: string, txHash: string, now: number): Promise<Account | null> {
-  const [credited] = await db.batch<Account>([
+  const [credited] = await db.batch<Account>(planCredit(db, paymentId, txHash, now))
+  return credited?.results[0] ?? null
+}
+
+/** The payment that was applied last is not marked as credited yet, so no other one may be applied to the plan. */
+const PLAN_UNFINISHED = "EXISTS (SELECT 1 FROM deposits AS o WHERE o.payment_id = accounts.plan_payment_id AND o.status <> 'credited')"
+
+const planCredit = (db: BillingDb, paymentId: string, txHash: string, now: number): BillingStatement[] => [
+  db.prepare(
+    `UPDATE accounts SET
+       plan = CASE WHEN accounts.plan_expires_at > ?2 AND ${rank('accounts.plan')} > ${rank('d.plan')} THEN accounts.plan ELSE d.plan END,
+       plan_checks = CASE WHEN accounts.plan_expires_at > ?2 THEN accounts.plan_checks ELSE 0 END + d.plan_quota,
+       plan_expires_at = CASE WHEN accounts.plan_expires_at > ?2 AND accounts.plan = d.plan THEN accounts.plan_expires_at + ${PLAN_MS}
+         ELSE MAX(accounts.plan_expires_at, ?2 + ${PLAN_MS}) END,
+       plan_payment_id = d.payment_id
+     FROM deposits AS d
+     WHERE d.payment_id = ?1 AND d.status = 'settling' AND d.plan IS NOT NULL AND accounts.id = d.account_id AND NOT ${PLAN_UNFINISHED}
+     RETURNING *`,
+  ).bind(paymentId, now),
+  db.prepare(
+    `UPDATE deposits SET status = 'credited', tx_hash = ?2, updated_at = ?3
+     WHERE payment_id = ?1 AND status = 'settling' AND EXISTS (SELECT 1 FROM accounts WHERE id = deposits.account_id AND plan_payment_id = deposits.payment_id)`,
+  ).bind(paymentId, txHash, now),
+]
+
+/** A USDC transfer whose receipt on Base was checked, and what it pays for. */
+export interface Transfer {
+  paymentId: string
+  accountId: string
+  /** The wallet that sent it, in lower case. */
+  payer: string
+  txHash: string
+  amount: number
+  /** Null for a prepaid deposit. */
+  plan: Plan | null
+}
+
+/**
+ * Writes a checked transfer and credits it, in one transaction and with the statements of a settled x402 payment. Its
+ * payment_id and its tx_hash are both unique, so of any number of requests with one transaction only the first one does
+ * anything. A plan that cannot be applied now is not written, so a transfer is on record exactly when it is credited, and
+ * until then its owner can still claim it for something else. Null when there was nothing to credit.
+ */
+export async function creditTransfer(db: BillingDb, { paymentId, accountId, payer, txHash, amount, plan }: Transfer, now: number): Promise<Account | null> {
+  const [, credited] = await db.batch<Account>([
     db.prepare(
-      `UPDATE accounts SET
-         plan = CASE WHEN accounts.plan_expires_at > ?2 AND ${rank('accounts.plan')} > ${rank('d.plan')} THEN accounts.plan ELSE d.plan END,
-         plan_checks = CASE WHEN accounts.plan_expires_at > ?2 THEN accounts.plan_checks ELSE 0 END + d.plan_quota,
-         plan_expires_at = CASE WHEN accounts.plan_expires_at > ?2 AND accounts.plan = d.plan THEN accounts.plan_expires_at + ${PLAN_MS}
-           ELSE MAX(accounts.plan_expires_at, ?2 + ${PLAN_MS}) END,
-         plan_payment_id = d.payment_id
-       FROM deposits AS d
-       WHERE d.payment_id = ?1 AND d.status = 'settling' AND d.plan IS NOT NULL AND accounts.id = d.account_id
-         AND NOT EXISTS (SELECT 1 FROM deposits AS o WHERE o.payment_id = accounts.plan_payment_id AND o.status <> 'credited')
-       RETURNING *`,
-    ).bind(paymentId, now),
-    db.prepare(
-      `UPDATE deposits SET status = 'credited', tx_hash = ?2, updated_at = ?3
-       WHERE payment_id = ?1 AND status = 'settling' AND EXISTS (SELECT 1 FROM accounts WHERE id = deposits.account_id AND plan_payment_id = deposits.payment_id)`,
-    ).bind(paymentId, txHash, now),
+      `INSERT INTO deposits (payment_id, account_id, amount_micros, status, tx_hash, created_at, updated_at, plan, plan_quota, method, payer)
+       SELECT ?1, ?2, ?3, 'settling', ?5, ?4, ?4, ?7, ?8, 'transfer', ?6
+       WHERE ?7 IS NULL OR EXISTS (SELECT 1 FROM accounts WHERE id = ?2 AND ${PLAN_ALLOWED} AND NOT ${PLAN_UNFINISHED})
+       ON CONFLICT DO NOTHING`,
+    ).bind(paymentId, accountId, amount, now, txHash, payer, plan?.id ?? null, plan?.checks ?? null),
+    ...(plan ? planCredit : depositCredit)(db, paymentId, txHash, now),
   ])
   return credited?.results[0] ?? null
+}
+
+/** Throws while the database lacks migration 0004, so that nobody is asked for a transfer that could not be credited yet. */
+export async function requireTransferColumns(db: BillingDb): Promise<void> {
+  await db.prepare('SELECT method, payer FROM deposits LIMIT 0').run()
 }
 
 /** An extra key with its account, and how many keys of that account, not revoked, are older. */

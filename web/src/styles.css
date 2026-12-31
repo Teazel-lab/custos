@@ -995,6 +995,9 @@ footer {
 /* Sign in with a code, on /billing and /connect */
 .billing summary { cursor: pointer; }
 .billing details .field { margin-top: 0.75rem; }
+/* The claim form, where the stack makes the gaps. */
+.billing-claim { margin-top: 0.75rem; }
+.billing .billing-claim .field { margin-top: 0; }
 .billing .field { max-width: 32rem; }
 .billing .code-box { max-width: 12rem; font-size: 1.35rem; letter-spacing: 0.3em; font-variant-numeric: tabular-nums; }
 .connect { max-width: 46rem; margin: 0 auto; }

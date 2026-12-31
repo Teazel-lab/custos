@@ -15,12 +15,18 @@ export const PRICE_MICROS = 5_000
 export const MIN_DEPOSIT_MICROS = 1_000_000
 /** One deposit can be at most $1,000,000, which keeps every sum far below the safe integer limit. */
 export const MAX_DEPOSIT_MICROS = 1_000_000_000_000
+/** A direct transfer counts once it has this many confirmations. Base makes five a second, so that takes about 20 seconds. */
+export const TRANSFER_CONFIRMATIONS = 100
+/** How long after it was sent a direct transfer can be claimed. */
+export const TRANSFER_MAX_AGE_MS = 7 * 86_400_000
+/** How far the time in a wallet proof may be from now, either way. Wide, because the clock of a computer can be wrong. */
+export const PROOF_WINDOW_MS = 2 * 86_400_000
 export const FREE_MONTHLY_CHECKS = 25
 export const REMINDER_MS = 30 * 86_400_000
 
 export type PlanId = 'starter' | 'team' | 'company'
 
-/** A 30-day pass, paid once with x402. It does not renew by itself. */
+/** A 30-day pass, paid once. It does not renew by itself. */
 export interface Plan {
   id: PlanId
   name: string

@@ -13,6 +13,7 @@ import { deposit } from './deposit'
 import { createKey, keyName, keyViews, listKeys, removeKey, rotateKey } from './keys'
 import { plansView, subscribe } from './plans'
 import { findAccountAndKeys, type Account, type BillingDb } from './store'
+import { CLAIM_FIELDS, claimTransfer, parseClaim } from './transfer'
 
 /** The account, payment, plan and key endpoints. Null when billing is off or the path is not one of them, so the caller answers 404 as before. */
 export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?: Background): Promise<Response | null> {
@@ -31,11 +32,27 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
     const account = requirePrimary(caller)
     return deposit(request, env, caller.db, account, depositAmount(await readFields(request, ['amountUsd'])), ctx)
   })
+  // The same with a normal USDC transfer, for wallets whose x402 signature USDC may refuse (transfer.ts).
+  if (route === 'POST /v1/deposit/transfer') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
+    const caller = await signIn(request, env)
+    const account = requirePrimary(caller)
+    const body = await readFields(request, ['amountUsd', ...CLAIM_FIELDS])
+    const amount = depositAmount(body)
+    if (amount === null) throw new HttpError(400, 'amountUsd must be the exact amount of the transfer.')
+    return noStore(await claimTransfer(request, env, caller.db, account, { plan: null, amount }, parseClaim(body)))
+  })
   if (route === 'GET /v1/plans') return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => noStore(json(plansView())))
   if (route === 'POST /v1/subscribe') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
     const caller = await signIn(request, env)
     const account = requirePrimary(caller)
     return subscribe(request, env, caller.db, account, planField(await readFields(request, ['plan'])), ctx)
+  })
+  if (route === 'POST /v1/subscribe/transfer') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
+    const caller = await signIn(request, env)
+    const account = requirePrimary(caller)
+    const body = await readFields(request, ['plan', ...CLAIM_FIELDS])
+    const plan = planField(body)
+    return noStore(await claimTransfer(request, env, caller.db, account, { plan, amount: plan.priceMicros }, parseClaim(body)))
   })
   if (route === 'GET /v1/account/keys') return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => {
     return noStore(json(await readKeys(request, env)))

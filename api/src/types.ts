@@ -44,7 +44,7 @@ export interface AppEnv {
   TRACE_RPC_URL_56?: string
   /** debug_traceCall for chain 97. Empty skips the trace tier on testnet. */
   TRACE_RPC_URL_97?: string
-  /** Plain JSON-RPC for Base (chain 8453). Empty falls back to the public Base endpoint. */
+  /** Plain JSON-RPC for Base (chain 8453), also for reading direct USDC payments (billing/onchain.ts). Empty falls back to the public Base endpoint. */
   RPC_URL_8453?: string
   /** debug_traceCall for Base. Empty skips the trace tier and uses simulate, then call. */
   TRACE_RPC_URL_8453?: string
@@ -137,7 +137,7 @@ export interface AppEnv {
   BILLING_ALLOW_KEYLESS?: string
   /** D1 database for accounts, balances, plans, payments and API keys. Needs every file in migrations/. */
   BILLING_DB?: BillingDb
-  /** POST /v1/accounts, /v1/deposit, /v1/subscribe, /v1/account/keys, /v1/auth/email/* and /oauth/approve limit. Missing falls back to CHECK_LIMIT. */
+  /** POST /v1/accounts, /v1/deposit, /v1/subscribe, /v1/deposit/transfer, /v1/subscribe/transfer, /v1/account/keys, /v1/auth/email/* and /oauth/approve limit. Missing falls back to CHECK_LIMIT. */
   ACCOUNT_LIMIT?: RateLimiter
   /** Checks per account on an active team plan, on top of the standard limit (billing/limits.ts). Missing leaves the standard limit. */
   TEAM_LIMIT?: RateLimiter

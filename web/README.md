@@ -12,7 +12,7 @@ Pages:
 - `/scanner`: Check. The token scan (`GET /token/<chainId>/<address>`) and the registry lookup (`GET /report/<address>`) need no API key. The transaction form calls `POST /check` without a key, so the API refuses it with a `401`
 - `/dashboard` — activations, connected agents, and check counts from `GET /stats`, refreshed each minute, no wallet
 - `/wallet/<address>` — one wallet's audit trail: Agent ID and activation, every recorded API check (`GET /v1/wallets/<address>/checks`), flagged contracts (`GET /v1/wallets/<address>/verdicts`), and the on-chain `logCheck` count. Lookup by 0x address only, no wallet. Against an API without `/checks` the page says the check log did not load
-- `/billing`: create or load an API account, pay for prepaid checks or a 30 day plan with USDC on Base (x402 version 2, an EIP-3009 signature, no gas), and manage API keys: add, rotate and revoke them. You can also sign in with a 6 digit email code, change or remove the email address (`src/emailmanager.ts`), and sign out everywhere. The API key and the sign in stay in memory. `src/billing.ts` has the recipient, token and network as constants and refuses to sign terms that differ
+- `/billing`: create or load an API account, pay for prepaid checks or a 30 day plan with USDC on Base (x402 version 2, an EIP-3009 signature, no gas), and manage API keys: add, rotate and revoke them. The page reads the code at the connected address on Base (`src/walletkind.ts`). USDC may refuse that signature from a smart wallet, which is a contract or has an EIP-7702 delegation, so a smart wallet pays with a normal USDC transfer that the user confirms in the wallet. Every other wallet can choose that too. A transfer that was sent before is claimed with its BaseScan link and what it paid for, which the page never guesses, because a claim is final. You can also sign in with a 6 digit email code, change or remove the email address (`src/emailmanager.ts`), and sign out everywhere. The API key and the sign in stay in memory. `src/billing.ts` has the recipient, token and network as constants and refuses to sign terms that differ
 - `/connect`: the authorization page of the OAuth server behind the hosted MCP connector. An MCP client opens it with an OAuth request. The page confirms the client and its return address with the API before Approve or Cancel can go anywhere, takes an email code or a primary API key, and keeps both in memory. The email form (`src/signin.ts`) is the one of `/billing`
 - `/report` — Agent ID holders call `CustosRegistry.report`
 
@@ -36,7 +36,7 @@ Dev server: `http://localhost:5173`. The API allows that origin.
 
 ## Deploy
 
-Deploy the API with migration `0003_oauth_and_email_auth.sql` before a website that has `/connect` and email sign in. Key rotation, email changes and sign out everywhere need no migration, but the API with their routes has to be live before this website.
+Deploy the API with migration `0003_oauth_and_email_auth.sql` before a website that has `/connect` and email sign in, and with `0004_direct_transfers.sql` before one that has USDC transfers on `/billing`. With an older API that page asks nobody to send a transfer. Key rotation, email changes and sign out everywhere need no migration, but the API with their routes has to be live before this website.
 
 Do not put secrets in this app. Nothing here is secret.
 

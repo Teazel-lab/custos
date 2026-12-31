@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { handle } from '../src/index'
+import { claim, paid } from './base-harness'
 import { down, env, facilitator, newAccount, off, PAYER, send, v1, v2, WALLET, type Json } from './billing-harness'
 
 const SITE = 'https://custosprotocol.com'
@@ -15,6 +16,7 @@ function expectReadable(headers: Headers): void {
 
 const ROUTES: [string, string][] = [
   ['POST', '/v1/accounts'], ['GET', '/v1/account'], ['GET', '/v1/plans'], ['POST', '/v1/deposit'], ['POST', '/v1/subscribe'],
+  ['POST', '/v1/deposit/transfer'], ['POST', '/v1/subscribe/transfer'],
   ['GET', '/v1/account/keys'], ['POST', '/v1/account/keys'], ['DELETE', `/v1/account/keys/key_${'a'.repeat(24)}`], ['POST', '/v1/account/keys/primary/rotate'],
   ['GET', '/v1/account/emails'], ['POST', '/v1/account/emails/code'], ['POST', '/v1/account/emails/change'], ['POST', '/v1/account/emails/remove'],
   ['POST', '/v1/auth/email/start'], ['POST', '/v1/auth/email/verify'], ['POST', '/v1/auth/logout'], ['POST', '/v1/auth/logout/all'], ['GET', '/oauth/client'], ['POST', '/oauth/approve'], ['DELETE', '/v1/account/connections'],
@@ -81,6 +83,21 @@ describe('billing CORS', () => {
       [await send('POST', '/v1/deposit', { key, body: {}, headers }), 409],
     ] as const
     for (const [answer, status] of answers) {
+      expect(answer.status).toBe(status)
+      expectReadable(answer.headers)
+    }
+  })
+
+  it('lets the page read every answer to a direct transfer', async () => {
+    const account = await newAccount()
+    const headers = { Origin: SITE }
+    const one = { amountUsd: '1' }
+    const txHash = paid(1_000_000)
+    for (const [order, status] of [
+      [one, 200], [{ ...one, txHash: paid(1_000_000, { confirmations: 1 }) }, 202], [{ ...one, txHash }, 200], [{ amountUsd: '2', txHash }, 409], [{ ...one, txHash: paid(3_000_000) }, 422],
+      [{ ...one, signature: `0x${'11'.repeat(65)}` }, 403], [{ plan: 'starter', txHash: '0x1' }, 400],
+    ] as const) {
+      const answer = await claim(account, order, { headers })
       expect(answer.status).toBe(status)
       expectReadable(answer.headers)
     }

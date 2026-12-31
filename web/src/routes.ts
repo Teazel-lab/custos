@@ -46,7 +46,7 @@ export const PUBLIC_ROUTES: Readonly<Record<string, RouteMeta>> = {
   },
   '/billing': {
     title: 'Billing and API keys | Custos',
-    description: 'Create a Custos account, add prepaid checks from $1 or a 30 day plan with USDC on Base, and manage your API keys. No Base ETH is needed, and Custos never asks for a wallet key.',
+    description: 'Create a Custos account, add prepaid checks from $1 or a 30 day plan with USDC on Base, and manage your API keys. Most wallets need no Base ETH, and Custos never asks for a wallet key.',
   },
   '/connect': {
     title: 'Connect an app | Custos',
