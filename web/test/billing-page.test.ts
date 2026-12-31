@@ -30,6 +30,8 @@ let stored: { local: Storage; session: Storage }
 let wallet: ReturnType<typeof fakeWallet>
 let account: Json
 let confirms: string[]
+/** The addresses of the account at the API. */
+let emails: string[]
 let close = () => {}
 /** Runs in the pauses between two questions about a transfer. */
 let onWait: () => void | Promise<void>
@@ -47,6 +49,7 @@ beforeEach(() => {
   wallet = fakeWallet()
   account = accountBody()
   confirms = []
+  emails = []
   vi.stubGlobal('document', fakeDocument)
   vi.stubGlobal('localStorage', stored.local)
   vi.stubGlobal('sessionStorage', stored.session)
@@ -59,11 +62,15 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const emailsBody = (): Json => ({ accountId: account.accountId, emails: emails.map((email, i) => ({ email, addedAt: `2026-12-0${i + 1}T00:00:00.000Z`, verifiedAt: `2026-12-0${i + 1}T00:00:00.000Z` })) })
+
 type Routes = Parameters<typeof fakeApi>[0]
 function open(routes: Routes = {}) {
   const server = fakeApi({
     'GET /v1/plans': () => Response.json(plansBody),
     'GET /v1/account': () => Response.json(account),
+    'GET /v1/account/emails': () => Response.json(emailsBody()),
+    'POST /v1/account/code': () => Response.json({ sent: true, expiresInSeconds: 600, sentTo: emails[0] }),
     'POST /v1/accounts': () => Response.json({ accountId: account.accountId, apiKey: KEY }, { status: 201 }),
     'POST /v1/deposit': ({ body }) => terms402(Number(body.amountUsd) * 1e6),
     'PAID /v1/deposit': () => credited(),
@@ -203,7 +210,7 @@ describe('the account', () => {
     expect(again.root.textContent).not.toMatch(/custos_[0-9a-f]{24}/)
     expect(again.text()).toContain('Create Free Account')
     expect(paymentHold()).toContain('Create an account')
-    for (const file of ['billing.ts', 'billingpage.ts', 'signin.ts']) {
+    for (const file of ['billing.ts', 'billingpage.ts', 'signin.ts', 'emailmanager.ts', 'codestep.ts']) {
       expect(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')).not.toMatch(/(?:local|session)Storage[.[]|document\.cookie|indexedDB/)
     }
   })
@@ -480,7 +487,7 @@ describe('payments', () => {
     account = accountBody({ apiKeys: undefined, plan: TEAM, maxActiveKeys: 10 })
     const page = await ready()
     expect(page.button('Deposit $1').disabled).toBe(true)
-    expect(page.text()).toContain('Only the primary key can list, add or revoke keys.')
+    expect(page.text()).toContain('Only the primary key can list, add, rotate or revoke keys.')
     expect(page.text()).not.toContain('Create key')
   })
 })
@@ -1012,6 +1019,298 @@ describe('API keys', () => {
   })
 })
 
+describe('account self service', () => {
+  const ADA = 'ada@example.com'
+  const BOB = 'bob@example.com'
+  const NEW_KEY = `custos_${'a'.repeat(24)}_${'9'.repeat(64)}`
+  const auth = (sent: Sent) => sent.headers.get('authorization')
+  const to = (page: Page, path: string) => page.server.sent.filter((sent) => sent.method === 'POST' && sent.path === path)
+
+  async function byEmail(routes: Routes = {}): Promise<Page> {
+    acceptTerms()
+    const page = open(routes)
+    await settled()
+    page.box('you@example.com').value = ADA
+    await page.click('Email me a code')
+    page.box('123456').value = '123456'
+    await page.click('Sign in')
+    return page
+  }
+  /** The button of one address, by its label for screen readers. */
+  async function press(page: Page, label: string): Promise<void> {
+    page.buttons().find((node) => node.attrs.get('aria-label') === label)!.dispatchEvent(new Event('click'))
+    await settled()
+  }
+  /** Types the code in the form that is open, and confirms it. */
+  async function enter(page: Page, label: string, digits = '111111'): Promise<void> {
+    const form = page.root.all().filter((node) => node.children.some((child) => typeof child !== 'string' && child.all().includes(page.button(label)))).at(-2)!
+    form.all().find((node) => node.placeholder === '6 digit code')!.value = digits
+    await page.click(label)
+  }
+  const say = (isYes: boolean) => vi.stubGlobal('window', { ...globalThis.window, confirm: (text: string) => { confirms.push(text); return isYes } })
+
+  it('rotates the primary key it is open with, after a question, and goes on with the new one', async () => {
+    const page = await ready({ 'POST /v1/account/keys/primary/rotate': () => Response.json({ id: 'primary', name: 'Primary key', apiKey: NEW_KEY }) })
+    say(false)
+    await page.click('Rotate')
+    expect(confirms[0]).toContain('stops working at once')
+    expect(confirms[0]).toContain('no email address, so the new key is the only way in')
+    expect(to(page, '/v1/account/keys/primary/rotate')).toEqual([])
+    say(true)
+    await page.click('Rotate')
+    expect(auth(to(page, '/v1/account/keys/primary/rotate')[0]!)).toBe(`Bearer ${KEY}`)
+    // Without an address there is no code to ask for.
+    expect(to(page, '/v1/account/keys/primary/rotate')[0]!.body).toEqual({})
+    expect(to(page, '/v1/account/code')).toEqual([])
+    expect(page.text()).toContain(NEW_KEY)
+    expect(page.text()).toContain('the old secret no longer works')
+    // As after creating an account: no payment before the key is saved.
+    expect(paymentHold()).toContain('Save your new API key first')
+    await page.click('I saved this key')
+    expect(page.root.textContent).not.toContain(NEW_KEY)
+    await page.click('Refresh account')
+    expect(auth(page.server.sent.at(-1)!)).toBe(`Bearer ${NEW_KEY}`)
+    expect(JSON.stringify([...stored.local.data, ...stored.session.data])).not.toMatch(/custos_[0-9a-f]{24}/)
+  })
+
+  it('rotates an extra key, and the primary key from a sign in with email, and shows each secret once', async () => {
+    account = accountBody({ plan: TEAM, maxActiveKeys: 10, apiKeys: [PRIMARY, EXTRA] })
+    emails = [ADA]
+    const page = await byEmail({
+      'POST /v1/account/keys/primary/rotate': () => Response.json({ id: 'primary', name: 'Primary key', apiKey: NEW_KEY }),
+      [`POST /v1/account/keys/${EXTRA.id}/rotate`]: () => Response.json({ id: EXTRA.id, name: 'agent 1', apiKey: EXTRA_KEY }),
+    })
+    await press(page, 'Rotate agent 1')
+    expect(confirms[0]).toContain('agent 1')
+    expect(confirms[0]).not.toContain('only way in')
+    expect(page.text()).toContain(EXTRA_KEY)
+    await press(page, 'Rotate Primary key')
+    expect(confirms[1]).not.toContain('only way in')
+    // Nothing happens before the code from the mailbox is there.
+    expect(to(page, '/v1/account/code').map(({ body }) => body)).toEqual([{ action: 'rotate' }])
+    expect(page.text()).toContain(`We sent a code to ${ADA}.`)
+    await enter(page, 'Rotate primary key', '11')
+    expect(page.text()).toContain('Enter the 6 digits from the email.')
+    expect(to(page, '/v1/account/keys/primary/rotate')).toEqual([])
+    await enter(page, 'Rotate primary key')
+    expect(to(page, '/v1/account/keys/primary/rotate').map(({ body }) => body)).toEqual([{ code: '111111' }])
+    expect(page.text()).not.toContain('We sent a code to')
+    expect(page.text()).toContain(NEW_KEY)
+    expect(page.text()).toContain('Signed in as ada@example.com')
+    await page.click('I saved this key')
+    await page.click('I saved this key')
+    expect(page.root.textContent).not.toMatch(/custos_[0-9a-f]{24}/)
+  })
+
+  it('says that a rotation is open when no clear answer came, and shows a refusal as it is', async () => {
+    const page = await ready({ 'POST /v1/account/keys/primary/rotate': () => { throw new TypeError('offline') } })
+    await page.click('Rotate')
+    expect(page.text()).toContain('the key may be rotated already')
+    page.server.routes['POST /v1/account/keys/primary/rotate'] = () => Response.json({ error: 'This API key was rotated by another request.', code: 'key_changed' }, { status: 409 })
+    await page.click('Rotate')
+    expect(page.text()).toContain('rotated by another request')
+  })
+
+  it('asks for the code after all when an address was added since the page read them, and Cancel ends it', async () => {
+    const page = await ready({ 'POST /v1/account/keys/primary/rotate': ({ body }) => (body.code ? Response.json({ id: 'primary', name: 'Primary key', apiKey: NEW_KEY }) : Response.json({ error: 'This needs the 6 digit code.', code: 'email_code_required' }, { status: 403 })) })
+    emails = [ADA]
+    await page.click('Rotate')
+    expect(page.text()).toContain(`We sent a code to ${ADA}.`)
+    await page.click('Refresh account')
+    page.buttons().filter((node) => node.textContent === 'Cancel').forEach((node) => node.dispatchEvent(new Event('click')))
+    expect(page.text()).not.toContain('We sent a code to')
+    expect(page.text()).not.toContain(NEW_KEY)
+  })
+
+  it('rotates while a payment is open, and asks about that payment with the new key', async () => {
+    const page = await ready({
+      'PAID /v1/deposit': () => { throw new TypeError('offline') },
+      'POST /v1/account/keys/primary/rotate': () => Response.json({ id: 'primary', name: 'Primary key', apiKey: NEW_KEY }),
+    })
+    await page.click('Deposit $1')
+    await page.click('Rotate')
+    expect(page.text()).toContain(NEW_KEY)
+    page.server.routes['PAID /v1/deposit'] = () => credited()
+    await page.click('Check payment status')
+    const paid = page.server.sent.filter((sent) => sent.path === '/v1/deposit' && sent.headers.has('PAYMENT-SIGNATURE'))
+    expect(paid.map(auth)).toEqual([`Bearer ${KEY}`, `Bearer ${NEW_KEY}`])
+    expect(paid[1]!.headers.get('PAYMENT-SIGNATURE')).toBe(paid[0]!.headers.get('PAYMENT-SIGNATURE'))
+    expect(page.text()).toContain('Payment confirmed.')
+  })
+
+  it('recovers the account with one code, goes on with the new key, and points to the extra keys', async () => {
+    wallet.code = DELEGATED
+    account = accountBody({ plan: TEAM, maxActiveKeys: 10, apiKeys: [PRIMARY, EXTRA] })
+    emails = [ADA, BOB]
+    const page = await byEmail({
+      'POST /v1/deposit/transfer': ({ body }) => (body.txHash ? waiting(1) : readyFor(5_000_000)),
+      'POST /v1/account/recover': () => { emails = [ADA]; return Response.json({ recovered: true, apiKey: NEW_KEY, email: ADA, emailsRemoved: 1, sessionsEnded: 2, appsDisconnected: 1 }) },
+    })
+    await page.click('Connect Browser wallet')
+    await page.click('$5')
+    await page.click('Deposit $5')
+    say(false)
+    await page.click('Recover account')
+    expect(confirms.at(-1)).toContain(`These email addresses are removed: ${BOB}.`)
+    expect(confirms.at(-1)).not.toContain('only way in')
+    expect(to(page, '/v1/account/code')).toEqual([])
+    say(true)
+    await page.click('Recover account')
+    expect(to(page, '/v1/account/code').map(({ body }) => body)).toEqual([{ action: 'recover' }])
+    expect(to(page, '/v1/account/recover')).toEqual([])
+    await enter(page, 'Confirm recovery', '222 222')
+    const [sent] = to(page, '/v1/account/recover')
+    expect([auth(sent!), sent!.body]).toEqual([`Bearer ${SESSION}`, { code: '222222' }])
+    expect(page.text()).toContain('Removed 1 email address, ended 2 website sign ins and disconnected 1 app.')
+    expect(page.text()).toContain('It works. Now look at the 1 extra API key')
+    expect(page.text()).toContain(NEW_KEY)
+    expect(page.text()).not.toContain('Signed in as')
+    expect(page.text()).not.toContain(BOB)
+    // Nothing is stuck, the new key is in use, and the open payment is asked about with it.
+    await page.click('I saved this key')
+    page.server.routes['POST /v1/deposit/transfer'] = () => credited()
+    await page.click('Check payment status')
+    expect(auth(to(page, '/v1/deposit/transfer').at(-1)!)).toBe(`Bearer ${NEW_KEY}`)
+    expect(page.text()).toContain('Payment confirmed.')
+    expect(JSON.stringify([...stored.local.data, ...stored.session.data])).not.toMatch(/custos_[0-9a-f]{24}/)
+  })
+
+  it('recovers an account without an address at once, after it said what the new key is', async () => {
+    const page = await ready({ 'POST /v1/account/recover': () => Response.json({ recovered: true, apiKey: NEW_KEY, email: null, emailsRemoved: 0, sessionsEnded: 0, appsDisconnected: 0 }) })
+    page.server.routes['GET /v1/account'] = () => { throw new TypeError('offline') }
+    await page.click('Recover account')
+    expect(confirms.at(-1)).toContain('the new key is the only way in')
+    expect(to(page, '/v1/account/code')).toEqual([])
+    expect(page.text()).toContain(NEW_KEY)
+    expect(page.text()).toContain('Press "Refresh account" to check that the new key works')
+  })
+
+  it('changes the address with a code from each mailbox', async () => {
+    emails = [ADA]
+    const page = await byEmail({
+      'POST /v1/account/emails/change': ({ body }) => { emails = [body.newEmail as string]; return Response.json({ changed: true, ...emailsBody() }) },
+    })
+    expect(page.text()).toContain('Added 1 December 2026')
+    await press(page, `Change ${ADA}`)
+    await page.click('Send both codes')
+    expect(page.text()).toContain('Enter the new email address first.')
+    page.box('new@example.com').value = ' Bob@Example.com '
+    await page.click('Send both codes')
+    expect(to(page, '/v1/account/code').map(({ body }) => body)).toEqual([{ action: 'change', email: ADA, newEmail: BOB }])
+    page.box('6 digits').value = '111111'
+    await page.click('Change address')
+    expect(page.text()).toContain('Enter the 6 digits from each email.')
+    page.box('654321').value = '222 222'
+    say(false)
+    await page.click('Change address')
+    expect(to(page, '/v1/account/emails/change')).toEqual([])
+    say(true)
+    await page.click('Change address')
+    expect(confirms.at(-1)).toContain('stops working for sign in at once')
+    const [sent] = to(page, '/v1/account/emails/change')
+    expect(sent!.body).toEqual({ email: ADA, newEmail: BOB, code: '111111', newCode: '222222' })
+    expect(auth(sent!)).toBe(`Bearer ${SESSION}`)
+    expect(page.text()).toContain(`Signed in as ${BOB}`)
+    expect(page.text()).toContain(`Sign in with ${BOB} from now on.`)
+    expect(page.text()).not.toContain(ADA)
+  })
+
+  it('removes the last address only with the primary API key, and says what that means', async () => {
+    emails = [ADA]
+    const page = await byEmail({
+      'POST /v1/account/emails/remove': () => { emails = []; return Response.json({ removed: true, ...emailsBody() }) },
+    })
+    await press(page, `Remove ${ADA}`)
+    expect(page.text()).toContain('would create a new, empty account')
+    await page.click('Send code')
+    page.box('6 digits').value = '111111'
+    expect(page.text()).toContain('the primary API key will be the only way in')
+    await page.click('Remove address')
+    expect(page.text()).toContain('Paste your Custos API key first.')
+    page.box('custos_... (primary key)').value = KEY
+    await page.click('Remove address')
+    expect(confirms.at(-1)).toContain('only the primary API key opens the account')
+    expect(to(page, '/v1/account/emails/remove').map(({ body }) => body)).toEqual([{ email: ADA, code: '111111', existingApiKey: KEY }])
+    expect(page.text()).toContain('Only the primary API key opens this account now')
+    expect(page.root.all().filter((node) => node.value === KEY)).toEqual([])
+  })
+
+  it('says which address gets the code, and which one does after a removal, and Cancel changes nothing', async () => {
+    emails = [ADA, BOB]
+    const page = await byEmail()
+    await press(page, `Remove ${ADA}`)
+    expect(page.text()).toContain(`When it is gone, ${BOB} is the one that confirms changes`)
+    await page.click('Cancel')
+    await press(page, `Remove ${BOB}`)
+    expect(page.text()).toContain(`We send a code to ${ADA}, the address that has been here longest.`)
+    expect(page.text()).not.toContain('When it is gone')
+    await page.click('Send code')
+    expect(to(page, '/v1/account/code')[0]!.body).toEqual({ action: 'remove', email: BOB })
+    expect(page.text()).toContain(`We sent a code to ${ADA}.`)
+    expect(page.text()).not.toContain('Your primary API key')
+    // Another code takes the place of this one, so the form does not wait for it any more.
+    await page.click('Sign out everywhere')
+    expect(page.text()).not.toContain('Remove address')
+    expect(page.text()).toContain('Confirm sign out')
+    expect(to(page, '/v1/account/emails/remove')).toEqual([])
+    expect(to(page, '/v1/auth/logout/all')).toEqual([])
+  })
+
+  it('signs out everywhere, and forgets a sign in with email', async () => {
+    emails = [ADA]
+    const page = await byEmail({ 'POST /v1/auth/logout/all': () => Response.json({ signedOut: true, sessionsEnded: 2, appsDisconnected: 1 }) })
+    say(false)
+    await page.click('Sign out everywhere')
+    expect(confirms.at(-1)).toContain('this one too')
+    expect(confirms.at(-1)).toContain('API keys keep working.')
+    expect(to(page, '/v1/auth/logout/all')).toEqual([])
+    say(true)
+    await page.click('Sign out everywhere')
+    expect(to(page, '/v1/auth/logout/all')).toEqual([])
+    await enter(page, 'Confirm sign out')
+    expect(to(page, '/v1/auth/logout/all')[0]!.body).toEqual({ code: '111111' })
+    expect(auth(to(page, '/v1/auth/logout/all')[0]!)).toBe(`Bearer ${SESSION}`)
+    expect(page.text()).toContain('Ended 2 website sign ins and disconnected 1 app. API keys still work.')
+    expect(page.text()).toContain('Create Free Account')
+    expect(paymentHold()).toContain('Create an account')
+  })
+
+  it('keeps a transfer that is not credited, and what is known about the wallet, when it signs out everywhere', async () => {
+    wallet.code = DELEGATED
+    const page = await byEmail({
+      'POST /v1/deposit/transfer': ({ body }) => (body.txHash ? waiting(1) : readyFor(5_000_000)),
+      'POST /v1/auth/logout/all': () => Response.json({ signedOut: true, sessionsEnded: 1, appsDisconnected: 0 }),
+    })
+    await page.click('Connect Browser wallet')
+    await page.click('$5')
+    await page.click('Deposit $5')
+    await page.click('Sign out everywhere')
+    expect(confirms.at(-1)).toContain('You can claim it later with its BaseScan link.')
+    expect(page.text()).toContain('Create Free Account')
+    expect(page.text()).toContain('Smart wallet')
+    await signIn(page)
+    expect(claimForm(page)).toEqual({ isOpen: true, hash: TX, paidFor: 'deposit', amount: '5.00' })
+    expect(wallet.sent).toHaveLength(1)
+  })
+
+  it('stays open with an API key after signing out everywhere', async () => {
+    const page = await ready({ 'POST /v1/auth/logout/all': () => Response.json({ signedOut: true, sessionsEnded: 0, appsDisconnected: 0 }) })
+    await page.click('Sign out everywhere')
+    expect(confirms.at(-1)).not.toContain('this one too')
+    expect(page.text()).toContain('Signed out everywhere.')
+    expect(page.text()).toContain(account.accountId)
+  })
+
+  it('offers none of it to an extra key', async () => {
+    account = accountBody({ apiKeys: undefined, plan: TEAM, maxActiveKeys: 10 })
+    const page = await ready()
+    for (const label of ['Sign out everywhere', 'Recover account']) expect(page.button(label).disabled).toBe(true)
+    expect(page.text()).not.toMatch(/Rotate(?! a key)/)
+    expect(page.text()).toContain('Only the primary key can see or change the email addresses.')
+    expect(page.server.sent.some(({ path }) => path === '/v1/account/emails')).toBe(false)
+  })
+})
+
 describe('route and copy', () => {
   it('is a public page with its own prerendered file and a link in the navigation', () => {
     expect(classifyPath('/billing/')).toEqual({ kind: 'page', path: '/billing' })
@@ -1045,7 +1344,7 @@ describe('route and copy', () => {
     await settled()
     await page.click('Deposit $1')
     const { title, description } = PUBLIC_ROUTES['/billing']!
-    const sources = ['billing.ts', 'billingpage.ts', 'signin.ts', 'walletkind.ts'].map((file) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'))
+    const sources = ['billing.ts', 'billingpage.ts', 'signin.ts', 'emailmanager.ts', 'codestep.ts', 'walletkind.ts'].map((file) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'))
     for (const text of [refused, page.text(), title, description, ...sources]) {
       expect(text).not.toMatch(/[‒-―]/)
       expect(text).not.toMatch(/\bblock(?:s|ed|ing)?\b/i)

@@ -4,6 +4,7 @@ import { purgeExpired } from './authstore'
 import { billingEnabled } from './config'
 import { logout, startEmail, verifyEmail } from './email'
 import { approve, AUTHORIZATION_SERVER, clientView, disconnectApps, PROTECTED_RESOURCE, register, revoke, token } from './oauth'
+import { changeEmail, logoutEverywhere, readEmails, recover, removeEmail, rotatePrimaryKey, sendOwnerCode } from './owner'
 import { guarded, noStore, readFields } from './routes'
 
 /** The Cron Trigger fires every 5 minutes. Only the first run of an hour cleans up. */
@@ -34,7 +35,21 @@ export async function authRoute(request: Request, env: AppEnv, url: URL): Promis
       return unstored(request, person, async () => json(await verifyEmail(request, env, await readFields(request, ['email', 'code', 'existingApiKey']))))
     case 'POST /v1/auth/logout':
       return unstored(request, read, async () => json(await logout(request, env)))
-    // The larger limit, as for revoking a key: it is what an owner does in a hurry.
+    case 'GET /v1/account/emails':
+      return unstored(request, read, async () => json(await readEmails(request, env)))
+    case 'POST /v1/account/code':
+      return unstored(request, person, async () => json(await sendOwnerCode(request, env)))
+    case 'POST /v1/account/emails/change':
+      return unstored(request, person, async () => json(await changeEmail(request, env)))
+    case 'POST /v1/account/emails/remove':
+      return unstored(request, person, async () => json(await removeEmail(request, env)))
+    // The larger limit for the next three, as for revoking a key: it is what an owner does in a hurry. A code has its own limit of tries.
+    case 'POST /v1/account/keys/primary/rotate':
+      return unstored(request, read, async () => json(await rotatePrimaryKey(request, env)))
+    case 'POST /v1/account/recover':
+      return unstored(request, read, async () => json(await recover(request, env)))
+    case 'POST /v1/auth/logout/all':
+      return unstored(request, read, async () => json(await logoutEverywhere(request, env)))
     case 'DELETE /v1/account/connections':
       return unstored(request, read, async () => json(await disconnectApps(request, env)))
     case 'POST /oauth/register':

@@ -1,11 +1,14 @@
 import { getAddress, type Address } from 'viem'
 import { usd } from '../../api/src/billing/config'
 import {
-  APPS_INTRO, BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, CLAIM_TITLE, createAccount, createKey, createPayments, DEPOSIT_INTRO, depositMicros, disconnectApps, dollars, fetchAccount, fetchKeys,
-  fetchPlans, FORGET_LABEL, KEY_MEMORY_NOTE, logout, NO_GAS_NOTE, NO_KEYS_NOTE, number, PAY_AGAIN, PAY_TO, pastedKey, PLANS_INTRO, prepaidQuestion, readUsdc, revokeKey, TERMS_CHECK_NOTE, TRANSFER_NOTE, txUrl,
-  USDC_BASE, usdcText, type AccountView, type KeyView, type Method, type Order, type Outcome, type PlanView, type Progress, type Signer, type Step, type Unclaimed,
+  APPS_INTRO, BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, CLAIM_TITLE, createAccount, createKey, createPayments, day, DEPOSIT_INTRO, depositMicros, disconnectApps, dollars, EMAILS_INTRO, fetchAccount,
+  fetchEmails, fetchKeys, fetchPlans, FORGET_LABEL, KEY_MEMORY_NOTE, LEAK_NOTE, logout, NO_EMAIL_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, number, PAY_AGAIN, PAY_TO, pastedKey, PLANS_INTRO, prepaidQuestion, readUsdc, RECOVER_INTRO, recoverAccount, revokeKey,
+  ROTATE_NOTE, rotateKey, sendOwnerCode, SIGN_OUT_ALL_INTRO, signOutEverywhere, TERMS_CHECK_NOTE, TRANSFER_NOTE, txUrl, USDC_BASE, usdcText,
+  type AccountEmail, type AccountView, type CreatedKey, type KeyView, type Method, type Order, type Outcome, type OwnerAction, type PlanView, type Progress, type Signer, type Step, type Unclaimed,
 } from './billing'
+import { codeStep } from './codestep'
 import { el, externalLink, field, input } from './dom'
+import { emailManager } from './emailmanager'
 import { connectButton } from './pages'
 import { routeLink } from './router'
 import { EMAIL_INTRO, emailForm } from './signin'
@@ -20,7 +23,7 @@ const QUICK_AMOUNTS = [1, 5, 10, 25]
 
 type Tone = 'muted' | 'error' | 'safe' | 'warn'
 interface Note { tone: Tone; text: string; txHash?: string | null }
-type Slot = 'account' | 'wallet' | 'deposit' | 'plan' | 'claim' | 'keys' | 'apps'
+type Slot = 'account' | 'wallet' | 'deposit' | 'plan' | 'claim' | 'keys' | 'emails' | 'apps' | 'everywhere' | 'recover'
 
 interface Session {
   /** What the requests carry: an API key, or the token of a sign in with email. */
@@ -32,8 +35,10 @@ interface Session {
   /** The key was made on this page and its owner has not said that it is saved. */
   isUnsaved: boolean
   account: AccountView | null
-  /** Extra keys that were made on this page. Shown until the user hides them. */
-  created: { name: string; apiKey: string }[]
+  /** The email addresses of the account. Null while they are not read, and for an extra key. */
+  emails: AccountEmail[] | null
+  /** Keys that were made or rotated on this page. Shown until the user hides them. */
+  created: CreatedKey[]
   plans: PlanView[] | null
   usdc: { account: Address; micros: bigint } | null
   /** What the connected address is on Base. Null while that is being read. */
@@ -50,7 +55,7 @@ interface Session {
 }
 
 const emptySession = (): Session => ({
-  key: null, email: null, expiresAt: null, isUnsaved: false, account: null, created: [], plans: null, usdc: null, kind: null, choice: null, offer: null, asked: null, isWorking: false, notes: {},
+  key: null, email: null, expiresAt: null, isUnsaved: false, account: null, emails: null, created: [], plans: null, usdc: null, kind: null, choice: null, offer: null, asked: null, isWorking: false, notes: {},
 })
 
 /**
@@ -123,6 +128,20 @@ async function reloadAccount(): Promise<void> {
   if (!key) return
   const account = await fetchAccount(key)
   if (session.key === key) session.account = account
+}
+
+/** For the owner only. The page works without the list, so a failure shows as a note in its section. */
+async function reloadEmails(): Promise<void> {
+  const mine = session
+  const { key } = mine
+  if (!key || !mine.account?.primary) return
+  try {
+    const emails = await fetchEmails(key)
+    if (session === mine && mine.key === key) mine.emails = emails
+  } catch (err) {
+    if (session === mine && mine.key === key) say('emails', 'error', messageOf(err))
+  }
+  paint()
 }
 
 async function reloadUsdc(): Promise<void> {
@@ -240,11 +259,6 @@ export function paymentHold(isClaim = false): string | null {
   return null
 }
 
-function day(iso: string): string {
-  const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
-}
-
 const rateText = (plan: PlanView): string => `${number(plan.checksPerMinute)} checks a minute per ${plan.perAccount ? 'account' : 'IP address'}`
 
 function currentRate(account: AccountView): string {
@@ -339,7 +353,7 @@ export function renderBilling(root: HTMLElement): () => void {
   const gates = createGateScope()
   const connectGates = createGateScope()
   const live = () => el('div', { attrs: { 'aria-live': 'polite' } })
-  const slots: Record<Slot, HTMLElement> = { account: live(), wallet: live(), deposit: live(), plan: live(), claim: live(), keys: live(), apps: live() }
+  const slots: Record<Slot, HTMLElement> = { account: live(), wallet: live(), deposit: live(), plan: live(), claim: live(), keys: live(), emails: live(), apps: live(), everywhere: live(), recover: live() }
 
   const drawSlots = (Object.keys(slots) as Slot[]).map((slot) => [slot, onChange((note: Note | undefined) => drawNote(slots[slot], note))] as const)
 
@@ -351,6 +365,7 @@ export function renderBilling(root: HTMLElement): () => void {
   const email = emailForm((run) => void act('account', run), ({ token, email: address, expiresAt, account }) => {
     // The same object, because the running action still holds it.
     Object.assign(session, { key: token, email: address, expiresAt, account })
+    void reloadEmails()
   })
   const signedOut = el('div', {
     class: 'stack',
@@ -464,7 +479,92 @@ export function renderBilling(root: HTMLElement): () => void {
   const keyName = input({ placeholder: 'agent 1' })
   const addKey = button('Create key')
   const addForm = el('div', { class: 'stack', children: [field('Name of the new key', keyName, '1 to 40 letters, digits, spaces, dots or underscores. Do not put personal information in it.'), el('div', { class: 'row', children: [addKey] })] })
-  let revokeButtons: HTMLButtonElement[] = []
+  let keyButtons: HTMLButtonElement[] = []
+  const rotateNote = el('p', { text: ROTATE_NOTE })
+  const leakNote = el('p', { class: 'muted', text: LEAK_NOTE })
+
+  // Email addresses
+  const emailsNote = el('p', { class: 'muted' })
+  const emails = emailManager({
+    act(run) {
+      for (const step of ownerSteps) step.reset()
+      void act('emails', run)
+    },
+    credential: () => session.key!,
+    signedInAs: () => session.email,
+    done(left, address, next) {
+      session.emails = left
+      if (next !== null && session.email === address) session.email = next
+      say('emails', 'safe', next !== null
+        ? `The address is changed. Sign in with ${next} from now on.`
+        : left.length > 0 ? `${address} is removed.` : `${address} is removed. Only the primary API key opens this account now, so keep it safe.`)
+    },
+  })
+
+  /** The steps that ask for a code from the mailbox of the owner. One at a time, so that no code is entered in the wrong place. */
+  const ownerStep = (action: OwnerAction, label: string, slot: Slot, run: (code: string | null) => Promise<void>) => codeStep(action, label, {
+    act: (work) => void act(slot, work),
+    async hasEmail() {
+      session.emails ??= await fetchEmails(session.key!)
+      return session.emails.length > 0
+    },
+    send: (name) => sendOwnerCode(session.key!, name),
+    run,
+  })
+  /** For a new primary key. An account without an address has nothing else. */
+  const onlyWayIn = () => ((session.emails?.length ?? 0) > 0
+    ? ''
+    : session.emails === null
+      ? ' If this account has no email address, the new key is the only way in: do not close this page before you saved it.'
+      : ' This account has no email address, so the new key is the only way in: do not close this page before you saved it.')
+  const rotateStep = ownerStep('rotate', 'Rotate primary key', 'keys', async (code) => {
+    const rotated = await rotateKey(session.key!, 'primary', code)
+    const isOwnKey = session.email === null
+    if (isOwnKey) {
+      session.key = rotated.apiKey
+      session.isUnsaved = true
+      payments.rekey(rotated.apiKey)
+    } else keepCreated(rotated)
+    sayRotated(rotated.name, isOwnKey)
+  })
+
+  // Every sign in
+  const endAll = button('Sign out everywhere', true)
+  const endAllStep = ownerStep('sign_out', 'Confirm sign out', 'everywhere', async (code) => {
+    const isEmailSession = session.email !== null
+    const { sessions, apps } = await signOutEverywhere(session.key!, code)
+    const result = `Signed out everywhere. Ended ${number(sessions)} website ${sessions === 1 ? 'sign in' : 'sign ins'} and disconnected ${number(apps)} ${apps === 1 ? 'app' : 'apps'}. API keys still work.`
+    // An API key is not a sign in, so a page that was opened with one stays open.
+    if (isEmailSession) forgetAccount()
+    say(isEmailSession ? 'account' : 'everywhere', 'safe', result)
+  })
+
+  // After a leak
+  const recover = button('Recover account')
+  const recoverStep = ownerStep('recover', 'Confirm recovery', 'recover', async (code) => {
+    const { apiKey, emailsRemoved, sessions, apps } = await recoverAccount(session.key!, code)
+    // The sign in of this page has ended too, so it goes on with the new key.
+    Object.assign(session, { key: apiKey, email: null, expiresAt: null, isUnsaved: true, emails: session.emails?.slice(0, 1) ?? null })
+    payments.rekey(apiKey)
+    emails.reset()
+    const done = `The account is recovered. Removed ${number(emailsRemoved)} email ${emailsRemoved === 1 ? 'address' : 'addresses'}, ended ${number(sessions)} website ${sessions === 1 ? 'sign in' : 'sign ins'} and disconnected ${number(apps)} ${apps === 1 ? 'app' : 'apps'}. Save the new primary key, shown under Account.`
+    say('recover', 'safe', done)
+    paint()
+    try {
+      await reloadAccount()
+    } catch {
+      return say('recover', 'warn', `${done} This page could not read the account again. Press "Refresh account" to check that the new key works, then look at the extra API keys.`)
+    }
+    const extra = (session.account?.keys ?? []).filter((item) => !item.primary).length
+    say('recover', 'safe', `${done} It works.${extra > 0 ? ` Now look at the ${number(extra)} extra API ${extra === 1 ? 'key' : 'keys'} under API keys: revoke what you do not know, and rotate the rest.` : ''}`)
+  })
+  const ownerSteps = [rotateStep, endAllStep, recoverStep]
+  const startOwnerStep = (step: (typeof ownerSteps)[number]) => {
+    // A new code takes the place of the one before it, so no other form may wait for one.
+    emails.reset()
+    for (const other of ownerSteps) other.reset()
+    step.start()
+  }
 
   const drawNewKey = onChange((key: string | null) => {
     newKeySlot.replaceChildren(...(key ? [secret('Your new API key', key, [saved])] : []))
@@ -511,11 +611,15 @@ export function renderBilling(root: HTMLElement): () => void {
   })
 
   const drawKeys = onChange((keys: KeyView[] | null) => {
-    revokeButtons = []
+    keyButtons = []
     keyList.replaceChildren(...(keys ?? []).map((item) => {
       const facts = [el('strong', { text: item.name }), el('span', { class: `pill ${item.status === 'active' ? 'safe' : 'warn'}`, text: item.status })]
       if (item.createdAt) facts.push(el('span', { class: 'muted', text: `Created ${day(item.createdAt)}` }))
-      if (item.primary) return el('li', { children: facts })
+      const rotate = button('Rotate', true)
+      rotate.setAttribute('aria-label', `Rotate ${item.name}`)
+      rotate.addEventListener('click', () => rotateAfterQuestion(item))
+      keyButtons.push(rotate)
+      if (item.primary) return el('li', { children: [...facts, rotate] })
       const revoke = button('Revoke', true)
       revoke.setAttribute('aria-label', `Revoke ${item.name}`)
       revoke.addEventListener('click', () => {
@@ -526,8 +630,8 @@ export function renderBilling(root: HTMLElement): () => void {
           await reloadKeys()
         })
       })
-      revokeButtons.push(revoke)
-      return el('li', { children: [...facts, revoke] })
+      keyButtons.push(revoke)
+      return el('li', { children: [...facts, el('div', { class: 'row', children: [rotate, revoke] })] })
     }))
   })
 
@@ -675,15 +779,26 @@ export function renderBilling(root: HTMLElement): () => void {
     keysNote.textContent = !account
       ? 'Create an account or load a key to see its API keys.'
       : !isOwner
-        ? 'This is an extra API key. Only the primary key can list, add or revoke keys.'
+        ? 'This is an extra API key. Only the primary key can list, add, rotate or revoke keys.'
         : account.maxKeys <= 1
           ? `Your account allows 1 API key. ${moreKeysText(plans)}`
           : `${number(account.keys.length)} of ${number(account.maxKeys)} API keys in use, with the primary key counted. All keys share the checks of the account.${isFull ? ' Revoke one to add another.' : ''}`
-    if (isOwner && session.email !== null) keysNote.textContent += ' A key is shown once, when it is made, so this page cannot show the primary key again. An app that supports MCP sign in needs no key.'
+    if (isOwner && session.email !== null) keysNote.textContent += ' A key is shown once, when it is made, so this page cannot show the primary key again. Rotate it to get a new one. An app that supports MCP sign in needs no key.'
 
-    disconnect.disabled = busy || !isOwner
+    rotateNote.hidden = !isOwner
+    leakNote.hidden = !isOwner
+    emailsNote.hidden = isOwner && session.emails !== null && session.emails.length > 0
+    emailsNote.textContent = !account
+      ? 'Create an account or load a key to see its email addresses.'
+      : !isOwner
+        ? 'This is an extra API key. Only the primary key can see or change the email addresses.'
+        : session.emails === null ? 'The addresses are not loaded yet. Press "Refresh account" if they do not appear.' : NO_EMAIL_NOTE
+    emails.draw(isOwner ? session.emails : null, busy)
+
+    for (const item of [disconnect, endAll, recover]) item.disabled = busy || !isOwner
+    for (const step of ownerSteps) step.draw(busy)
     email.setDisabled(busy)
-    for (const item of [create, loadKey, saved, refresh, signOut, toBase, readBalance, loadPlans, ...Object.values(waits).flatMap(({ resend, forget }) => [resend, forget]), ...ways.map(([, pick]) => pick), ...revokeButtons]) item.disabled = busy
+    for (const item of [create, loadKey, saved, refresh, signOut, toBase, readBalance, loadPlans, ...Object.values(waits).flatMap(({ resend, forget }) => [resend, forget]), ...ways.map(([, pick]) => pick), ...keyButtons]) item.disabled = busy
     for (const item of [offerDeposit, offerPlan]) item.disabled = busy || hold !== null
     for (const [slot, drawSlot] of drawSlots) drawSlot(notes[slot])
   }
@@ -696,10 +811,28 @@ export function renderBilling(root: HTMLElement): () => void {
     if (session.key === key && session.account) session.account = { ...session.account, keys, maxKeys }
   }
 
+  function keepCreated(key: CreatedKey): void {
+    session.created = [...session.created.filter((other) => other.id !== key.id), key]
+  }
+  function sayRotated(name: string, isOwnKey: boolean): void {
+    say('keys', 'safe', `The key "${name}" is rotated, and the old secret no longer works. ${isOwnKey ? 'Save the new key, shown under Account.' : 'Save the new key, shown here.'}`)
+  }
+
+  function rotateAfterQuestion(item: KeyView): void {
+    if (session.isWorking) return
+    if (!window.confirm(`Rotate the key "${item.name}"? The old secret stops working at once, in every agent and program that uses it. The new one is shown once.${item.primary ? onlyWayIn() : ''}`)) return
+    if (item.primary) return startOwnerStep(rotateStep)
+    void act('keys', async () => {
+      keepCreated(await rotateKey(session.key!, item.id))
+      sayRotated(item.name, false)
+    })
+  }
+
   create.addEventListener('click', () => void act('account', async () => {
     if (session.key) return
     session.key = await createAccount()
     session.isUnsaved = true
+    session.emails = []
     paint()
     await reloadAccount()
   }))
@@ -709,12 +842,29 @@ export function renderBilling(root: HTMLElement): () => void {
     session.key = key
     session.account = account
     keyBox.value = ''
+    void reloadEmails()
   }))
   saved.addEventListener('click', () => {
     session.isUnsaved = false
     paint()
   })
-  refresh.addEventListener('click', () => void act('account', reloadAccount))
+  refresh.addEventListener('click', () => void act('account', async () => {
+    await reloadAccount()
+    delete session.notes.emails
+    await reloadEmails()
+  }))
+  /** Forgets everything about the account. The plans are not part of it. */
+  const forgetAccount = () => {
+    payments.forget()
+    // What is about the wallet stays: it is still connected. So do the transfers without a credit, which are in `payments`.
+    const { plans, usdc, kind, choice } = session
+    session = { ...emptySession(), plans, usdc, kind, choice }
+    keyBox.value = ''
+    keyName.value = ''
+    email.reset()
+    emails.reset()
+    for (const step of ownerSteps) step.reset()
+  }
   signOut.addEventListener('click', () => {
     if (session.isWorking) return
     const pending = payments.pending()
@@ -727,13 +877,7 @@ export function renderBilling(root: HTMLElement): () => void {
         : null
     if (warning && !window.confirm(warning)) return
     const { key, email: address, expiresAt } = session
-    payments.forget()
-    // What is about the wallet stays: it is still connected. So do the transfers without a credit, which are in `payments`.
-    const { plans, usdc, kind, choice } = session
-    session = { ...emptySession(), plans, usdc, kind, choice }
-    keyBox.value = ''
-    keyName.value = ''
-    email.reset()
+    forgetAccount()
     paint()
     if (!key || address === null) return
     // Gone from this page either way. The API has to end it too, or the token would work until it expires.
@@ -790,6 +934,28 @@ export function renderBilling(root: HTMLElement): () => void {
     })
   })
 
+  endAll.addEventListener('click', () => {
+    const isEmailSession = session.email !== null
+    const pending = payments.pending()
+    const loss = !isEmailSession
+      ? ''
+      : pending
+        ? pending.txHash
+          ? ' Your transfer is not credited yet, and this page stops asking for it when you sign out. You can claim it later with its BaseScan link.'
+          : ' Your last payment is not confirmed yet, and this page forgets it when you sign out, so check its status first.'
+        : session.created.length > 0 ? ' You have a new API key on this page that is not marked as saved. It cannot be shown again.' : ''
+    if (!window.confirm(`Sign out everywhere? Every website sign in ends${isEmailSession ? ', this one too' : ''}, and every connected app stops working until you approve it again. API keys keep working.${loss}`)) return
+    startOwnerStep(endAllStep)
+  })
+
+  recover.addEventListener('click', () => {
+    if (session.isWorking) return
+    const others = (session.emails ?? []).slice(1).map((item) => item.email)
+    const removed = others.length === 0 ? '' : ` These email addresses are removed: ${others.slice(0, 5).join(', ')}${others.length > 5 ? ` and ${number(others.length - 5)} more` : ''}.`
+    if (!window.confirm(`Recover this account? The primary key stops working at once, in every agent and program that uses it, and you get a new one that is shown once. Every website sign in ends, and every app is disconnected.${removed}${onlyWayIn()}`)) return
+    startOwnerStep(recoverStep)
+  })
+
   const readPlans = async () => { session.plans = await fetchPlans() }
   loadPlans.addEventListener('click', () => void act('plan', readPlans))
 
@@ -817,8 +983,11 @@ export function renderBilling(root: HTMLElement): () => void {
       ]),
       section('30 day plans', [el('p', { text: PLANS_INTRO }), planGrid, el('div', { class: 'row', children: [loadPlans, waits.plan.resend, waits.plan.forget, offerPlan] }), planHold, slots.plan]),
       el('section', { class: 'panel stack', children: [claimBox] }),
-      section('API keys', [keysNote, createdSlot, keyList, addForm, slots.keys]),
+      section('API keys', [keysNote, rotateNote, createdSlot, keyList, rotateStep.node, addForm, slots.keys, leakNote]),
+      section('Email addresses', [el('p', { text: EMAILS_INTRO }), emailsNote, emails.node, slots.emails]),
       section('Connected apps', [el('p', { text: APPS_INTRO }), el('div', { class: 'row', children: [disconnect] }), slots.apps]),
+      section('Sign out everywhere', [el('p', { text: SIGN_OUT_ALL_INTRO }), el('div', { class: 'row', children: [endAll] }), endAllStep.node, slots.everywhere]),
+      section('Recover account', [el('p', { text: RECOVER_INTRO }), el('div', { class: 'row', children: [recover] }), recoverStep.node, slots.recover]),
       section('Security and gas', [
         el('p', { text: NO_GAS_NOTE }),
         el('p', { text: TRANSFER_NOTE }),

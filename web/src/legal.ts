@@ -143,10 +143,10 @@ export const PRIVACY: LegalSection[] = [
         'The free checks used in the month, the prepaid balance, and the plan with its remaining checks and end date.',
         'A record of each deposit and plan payment: the payer wallet address, the payment nonce, the amount, the status, the transaction hash and the times.',
         'The time of the last check and of the last balance reminder. An account with prepaid checks and no check for more than 30 days gets a reminder in its next balance or check answer.',
-        'If you sign in with email: your email address, and SHA-256 hashes of the sign in codes and of your sign ins on the website, with their times. The codes and sign ins themselves are never stored.',
+        'If you sign in with email: your email address, and SHA-256 hashes of the codes we email you and of your sign ins on the website, with their times. The codes and sign ins themselves are never stored.',
         'If you connect an app to your account: the name and return addresses that the app registered, and SHA-256 hashes of the access it got, with their times.',
       ],
-      'You can use an account without an email address. If you give one, Custos uses it to send you sign in codes and to find your account. Resend, an email delivery service, receives the address and the email with the code. The billing records do not include the transactions you check. Checks sent without an API key are refused and create no billing records.',
+      'You can use an account without an email address. If you give one, Custos uses it to find your account and to send you codes: to sign in, to change or remove an email address, and to confirm a new primary API key, a sign out everywhere or a recovery of the account. Resend, an email delivery service, receives the address and the email with the code each time. When you change your address, that includes the new one. The billing records do not include the transactions you check. Checks sent without an API key are refused and create no billing records.',
       'When you pay with x402, the Coinbase CDP facilitator receives the signed payment data (payer wallet address, recipient, amount, validity times, nonce and signature) and a short description of what is bought, to verify the payment and settle it. When you pay with a normal USDC transfer, Custos checks the message that your wallet signed, does not store it, and reads the transaction from a Base RPC provider. Payments are public on the Base blockchain.',
     ],
   },
@@ -180,7 +180,7 @@ export const PRIVACY: LegalSection[] = [
         'The AI provider described above, when that feature is on.',
         'SPACE ID\'s Agent ID service (agentid.prd.space.id) receives activated wallet addresses when Custos looks up their Agent ID names.',
         'Coinbase, through its CDP payment facilitator, receives the signed payment data when you pay for prepaid checks or a plan with x402.',
-        'Resend receives your email address and the email with the sign in code, when you sign in with email.',
+        'Resend receives your email address and the email with the code, when you sign in with email, when you change or remove an email address (for a change, the new address too), and when you confirm a new primary API key, a sign out everywhere or a recovery of the account.',
         'An app that you connect to your account can run checks with it and read its usage, until you disconnect the app.',
       ],
       'Activations, reports, logged checks and USDC payments on-chain are public and permanent, and anyone can read them.',
@@ -198,7 +198,7 @@ export const PRIVACY: LegalSection[] = [
   {
     title: 'How long data is kept',
     blocks: [
-      'Cached check results expire within about a minute, and cached token scans within about 10 minutes. Stats, audit trails and policies are kept while the service runs, or until they are replaced or trimmed (audit trails keep up to the newest 100 checks per wallet). Account and payment records, including the hashes of revoked API keys and an email address linked to the account, are also kept while the service runs. Sign in codes, with the address they were sent to, are deleted after about a day. Records of website sign ins are deleted after about 7 days, and records of the access of an app about 30 days after it was last renewed. There is no fixed deletion schedule, but you can ask us about the off-chain data we hold or request that it be removed. On-chain data cannot be removed by anyone.',
+      'Cached check results expire within about a minute, and cached token scans within about 10 minutes. Stats, audit trails and policies are kept while the service runs, or until they are replaced or trimmed (audit trails keep up to the newest 100 checks per wallet). Account and payment records, including the hashes of revoked API keys and an email address linked to the account, are also kept while the service runs. The records of emailed codes, with the address they were sent to, are deleted after about a day. Records of website sign ins are deleted after about 7 days, and records of the access of an app about 30 days after it was last renewed. There is no fixed deletion schedule, but you can ask us about the off-chain data we hold or request that it be removed. On-chain data cannot be removed by anyone.',
     ],
   },
   {

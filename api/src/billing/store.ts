@@ -35,7 +35,21 @@ export interface Account {
   plan_expires_at: number
   /** The last payment applied to the plan. */
   plan_payment_id: string | null
+  /** Goes up whenever access is taken away. Not there before migration 0005. See `SAME_ACCESS`. */
+  access_epoch: number
 }
+
+/** The account a request was let in to, and the access epoch it had then. */
+export type Access = Pick<Account, 'id' | 'access_epoch'>
+
+/**
+ * True while nobody took access to the account away since the request was let in. Part of every write that gives access,
+ * so a request that was on its way during a rotation or a sign out cannot leave a key, a sign in, an app or an address behind.
+ */
+export const SAME_ACCESS = (id: string, epoch: string): string => `EXISTS (SELECT 1 FROM accounts WHERE id = ${id} AND access_epoch = ${epoch})`
+
+/** The address that has been on account `id` longest, in the order of `listEmails`. It is the one that confirms what the owner does. Null without an address. */
+export const OWNER_EMAIL = (id: string): string => `(SELECT email FROM account_emails WHERE account_id = ${id} ORDER BY created_at, rowid LIMIT 1)`
 
 export type DepositStatus = 'settling' | 'failed' | 'unresolved' | 'credited'
 /** One payment: a prepaid deposit, or the payment for a plan when `plan` is set. */
@@ -359,13 +373,41 @@ export async function findAccountAndKeys(db: BillingDb, id: string): Promise<{ a
 /** The key cap of an account's active plan at ?4, or the cap without a plan. */
 const KEY_CAP = `CASE WHEN plan_expires_at > ?4 THEN CASE plan ${PLANS.map((plan) => `WHEN '${plan.id}' THEN ${plan.maxKeys}`).join(' ')} ELSE ${FREE_MAX_KEYS} END ELSE ${FREE_MAX_KEYS} END`
 
-/** Adds a key while the account has fewer than its plan allows. One statement, so requests that race cannot pass the cap. The primary key counts as one. */
-export function insertKey(db: BillingDb, key: { id: string; accountId: string; keyHash: string; name: string }, now: number): Promise<ExtraKey | null> {
+/** Adds a key while the account has fewer than its plan allows, and the access of the caller stands. One statement, so requests that race cannot pass the cap. The primary key counts as one. */
+export function insertKey(db: BillingDb, key: { id: string; access: Access; keyHash: string; name: string }, now: number): Promise<ExtraKey | null> {
   return one<ExtraKey>(db.prepare(
     `INSERT INTO api_keys (id, account_id, key_hash, name, created_at) SELECT ?1, ?2, ?3, ?5, ?4
-     WHERE 1 + (SELECT COUNT(*) FROM api_keys WHERE account_id = ?2 AND revoked_at IS NULL) < (SELECT ${KEY_CAP} FROM accounts WHERE id = ?2)
+     WHERE 1 + (SELECT COUNT(*) FROM api_keys WHERE account_id = ?2 AND revoked_at IS NULL) < (SELECT ${KEY_CAP} FROM accounts WHERE id = ?2 AND access_epoch = ?6)
      RETURNING *`,
-  ).bind(key.id, key.accountId, key.keyHash, now, key.name))
+  ).bind(key.id, key.access.id, key.keyHash, now, key.name, key.access.access_epoch))
+}
+
+const REPLACE_PRIMARY = `UPDATE accounts SET key_hash = ?3, access_epoch = access_epoch + 1 WHERE id = ?1 AND key_hash = ?2 AND ${OWNER_EMAIL('?1')} IS ?4`
+
+/**
+ * Puts the hash of a new secret in the place of the primary key that `account` was read with, which stops working in the
+ * same statement. False when the key or the access changed since, so of two rotations that race only one hands out a key,
+ * and that key works. `proof` is the address whose code the caller showed, null when the account has none: an address
+ * that was linked since then stops the rotation too.
+ */
+export async function replacePrimaryHash(db: BillingDb, account: Account, newHash: string, proof: string | null): Promise<boolean> {
+  return await one(db.prepare(`${REPLACE_PRIMARY} AND access_epoch = ?5 RETURNING id`).bind(account.id, account.key_hash, newHash, proof, account.access_epoch)) !== null
+}
+
+/**
+ * The same for a recovery. It asks for the credential of the caller itself, the old key or the sign in `session`, and not
+ * for the epoch: somebody with a stolen key can move the epoch at will, for example by disconnecting apps in a loop, and
+ * must not be able to make a recovery fail with that.
+ */
+export const recoverPrimary = (db: BillingDb, account: Account, newHash: string, proof: string | null, session: string | null): BillingStatement =>
+  db.prepare(`${REPLACE_PRIMARY} AND (?5 IS NULL OR EXISTS (SELECT 1 FROM web_sessions WHERE token_hash = ?5 AND revoked_at IS NULL)) RETURNING id`)
+    .bind(account.id, account.key_hash, newHash, proof, session)
+
+/** The same for an extra key. Its row stays, so it keeps its id, its name and its place in the order of the key cap. */
+export async function replaceExtraHash(db: BillingDb, access: Access, keyId: string, oldHash: string, newHash: string): Promise<boolean> {
+  return await one(db.prepare(
+    `UPDATE api_keys SET key_hash = ?3 WHERE id = ?1 AND key_hash = ?2 AND revoked_at IS NULL AND ${SAME_ACCESS('?4', '?5')} RETURNING id`,
+  ).bind(keyId, oldHash, newHash, access.id, access.access_epoch)) !== null
 }
 
 /** Revokes a key of this account, for good. Repeating it keeps the first time. Null when the account has no such key. */

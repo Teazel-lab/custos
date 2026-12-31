@@ -17,8 +17,9 @@ function expectReadable(headers: Headers): void {
 const ROUTES: [string, string][] = [
   ['POST', '/v1/accounts'], ['GET', '/v1/account'], ['GET', '/v1/plans'], ['POST', '/v1/deposit'], ['POST', '/v1/subscribe'],
   ['POST', '/v1/deposit/transfer'], ['POST', '/v1/subscribe/transfer'],
-  ['GET', '/v1/account/keys'], ['POST', '/v1/account/keys'], ['DELETE', `/v1/account/keys/key_${'a'.repeat(24)}`],
-  ['POST', '/v1/auth/email/start'], ['POST', '/v1/auth/email/verify'], ['POST', '/v1/auth/logout'], ['GET', '/oauth/client'], ['POST', '/oauth/approve'], ['DELETE', '/v1/account/connections'],
+  ['GET', '/v1/account/keys'], ['POST', '/v1/account/keys'], ['DELETE', `/v1/account/keys/key_${'a'.repeat(24)}`], ['POST', '/v1/account/keys/primary/rotate'],
+  ['GET', '/v1/account/emails'], ['POST', '/v1/account/code'], ['POST', '/v1/account/recover'], ['POST', '/v1/account/emails/change'], ['POST', '/v1/account/emails/remove'],
+  ['POST', '/v1/auth/email/start'], ['POST', '/v1/auth/email/verify'], ['POST', '/v1/auth/logout'], ['POST', '/v1/auth/logout/all'], ['GET', '/oauth/client'], ['POST', '/oauth/approve'], ['DELETE', '/v1/account/connections'],
   ['GET', '/.well-known/oauth-protected-resource'], ['GET', '/.well-known/oauth-authorization-server'],
 ]
 

@@ -54,6 +54,21 @@ describe('a deposit by transfer', () => {
     expect(paths()).toEqual([])
   })
 
+  it('belongs to the account and not to the key: after a rotation the new key claims it, and the old one does nothing', async () => {
+    const account = await newAccount()
+    const proof = proofBy(BUYER, account.id)
+    expect((await claim(account, { ...ONE, ...proof })).body.status).toBe('ready')
+    const { status, body } = await send('POST', '/v1/account/keys/primary/rotate', { key: account.key })
+    expect(status).toBe(200)
+    const rotated = { ...account, key: body.apiKey as string }
+    const txHash = paid(1_000_000)
+    expect(codeOf(await claim(account, { ...ONE, ...proof, txHash }))).toEqual({ status: 401, code: 'invalid_api_key' })
+    await nothingFor(account)
+    expect((await claim(rotated, { ...ONE, ...proof, txHash })).body).toMatchObject({ status: 'credited', checks: 200 })
+    expect((await claim(rotated, { ...ONE, ...proof, txHash })).body.status).toBe('already_credited')
+    expect(await deposits()).toHaveLength(1)
+  })
+
   it('takes the hash and the wallet in either case', async () => {
     const account = await newAccount()
     const txHash = paid(1_000_000)
@@ -644,7 +659,7 @@ describe('who may use it', () => {
 
 describe('migration 0004', () => {
   it('fits a database in use: every row stays as it is, and x402 works before and after it', async () => {
-    expect(MIGRATIONS).toEqual(['0001_billing.sql', '0002_subscriptions.sql', '0003_oauth_and_email_auth.sql', '0004_direct_transfers.sql'])
+    expect(MIGRATIONS.slice(0, 4)).toEqual(['0001_billing.sql', '0002_subscriptions.sql', '0003_oauth_and_email_auth.sql', '0004_direct_transfers.sql'])
     const old = emptyDb()
     for (const file of MIGRATIONS.slice(0, 3)) await migrate(old, file)
     const env = baseEnv({ BILLING_DB: old })

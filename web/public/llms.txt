@@ -78,6 +78,11 @@ Public API endpoints on `https://api.custosprotocol.com`:
 - `POST /v1/accounts`: create an API account; the API key is shown once.
 - `POST /v1/auth/email/start` and `POST /v1/auth/email/verify`: sign in on the website with a 6 digit email code. For custosprotocol.com, not for agents.
 - `GET /v1/account`: plan, free and prepaid checks left (API key needed).
+- `POST /v1/account/keys/{id}/rotate`: new secret for the primary key (`primary`) or an extra key, shown once; the old one stops working at once. The primary key needs an email code when the account has an email address. For the owner, not for agents.
+- `POST /v1/account/code`: email the owner the 6 digit code that the routes for account security need. For the owner, not for agents.
+- `GET /v1/account/emails`, and `POST` to `/v1/account/emails/change` and `/remove`: change or remove the email address with 6 digit codes. For the owner, not for agents.
+- `POST /v1/auth/logout/all`: end every website sign in and every connected app; API keys stay valid. For the owner, not for agents.
+- `POST /v1/account/recover`: after a leak of the primary key, replace it, remove every email address except the oldest, and end every sign in and app in one step. For the owner, not for agents.
 - `GET /v1/plans`: the plans with prices and rules.
 - `POST /v1/deposit` and `POST /v1/subscribe`: pay for prepaid checks or a plan with x402 (primary API key needed).
 - `GET /stats`: activity stats behind the dashboard.
@@ -92,7 +97,7 @@ Public API endpoints on `https://api.custosprotocol.com`:
 - [Docs](https://custosprotocol.com/docs): website documentation for the API, the MCP connector, and the npm package.
 - [Scanner](https://custosprotocol.com/scanner): scan a token in the browser, free and without an API key. A transaction check needs an API key, and this page does not send one.
 - [Revoke](https://custosprotocol.com/revoke): approval kill switch; the user signs each revoke in their own wallet.
-- [Billing](https://custosprotocol.com/billing): create an API account or sign in with a 6 digit email code, pay for prepaid checks or a 30 day plan with USDC on Base from a browser wallet, and manage API keys.
+- [Billing](https://custosprotocol.com/billing): create an API account or sign in with a 6 digit email code, pay for prepaid checks or a 30 day plan with USDC on Base from a browser wallet, add, rotate and revoke API keys, change or remove the email address, sign out everywhere, and recover the account after a leak.
 - [Connect](https://custosprotocol.com/connect): where an MCP client sends the user to sign in and approve it (OAuth 2.1). It opens from the client.
 - [Policies](https://custosprotocol.com/policies): set an owner-signed spending policy.
 - [Activate](https://custosprotocol.com/activate): activate an Agent ID wallet on CustosHub (BNB Smart Chain).
