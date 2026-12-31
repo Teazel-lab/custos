@@ -1821,7 +1821,7 @@ Three layers make an agent check a BSC (56), Base (8453), Ethereum (1), Arbitrum
 
 Both MCP servers send `instructions` on `initialize`: call `custos_check` before preparing, signing, or broadcasting any transaction, approval, or swap; on `danger` do not sign; on `warn` ask the user. The `custos_check` tool description says the same, and the description of `skill/custos` makes an agent load the skill for those tasks. This is **soft** enforcement. Models usually comply, but it is not guaranteed, and some clients ignore `instructions`.
 
-The hosted connector has the new text once the API is deployed. The local npm server sends it starting with `custosprotocol-mcp` 0.2.1 (0.2.0 does not).
+The hosted connector has the current text once the API is deployed. The local npm server sends `instructions` starting with `custosprotocol-mcp` 0.2.1 (0.2.0 does not). Versions 0.2.1 to 0.7.0 send older wording, and 0.7.1 is the first with the current text.
 
 ### Rule block for CLAUDE.md or a system prompt
 
