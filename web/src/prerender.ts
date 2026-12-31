@@ -9,7 +9,9 @@
  * scripts, no inline styles and no event handlers, so it needs nothing from the CSP.
  */
 import { MODELS, NON_EVM_CHAINS } from '../../api/src/policychain'
-import { APPS_INTRO, BILLING_INTRO, DEPOSIT_INTRO, KEY_MEMORY_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, PLANS_INTRO, TERMS_CHECK_NOTE } from './billing'
+import {
+  ACCOUNT_API_NOTES, APPS_INTRO, BILLING_INTRO, DEPOSIT_INTRO, EMAILS_INTRO, KEY_MEMORY_NOTE, LEAK_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, PLANS_INTRO, ROTATE_NOTE, SIGN_OUT_ALL_INTRO, TERMS_CHECK_NOTE,
+} from './billing'
 import { GITHUB_URL } from './config'
 import { CONNECT_ALLOWS, CONNECT_EMPTY, CONNECT_ENDS, CONNECT_INTRO, CONNECT_MEMORY, CONNECT_NEVER } from './connect'
 import { FAQ, faqJsonLd } from './faq'
@@ -194,8 +196,15 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     p(DEPOSIT_INTRO),
     h2('30 day plans'),
     p(PLANS_INTRO),
+    h2('API keys'),
+    p(ROTATE_NOTE),
+    p(LEAK_NOTE),
+    h2('Email addresses'),
+    p(EMAILS_INTRO),
     h2('Connected apps'),
     p(APPS_INTRO),
+    h2('Sign out everywhere'),
+    p(SIGN_OUT_ALL_INTRO),
     h2('Security and gas'),
     p(NO_GAS_NOTE),
     p(NO_KEYS_NOTE),
@@ -263,6 +272,11 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     pre(CHECK_NEAR),
     h3('Stellar'),
     pre(CHECK_STELLAR),
+    h2('Account security'),
+    p(ROTATE_NOTE),
+    ...ACCOUNT_API_NOTES.map((note) => p(note)),
+    p(LEAK_NOTE),
+    p(a('/billing', 'Manage your account')),
   ],
   '/terms': legal('Terms of Use', 'The rules for using Custos, in plain English.', TERMS, 'Questions about these terms?', ['/privacy', 'Privacy Policy']),
   '/privacy': legal('Privacy Policy', 'What Custos processes, why, and who else sees it.', PRIVACY, 'Privacy questions or requests?', ['/terms', 'Terms of Use']),

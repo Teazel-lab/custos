@@ -78,13 +78,63 @@ export async function linkEmail(db: BillingDb, email: string, accountId: string,
   return owner
 }
 
+export interface AccountEmail { email: string; account_id: string; verified_at: string; created_at: string }
+
+/** The addresses of an account, the one that has been on it longest first. */
+export async function listEmails(db: BillingDb, accountId: string): Promise<AccountEmail[]> {
+  return (await db.prepare('SELECT * FROM account_emails WHERE account_id = ?1 ORDER BY created_at, email').bind(accountId).run<AccountEmail>()).results
+}
+
+/** Ends the sign ins of address ?1 on account ?2, except session ?4, once the address is no longer on that account. */
+const END_EMAIL_SESSIONS = `UPDATE web_sessions SET revoked_at = ?3 WHERE account_id = ?2 AND email = ?1 AND revoked_at IS NULL AND token_hash IS NOT ?4
+  AND NOT EXISTS (SELECT 1 FROM account_emails WHERE email = ?1 AND account_id = ?2) RETURNING expires_at`
+
+const live = (rows: { expires_at: string }[] | undefined, now: number): number => (rows ?? []).filter((row) => row.expires_at > at(now)).length
+
+/**
+ * Takes an address off an account, and ends the sign ins made with it except `session`. The last address goes only when
+ * `keyHash` is the hash of the current primary key: that key is then the only way in, so the caller must have shown it.
+ * The rule is part of the statement, so two removals that race cannot take the last two addresses. Null when nothing was removed.
+ */
+export async function deleteEmail(db: BillingDb, email: string, accountId: string, keyHash: string | null, session: string | null, now: number): Promise<number | null> {
+  const [removed, ended] = await db.batch<{ expires_at: string }>([
+    db.prepare(
+      `DELETE FROM account_emails WHERE email = ?1 AND account_id = ?2
+         AND (EXISTS (SELECT 1 FROM account_emails WHERE account_id = ?2 AND email <> ?1) OR ?3 = (SELECT key_hash FROM accounts WHERE id = ?2))
+       RETURNING email`,
+    ).bind(email, accountId, keyHash),
+    db.prepare(END_EMAIL_SESSIONS).bind(email, accountId, at(now), session),
+  ])
+  return removed?.results.length === 1 ? live(ended?.results, now) : null
+}
+
+/**
+ * Puts `next` in the place of an address, and ends the sign ins made with the old one except `session`. created_at
+ * stays, because it says which address has been on the account longer. Null when `next` is taken, by any account, or the
+ * old address is gone.
+ */
+export async function replaceEmail(db: BillingDb, email: string, next: string, accountId: string, session: string | null, now: number): Promise<number | null> {
+  const [changed, ended] = await db.batch<{ expires_at: string }>([
+    db.prepare(
+      `UPDATE account_emails SET email = ?2, verified_at = ?4 WHERE email = ?1 AND account_id = ?3
+         AND NOT EXISTS (SELECT 1 FROM account_emails WHERE email = ?2) RETURNING email`,
+    ).bind(email, next, accountId, at(now)),
+    db.prepare(END_EMAIL_SESSIONS).bind(email, accountId, at(now), session),
+    db.prepare('UPDATE web_sessions SET email = ?2 WHERE token_hash = ?3 AND email = ?1 AND EXISTS (SELECT 1 FROM account_emails WHERE email = ?2 AND account_id = web_sessions.account_id)')
+      .bind(email, next, session),
+  ])
+  return changed?.results.length === 1 ? live(ended?.results, now) : null
+}
+
 // ---------------------------------------------------------------- sessions
 
-export async function insertSession(db: BillingDb, session: { hash: string; accountId: string; email: string }, now: number): Promise<string> {
-  const expiresAt = at(now + SESSION_TTL_MS)
-  await db.prepare('INSERT INTO web_sessions (token_hash, account_id, email, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)')
-    .bind(session.hash, session.accountId, session.email, expiresAt, at(now)).run()
-  return expiresAt
+/** Null when the address is no longer on the account, so a sign in that races with its removal does not outlive it. */
+export async function insertSession(db: BillingDb, session: { hash: string; accountId: string; email: string }, now: number): Promise<string | null> {
+  const row = await one<{ expires_at: string }>(db.prepare(
+    `INSERT INTO web_sessions (token_hash, account_id, email, expires_at, created_at) SELECT ?1, ?2, ?3, ?4, ?5
+     WHERE EXISTS (SELECT 1 FROM account_emails WHERE email = ?3 AND account_id = ?2) RETURNING expires_at`,
+  ).bind(session.hash, session.accountId, session.email, at(now + SESSION_TTL_MS), at(now)))
+  return row?.expires_at ?? null
 }
 
 export function findSessionAccount(db: BillingDb, hash: string, now: number): Promise<Account | null> {
@@ -201,13 +251,24 @@ export async function revokeToken(db: BillingDb, hash: string, now: number): Pro
   ).bind(hash, at(now)).run()
 }
 
+const endConnections = (db: BillingDb, accountId: string, now: number): BillingStatement[] => [
+  db.prepare('UPDATE oauth_tokens SET revoked_at = ?2 WHERE account_id = ?1 AND revoked_at IS NULL RETURNING refresh_expires_at AS expires_at').bind(accountId, at(now)),
+  db.prepare('DELETE FROM oauth_auth_codes WHERE account_id = ?1').bind(accountId),
+]
+
 /** Ends every connection of an account, and the codes that could still begin one. Returns how many connections were live. */
 export async function revokeConnections(db: BillingDb, accountId: string, now: number): Promise<number> {
-  const [, ended] = await db.batch<{ refresh_expires_at: string }>([
-    db.prepare('DELETE FROM oauth_auth_codes WHERE account_id = ?1').bind(accountId),
-    db.prepare('UPDATE oauth_tokens SET revoked_at = ?2 WHERE account_id = ?1 AND revoked_at IS NULL RETURNING refresh_expires_at').bind(accountId, at(now)),
+  const [ended] = await db.batch<{ expires_at: string }>(endConnections(db, accountId, now))
+  return live(ended?.results, now)
+}
+
+/** The same together with every website sign in, in one transaction, so nothing is left half signed out. */
+export async function revokeEverySignIn(db: BillingDb, accountId: string, now: number): Promise<{ sessions: number; apps: number }> {
+  const [apps, , sessions] = await db.batch<{ expires_at: string }>([
+    ...endConnections(db, accountId, now),
+    db.prepare('UPDATE web_sessions SET revoked_at = ?2 WHERE account_id = ?1 AND revoked_at IS NULL RETURNING expires_at').bind(accountId, at(now)),
   ])
-  return (ended?.results ?? []).filter((row) => row.refresh_expires_at > at(now)).length
+  return { sessions: live(sessions?.results, now), apps: live(apps?.results, now) }
 }
 
 export function findTokenAccount(db: BillingDb, hash: string, now: number): Promise<Account | null> {

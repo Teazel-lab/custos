@@ -178,13 +178,13 @@ const SUBSCRIBE_TOOL = {
   annotations: READ_ONLY,
 }
 
-/** Lists only. A new key would pass through the model, and a revoked one cannot come back, so both stay with the owner over REST. */
+/** Lists only. A new or rotated key would pass through the model, and a revoked one cannot come back, so all of it stays with the owner over REST. */
 const KEYS_TOOL = {
   name: 'custos_keys',
   title: 'List the API keys',
   description:
     'List the API keys of the account of this connection: id, name, and active or paused. It never shows a key itself. ' +
-    'Works with the primary API key only. To add or revoke a key, the owner calls POST /v1/account/keys or DELETE /v1/account/keys/{id} themselves.',
+    'Works with the primary API key only. To add, rotate or revoke a key, the owner calls POST /v1/account/keys, POST /v1/account/keys/{id}/rotate or DELETE /v1/account/keys/{id} themselves, or uses https://custosprotocol.com/billing.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   outputSchema: {
     type: 'object',

@@ -51,9 +51,11 @@ export function sameHash(a: string, b: string): boolean {
   return diff === 0
 }
 
-/** A new API key and its public part. Extra keys have the same form, so every client that accepts one accepts both. */
-export function newKey(): { id: string; apiKey: string } {
-  const id = randomHex(12)
+/**
+ * A new API key and its public part. Extra keys have the same form, so every client that accepts one accepts both. A
+ * rotation passes the public part of the key it replaces, because that part is how callerOf finds the account.
+ */
+export function newKey(id = randomHex(12)): { id: string; apiKey: string } {
   return { id, apiKey: `custos_${id}_${randomHex(32)}` }
 }
 

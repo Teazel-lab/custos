@@ -2,7 +2,8 @@ import { HttpError, json } from '../http'
 import type { AppEnv } from '../types'
 import { purgeExpired } from './authstore'
 import { billingEnabled } from './config'
-import { logout, startEmail, verifyEmail } from './email'
+import { logout, logoutEverywhere, startEmail, verifyEmail } from './email'
+import { changeEmail, readEmails, removeEmail, startEmailChange } from './emails'
 import { approve, AUTHORIZATION_SERVER, clientView, disconnectApps, PROTECTED_RESOURCE, register, revoke, token } from './oauth'
 import { guarded, noStore, readFields } from './routes'
 
@@ -34,7 +35,17 @@ export async function authRoute(request: Request, env: AppEnv, url: URL): Promis
       return unstored(request, person, async () => json(await verifyEmail(request, env, await readFields(request, ['email', 'code', 'existingApiKey']))))
     case 'POST /v1/auth/logout':
       return unstored(request, read, async () => json(await logout(request, env)))
+    case 'GET /v1/account/emails':
+      return unstored(request, read, async () => json(await readEmails(request, env)))
+    case 'POST /v1/account/emails/code':
+      return unstored(request, person, async () => json(await startEmailChange(request, env)))
+    case 'POST /v1/account/emails/change':
+      return unstored(request, person, async () => json(await changeEmail(request, env)))
+    case 'POST /v1/account/emails/remove':
+      return unstored(request, person, async () => json(await removeEmail(request, env)))
     // The larger limit, as for revoking a key: it is what an owner does in a hurry.
+    case 'POST /v1/auth/logout/all':
+      return unstored(request, read, async () => json(await logoutEverywhere(request, env)))
     case 'DELETE /v1/account/connections':
       return unstored(request, read, async () => json(await disconnectApps(request, env)))
     case 'POST /oauth/register':

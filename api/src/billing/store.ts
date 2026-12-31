@@ -314,6 +314,19 @@ export function insertKey(db: BillingDb, key: { id: string; accountId: string; k
   ).bind(key.id, key.accountId, key.keyHash, now, key.name))
 }
 
+/**
+ * Puts the hash of a new secret in the place of `oldHash`, which stops working in the same statement. False when the
+ * key does not have `oldHash` any more, so of two rotations that race only one hands out a key, and that key works.
+ */
+export async function replacePrimaryHash(db: BillingDb, accountId: string, oldHash: string, newHash: string): Promise<boolean> {
+  return await one(db.prepare('UPDATE accounts SET key_hash = ?3 WHERE id = ?1 AND key_hash = ?2 RETURNING id').bind(accountId, oldHash, newHash)) !== null
+}
+
+/** The same for an extra key. Its row stays, so it keeps its id, its name and its place in the order of the key cap. */
+export async function replaceExtraHash(db: BillingDb, keyId: string, oldHash: string, newHash: string): Promise<boolean> {
+  return await one(db.prepare('UPDATE api_keys SET key_hash = ?3 WHERE id = ?1 AND key_hash = ?2 AND revoked_at IS NULL RETURNING id').bind(keyId, oldHash, newHash)) !== null
+}
+
 /** Revokes a key of this account, for good. Repeating it keeps the first time. Null when the account has no such key. */
 export function revokeKey(db: BillingDb, accountId: string, keyId: string, now: number): Promise<ExtraKey | null> {
   return one<ExtraKey>(db.prepare('UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?3) WHERE id = ?1 AND account_id = ?2 RETURNING *').bind(keyId, accountId, now))

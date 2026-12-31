@@ -11,6 +11,7 @@ import {
   type ScannerFields,
   type TokenScanResponse,
 } from './api'
+import { ACCOUNT_API_NOTES, LEAK_NOTE, ROTATE_NOTE } from './billing'
 import { activateWallet, chainError, readAgent, readProtected, reportTarget, type AgentRead } from './chain'
 import {
   AGENT_ID_URL,
@@ -371,6 +372,15 @@ export function renderDocs(root: HTMLElement): () => void {
         terminal('zsh', CHECK_NEAR),
         el('h3', { text: 'Stellar' }),
         terminal('zsh', CHECK_STELLAR),
+      ],
+    }),
+    el('section', {
+      class: 'panel',
+      attrs: { id: 'account' },
+      children: [
+        el('h2', { text: 'Account security' }),
+        ...[ROTATE_NOTE, ...ACCOUNT_API_NOTES, LEAK_NOTE].map((text) => el('p', { text })),
+        el('p', { children: [routeLink('/billing', 'Manage your account')] }),
       ],
     }),
   )

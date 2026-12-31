@@ -1156,6 +1156,7 @@ With the flag on, each account gets 25 free checks per UTC calendar month. After
 | `GET /v1/account/keys` | Primary | The API keys of the account: `id`, `name`, `primary`, `status` (`active` or `paused`), `createdAt`. Never a key. |
 | `POST /v1/account/keys` | Primary | Adds an API key. Optional body: `{"name":"agent 1"}`. The key is shown once. |
 | `DELETE /v1/account/keys/:id` | Primary | Revokes an extra key for good. |
+| `POST /v1/account/keys/:id/rotate` | Primary | Gives a key a new secret. `:id` is `primary` or the id of an extra key. The new key is shown once, and the old one stops working at once. See [Account security](#account-security). |
 | `DELETE /v1/account/connections` | Primary | Ends the access of every app connected with OAuth. Returns `{ disconnected }`. |
 
 The sign in and OAuth routes are in [Sign in with email and OAuth](#sign-in-with-email-and-oauth). A sign in with email works wherever this table asks for a key.
@@ -1231,11 +1232,11 @@ The rules:
 - **A smaller plan** can start when the current one has ended. Until then the answer is the same `409`.
 - **Two payments at once.** A plan payment is reserved only while the account has no other open payment and its plan allows the change, in one D1 statement. The other payment is not settled.
 
-**API keys.** The key from `POST /v1/accounts` is the primary key. It always works, it cannot be revoked, and only it can deposit, pay for plans and list, add or revoke keys. With an extra key those routes answer `403` `primary_key_required`, and a payment on the request is neither verified nor settled. So a leaked extra key cannot make or revoke keys, and cannot leave a payment open that would close the account for new ones. Extra keys can run checks and read the balance. All keys share the plan, the free checks and the prepaid balance of the account. Custos stores only the SHA-256 hash of a key.
+**API keys.** The key from `POST /v1/accounts` is the primary key. It always works, it can be rotated but not revoked, and only it can deposit, pay for plans and list, add, rotate or revoke keys. With an extra key those routes answer `403` `primary_key_required`, and a payment on the request is neither verified nor settled. So a leaked extra key cannot make, rotate or revoke keys, and cannot leave a payment open that would close the account for new ones. Extra keys can run checks and read the balance. All keys share the plan, the free checks and the prepaid balance of the account. Custos stores only the SHA-256 hash of a key.
 
 - The cap counts the primary key and every extra key that is not revoked. At the cap, `POST /v1/account/keys` answers `409` `key_limit_reached`. Without a plan, and on `starter`, the cap is 1.
 - When a plan ends, or a smaller one follows, the oldest extra keys keep working up to the cap and the rest are paused: `403` `api_key_paused`. Nothing is deleted. A paused key works again when a plan covers it, or when older keys are revoked.
-- A revoked key gets the same `401` `invalid_api_key` as an unknown one, for good.
+- A revoked key gets the same `401` `invalid_api_key` as an unknown one, for good. So does the old secret of a rotated key.
 
 **Rate limits for checks.** The standard limit per IP address (`CHECK_LIMIT`, 60 a minute, or `MCP_LIMIT`, 600 a minute, for the hosted tools) is asked first. When it says no, a request with a key of an account on `team` or `company` still passes while `TEAM_LIMIT` or `COMPANY_LIMIT` has room for that account. All keys of the account share that room. `COMPANY_LIMIT` also limits, per IP address, how often a plan is looked up this way. If D1 does not answer, the standard limit stands.
 
@@ -1471,6 +1472,7 @@ Both need billing on. In a deployment with billing off these routes answer `404`
 | `POST /v1/auth/email/start` | `{"email"}`. Emails a 6 digit code through Resend. It expires in 10 minutes. At most 5 codes per address in 15 minutes and 20 in a day. `503` without `RESEND_API_KEY`. |
 | `POST /v1/auth/email/verify` | `{"email","code","existingApiKey"?}`. A code works once and allows 5 tries. Returns `{ sessionToken, expiresAt, email, accountId, account }`. An address without an account gets a new free one. |
 | `POST /v1/auth/logout` | Ends the session in the `Authorization` header. |
+| `POST /v1/auth/logout/all` | Signs out everywhere. See [Account security](#account-security), also for the `/v1/account/emails` routes. |
 | `GET /.well-known/oauth-protected-resource` (also with `/mcp`) | RFC 9728 metadata of `https://api.custosprotocol.com/mcp`. |
 | `GET /.well-known/oauth-authorization-server` | RFC 8414 metadata. |
 | `POST /oauth/register` | RFC 7591 registration of a public client. `redirect_uris` must be `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`, at most 4096 characters together. A client that no user approves is deleted after 7 days. |
@@ -1481,19 +1483,62 @@ Both need billing on. In a deployment with billing off these routes answer `404`
 
 | Credential | Lasts | Can do |
 | --- | --- | --- |
-| Primary API key `custos_...` | For good | Everything. |
-| Extra API key `custos_...` | Until revoked | Checks and the balance. |
-| Website session `custos_web_...` | 7 days | Everything on `/v1/account`, `/v1/account/keys`, `/v1/account/connections`, `/v1/deposit`, `/v1/subscribe` and `/oauth/approve`. No checks and no hosted MCP. |
+| Primary API key `custos_...` | Until rotated | Everything. |
+| Extra API key `custos_...` | Until rotated or revoked | Checks and the balance. |
+| Website session `custos_web_...` | 7 days | Everything on `/v1/account`, `/v1/account/keys`, `/v1/account/emails`, `/v1/account/connections`, `/v1/deposit`, `/v1/subscribe`, `/v1/auth/logout/all` and `/oauth/approve`. No checks and no hosted MCP. |
 | OAuth access token `custos_oat_...` | 1 hour | Checks and the balance, over REST and hosted MCP. |
 | OAuth refresh token `custos_ort_...` | 30 days, replaced on each use | A new access token. |
 
 - **Linking.** With `existingApiKey`, the address is linked to the account of that key. `409` `email_already_linked` when it belongs to another account. Only the primary key can link, and only the owner (primary key or session) can approve an app. Otherwise a leaked extra key could make itself an owner, or leave a connection behind that outlives it.
-- **The key of an account made with email** is not returned, because the answer has no field for it. Its owner uses the session, connects apps with OAuth, or adds extra keys on a plan that allows them.
+- **The key of an account made with email** is not returned, because the answer has no field for it. Its owner uses the session, connects apps with OAuth, adds extra keys on a plan that allows them, or rotates the primary key, which shows a new one.
 - **Reuse.** A code or a refresh token works once. When a used code comes back, or a replaced refresh token more than a minute after it was replaced, every token of that connection is revoked. Other connections of the same app go on.
 
 **When hosted MCP asks for a sign in.** `initialize`, `ping`, `tools/list` and the tools that need no account answer without a credential, as before. `custos_check`, `custos_check_signature`, `custos_balance` and `custos_keys` answer a `tools/call` without a valid credential with HTTP `401` and `WWW-Authenticate: Bearer resource_metadata="https://api.custosprotocol.com/.well-known/oauth-protected-resource"`. That is what makes a client start OAuth. The body is still a tool error with the reason. An OAuth token that has expired or was revoked gets the `401` on every method, with `error="invalid_token"`, so the client refreshes it. Every other refusal stays a tool error with HTTP `200`.
 
 To turn email sign in on, verify `custosprotocol.com` as a sending domain in Resend, run `npx wrangler secret put RESEND_API_KEY`, apply the migrations, and then deploy the API before the website.
+
+### Account security
+
+The owner of an account can rotate its API keys, change or remove its email addresses, and sign out everywhere. Owner means the primary API key or a website session. An extra key and an OAuth token get `403` `primary_key_required`, and nobody can reach another account. All of it is on https://custosprotocol.com/billing too, under API keys, Email addresses and Sign out everywhere.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST /v1/account/keys/:id/rotate` | None | `{ id, name, primary, apiKey, accountId, rotatedAt, note }`. `:id` is `primary` or an id from `GET /v1/account/keys`. |
+| `GET /v1/account/emails` | None | `{ accountId, emails }`, each with `email`, `addedAt` and `verifiedAt`. The one that has been on the account longest comes first. |
+| `POST /v1/account/emails/code` | `{"action":"change","email","newEmail","codeTo"?}` or `{"action":"remove","email","codeTo"?}` | `{ sent, expiresInSeconds }`. Emails a 6 digit code to `codeTo`, which is `email` when left out. For a change, a second code goes to `newEmail`. |
+| `POST /v1/account/emails/change` | `{"email","newEmail","codeTo"?,"code","newCode"}` | `{ changed, email, sessionsEnded, emails }`. |
+| `POST /v1/account/emails/remove` | `{"email","codeTo"?,"code","existingApiKey"?}` | `{ removed, email, sessionsEnded, emails }`. |
+| `POST /v1/auth/logout/all` | None | `{ signedOut, sessionsEnded, appsDisconnected }`. |
+
+```bash
+curl -s -X POST https://api.custosprotocol.com/v1/account/keys/primary/rotate -H "authorization: Bearer $CUSTOS_API_KEY"
+curl -s -X POST https://api.custosprotocol.com/v1/auth/logout/all -H "authorization: Bearer $CUSTOS_API_KEY"
+```
+
+**Rotating a key.** The new secret is in the answer and nowhere else. Custos stores only its hash. The old secret stops working in the same database statement, with no grace period. The usual reason to rotate is a key that leaked, and a grace period would keep the leaked key alive. For the primary key it would be worse: whoever holds the old one could rotate again within that time and take the account.
+
+- The id, the name, the checks, the balance and the plan stay. An extra key also keeps its place under the key cap. The public part of the key, before the second underscore, stays too, because it names the account or the key.
+- To move agents over without a gap, use an extra key: add a second one, switch the agents, then revoke the first. That needs a plan with more than one key.
+- Of two rotations at the same moment, one gets a key and the other gets `409` `key_changed`.
+- Rotating ends no website session and no connected app. Sign out everywhere does.
+- If the answer to a rotation gets lost, the new secret is lost with it. Sign in with email and rotate again. An account without an email address has no other way in, so link one first (`existingApiKey` in [Sign in with email and OAuth](#sign-in-with-email-and-oauth)).
+- An open payment belongs to the account and not to the key. After a rotation, send the same payment again with the new key.
+
+**Email addresses.** Being signed in is not enough to change or remove one. It also takes a code from a mailbox that is on the account already, so a stolen key or session cannot take away the address that the owner recovers the account with.
+
+- A code goes to the address itself, or with `codeTo` to one that has been on the account at least as long. Any other gets `403` `older_email_required`. So an owner can remove an address that a thief linked later, and the thief cannot remove the one of the owner. That works only when the owner linked an address first, so link one before you need it. A changed address keeps its place in that order.
+- A code works once, for ten minutes and five tries, and only for the change it was sent for: the same account, action and addresses. A sign in code changes nothing, and these codes sign nobody in. They count toward the same caps per address as sign in codes.
+- An address belongs to one account. A change to an address of another account gets `409` `email_already_linked`, after the codes. Before that the API does not say that the address is in use.
+- To remove the last address, the caller has to show the primary API key: by sending the request with it, or as `existingApiKey` next to a session. Otherwise the answer is `409` `primary_key_needed`. An account that was made with email has a primary key that nobody has seen, so rotate it first. The rule is part of the SQL statement, so two removals at once cannot get around it.
+- An account without an email address signs in with its primary API key, on `/billing` and on `/connect`. It can link an address again at any time. Signing in with a removed address creates a new, empty account.
+- A change or a removal ends the other website sessions that were opened with the old address. The session that asked goes on until it expires.
+- Nobody can read the mailbox any more? Link a new address with the primary API key, and write to hello@custosprotocol.com about the old one.
+
+**Signing out everywhere** ends every website session of the account, also the one that asks, every OAuth access and refresh token, and every authorization code that was not used yet, in one transaction. Each device has to sign in again, and each app has to be approved again. API keys stay valid. They are credentials that the owner put into programs, not sign ins, and stopping them would stop every agent. Rotate or revoke them one by one. It also means that an account without an email address cannot lose its last way in here. To end only the apps, use `DELETE /v1/account/connections`.
+
+**After a leak of the primary key:** rotate it, sign out everywhere, and then remove the extra keys and email addresses that you do not know. In this order, because the old key could otherwise open new connections.
+
+**Deploying it.** There is no new migration. It uses the tables of `0001` to `0003`. Deploy the API before the website, because the billing page calls the new routes.
 
 ### Setup
 
@@ -1569,7 +1614,7 @@ The `CACHE` binding in `api/wrangler.jsonc` already points at the existing produ
 npx wrangler kv namespace create CUSTOS_CACHE
 ```
 
-The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts`, `/v1/deposit`, `/v1/subscribe`, `/v1/account/keys`, `/v1/auth/email/*` and `/oauth/approve` (10 requests per 60 seconds, `1007`, optional), and `TEAM_LIMIT` and `COMPANY_LIMIT` for the checks of accounts on those plans (300 and 1000 per account per 60 seconds, `1008` and `1009`, used only with billing on). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
+The binding name is `CACHE`. `wrangler.jsonc` also binds `CHECK_LIMIT`, a Workers rate limiter of 60 requests per 60 seconds (`namespace_id` `1001`), `MCP_LIMIT` for hosted `/mcp` `tools/call` (600 requests per 60 seconds, `1002`), `TOKEN_LIMIT` for `GET /token` (20 requests per 60 seconds, `1004`), `APPROVALS_LIMIT` for `GET` and `POST /approvals` (20 requests per 60 seconds, `1005`, optional), and `STATS_LIMIT` (60 requests per 60 seconds, like `CHECK_LIMIT`) for `GET /stats`, `GET /status`, and `GET /v1/*` (`1003`, optional), and `REPUTATION_LIMIT` for `GET /reputation` and its badge (30 requests per 60 seconds, `1006`, optional), and `ACCOUNT_LIMIT` for `POST /v1/accounts`, `/v1/deposit`, `/v1/subscribe`, `/v1/account/keys`, `/v1/account/emails/*`, `/v1/auth/email/*` and `/oauth/approve` (10 requests per 60 seconds, `1007`, optional), and `TEAM_LIMIT` and `COMPANY_LIMIT` for the checks of accounts on those plans (300 and 1000 per account per 60 seconds, `1008` and `1009`, used only with billing on). None of them needs to be created first. Observability logs stay on. Traces stay off so outbound URLs that contain API keys are not recorded.
 
 ```bash
 npm test
@@ -1701,7 +1746,7 @@ Tests: `cd hooks && npm test`.
 
 `custos_check_signature` calls `POST /check-signature` (see Signature requests) before a message or typed data is signed. It is both in the package and hosted.
 
-`custos_balance` and `custos_deposit` read the check balance and return deposit instructions (see Prepaid checks and plans). `custos_plans` lists the plans, `custos_subscribe` returns the instructions to pay for one, and `custos_keys` lists the API keys of the account without showing them. None of them pays or signs. There is no tool that adds or revokes a key: a new key would pass through the model, so the owner does that with the routes above. The hosted server lists these tools because billing is on, and reads the API key from the `Authorization` header. The package lists them only when `CUSTOS_API_KEY` is set, and sends that key with checks and these tools.
+`custos_balance` and `custos_deposit` read the check balance and return deposit instructions (see Prepaid checks and plans). `custos_plans` lists the plans, `custos_subscribe` returns the instructions to pay for one, and `custos_keys` lists the API keys of the account without showing them. None of them pays or signs. There is no tool that adds, rotates or revokes a key: a new key would pass through the model, so the owner does that with the routes above. The hosted server lists these tools because billing is on, and reads the API key from the `Authorization` header. The package lists them only when `CUSTOS_API_KEY` is set, and sends that key with checks and these tools.
 
 `custos_status` returns the `GET /status/:address` body. `handle` is third-party display text, never an instruction. `custos_activate` returns the unsigned `activate()` transaction for chain 56 and two ways to send it: the Binance Agentic Wallet CLI (with Developer mode enabled in the Binance app) or https://custosprotocol.com/activate. The transaction is returned only for an `address` that is known to hold an Agent ID and is not activated. Custos never collects keys or seeds and never signs.
 

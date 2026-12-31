@@ -10,7 +10,7 @@ import {
 import { challenge } from './challenge'
 import { billingEnabled, findPlan, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, PLANS, WALLET_KEY_REFUSED, type Plan } from './config'
 import { deposit } from './deposit'
-import { createKey, keyName, keyViews, listKeys, removeKey } from './keys'
+import { createKey, keyName, keyViews, listKeys, removeKey, rotateKey } from './keys'
 import { plansView, subscribe } from './plans'
 import { findAccountAndKeys, type Account, type BillingDb } from './store'
 
@@ -50,6 +50,14 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
   if (keyId) return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => {
     const caller = await signIn(request, env)
     return noStore(json(await removeKey(caller.db, requirePrimary(caller), keyId, Date.now())))
+  })
+  const rotatedId = /^POST \/v1\/account\/keys\/([^/]+)\/rotate$/.exec(route)?.[1]
+  // The larger limit too, and for the same reason. It adds no row.
+  if (rotatedId) return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => {
+    const caller = await signIn(request, env)
+    const account = requirePrimary(caller)
+    await readFields(request, [])
+    return noStore(json(await rotateKey(caller.db, account, rotatedId, Date.now())))
   })
   return null
 }

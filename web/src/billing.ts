@@ -33,6 +33,17 @@ export const BILLING_INTRO = 'Create an account, add prepaid checks or a 30 day 
 export const DEPOSIT_INTRO = 'A prepaid check costs $0.005, so $1 buys 200 checks. The minimum deposit is $1. Prepaid checks never expire.'
 export const PLANS_INTRO = 'You pay once for 30 days, and a plan does not renew by itself. Plan checks are used first, then the free monthly checks, then prepaid checks. Plan checks that are left when the plan ends are gone.'
 export const APPS_INTRO = 'An app that you approved, such as Claude or ChatGPT, can run checks with your account and read its usage. If you do not trust one any more, disconnect them all here, then connect the ones you want again.'
+export const ROTATE_NOTE = 'Rotate a key to get a new secret for it. The old secret stops working at once, with no grace period, because a key that leaked must not keep working. The checks, the plan and the name of the key stay the same.'
+export const EMAILS_INTRO = 'The addresses that can sign in to this account. A change or a removal needs a 6 digit code from a mailbox that is on the account already, and a new address also needs a code of its own.'
+export const NO_EMAIL_NOTE = 'This account has no email address, so only its primary API key opens it. To add an address, sign out, sign in with email, and enter this key under "Link an account you already have".'
+export const SIGN_OUT_ALL_INTRO = 'End every website sign in, on this device too, and the access of every connected app. Each device and each app has to sign in again. API keys keep working: rotate or revoke those under API keys.'
+export const LEAK_NOTE = 'If your primary key leaked, rotate it first, then sign out everywhere, and then remove API keys and email addresses that you do not know.'
+/** For /docs, with the notes above. */
+export const ACCOUNT_API_NOTES = [
+  'To rotate a key, send POST /v1/account/keys/primary/rotate, or put the id of an extra key in place of primary. The answer has the new key, once. If you need time to move your agents over, add a second extra key on a plan that allows it, switch to that one, then revoke the first.',
+  'GET /v1/account/emails lists the addresses of the account. POST /v1/account/emails/code sends the codes, and POST /v1/account/emails/change or POST /v1/account/emails/remove uses them. To remove the last address you also need the primary API key, so nobody locks themselves out by accident. An account without an address still opens with its primary API key.',
+  'POST /v1/auth/logout/all signs out everywhere. It ends website sign ins and the access and refresh tokens of connected apps. API keys stay valid, because they are credentials that you put into your own agents and not sign ins.',
+] as const
 export const KEY_MEMORY_NOTE = 'This page keeps your sign in and your API key in memory only. They are gone when you reload or close the tab.'
 
 type Json = Record<string, unknown>
@@ -194,9 +205,23 @@ export async function fetchKeys(key: string): Promise<{ keys: KeyView[]; maxKeys
   return { keys: parseKeys(body.keys), maxKeys: count(body.maxActiveKeys) ?? 1 }
 }
 
-export async function createKey(key: string, name: string): Promise<{ name: string; apiKey: string }> {
+export interface CreatedKey { id: string; name: string; apiKey: string }
+
+export async function createKey(key: string, name: string): Promise<CreatedKey> {
   const body = await ask('POST', '/v1/account/keys', { key, body: name.trim() ? { name: name.trim() } : {} })
-  return { name: text(body.name) ?? 'API key', apiKey: newKey(body) }
+  return { id: text(body.id) ?? '', name: text(body.name) ?? 'API key', apiKey: newKey(body) }
+}
+
+/** `id` is `primary` or the id of an extra key. The old secret is dead when this answers. */
+export async function rotateKey(key: string, id: string): Promise<CreatedKey> {
+  try {
+    const body = await ask('POST', `/v1/account/keys/${encodeURIComponent(id)}/rotate`, { key, body: {} })
+    return { id, name: text(body.name) ?? 'API key', apiKey: newKey(body) }
+  } catch (err) {
+    // The API said no, so nothing changed. Anything else, also an answer that cannot be read, leaves it open.
+    if (err instanceof BillingApiError && err.status < 500) throw err
+    throw new Error('No clear answer arrived, so the key may be rotated already, and its new secret would be lost. Refresh the account. If the old key no longer works, sign in with email and rotate it again.')
+  }
 }
 
 export async function revokeKey(key: string, id: string): Promise<void> {
@@ -208,6 +233,46 @@ export async function disconnectApps(key: string): Promise<number> {
   const ended = count((await ask('DELETE', '/v1/account/connections', { key })).disconnected)
   if (ended === null) throw unexpected()
   return ended
+}
+
+/** Ends every website sign in and every connected app. API keys stay. */
+export async function signOutEverywhere(key: string): Promise<{ sessions: number; apps: number }> {
+  const body = await ask('POST', '/v1/auth/logout/all', { key })
+  const [sessions, apps] = [count(body.sessionsEnded), count(body.appsDisconnected)]
+  if (body.signedOut !== true || sessions === null || apps === null) throw unexpected()
+  return { sessions, apps }
+}
+
+// ---------------------------------------------------------------- email addresses
+
+export interface AccountEmail { email: string; addedAt: string | null }
+
+function parseEmails(body: Json): AccountEmail[] {
+  if (!Array.isArray(body.emails)) throw unexpected()
+  return body.emails.map(record).flatMap((item) => {
+    const email = text(item.email)
+    return email ? [{ email, addedAt: text(item.addedAt) }] : []
+  })
+}
+
+/** The address that has been on the account longest comes first. */
+export const fetchEmails = async (key: string): Promise<AccountEmail[]> => parseEmails(await ask('GET', '/v1/account/emails', { key }))
+
+/** Asks for the codes. `newEmail` is null for a removal. */
+export async function sendEmailCodes(key: string, change: { email: string; newEmail: string | null; codeTo: string }): Promise<void> {
+  const { email, newEmail, codeTo } = change
+  await ask('POST', '/v1/account/emails/code', { key, body: { action: newEmail === null ? 'remove' : 'change', email, codeTo, ...(newEmail === null ? {} : { newEmail }) } })
+}
+
+/** `code` is from the mailbox of the account and `newCode` from the new one. Returns the addresses afterwards. */
+export async function changeAccountEmail(key: string, change: { email: string; newEmail: string; codeTo: string; code: string; newCode: string }): Promise<AccountEmail[]> {
+  return parseEmails(await ask('POST', '/v1/account/emails/change', { key, body: { ...change } }))
+}
+
+/** `existingKey` is the primary API key, which the API asks for before the last address goes. */
+export async function removeAccountEmail(key: string, change: { email: string; codeTo: string; code: string; existingKey: string | null }): Promise<AccountEmail[]> {
+  const { existingKey, ...body } = change
+  return parseEmails(await ask('POST', '/v1/account/emails/remove', { key, body: { ...body, ...(existingKey ? { existingApiKey: existingKey } : {}) } }))
 }
 
 export interface PlanView {
@@ -253,6 +318,12 @@ export function depositMicros(raw: string): number {
 export function dollars(micros: number): string {
   const [whole, fraction] = usd(micros).split('.')
   return `$${Number(whole).toLocaleString('en-US')}${fraction === '00' ? '' : `.${fraction}`}`
+}
+
+/** "4 January 2027", in UTC. */
+export function day(iso: string): string {
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
 }
 
 export const number = (value: number): string => value.toLocaleString('en-US')

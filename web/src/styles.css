@@ -880,7 +880,7 @@ footer {
   .scams { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scams .doodle { height: 6.8rem; }
   .contracts li { grid-template-columns: auto minmax(0, 1fr); }
-  .contracts strong, .contracts code { grid-column: 1 / -1; }
+  .contracts strong, .contracts code, .billing .contracts .row { grid-column: 1 / -1; }
 }
 
 /* Small phones: the button makes room for the name of the site. */
@@ -989,6 +989,8 @@ footer {
 .billing-facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .billing-secret { overflow-wrap: anywhere; user-select: all; }
 .billing-amount { max-width: 24rem; }
+.billing .contracts strong { overflow-wrap: anywhere; }
+.billing .contracts .pill { justify-self: start; }
 .billing-plan h3 { margin: 0; }
 /* Sign in with a code, on /billing and /connect */
 .billing summary { cursor: pointer; }

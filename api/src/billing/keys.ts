@@ -1,9 +1,10 @@
 import { HttpError } from '../http'
 import { activePlan, BillingError, extraKeyWorks, hashKey, iso, maxKeysOf, newKey } from './accounts'
 import { PLANS_URL } from './config'
-import { findAccountAndKeys, insertKey, revokeKey, type Account, type BillingDb, type ExtraKey } from './store'
+import { findAccountAndKeys, insertKey, replaceExtraHash, replacePrimaryHash, revokeKey, type Account, type BillingDb, type ExtraKey } from './store'
 
 const PRIMARY = 'primary'
+const PRIMARY_NAME = 'Primary key'
 const KEY_ID = /^key_[0-9a-f]{24}$/
 
 /** Shown back to callers and models, so only plain characters, and too short for an API key or a wallet key. */
@@ -21,7 +22,7 @@ export interface KeyView {
 /** The primary key first, then the extra keys, oldest first. Never a key or its hash. */
 export function keyViews(account: Account, keys: ExtraKey[], now: number): KeyView[] {
   return [
-    { id: PRIMARY, name: 'Primary key', primary: true, status: 'active', createdAt: iso(account.created_at) },
+    { id: PRIMARY, name: PRIMARY_NAME, primary: true, status: 'active', createdAt: iso(account.created_at) },
     ...keys.map((key, older): KeyView => ({
       id: key.id, name: key.name, primary: false, status: extraKeyWorks(older, account, now) ? 'active' : 'paused', createdAt: iso(key.created_at),
     })),
@@ -67,11 +68,39 @@ export async function createKey(db: BillingDb, account: Account, name: string, n
   }
 }
 
+/**
+ * POST /v1/account/keys/:id/rotate, with `primary` for the primary key. The old secret stops working at once. There is
+ * no grace period on purpose: the usual reason to rotate is a key that leaked, and whoever holds an old primary key
+ * during a grace period could rotate again and take the account. An owner who needs an overlap adds a second extra key,
+ * moves over to it, and revokes the first.
+ */
+export async function rotateKey(db: BillingDb, account: Account, id: string, now: number): Promise<Record<string, unknown>> {
+  const isPrimary = id === PRIMARY
+  const key = isPrimary ? null : (await findAccountAndKeys(db, account.id)).keys.find((item) => item.id === id)
+  if (key === undefined) throw keyNotFound()
+  const { apiKey } = newKey((key?.id ?? account.id).replace(/^(?:acct|key)_/, ''))
+  const hash = await hashKey(apiKey)
+  const isDone = key ? await replaceExtraHash(db, key.id, key.key_hash, hash) : await replacePrimaryHash(db, account.id, account.key_hash, hash)
+  if (!isDone) throw new BillingError(409, 'key_changed', 'This API key was rotated or revoked by another request at the same moment. Nothing was changed by this one. Read GET /v1/account/keys and try again.')
+  return {
+    id,
+    name: key?.name ?? PRIMARY_NAME,
+    primary: isPrimary,
+    apiKey,
+    accountId: account.id,
+    rotatedAt: iso(now),
+    note: 'Save the API key now. It is shown once, and Custos stores only a hash of it. The old key stopped working at once, so replace it everywhere you use it. ' +
+      'Website sign ins and connected apps go on until you end them with POST /v1/auth/logout/all.',
+  }
+}
+
+/** The same answer for a key of another account. The id is not repeated: it could be an API key put there by mistake. */
+const keyNotFound = () => new BillingError(404, 'key_not_found', 'This account has no API key with that id. GET /v1/account/keys lists the ids.')
+
 /** DELETE /v1/account/keys/:id. Revoking a revoked key again gives the same answer. */
 export async function removeKey(db: BillingDb, account: Account, id: string, now: number): Promise<Record<string, unknown>> {
-  if (id === PRIMARY) throw new BillingError(409, 'primary_key', 'The primary API key cannot be revoked.')
+  if (id === PRIMARY) throw new BillingError(409, 'primary_key', 'The primary API key cannot be revoked. To replace it, use POST /v1/account/keys/primary/rotate.')
   const key = KEY_ID.test(id) ? await revokeKey(db, account.id, id, now) : null
-  // The same answer for a key of another account. The id is not repeated: it could be an API key put there by mistake.
-  if (!key) throw new BillingError(404, 'key_not_found', 'This account has no API key with that id. GET /v1/account/keys lists the ids.')
+  if (!key) throw keyNotFound()
   return { id: key.id, name: key.name, status: 'revoked', revokedAt: iso(key.revoked_at) }
 }
