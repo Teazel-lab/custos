@@ -4,7 +4,7 @@ import { resetReputationCaches } from '../src/agentrep'
 import { handle } from '../src/index'
 import type { AppEnv } from '../src/types'
 
-const PRESIGN = ['custos_check', 'BSC, 56', 'Base (8453)', 'setApprovalForAll', 'BLOCK', 'WARN', 'unchecked', 'Never send a private key', 'Never activate() automatically', 'OFFER custos_log_check', 'custos_check_signature', 'chain solana: transaction, signer', 'starknet: account, calls', 'sui: transaction, sender', 'tron: transaction', 'ton: transaction', 'near: transaction', 'stellar: transaction, signer', 'do not sign or submit', 'times out']
+const PRESIGN = ['custos_check', 'BSC, 56', 'Base (8453)', 'setApprovalForAll', 'On danger: do not sign or submit; say why.', 'On warn, or complete false: show it; get an explicit yes.', 'unchecked', 'Never send a private key', 'Use custos_activate only if the user asks.', 'you can offer custos_log_check; call it only after a yes', 'custos_check_signature', 'chain solana: transaction, signer', 'starknet: account, calls', 'sui: transaction, sender', 'tron: transaction', 'ton: transaction', 'near: transaction', 'stellar: transaction, signer', 'do not sign or submit', 'times out']
 const FROM = '0x0000000000000000000000000000000000000001'
 const TO = '0x0000000000000000000000000000000000000002'
 
@@ -113,9 +113,9 @@ describe('hosted MCP', () => {
     expect(body.result.serverInfo.name).toBe('custos-hosted')
     expect(body.result.instructions).toContain('Danger stands even when complete is false')
     for (const phrase of PRESIGN) expect(body.result.instructions).toContain(phrase)
-    expect(body.result.instructions.indexOf('ALWAYS call custos_check BEFORE')).toBe(0)
+    expect(body.result.instructions.indexOf('Call custos_check before preparing, signing or broadcasting')).toBe(0)
     for (const phrase of TRIGGERS) expect(body.result.instructions).toContain(phrase)
-    expect(body.result.instructions).toContain('call custos_activate immediately')
+    expect(body.result.instructions).toContain('call custos_activate. This call is read-only')
     expect(body.result.instructions).toContain("follow the client's normal approval rules")
     expect(body.result.instructions).toContain(EXECUTE_NOTICE)
     expect(body.result.instructions).toContain('Never run execute without')
@@ -125,13 +125,13 @@ describe('hosted MCP', () => {
     const listed = await handle(post('tools/list', {}), env())
     const tools = (await listed.json() as { result: { tools: { name: string; description: string }[] } }).result.tools
     expect(tools.map((tool) => tool.name)).toEqual(['custos_check', 'custos_report', 'custos_status', 'custos_activate', 'custos_log_check', "custos_list_approvals", "custos_get_reputation", 'custos_check_signature'])
-    expect(tools[0]?.description).toContain('Danger stops the signer even when complete is false')
-    expect(tools[0]?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/)
-    expect(tools[0]?.description).toContain('On BLOCK (verdict danger) stop')
-    expect(tools[0]?.description).toContain('On WARN warn the user')
+    expect(tools[0]?.description).toContain('Danger stands even when complete is false: do not sign, and tell the owner.')
+    expect(tools[0]?.description).toMatch(/^Call this before preparing, signing, or broadcasting/)
+    expect(tools[0]?.description).toContain('The verdict is safe, warn, or danger. On danger, do not sign.')
+    expect(tools[0]?.description).toContain('On warn, warn the user and get explicit confirmation.')
     expect(tools[1]?.description).toContain('not a substitute for custos_check')
     for (const phrase of TRIGGERS) expect(tools[3]?.description).toContain(phrase)
-    expect(tools[3]?.description).toContain('call this tool immediately')
+    expect(tools[3]?.description).toContain('call this tool. This call is read-only')
     for (const tool of tools.slice(2, 4)) expect(tool.description).toContain(HANDLE_NOTICE)
   })
 
@@ -140,7 +140,8 @@ describe('hosted MCP', () => {
     const tool = (await listed.json() as { result: { tools: { name: string; description: string; annotations: { readOnlyHint: boolean }; inputSchema: { required: string[] } }[] } }).result.tools.find((t) => t.name === 'custos_list_approvals')
     expect(tool?.annotations.readOnlyHint).toBe(true)
     expect(tool?.inputSchema.required).toEqual(['owner'])
-    expect(tool?.description).toContain('must review and sign each revoke transaction in their own wallet')
+    expect(tool?.description).toContain('the wallet owner reviews and signs each revoke transaction in their own wallet')
+    expect(tool?.description).toContain('this tool only lists data and, on EVM chains, returns unsigned transactions. It never revokes, deletes, signs, or sends anything itself.')
     const original = globalThis.fetch
     const spender = '0x00000000000000000000000000000000000000b1'
     const token = '0x1d2f0da169ceb9fc7b3144628db156f3f6c60dbe'

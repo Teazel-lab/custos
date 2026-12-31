@@ -137,11 +137,11 @@ describe("stdio tools", () => {
     const session = await connect(vi.fn());
     try {
       const instructions = session.client.getInstructions() ?? "";
-      for (const phrase of ["ALWAYS call custos_check BEFORE", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "BLOCK", "WARN", "unchecked", "Never send a private key", "Never activate() automatically: only if user asks", "OFFER custos_log_check", "get explicit user consent", "custos_check_signature", "chain solana: transaction, signer", "starknet: account, calls", "sui: transaction, sender", "Tron", "tron: transaction", "TON", "ton: transaction", "NEAR", "near: transaction", "Stellar", "stellar: transaction, signer", "do not sign or submit", "times out"]) {
+      for (const phrase of ["Call custos_check before preparing, signing or broadcasting", "BSC, 56", "Base (8453)", "Ethereum (1)", "Arbitrum One (42161)", "Polygon (137)", "Arc (5042)", "HyperEVM (999)", "Avalanche (43114)", "Optimism (10)", "World Chain (480)", "peaq (3338)", "Solana", "Starknet", "Sui", "setApprovalForAll", "danger", "warn", "unchecked", "Never send a private key", "Use custos_activate only if the user asks.", "you can offer custos_log_check; call it only after a yes.", "get explicit user consent", "custos_check_signature", "chain solana: transaction, signer", "starknet: account, calls", "sui: transaction, sender", "Tron", "tron: transaction", "TON", "ton: transaction", "NEAR", "near: transaction", "Stellar", "stellar: transaction, signer", "do not sign or submit", "times out"]) {
         expect(instructions).toContain(phrase);
       }
       // The wording for the other chains stays as it was before Tron, which adds 25 characters to the 1,199, TON, which adds 23, NEAR, which adds 25, and Stellar, which adds 39.
-      for (const phrase of ["BLOCK (danger): stop, do not sign or submit; say why.", "show it; get an explicit yes.", "Safe still needs wallet confirmation.", "times out or is rate limited", "recheck on change", "(approve, permit, setApprovalForAll)"]) {
+      for (const phrase of ["On danger: do not sign or submit; say why. Danger stands even when complete is false.", "On warn, or complete false: show it; get an explicit yes.", "Safe still needs wallet confirmation.", "times out or is rate limited", "recheck on change", "(approve, permit, setApprovalForAll)"]) {
         expect(instructions).toContain(phrase);
       }
       expect(instructions.length).toBeLessThanOrEqual(1311);
@@ -160,12 +160,12 @@ describe("stdio tools", () => {
       const listed = await session.client.listTools();
       expect(listed.tools.map((tool) => tool.name).sort()).toEqual(["custos_activate", "custos_check", "custos_check_signature", "custos_get_policy", "custos_get_reputation", "custos_list_approvals", "custos_log_check", "custos_report", "custos_scan_token", "custos_status"]);
       const check = listed.tools.find((tool) => tool.name === "custos_check");
-      expect(check?.description).toContain("Danger stops the signer even when complete is false");
-      expect(check?.description).toMatch(/^MUST be called before preparing, signing, or broadcasting/);
-      expect(check?.description).toContain("On BLOCK (verdict danger) stop");
-      expect(check?.description).toContain("On WARN warn the user");
+      expect(check?.description).toContain("Danger stands even when complete is false: do not sign, and tell the owner.");
+      expect(check?.description).toMatch(/^Call this before preparing, signing, or broadcasting/);
+      expect(check?.description).toContain("The verdict is safe, warn, or danger. On danger, do not sign.");
+      expect(check?.description).toContain("On warn, warn the user and get explicit confirmation.");
       const activate = listed.tools.find((tool) => tool.name === "custos_activate");
-      for (const phrase of ['"custos activate"', '"activate custos"', '"/custos activate"', "call this tool immediately", "follow the client's normal approval rules", HANDLE_NOTICE]) {
+      for (const phrase of ['"custos activate"', '"activate custos"', '"/custos activate"', "call this tool. This call is read-only", "follow the client's normal approval rules", HANDLE_NOTICE]) {
         expect(activate?.description).toContain(phrase);
       }
       expect(listed.tools.find((tool) => tool.name === "custos_status")?.description).toContain(HANDLE_NOTICE);
@@ -403,7 +403,7 @@ describe("stdio tools", () => {
       try {
         const tool = (await session.client.listTools()).tools.find((item) => item.name === "custos_check_signature");
         expect(tool?.annotations?.readOnlyHint).toBe(true);
-        expect(tool?.description).toMatch(/^MUST be called before signing any off-chain message or typed data/);
+        expect(tool?.description).toMatch(/^Call this before signing any off-chain message or typed data/);
         const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
         const block = /const SIGNATURE_DESCRIPTION =\n([\s\S]*?)\n\n/.exec(hosted)?.[1] ?? "";
         expect([...block.matchAll(/^ +'(.*)'(?: \+)?$/gm)].map((match) => match[1]).join("")).toBe(tool?.description);
@@ -641,8 +641,8 @@ describe("stdio tools", () => {
         }
         const check = (await session.client.listTools()).tools.find((tool) => tool.name === "custos_check");
         const { description } = (check?.inputSchema.properties as Record<string, { description?: string }>).signerId ?? {};
-        expect(description).toContain("Always send it when transaction is JSON");
-        expect(check?.description).toContain("Always send signerId with JSON");
+        expect(description).toContain("Send it when transaction is JSON, also when the JSON has a signerId");
+        expect(check?.description).toContain("Send signerId with JSON too");
         // The hosted field says the same.
         expect(readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8")).toContain(description);
         for (const file of ["../README.md", "../../README.md", "../../skill/custos/SKILL.md"]) expect(readFileSync(new URL(file, import.meta.url), "utf8"), file).toMatch(/always send `signerId`/i);
@@ -768,7 +768,7 @@ describe("stdio tools", () => {
         const hosted = readFileSync(new URL("../../api/src/mcp.ts", import.meta.url), "utf8");
         const shape = /, transaction \(the transaction envelope in base64 XDR[\s\S]*?or an app contract is incomplete\./.exec(check?.description ?? "")?.[0] ?? "missing";
         expect(hosted).toContain(shape);
-        expect(shape).toContain("Always send signer");
+        expect(shape).toContain("Send signer with every Stellar check");
         const signer = (check?.inputSchema.properties as Record<string, { description?: string }>).signer?.description ?? "missing";
         expect(hosted).toContain(signer);
       } finally {
@@ -1050,7 +1050,8 @@ describe("stdio tools", () => {
       const listed = await session.client.listTools();
       const tool = listed.tools.find((item) => item.name === "custos_list_approvals");
       expect(tool?.annotations?.readOnlyHint).toBe(true);
-      expect(tool?.description).toContain("must review and sign each revoke transaction in their own wallet");
+      expect(tool?.description).toContain("the wallet owner reviews and signs each revoke transaction in their own wallet");
+      expect(tool?.description).toContain("this tool only lists data and, on EVM chains, returns unsigned transactions. It never revokes, deletes, signs, or sends anything itself.");
       const result = await session.client.callTool({ name: "custos_list_approvals", arguments: { owner: FROM, chainId: 56 } }) as ToolResult;
       expect(result.isError).toBeUndefined();
       expect(result.structuredContent).toMatchObject({ summary: { risky: 1 }, killSwitch: { count: 1, txs: [tx] }, allTxs: { count: 1, txs: [tx] } });

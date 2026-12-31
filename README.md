@@ -1819,7 +1819,7 @@ Three layers make an agent check a BSC (56), Base (8453), Ethereum (1), Arbitrum
 
 ### MCP instructions and the skill (soft)
 
-Both MCP servers send `instructions` on `initialize`: call `custos_check` before preparing, signing, or broadcasting any transaction, approval, or swap; stop on BLOCK (`danger`); on WARN ask the user. The `custos_check` tool description says the same, and the description of `skill/custos` makes an agent load the skill for those tasks. This is **soft** enforcement. Models usually comply, but it is not guaranteed, and some clients ignore `instructions`.
+Both MCP servers send `instructions` on `initialize`: call `custos_check` before preparing, signing, or broadcasting any transaction, approval, or swap; on `danger` do not sign; on `warn` ask the user. The `custos_check` tool description says the same, and the description of `skill/custos` makes an agent load the skill for those tasks. This is **soft** enforcement. Models usually comply, but it is not guaranteed, and some clients ignore `instructions`.
 
 The hosted connector has the new text once the API is deployed. The local npm server sends it starting with `custosprotocol-mcp` 0.2.1 (0.2.0 does not).
 
@@ -1828,8 +1828,8 @@ The hosted connector has the new text once the API is deployed. The local npm se
 ```text
 ## Custos pre-sign rule
 - Before preparing, signing, or broadcasting any BNB Smart Chain (56), Base (8453), Ethereum (1), Arbitrum One (42161), Polygon (137), Arc (5042), Elysium (99901), Robinhood Chain (4663), HyperEVM (999), Avalanche (43114), Optimism (10), World Chain (480), peaq (3338), Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar transaction, token approval (approve, permit, setApprovalForAll), or swap, call custos_check with the exact chainId, from, to, data, and value. Check again if any of them changes.
-- BLOCK (verdict danger): stop. Do not sign or submit. Explain why.
-- WARN (verdict warn, or complete false): show the warning and wait for my explicit confirmation.
+- Verdict danger: do not sign or submit. Explain why.
+- Verdict warn, or complete false: show the warning and wait for my explicit confirmation.
 - If the check fails, times out, or is rate limited: do not sign until a check succeeds, or tell me it is unchecked and wait for my explicit confirmation.
 - Never ask for or send a private key or seed phrase. Never run activate() unless I ask for it.
 ```
@@ -1905,7 +1905,9 @@ Tests: `cd hooks && npm test`.
 
 ## MCP
 
-`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is read-only, and only `tools/call` counts against its rate limit. Its two check tools need an API key in the `Authorization` header and are metered. Without one they return an error and nothing is checked. It has no OAuth or other sign in, so a client that cannot send the header can only use the other tools.
+`mcp/` is the `custosprotocol-mcp` stdio server. Tools are `custos_check`, `custos_check_signature`, `custos_report`, `custos_scan_token`, `custos_get_policy`, `custos_list_approvals`, `custos_get_reputation`, `custos_status`, `custos_activate`, and `custos_log_check`. `CUSTOS_API_URL` defaults to `https://api.custosprotocol.com` and must be https, or http on `localhost`. `custos_scan_token` and `custos_get_policy` are stdio only for now. `custos_get_reputation` is read-only, returns the `GET /reputation/:chainId/:address` body (see Agent reputation), and is both in the package and hosted. The other tools are hosted at `https://api.custosprotocol.com/mcp` for ChatGPT, Claude, and any MCP client that accepts a URL. The hosted server reports itself as `custos-hosted` and is versioned separately from the npm package. It is read-only, and only `tools/call` counts against its rate limit. Its two check tools are metered.
+
+**What is public on the hosted server.** `tools/list` is public by design: like `initialize` and `ping`, it answers without a credential, so a client or a directory can read the tool names, descriptions and schemas before anyone signs in. The list holds no account data. Calls are separate. With billing on, as deployed, `tools/call` needs an API key in the `Authorization` header or an OAuth sign in for `custos_check`, `custos_check_signature`, `custos_balance` and `custos_keys` (for `custos_keys` only the primary API key works). Without a credential these four answer `401` and nothing is checked or read. The other nine tools need no credential: they return public chain and registry data, plans, instructions, or unsigned transactions.
 
 `custos_check_signature` calls `POST /check-signature` (see Signature requests) before a message or typed data is signed. It is both in the package and hosted.
 
