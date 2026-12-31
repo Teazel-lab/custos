@@ -1,19 +1,21 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decide } from '../worker'
-import { txUrl } from '../src/billing'
+import { transferData, txUrl } from '../src/billing'
 import { paymentHold, renderBilling, resetBillingForTests } from '../src/billingpage'
 import { noscriptHtml, SITE_LINKS } from '../src/prerender'
 import { classifyPath, metaForPath, PUBLIC_ROUTES } from '../src/routes'
 import { acceptTerms, resetTermsForTests, termsModalNeeded } from '../src/terms'
 import {
-  accountBody, credited, DELEGATED, EXTRA_KEY, fakeApi, fakeWallet, KEY, notVerified, payer, plansBody, ready as readyFor, SESSION, sessionBody, tampered, terms402, TX, USDC, waiting, type Json, type Sent,
+  accountBody, credited, DELEGATED, EXTRA_KEY, fakeApi, fakeWallet, KEY, notVerified, payer, plansBody, ready as readyFor, realTransferApi, SESSION, sessionBody, tampered, terms402, transferLog, TX, USDC, waiting,
+  type Json, type Sent,
 } from './billing-harness'
 import { fakeDocument, Node } from './fakedom'
 
 const NOW = Date.UTC(2026, 11, 28, 12)
-/** The placeholder of the claim form. */
+/** The placeholders of the claim form. */
 const LINK = 'https://basescan.org/tx/...'
+const AMOUNT = '25.00'
 const TEAM = { id: 'team', checksRemaining: 22_990, expiresAt: '2027-01-27T12:00:00.000Z' }
 const PRIMARY = accountBody().apiKeys[0] as Json
 const EXTRA = { id: `key_${'c'.repeat(24)}`, name: 'agent 1', primary: false, status: 'active', createdAt: '2026-12-20T00:00:00.000Z' }
@@ -99,6 +101,21 @@ async function signIn(page: Page, key = KEY): Promise<void> {
   page.box('custos_...').value = key
   await page.click('Load account')
 }
+
+/** What the claim form holds: the hash in the link, the product and the amount. */
+const claimForm = (page: Page) => {
+  const [box, link] = [page.root.all().find((node) => node.tag === 'details' && node.textContent.includes('Already sent'))!, page.box(LINK).value]
+  return { isOpen: (box as unknown as { open?: boolean }).open === true, hash: /0x[0-9a-f]{64}$/.exec(link)?.[0] ?? link, paidFor: paidFor(page).value, amount: page.box(AMOUNT).value }
+}
+const paidFor = (page: Page) => page.root.all().find((node) => node.tag === 'select')!
+/** Chooses what a transfer paid for, as its owner does. */
+function choose(page: Page, product: string, amount = ''): void {
+  paidFor(page).value = product
+  page.box(AMOUNT).value = amount
+  paidFor(page).dispatchEvent(new Event('change'))
+}
+/** Answers every question of the page from now on, and still records it. */
+const answerWith = (isYes: boolean) => vi.stubGlobal('window', { ...globalThis.window, confirm: (text: string) => { confirms.push(text); return isYes } })
 
 /** Loaded account and connected wallet: ready to pay. */
 async function ready(routes: Routes = {}): Promise<Page> {
@@ -495,7 +512,9 @@ describe('the kind of wallet', () => {
     wallet.code = code
     const page = await ready()
     expect(page.text()).toContain(`Wallet type ${name}`)
-    expect(page.text()).toContain('This is a smart wallet, so it cannot use the signed payment. You can pay with a normal USDC transfer instead')
+    expect(page.text()).toContain('This is a smart wallet. The signed payment does not work with every smart wallet, so here you pay with a normal USDC transfer instead')
+    // It works with some, such as the smart accounts of MetaMask, so the page must not say that this one cannot.
+    expect(page.text()).not.toContain('cannot use the signed payment')
     // There is nothing to choose.
     expect(page.text()).not.toContain('Signed payment')
     await page.click('Deposit $1')
@@ -610,18 +629,18 @@ describe('a transfer on its way', () => {
   it('leads through both prompts, shows how far Base is, and locks every button', async () => {
     wallet.code = DELEGATED
     let confirmations = 0
-    const page = await ready({ 'POST /v1/deposit/transfer': ({ body }) => (!body.txHash ? readyFor(1_000_000) : (confirmations += 4) < 10 ? waiting(confirmations) : credited()) })
+    const page = await ready({ 'POST /v1/deposit/transfer': ({ body }) => (!body.txHash ? readyFor(1_000_000) : (confirmations += 40) < 100 ? waiting(confirmations) : credited()) })
     const seen: string[] = []
     const look = async () => void seen.push(page.text())
     wallet.onProve = look
     wallet.onSend = async () => { await look(); return TX }
     onWait = async () => {
       await look()
-      for (const label of ['Deposit $1', 'Subscribe to Team', 'Claim transfer', 'Sign out and clear key']) expect(page.button(label).disabled, label).toBe(true)
+      for (const label of ['Deposit $1', 'Subscribe to Team', 'Claim transfer', 'Forget this transfer', 'Sign out and clear key']) expect(page.button(label).disabled, label).toBe(true)
       expect(page.root.all().some((node) => node.attrs.get('href') === `https://basescan.org/tx/${TX}`)).toBe(true)
     }
     await page.click('Deposit $1')
-    const parts = ['Sign the message in your wallet. It proves that this wallet is yours', 'Now confirm the USDC transfer in your wallet.', 'Base has confirmed it 0 of 10 times.', 'Base has confirmed it 4 of 10 times.', 'Base has confirmed it 8 of 10 times.']
+    const parts = ['Sign the message in your wallet. It proves that this wallet is yours', 'Now confirm the USDC transfer in your wallet.', 'Base has confirmed it 0 of 100 times.', 'Base has confirmed it 40 of 100 times.', 'Base has confirmed it 80 of 100 times.']
     expect(seen).toHaveLength(parts.length)
     parts.forEach((part, i) => expect(seen[i]).toContain(part))
     // Its own line says how far it is. This is not an earlier payment.
@@ -654,66 +673,271 @@ describe('a transfer on its way', () => {
     expect(wallet.sent).toHaveLength(1)
   })
 
-  it('asks before a sign out, and keeps the hash for a later claim', async () => {
+  it('asks before a sign out, and keeps the hash and the order for a later claim', async () => {
     wallet.code = DELEGATED
-    const page = await ready({ 'POST /v1/deposit/transfer': ({ body }) => (body.txHash ? waiting(1) : readyFor(1_000_000)) })
-    await page.click('Deposit $1')
+    const page = await ready({ 'POST /v1/deposit/transfer': ({ body }) => (body.txHash ? waiting(1) : readyFor(5_000_000)) })
+    await page.click('$5')
+    await page.click('Deposit $5')
     await page.click('Sign out and clear key')
     expect(confirms).toEqual([expect.stringContaining('You can claim it later with its BaseScan link.')])
-    page.server.routes['POST /v1/deposit/transfer'] = () => credited()
+    page.server.routes['POST /v1/deposit/transfer'] = () => credited({ checks: 1_000 })
+    await page.click('$25')
     await signIn(page)
-    expect(page.box(LINK).value).toBe(txUrl(TX))
+    expect(claimForm(page)).toEqual({ isOpen: true, hash: TX, paidFor: 'deposit', amount: '5.00' })
     await page.click('Claim transfer')
-    expect(page.text()).toContain('Payment confirmed.')
+    expect(page.text()).toContain('Payment confirmed. 1,000 checks were added.')
+    expect(page.server.sent.filter(({ path }) => path === '/v1/deposit/transfer').at(-1)!.body).toMatchObject({ amountUsd: '5.00', txHash: TX })
     expect(wallet.sent).toHaveLength(1)
   })
 })
 
+describe('a transfer that was cancelled', () => {
+  const missing = () => waiting(0, 'transfer_not_found')
+  const teamRoute = (reply: () => Response) => ({ 'POST /v1/subscribe/transfer': ({ body }: Sent) => (body.txHash ? reply() : readyFor(109_000_000)) })
+  const pays = (page: Page) => ['Deposit $1', 'Subscribe to Team'].map((label) => !page.button(label).disabled)
+  const shown = (page: Page, label: string) => page.buttons().filter((node) => node.textContent === label).map((node) => !node.hidden)
+
+  it('can be forgotten without a reload, keeps its link and its plan, and asks once before a new payment', async () => {
+    wallet.code = DELEGATED
+    const page = await ready(teamRoute(missing))
+    expect(shown(page, 'Forget this transfer')).toEqual([false, false, false])
+    await page.click('Subscribe to Team')
+    for (const part of ['Base does not know this transaction yet. Do not send another transfer.', 'If your wallet shows it as cancelled, press "Forget this transfer".']) expect(page.text()).toContain(part)
+    expect(pays(page)).toEqual([false, false])
+    // Next to the plans, where the line about it is.
+    expect(shown(page, 'Forget this transfer')).toEqual([false, true, false])
+
+    await page.click('Forget this transfer')
+    for (const part of ['Base does not know this transfer, so this page no longer waits for it.', 'If it shows the transfer as sent or still waiting, do not pay again, because both would be charged.']) expect(page.text()).toContain(part)
+    expect(claimForm(page)).toEqual({ isOpen: true, hash: TX, paidFor: 'team', amount: '' })
+    expect(pays(page)).toEqual([true, true])
+    expect(shown(page, 'Check payment status')).toEqual([false, false, false])
+    expect(confirms).toEqual([])
+
+    // The risk is named before the wallet opens, for any payment and any way to pay it.
+    answerWith(false)
+    const before = wallet.methods.length
+    for (const label of ['Subscribe to Team', 'Deposit $1']) await page.click(label)
+    expect(confirms).toEqual(Array(2).fill(expect.stringMatching(/may have been sent\. Look in your wallet first\..*a new payment is charged on top of it\. Pay again\?$/)))
+    expect(wallet.methods.slice(before)).toEqual([])
+    answerWith(true)
+    page.server.routes['POST /v1/subscribe/transfer'] = teamRoute(() => Response.json({ status: 'activated', checks: 23_000, transaction: `0x${'cd'.repeat(32)}` }))['POST /v1/subscribe/transfer']
+    wallet.onSend = async () => `0x${'cd'.repeat(32)}`
+    await page.click('Subscribe to Team')
+    expect(page.text()).toContain('The Team plan is active.')
+    await page.click('Deposit $1')
+    expect(page.text()).toContain('200 checks were added.')
+    expect(confirms).toHaveLength(3)
+    // It could still arrive, so it can still be claimed.
+    expect(claimForm(page)).toMatchObject({ hash: TX, paidFor: 'team' })
+  })
+
+  it('is not forgotten when Base has it after all', async () => {
+    wallet.code = DELEGATED
+    let reply = missing
+    const page = await ready(teamRoute(() => reply()))
+    await page.click('Subscribe to Team')
+    reply = () => waiting(57)
+    await page.click('Forget this transfer')
+    expect(page.text()).toContain('Base has confirmed this transfer 57 of 100 times so far. Do not send another transfer.')
+    expect(pays(page)).toEqual([false, false])
+    reply = () => Response.json({ status: 'activated', checks: 23_000, transaction: TX })
+    await page.click('Check payment status')
+    expect(page.text()).toContain('The Team plan is active. 23,000 checks were added.')
+    expect(wallet.sent).toHaveLength(1)
+  })
+
+  it('has nothing to forget for a signed payment', async () => {
+    const page = await ready({ 'PAID /v1/deposit': () => { throw new TypeError('offline') } })
+    await page.click('Deposit $1')
+    expect(shown(page, 'Check payment status')).toEqual([true, false, false])
+    expect(shown(page, 'Forget this transfer')).toEqual([false, false, false])
+  })
+
+  it('is told apart from one that the wallet may have sent: then the page asks as well, and knows the plan', async () => {
+    wallet.code = DELEGATED
+    const page = await ready(teamRoute(missing))
+    wallet.onSend = async () => { throw new Error('Request timed out.') }
+    await page.click('Subscribe to Team')
+    expect(page.text()).toContain('Request timed out. If your wallet shows the transfer as sent, do not send it again. Claim it under')
+    expect(claimForm(page)).toEqual({ isOpen: true, hash: '', paidFor: 'team', amount: '' })
+    answerWith(false)
+    await page.click('Subscribe to Team')
+    expect(confirms).toEqual([expect.stringContaining('Pay again?')])
+  })
+
+  it('makes the browser ask before the tab closes, until the user has decided to pay again', async () => {
+    const listeners: ((event: Event) => void)[] = []
+    vi.stubGlobal('window', { ...globalThis.window, addEventListener: (name: string, listener: (event: Event) => void) => { if (name === 'beforeunload') listeners.push(listener) } })
+    const asks = () => {
+      const event = new Event('beforeunload', { cancelable: true })
+      for (const listener of listeners) listener(event)
+      return event.defaultPrevented
+    }
+    wallet.code = DELEGATED
+    const page = await ready(teamRoute(missing))
+    expect([listeners.length, asks()]).toEqual([1, false])
+    await page.click('Subscribe to Team')
+    expect(asks()).toBe(true)
+    await page.click('Forget this transfer')
+    expect(asks()).toBe(true)
+    await page.click('Deposit $1')
+    expect(page.text()).toContain('Payment confirmed.')
+    expect(asks()).toBe(false)
+  })
+})
+
 describe('a claim', () => {
-  const select = (page: Page) => page.root.all().find((node) => node.tag === 'select')!
+  const EMPTY = { isOpen: false, hash: '', paidFor: '', amount: '' }
+  const claims = (page: Page) => page.server.sent.filter(({ path, body }) => path.endsWith('/transfer') && body.txHash !== undefined).map(({ path, body }) => [path, body.plan ?? body.amountUsd])
+
+  it('leads the buyer of a plan who closed the page to the plan, also after a wrong choice, and never to prepaid checks', async () => {
+    // The real API code. The wallet sent $109 for Team, and the page that sent it is gone.
+    const page = await ready()
+    const real = realTransferApi(page.server.fetch as typeof fetch, () => [transferLog({ from: payer.address, to: USDC, data: transferData(109_000_000) })])
+    for (const path of ['/v1/deposit/transfer', '/v1/subscribe/transfer']) page.server.routes[`POST ${path}`] = real.handle
+    vi.stubGlobal('fetch', real.fetch)
+
+    // Nothing is chosen for the user, whatever the deposit field says, and nothing happens without a choice.
+    expect(claimForm(page)).toEqual(EMPTY)
+    expect(paidFor(page).children.map((item) => (item as Node).textContent)).toEqual(['Choose what it paid for', 'Prepaid checks', 'The Starter plan for $29', 'The Team plan for $109', 'The Company plan for $229'])
+    page.box(LINK).value = txUrl(TX)
+    expect(page.button('Claim transfer').disabled).toBe(true)
+    expect(page.text()).toContain('Choose what the transfer paid for.')
+    await page.click('Claim transfer')
+    expect(claims(page)).toEqual([])
+
+    // The wrong choice is refused with the plan first. The form then asks again and keeps only the link.
+    choose(page, 'deposit', '1')
+    await page.click('Claim transfer')
+    const refusal = 'This transaction sent $109.00 in USDC to Custos, and this order needs exactly $1.00, so nothing was credited. The transfer is not lost. $109.00 is the price of the team plan: if you paid for that plan, claim it for the team plan.'
+    expect(page.text()).toContain(refusal)
+    expect(claimForm(page)).toEqual({ isOpen: true, hash: TX, paidFor: '', amount: '' })
+    expect(page.button('Claim transfer').disabled).toBe(true)
+
+    // Even the exact amount as prepaid checks takes a yes to what it costs.
+    answerWith(false)
+    choose(page, 'deposit', '109')
+    await page.click('Claim transfer')
+    expect(confirms).toEqual(['$109 is the price of the Team plan. Claimed as prepaid checks, this transfer gives you 21,800 checks and no plan, and that cannot be changed later. If you paid for the plan, press Cancel and choose the Team plan. Claim it as prepaid checks?'])
+    expect(claims(page)).toEqual([['/v1/deposit/transfer', '1.00']])
+
+    choose(page, 'team')
+    await page.click('Claim transfer')
+    expect(page.text()).toContain('Payment confirmed. The Team plan is active. 23,000 checks were added.')
+    expect(claims(page)).toEqual([['/v1/deposit/transfer', '1.00'], ['/v1/subscribe/transfer', 'team']])
+    expect(confirms).toHaveLength(1)
+    expect([wallet.sent, claimForm(page)]).toEqual([[], { ...EMPTY, isOpen: true }])
+  })
+
+  it('credits the price of a plan as prepaid checks to those who want that', async () => {
+    const page = await ready({ 'POST /v1/deposit/transfer': () => credited({ checks: 5_800 }) })
+    page.box(LINK).value = txUrl(TX)
+    choose(page, 'deposit', '29')
+    await page.click('Claim transfer')
+    expect(confirms).toEqual([expect.stringContaining('$29 is the price of the Starter plan.')])
+    expect(page.text()).toContain('Payment confirmed. 5,800 checks were added.')
+  })
 
   it('credits a transfer that this page does not know, for a deposit or for a plan', async () => {
     const page = await ready({ 'POST /v1/subscribe/transfer': () => Response.json({ status: 'activated', checks: 6_000, transaction: TX }) })
-    await page.click('$10')
-    expect(select(page).children.map((item) => (item as Node).textContent)).toEqual(['Prepaid checks for $10', 'The Starter plan for $29', 'The Team plan for $109', 'The Company plan for $229'])
+    // The amount of a new deposit has nothing to do with it.
+    await page.click('$25')
     page.box(LINK).value = txUrl(TX)
+    choose(page, 'deposit', '10')
     await page.click('Claim transfer')
     expect(page.text()).toContain('Payment confirmed. 200 checks were added.')
     expect(page.server.sent.find(({ path }) => path === '/v1/deposit/transfer')!.body).toMatchObject({ amountUsd: '10.00', txHash: TX, from: payer.address })
-    expect(page.box(LINK).value).toBe('')
+    // The next claim starts with a new choice.
+    expect(claimForm(page)).toEqual(EMPTY)
     page.box(LINK).value = txUrl(TX)
-    select(page).value = 'starter'
+    choose(page, 'starter')
     await page.click('Claim transfer')
     expect(page.text()).toContain('The Starter plan is active.')
     expect(page.server.sent.find(({ path }) => path === '/v1/subscribe/transfer')!.body).toMatchObject({ plan: 'starter', txHash: TX })
-    expect(wallet.sent).toEqual([])
+    expect([wallet.sent, confirms]).toEqual([[], []])
   })
 
   it('does not say that checks were added for a transfer that was credited before', async () => {
     const page = await ready({ 'POST /v1/deposit/transfer': () => credited({ status: 'already_credited' }) })
     page.box(LINK).value = txUrl(TX)
+    choose(page, 'deposit', '1')
     await page.click('Claim transfer')
     expect(page.text()).toContain('This transfer was credited before, with 200 checks. It counts once.')
     expect(page.text()).not.toContain('were added')
   })
 
-  it('takes over a transfer that was refused after it was sent, with the reason and the hash', async () => {
+  it('takes over a transfer that was refused after it was sent, with the reason, the hash and the plan', async () => {
     wallet.code = DELEGATED
-    const refusal = 'The team plan is active. The transfer is not lost: claim it as a deposit of exactly $29.00.'
+    let isOpen = false
     const page = await ready({
-      'POST /v1/subscribe/transfer': ({ body }) => (body.txHash ? Response.json({ error: refusal, code: 'plan_change_not_allowed' }, { status: 409 }) : readyFor(29_000_000)),
+      'POST /v1/subscribe/transfer': ({ body }) => (!body.txHash
+        ? readyFor(29_000_000)
+        : isOpen ? Response.json({ status: 'activated', checks: 6_000, transaction: TX }) : Response.json({ error: 'The team plan is active until then.', code: 'plan_change_not_allowed' }, { status: 409 })),
     })
     await page.click('Subscribe to Starter')
-    expect(page.text()).toContain(refusal)
-    expect(page.box(LINK).value).toBe(txUrl(TX))
-    expect((page.root.all().find((node) => node.tag === 'details' && node.textContent.includes('Already sent')) as unknown as { open: boolean }).open).toBe(true)
-    const amount = page.root.all().find((node) => node.attrs.get('inputmode') === 'decimal')!
-    amount.value = '29'
-    amount.dispatchEvent(new Event('input'))
-    await page.click('Claim transfer')
-    expect(page.server.sent.at(-2)!.body).toMatchObject({ amountUsd: '29.00', txHash: TX })
-    expect(page.text()).toContain('Payment confirmed.')
+    expect(page.text()).toContain('The team plan is active until then.')
+    expect(claimForm(page)).toEqual({ isOpen: true, hash: TX, paidFor: 'starter', amount: '' })
+    // Also after a visit to another page of the site.
+    close()
+    const again = open(page.server.routes)
+    await settled()
+    expect(claimForm(again)).toEqual({ isOpen: true, hash: TX, paidFor: 'starter', amount: '' })
+    isOpen = true
+    await again.click('Claim transfer')
+    expect(claims(again)).toEqual([['/v1/subscribe/transfer', 'starter']])
+    expect(again.text()).toContain('The Starter plan is active.')
     expect(wallet.sent).toHaveLength(1)
+  })
+
+  it('says that a plan cannot be chosen while the plans are not loaded, and keeps the choice when they are', async () => {
+    let isDown = true
+    const page = await ready({ 'GET /v1/plans': () => (isDown ? Response.json({ error: 'Down.' }, { status: 503 }) : Response.json(plansBody)) })
+    expect(paidFor(page).children).toHaveLength(2)
+    expect(page.text()).toContain('The plans are not loaded. If it paid for a plan, press "Load plans" first.')
+    page.box(LINK).value = txUrl(TX)
+    choose(page, 'deposit', '109')
+    answerWith(false)
+    await page.click('Claim transfer')
+    expect(confirms).toEqual([expect.stringContaining('$109 is the price of the Team plan.')])
+    isDown = false
+    await page.click('Load plans')
+    expect(paidFor(page).children).toHaveLength(5)
+    expect(claimForm(page)).toMatchObject({ paidFor: 'deposit', amount: '109' })
+    expect(claims(page)).toEqual([])
+  })
+
+  it('keeps the form as it is while it runs, also when it takes the place of a transfer that is on its way', async () => {
+    wallet.code = DELEGATED
+    const older = `0x${'cd'.repeat(32)}`
+    let looks = 0
+    const page = await ready({
+      'POST /v1/subscribe/transfer': ({ body }) => (body.txHash ? waiting(0, 'transfer_not_found') : readyFor(109_000_000)),
+      'POST /v1/deposit/transfer': () => ((looks += 1) < 3 ? waiting(40) : credited({ checks: 1_000, transaction: older })),
+    })
+    await page.click('Subscribe to Team')
+    page.box(LINK).value = txUrl(older)
+    choose(page, 'deposit', '5')
+    const seen: object[] = []
+    onWait = () => void seen.push(claimForm(page))
+    await page.click('Claim transfer')
+    expect(seen).toEqual(Array(2).fill({ isOpen: false, hash: older, paidFor: 'deposit', amount: '5' }))
+    expect(page.text()).toContain('Payment confirmed. 1,000 checks were added.')
+    // The transfer for the plan is not credited, so it is next.
+    expect(claimForm(page)).toEqual({ isOpen: true, hash: TX, paidFor: 'team', amount: '' })
+  })
+
+  it('that has no clear answer can be checked or forgotten next to its own line', async () => {
+    const page = await ready({ 'POST /v1/subscribe/transfer': () => waiting(0, 'transfer_not_found') })
+    const shown = () => page.buttons().filter((node) => /^(?:Check payment status|Forget this transfer)$/.test(node.textContent)).map((node) => !node.hidden)
+    page.box(LINK).value = txUrl(TX)
+    choose(page, 'team')
+    await page.click('Claim transfer')
+    expect(shown()).toEqual([false, false, false, false, true, true])
+    await page.click('Forget this transfer')
+    expect(shown()).toEqual(Array(6).fill(false))
+    // The page did not send it, so what it paid for has to be chosen again.
+    expect(claimForm(page)).toEqual({ isOpen: true, hash: TX, paidFor: '', amount: '' })
   })
 
   it('needs an account, a wallet and a link, and works while another payment of the account is open', async () => {
@@ -726,6 +950,8 @@ describe('a claim', () => {
     expect(paymentHold(true)).toBe('Connect a browser wallet first.')
     await page.click('Connect Browser wallet')
     expect(page.button('Deposit $1').disabled).toBe(true)
+    expect(page.button('Claim transfer').disabled).toBe(true)
+    choose(page, 'deposit', '1')
     expect(page.button('Claim transfer').disabled).toBe(false)
     // The second one is how a private key looks, and also a hash.
     for (const pasted of ['twelve words of a seed phrase', `0x${'11'.repeat(32)}`]) {
@@ -738,13 +964,15 @@ describe('a claim', () => {
     await page.click('Claim transfer')
     expect(page.text()).toContain('Payment confirmed.')
     // A deposit needs its amount. A plan does not.
-    const amount = page.root.all().find((node) => node.attrs.get('inputmode') === 'decimal')!
-    amount.value = ''
-    amount.dispatchEvent(new Event('input'))
-    expect(page.button('Claim transfer').disabled).toBe(true)
-    select(page).value = 'team'
-    select(page).dispatchEvent(new Event('change'))
+    for (const [amount, message] of [['', 'Enter a dollar amount'], ['0.5', 'The minimum deposit is $1.']] as const) {
+      choose(page, 'deposit', amount)
+      expect(page.button('Claim transfer').disabled).toBe(true)
+      expect(page.text()).toContain(message)
+      expect(page.text()).toContain('Amount that you sent, in dollars')
+    }
+    choose(page, 'team')
     expect(page.button('Claim transfer').disabled).toBe(false)
+    expect(page.text()).not.toContain('Amount that you sent, in dollars')
   })
 })
 

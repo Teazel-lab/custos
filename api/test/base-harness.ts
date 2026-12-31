@@ -43,7 +43,8 @@ beforeEach(() => {
     chainId: '0x2105',
     head: HEAD,
     receipts: new Map(),
-    block: (height) => ({ number: hex(height), hash: blockHash(height), timestamp: hex(START / 1000 - (HEAD - height) * 2) }),
+    // Five blocks a second, and a time in whole seconds.
+    block: (height) => ({ number: hex(height), hash: blockHash(height), timestamp: hex(Math.floor(START / 1000 - (HEAD - height) / 5)) }),
     contracts: new Set(),
     accepts: () => { throw new Error('execution reverted') },
     instead: () => undefined,
@@ -88,7 +89,7 @@ export const moved = (from: string, to: string, value: number | bigint, token = 
 export const authorized = (from: string): Json => ({ address: USDC, topics: [AUTHORIZATION_USED, topic(from), `0x${'cd'.repeat(32)}`], data: '0x', removed: false })
 
 /** Puts a transaction with these events on the chain and returns its hash. */
-export function mine(logs: Json[], { confirmations = 10, status = '0x1' }: { confirmations?: number; status?: string } = {}): string {
+export function mine(logs: Json[], { confirmations = 100, status = '0x1' }: { confirmations?: number; status?: string } = {}): string {
   const transactionHash = `0x${(++mined).toString(16).padStart(64, 'e')}`
   const height = base.head - confirmations + 1
   // Nodes write addresses and hashes in either case.

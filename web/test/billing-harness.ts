@@ -1,7 +1,9 @@
-import { hexToBigInt, hexToString } from 'viem'
+import { hexToBigInt, hexToString, keccak256, stringToBytes } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { PLANS } from '../../api/src/billing/config'
+import { findPlan, parseUsd, PLANS } from '../../api/src/billing/config'
 import { planView } from '../../api/src/billing/plans'
+import type { Account, BillingDb, BillingStatement } from '../../api/src/billing/store'
+import { claimTransfer, parseClaim } from '../../api/src/billing/transfer'
 import { paymentRequired, requirements } from '../../api/src/billing/x402'
 import { decodeHeader, encodeHeader } from '../src/billing'
 import type { Eip1193Provider } from '../src/wallet'
@@ -47,9 +49,9 @@ export const paymentOf = (sent: Sent): Json => decodeHeader(sent.headers.get('PA
 export const notVerified = (reason: string, micros = 1_000_000): Response => paymentRequired(micros, resource, `The payment did not verify (${reason}).`)
 /** What the API says before a direct transfer, and while Base confirms it. */
 export const ready = (micros: number, change: Json = {}): Response =>
-  Response.json({ status: 'ready', payTo: WALLET, asset: USDC, network: 'eip155:8453', amountAtomic: String(micros), confirmationsNeeded: 10, ...change })
+  Response.json({ status: 'ready', payTo: WALLET, asset: USDC, network: 'eip155:8453', amountAtomic: String(micros), confirmationsNeeded: 100, ...change })
 export const waiting = (confirmations: number, code = 'transfer_pending'): Response =>
-  Response.json({ status: 'pending', code, confirmations, confirmationsNeeded: 10, message: 'For programs.' }, { status: 202 })
+  Response.json({ status: 'pending', code, confirmations, confirmationsNeeded: 100, message: 'For programs.' }, { status: 202 })
 
 /** Answers by "METHOD /path", and records every request. A payment asks for "PAID /path". `base` is the public RPC of Base. */
 export function fakeApi(routes: Record<string, (sent: Sent) => Response | Promise<Response>>) {
@@ -72,6 +74,46 @@ export function fakeApi(routes: Record<string, (sent: Sent) => Response | Promis
     return route(request)
   }
   return { fetch, sent, routes, base, paid: () => sent.filter((item) => item.headers.has('PAYMENT-SIGNATURE')) }
+}
+
+/** What the calldata of a USDC transfer by `from` makes the token emit. */
+export const transferLog = ({ from, to, data }: Json): Json =>
+  ({ address: to, topics: [keccak256(stringToBytes('Transfer(address,address,uint256)')), `0x${from.slice(2).toLowerCase().padStart(64, '0')}`, `0x${data.slice(10, 74)}`], data: `0x${data.slice(74)}` })
+
+/**
+ * The real API code for both transfer routes, over a mock Base and a database that takes every credit of one account
+ * without a plan. The transaction TX has 100 confirmations and the events that `logs` returns, or is not there for null.
+ * `fetch` answers for that Base and leaves everything else to `others`.
+ */
+export function realTransferApi(others: typeof fetch, logs: () => Json[] | null) {
+  const row = { id: `acct_${'a'.repeat(24)}`, plan: null, plan_checks: 0, plan_expires_at: 0, plan_payment_id: null, free_month: '', free_used: 0, prepaid_micros: 5_000_000, last_check_at: null, last_reminder_at: null } as unknown as Account
+  // Only the account is there. The second statement of a credit returns it, and nothing else is found.
+  const statement: BillingStatement = { bind: () => statement, run: async () => ({ results: [] }) }
+  const db: BillingDb = { prepare: () => statement, batch: async <T>(all: BillingStatement[]) => all.map((_, i) => ({ results: (i === 1 ? [row] : []) as T[] })) }
+  const env = { RPC_URL_8453: 'https://base.test/' } as Parameters<typeof claimTransfer>[1]
+  const handle = async ({ headers, path, body }: Sent): Promise<Response> => {
+    const { amountUsd, plan: id, ...fields } = body
+    const plan = findPlan(id)
+    const request = new Request(`https://api.custosprotocol.com${path}`, { headers: { ...Object.fromEntries(headers), Origin: 'https://custosprotocol.com' } })
+    try {
+      return await claimTransfer(request, env, db, row, { plan, amount: plan ? plan.priceMicros : parseUsd(amountUsd)! }, parseClaim(fields))
+    } catch (err) {
+      const { status, body: refusal } = err as { status: number; body: Json }
+      return Response.json(refusal, { status })
+    }
+  }
+  const answer = async (url: string, init: RequestInit): Promise<Response> => {
+    if (url !== 'https://base.test/') return others(url, init)
+    const { method } = JSON.parse(String(init.body)) as { method: string }
+    const found = logs()
+    const result = {
+      eth_chainId: '0x2105', eth_blockNumber: '0xb3',
+      eth_getTransactionReceipt: found && { transactionHash: TX, status: '0x1', blockNumber: '0x50', blockHash: '0xb1', logs: found },
+      eth_getBlockByNumber: { hash: '0xb1', timestamp: `0x${Math.floor(Date.now() / 1000).toString(16)}` },
+    }[method]
+    return Response.json({ jsonrpc: '2.0', id: 1, result })
+  }
+  return { handle, fetch: answer as typeof fetch }
 }
 
 /** An injected wallet that really signs. It sends nothing anywhere: a transaction only gets the hash that `onSend` returns. */

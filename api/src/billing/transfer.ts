@@ -4,9 +4,10 @@ import { personalDigest, recoverSigner } from '../policy'
 import type { AppEnv } from '../types'
 import { BillingError, depositUnconfirmed, openDepositOf } from './accounts'
 import {
-  checksFor, MIN_DEPOSIT_MICROS, NETWORK_V2, PAY_TO, PROOF_WINDOW_MS, TRANSFER_CONFIRMATIONS, TRANSFER_MAX_AGE_MS, usd, USDC_BASE, type Plan,
+  checksFor, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, NETWORK_V2, PAY_TO, PLANS, PROOF_WINDOW_MS, TRANSFER_CONFIRMATIONS, TRANSFER_MAX_AGE_MS, usd, USDC_BASE,
+  type Plan,
 } from './config'
-import { alreadyUsed, CREDIT_TRIES, creditedBody } from './deposit'
+import { CREDIT_TRIES, creditedBody } from './deposit'
 import { readTransaction, requireBase, walletAccepts, type Log } from './onchain'
 import { planOpens, requirePlanOpen } from './plans'
 import { isUndeployedSignature, proofMessage } from './proof'
@@ -16,12 +17,13 @@ import {
 
 /**
  * Payment with a normal USDC transfer on Base: POST /v1/deposit/transfer and POST /v1/subscribe/transfer. It is for wallets
- * that cannot sign an x402 payment, such as smart accounts (EIP-7702) and contract wallets, and for people who do not want
- * to. The buyer sends the transfer from their own wallet. Custos never sends anything.
+ * whose x402 signature USDC may refuse, which are smart accounts (EIP-7702) and contract wallets, and for people who do not
+ * want to sign one. The buyer sends the transfer from their own wallet. Custos never sends anything.
  *
  * A request without `txHash` comes before the transfer. It checks all that can be checked by then, because a transfer
  * cannot be taken back. The same request with `txHash` comes after it: the receipt is read on Base, and the transfer is
  * credited like an x402 payment, or refused with the reason. The money has moved by then, so no answer says to pay again.
+ * A credit is final, so an answer that names what a transfer can be claimed for names the plan before prepaid checks.
  *
  * Three things make a transfer belong to the account that claims it: the wallet that sent it signed a proof for exactly
  * this account (proof.ts), the amount and the recipient are exact, and its hash was not used before.
@@ -110,20 +112,30 @@ async function take(request: Request, env: AppEnv, db: BillingDb, account: Accou
     json(await creditedBody(db, account.id, { id: transfer.paymentId, amount, plan, quota, txHash }, already))
   /** The hash is on record: for exactly this claim, or for something else, which can also be an x402 payment. */
   const onRecord = (row: Deposit) => {
-    if (row.payment_id !== transfer.paymentId || row.account_id !== account.id || row.amount_micros !== amount || row.plan !== (plan?.id ?? null) || row.status !== 'credited') throw alreadyUsed()
+    if (row.payment_id !== transfer.paymentId || row.account_id !== account.id || row.amount_micros !== amount || row.plan !== (plan?.id ?? null) || row.status !== 'credited') throw usedUp(row, account.id)
     return credited(row.plan_quota, true)
   }
 
   const known = await findDepositByTx(db, txHash)
   if (known) return onRecord(known)
-  const pending = await verify(request, env, account, order, claim, txHash)
-  if (pending) return pending
+  const checked = await verify(request, env, account, order, claim, txHash)
+  if (checked instanceof Response) return checked
   if (await credit(db, transfer)) return credited(null, false)
   // Another request with this hash was first, or an answer of D1 was lost and the credit is there.
   const row = await findDepositByTx(db, txHash)
   if (row) return onRecord(row)
-  if (plan) throw await planClosed(db, account.id, plan)
+  if (plan) throw await planClosed(db, account.id, plan, checked)
   throw new Error('the transfer was not written')
+}
+
+/** The transaction is on record, and not for this claim. Only the account that it was credited to hears what for. */
+function usedUp(row: Deposit, accountId: string): BillingError {
+  const isOwn = row.account_id === accountId
+  const was = isOwn
+    ? `This transaction was already credited to this account, ${row.plan ? `for the ${row.plan} plan` : `as a deposit of $${usd(row.amount_micros)}`}`
+    : 'This transaction was already used for a payment'
+  return new BillingError(409, 'payment_already_used', `${was}, and it counts once, so nothing was credited now. ` +
+    `If ${isOwn ? 'that is not what you paid for, or if ' : ''}your transfer is another one in the same transaction, contact ${SUPPORT} with the transaction hash.`)
 }
 
 /** Safe to repeat: only the request that writes the transfer credits it. */
@@ -137,8 +149,8 @@ async function credit(db: BillingDb, transfer: Transfer): Promise<boolean> {
   }
 }
 
-/** Proves on Base that the transfer pays for the order and that its sender belongs to the account. The answer for one that is not confirmed yet, or null. */
-async function verify(request: Request, env: AppEnv, account: Account, order: Order, claim: Claim, txHash: string): Promise<Response | null> {
+/** Proves on Base that the transfer pays for the order and that its sender belongs to the account. The time it was mined, or the answer for one that is not confirmed yet. */
+async function verify(request: Request, env: AppEnv, account: Account, order: Order, claim: Claim, txHash: string): Promise<number | Response> {
   const isProven = provenByKey(request, env, account, claim)
   const sent = await fromBase(readTransaction(env, txHash))
   if (sent.state === 'missing') return pendingBody(txHash, 0, 'transfer_not_found', 'Base does not know this transaction yet, so nothing is credited so far. That is normal for a few seconds after it was sent. If it stays like this, look in the wallet that sent it: a transaction that was sped up has a new hash, and one that was cancelled moved no USDC.')
@@ -151,7 +163,7 @@ async function verify(request: Request, env: AppEnv, account: Account, order: Or
   }
   // Asked last: the transfer can be the transaction that put a contract wallet on Base.
   if (!isProven && !(await provenByContract(request, env, account, claim))) throw proofInvalid(claim)
-  return null
+  return sent.minedAt
 }
 
 function pendingBody(transaction: string, confirmations: number, code: string, why: string): Response {
@@ -167,7 +179,9 @@ function refusalOf(logs: Log[], from: string, amount: number): BillingError | nu
   const usdc = logs.filter((log) => log.address === USDC_BASE.toLowerCase())
   // The transfer of an x402 payment is a normal one with this event next to it. Its own request credits it, by its nonce.
   if (usdc.some(({ topics }) => topics[0] === AUTHORIZATION_USED && topics[1] === sender)) {
-    return refused('signed_payment', 'This transaction is a signed x402 payment, not a normal transfer, so it cannot be claimed here. The request that sent it credits it: send that request again with the same payment header.')
+    return refused('signed_payment', 'USDC was moved in this transaction with a signature of this wallet, which is how x402 pays, so it cannot be claimed as a normal transfer. ' +
+      'If you paid with x402, the request that sent the payment credits it: send that request again with the same payment header. ' +
+      `If you sent a normal transfer, contact ${SUPPORT} with the transaction hash.`)
   }
   const moves = usdc
     .filter(({ topics, data }) => topics[0] === TRANSFER && topics.length === 3 && /^0x[0-9a-f]{64}$/.test(data))
@@ -177,18 +191,30 @@ function refusalOf(logs: Log[], from: string, amount: number): BillingError | nu
   // pays for one order, so two of them are not added up.
   const own = received.filter((move) => move.from === sender)
   if (own.some((move) => move.value === BigInt(amount))) return null
-  const [other] = own
-  if (other) {
-    const paid = dollars(other.value)
-    return refused('transfer_mismatch', `This transaction sent ${paid} in USDC to Custos, and this order needs exactly ${dollars(BigInt(amount))}, so nothing was credited. ` +
-      (other.value < BigInt(MIN_DEPOSIT_MICROS) ? `That is less than the $1 minimum. Contact ${SUPPORT} with the transaction hash.` : `The transfer is not lost: claim it as a deposit of exactly ${paid} to get prepaid checks for it.`))
-  }
-  if (received.length > 0) return refused('transfer_mismatch', `The USDC in this transaction was sent by another wallet than ${from}, so nothing was credited. Only the wallet that sent it can claim it.`)
+  const other = own.find((move) => planFor(move.value)) ?? own[0]
+  if (other) return refused('transfer_mismatch', `This transaction sent ${dollars(other.value)} in USDC to Custos, and this order needs exactly ${dollars(BigInt(amount))}, so nothing was credited. ${claimableFor(other.value)}`)
+  if (received.length > 0) return refused('transfer_mismatch', `The USDC in this transaction was sent by another wallet than ${from}, so nothing was credited. Only the wallet that sent it can claim it. If an exchange sent it for you, contact ${SUPPORT} with the transaction hash.`)
   if (moves.some((move) => move.from === sender)) return refused('transfer_mismatch', 'This transaction sent USDC to another address than the Custos wallet, so nothing was credited.')
   return refused('transfer_mismatch', 'This transaction has no USDC transfer to the Custos wallet on Base, so nothing was credited.')
 }
 
 const refused = (code: string, message: string): BillingError => new BillingError(422, code, message)
+
+/** The plan that costs exactly this much. */
+const planFor = (value: bigint): Plan | undefined => PLANS.find((plan) => BigInt(plan.priceMicros) === value)
+
+/** What a transfer of another amount than the order can still be claimed for, and what it does not buy then. */
+function claimableFor(value: bigint): string {
+  if (value < BigInt(MIN_DEPOSIT_MICROS)) return `That is less than the $1 minimum. Contact ${SUPPORT} with the transaction hash.`
+  if (value > BigInt(MAX_DEPOSIT_MICROS)) return `That is more than the largest deposit. Contact ${SUPPORT} with the transaction hash.`
+  const [paid, plan] = [dollars(value), planFor(value)]
+  return plan
+    ? `The transfer is not lost. ${paid} is the price of the ${plan.id} plan: if you paid for that plan, claim it for the ${plan.id} plan. ${asDeposit(paid)}`
+    : `The transfer is not lost. No plan costs ${paid}, so it can only be claimed as a deposit of exactly ${paid}. That gives prepaid checks and no plan, and a claim cannot be changed later.`
+}
+
+/** The other use of the price of a plan. Said after the plan and never alone: the money then buys no plan, and that is final. */
+const asDeposit = (paid: string): string => `Claim it as a deposit of exactly ${paid} only if you want prepaid checks and no plan, because a claim cannot be changed later.`
 
 /** An address as an indexed event argument. */
 const word = (address: string): string => `0x${address.slice(2).toLowerCase().padStart(64, '0')}`
@@ -237,17 +263,21 @@ async function fromBase<T>(work: Promise<T>): Promise<T> {
 }
 
 /** Why a checked transfer was not applied to a plan. It is not on record, so it can still be claimed. */
-async function planClosed(db: BillingDb, accountId: string, plan: Plan): Promise<BillingError> {
+async function planClosed(db: BillingDb, accountId: string, plan: Plan, minedAt: number): Promise<BillingError> {
   const [account, now] = [await findAccount(db, accountId), Date.now()]
   if (!account || planAllowed(account, plan, now)) {
     return new BillingError(409, 'transfer_waiting', `An earlier plan payment of this account has to be finished first, so this transfer is not credited yet. It is not lost. Contact ${SUPPORT}, then send this same request again.`)
   }
   const { expiresAt, availableFrom } = planOpens(account, plan, now)
+  const canWait = Date.parse(availableFrom) < minedAt + TRANSFER_MAX_AGE_MS
+  const plans = canWait
+    ? `Claim it for the ${plan.id} plan from that day on, at most ${MAX_AGE_DAYS} days after it was sent.`
+    : `That day is more than ${MAX_AGE_DAYS} days after it was sent, so contact ${SUPPORT} with the transaction hash if you still want a plan for it.`
   return new BillingError(
     409,
     'plan_change_not_allowed',
     `The ${account.plan} plan is active until ${expiresAt.slice(0, 10)}, and the ${plan.id} plan can start from ${availableFrom.slice(0, 10)}, so nothing was credited. ` +
-      `The transfer is not lost: claim it as a deposit of exactly $${usd(plan.priceMicros)} to get prepaid checks for it, or claim it for this plan from that day on, at most ${MAX_AGE_DAYS} days after it was sent.`,
+      `The transfer is not lost. ${plans} ${asDeposit(`$${usd(plan.priceMicros)}`)}`,
     { currentPlan: account.plan, expiresAt, availableFrom },
   )
 }

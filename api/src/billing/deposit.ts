@@ -207,7 +207,7 @@ export async function creditedBody(
   }
 }
 
-export function alreadyUsed(): BillingError {
+function alreadyUsed(): BillingError {
   return new BillingError(409, 'payment_already_used', 'This payment was already used. Nothing was credited.')
 }
 

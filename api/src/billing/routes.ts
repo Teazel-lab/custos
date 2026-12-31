@@ -32,7 +32,7 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
     const account = requirePrimary(caller)
     return deposit(request, env, caller.db, account, depositAmount(await readFields(request, ['amountUsd'])), ctx)
   })
-  // The same with a normal USDC transfer, for wallets that cannot sign an x402 payment (transfer.ts).
+  // The same with a normal USDC transfer, for wallets whose x402 signature USDC may refuse (transfer.ts).
   if (route === 'POST /v1/deposit/transfer') return guarded(request, env.ACCOUNT_LIMIT ?? env.CHECK_LIMIT, async () => {
     const caller = await signIn(request, env)
     const account = requirePrimary(caller)

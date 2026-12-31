@@ -50,7 +50,10 @@ export interface Deposit {
   plan: PlanId | null
   /** The checks this payment buys. Set exactly when `plan` is. */
   plan_quota: number | null
-  /** Not there before migration 0004. `transfer` is a normal USDC transfer, which is on record only once it is credited (creditTransfer). */
+  /**
+   * Not there before migration 0004. `transfer` is a normal USDC transfer, which the Worker puts on record only when it
+   * credits it (creditTransfer). One without a credit was written by hand (README, "Unmatched transfers").
+   */
   method?: 'x402' | 'transfer'
   /** The wallet that sent a transfer. Null for x402. */
   payer?: string | null

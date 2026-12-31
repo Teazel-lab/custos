@@ -1,5 +1,5 @@
 import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, isAddress, type Address } from 'viem'
-import { checksFor, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, TRANSFER_CONFIRMATIONS, usd } from '../../api/src/billing/config'
+import { checksFor, MAX_DEPOSIT_MICROS, MIN_DEPOSIT_MICROS, parseUsd, PLANS, TRANSFER_CONFIRMATIONS, usd } from '../../api/src/billing/config'
 import { proofMessage } from '../../api/src/billing/proof'
 import { API_BASE } from './config'
 import { walletError, type Eip1193Provider } from './wallet'
@@ -428,20 +428,36 @@ const orderMicros = (order: Order): number => (order.kind === 'plan' ? order.pla
 const orderRequest = (order: Order): [string, Json] =>
   order.kind === 'plan' ? ['/v1/subscribe', { plan: order.plan.id }] : ['/v1/deposit', { amountUsd: usd(order.micros) }]
 
+/** Whether two orders buy the same. */
+const isSameOrder = (a: Order, b: Order): boolean => (a.kind === 'plan' ? b.kind === 'plan' && a.plan.id === b.plan.id : b.kind === 'deposit' && a.micros === b.micros)
+
+/** A transfer that moved USDC, or may have, and is not credited. */
+export interface Unclaimed {
+  /** What it paid for. Null when only its owner knows that: a claim is final, so this page must not guess. */
+  order: Order | null
+  /** Null when the wallet did not tell it. */
+  txHash: string | null
+}
+
 export type Outcome =
   /** `isOld`: a transfer that was credited before this question. */
   | { state: 'paid'; order: Order; checks: number | null; txHash: string | null; isOld?: boolean }
   /**
    * A clear no. This payment is over, and a new one may be made. `isSignature`: the signature of this wallet was not
-   * accepted. `txHash` is there for a transfer, and `isUnclaimed` when it moved USDC that is not credited.
+   * accepted. `txHash` is there for a transfer.
    */
-  | { state: 'refused'; order: Order; message: string; isSignature?: boolean; txHash?: string; isUnclaimed?: boolean }
+  | { state: 'refused'; order: Order; message: string; isSignature?: boolean; txHash?: string }
+  /**
+   * Nobody knows this transfer: Base does not and the user gave it up, or the wallet did not say whether it sent it. A new
+   * payment may be made, once the user has looked in the wallet.
+   */
+  | { state: 'unknown'; order: Order; message: string; txHash?: string }
   /** It may have gone through. No new payment until the API gives a clear answer about this one. */
   | { state: 'pending'; order: Order; message: string; txHash?: string }
   /** Another payment of the account is not confirmed yet. */
   | { state: 'open'; order: Order; message: string; openDeposit: OpenDeposit }
 
-export type Step = 'wallet' | 'terms' | 'sign' | 'settle' | 'prove' | 'ready' | 'send' | 'confirm'
+export type Step = 'wallet' | 'terms' | 'sign' | 'settle' | 'prove' | 'ready' | 'send' | 'confirm' | 'recheck'
 /** How far Base is with a transfer. Only for the step `confirm`. */
 export interface Progress { txHash: string; confirmations: number; needed: number }
 type OnStep = (step: Step, progress?: Progress) => void
@@ -457,29 +473,53 @@ export interface Signer {
   send(account: Address, data: string): Promise<string>
 }
 
-interface SignedPayment { order: Order; key: string; header: string; depositId: string; txHash?: undefined }
-interface SentTransfer { order: Order; key: string; proof: Proof; txHash: string }
+interface SignedPayment { order: Order; key: string; header: string; depositId: string; txHash?: undefined; isClaim?: undefined }
+/** `isClaim`: this page did not send it, so `order` is only what the user says. `isMissing`: Base did not know it when it last answered. */
+interface SentTransfer { order: Order; key: string; proof: Proof; txHash: string; isClaim?: boolean; isMissing?: boolean }
+/** No outcome yet. `isMissing`: the API could ask Base, and Base does not know the transfer. */
+interface Waiting { state: 'waiting'; message: string; isMissing?: boolean }
 
 export interface Payments {
   busy(): boolean
   /** The payment that was sent and has no clear answer yet. `txHash` is there for a transfer, which can be claimed later too. */
-  pending(): { order: Order; txHash?: string } | null
+  pending(): { order: Order; txHash?: string; isClaim?: boolean } | null
+  /** The transfers that are not credited as far as this page knows, the newest last. The claim form starts with that one. */
+  unclaimed(): readonly Unclaimed[]
   /** Pays with a signature (x402). */
   pay(order: Order, key: string, onStep?: OnStep): Promise<Outcome>
   /** Pays with a normal USDC transfer, for `accountId`, which is the account of `key`. */
   transfer(order: Order, key: string, accountId: string, onStep?: OnStep): Promise<Outcome>
-  /** Claims a transfer that was sent before, by its link. Takes the place of a pending transfer. */
+  /** Claims a transfer that was sent before, by its link. Takes the place of a pending transfer, which is then one of `unclaimed`. */
   claim(order: Order, key: string, accountId: string, link: string, onStep?: OnStep): Promise<Outcome>
   /** Asks again about the pending payment: with the same signature, or for the same transfer. It cannot be charged twice. */
   resend(onStep?: OnStep): Promise<Outcome>
-  /** Forgets the pending payment, for a user who signs out. */
+  /** Gives up a pending transfer that was cancelled in the wallet. Asks once more first, and keeps it when Base has it or nobody can tell. */
+  drop(onStep?: OnStep): Promise<Outcome>
+  /** Stops waiting for the pending payment, for a user who signs out. A transfer can still be claimed. */
   forget(): void
 }
 
 export const CLAIM_TITLE = 'Already sent a USDC transfer?'
+export const FORGET_LABEL = 'Forget this transfer'
 const RESEND_NOTE = 'Do not sign a new payment. This page still has the one you signed: wait a minute, then press "Check payment status" to send it again. One signature can never be charged twice.'
 const RECLAIM_NOTE = 'Do not send another transfer. This page still has the one you sent: wait a minute, then press "Check payment status".'
+const MISSING_NOTE = `If your wallet shows the transfer with another hash, for example because it was sped up, claim that one under "${CLAIM_TITLE}". If your wallet shows it as cancelled, press "${FORGET_LABEL}".`
+const DROPPED_NOTE = `Base does not know this transfer, so this page no longer waits for it. Look in your wallet before you pay again. If it shows the transfer as sent or still waiting, do not pay again, because both would be charged. The link of the transfer stays under "${CLAIM_TITLE}", where you can claim it for 7 days after it was sent.`
 const UNSURE_NOTE = `If your wallet shows the transfer as sent, do not send it again. Claim it under "${CLAIM_TITLE}".`
+/** Asked before a new payment while a transfer is not credited. */
+export const PAY_AGAIN = `A transfer from before is not credited, and it may have been sent. Look in your wallet first. If it shows the transfer as sent, press Cancel and claim it under "${CLAIM_TITLE}", because a new payment is charged on top of it. Pay again?`
+/**
+ * Asked before a transfer of exactly the price of a plan is claimed as prepaid checks, because that cannot be undone. Null
+ * for every other claim. The prices are known without the list of the API too.
+ */
+export function prepaidQuestion(order: Order, plans: PlanView[] | null): string | null {
+  if (order.kind === 'plan') return null
+  const plan = (plans ?? PLANS).find((item) => item.priceMicros === order.micros)
+  return plan
+    ? `${dollars(order.micros)} is the price of the ${plan.name} plan. Claimed as prepaid checks, this transfer gives you ${number(checksFor(order.micros))} checks and no plan, and that cannot be changed later. If you paid for the plan, press Cancel and choose the ${plan.name} plan. Claim it as prepaid checks?`
+    : null
+}
+
 const LOST = 'The connection was lost, so the state of this payment is unknown.'
 /** For a 404: an API from before direct transfers. */
 const NOT_THERE = 'The Custos API does not take USDC transfers right now.'
@@ -498,6 +538,15 @@ const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolv
 export function createPayments(signer: Signer, accepted: () => boolean, wait = sleep): Payments {
   let busy = false
   let pending: SignedPayment | SentTransfer | null = null
+  let unclaimed: Unclaimed[] = []
+
+  /** Puts a transfer at the end of the list. For a claim, what it paid for is only known when this page knew it before. */
+  const keep = ({ order, txHash, isClaim }: { order: Order; txHash: string | null; isClaim?: boolean }): void => {
+    const known = isClaim ? unclaimed.find((item) => item.txHash === txHash)?.order ?? null : order
+    unclaimed = [...unclaimed.filter((item) => item.txHash !== txHash), { order: known, txHash }]
+  }
+  /** It is credited, or there is nothing to credit. */
+  const release = (txHash: string | null): void => { unclaimed = unclaimed.filter((item) => item.txHash !== txHash) }
 
   /** Taken before the first await, so a double click cannot start a second payment. */
   const locked = async (run: () => Promise<Outcome>): Promise<Outcome> => {
@@ -564,43 +613,57 @@ export function createPayments(signer: Signer, accepted: () => boolean, wait = s
     return { from: account, nonce, issuedAt, signature: await signer.prove(account, proofMessage({ domain: location.host, address: account, accountId, nonce, issuedAt })) }
   }
 
-  /** Asks until the API has credited the transfer or says no. The USDC has moved, so no other answer ends it. */
-  const collect = async (sent: SentTransfer, onStep: OnStep): Promise<Outcome> => {
+  /** Asks about the transfer once. The USDC has moved, so only a credit or a clear no is an outcome. */
+  const look = async (sent: SentTransfer, onStep: OnStep): Promise<Outcome | Waiting> => {
     const { order, txHash } = sent
     const [path, body] = orderRequest(order)
-    for (let look = 1; ; look += 1) {
-      const answer = await call('POST', `${path}/transfer`, { key: sent.key, body: { ...body, ...sent.proof, txHash } }).catch(() => null)
-      let message = LOST
-      if (answer) {
-        if (isCredited(answer)) {
-          pending = null
-          return { state: 'paid', order, checks: count(answer.body.checks), txHash, ...(/^already_/.test(text(answer.body.status) ?? '') ? { isOld: true } : {}) }
-        }
-        if (answer.status === 202) {
-          const [confirmations, needed] = [count(answer.body.confirmations) ?? 0, count(answer.body.confirmationsNeeded) ?? TRANSFER_CONFIRMATIONS]
-          message = answer.body.code === 'transfer_not_found'
-            ? `Base does not know this transaction yet. If your wallet shows the transfer with another hash, for example because it was sped up, claim that one under "${CLAIM_TITLE}".`
-            : `Base has confirmed this transfer ${confirmations} of ${needed} times so far.`
-          onStep('confirm', { txHash, confirmations, needed })
-        } else {
-          const error = failure(answer)
-          // A clear no. A rate limit, an outage, a missing route or an answer this page cannot read is none.
-          if (answer.status >= 400 && answer.status < 500 && answer.status !== 404 && answer.status !== 429) {
-            pending = null
-            return { state: 'refused', order, message: error.message, txHash, isUnclaimed: error.code !== 'transfer_failed' && error.code !== 'payment_already_used' }
-          }
-          message = answer.status === 404 ? NOT_THERE : error.message
-        }
-      }
-      if (look === LOOKS) return { state: 'pending', order, message: `${message} ${RECLAIM_NOTE}`, txHash }
+    const answer = await call('POST', `${path}/transfer`, { key: sent.key, body: { ...body, ...sent.proof, txHash } }).catch(() => null)
+    if (!answer) return { state: 'waiting', message: LOST }
+    if (isCredited(answer)) {
+      pending = null
+      release(txHash)
+      return { state: 'paid', order, checks: count(answer.body.checks), txHash, ...(/^already_/.test(text(answer.body.status) ?? '') ? { isOld: true } : {}) }
+    }
+    if (answer.status === 202) {
+      const [confirmations, needed] = [count(answer.body.confirmations) ?? 0, count(answer.body.confirmationsNeeded) ?? TRANSFER_CONFIRMATIONS]
+      onStep('confirm', { txHash, confirmations, needed })
+      sent.isMissing = answer.body.code === 'transfer_not_found'
+      return sent.isMissing
+        ? { state: 'waiting', message: 'Base does not know this transaction yet.', isMissing: true }
+        : { state: 'waiting', message: `Base has confirmed this transfer ${confirmations} of ${needed} times so far.` }
+    }
+    const error = failure(answer)
+    // A clear no. A rate limit, an outage, a missing route or an answer this page cannot read is none.
+    if (answer.status >= 400 && answer.status < 500 && answer.status !== 404 && answer.status !== 429) {
+      pending = null
+      if (error.code === 'transfer_failed' || error.code === 'payment_already_used') release(txHash)
+      else keep(sent)
+      return { state: 'refused', order, message: error.message, txHash }
+    }
+    return { state: 'waiting', message: answer.status === 404 ? NOT_THERE : error.message }
+  }
+
+  const stillPending = ({ order, txHash }: SentTransfer, { message, isMissing }: Waiting): Outcome =>
+    ({ state: 'pending', order, message: `${message} ${RECLAIM_NOTE}${isMissing ? ` ${MISSING_NOTE}` : ''}`, txHash })
+
+  /** Asks until there is an outcome, for as long as a transfer normally takes and some more. */
+  const collect = async (sent: SentTransfer, onStep: OnStep): Promise<Outcome> => {
+    for (let looks = 1; ; looks += 1) {
+      const result = await look(sent, onStep)
+      if (result.state !== 'waiting') return result
+      if (looks === LOOKS) return stillPending(sent, result)
       await wait(NEXT_LOOK_MS)
     }
   }
 
   return {
     busy: () => busy,
-    pending: () => pending && { order: pending.order, txHash: pending.txHash },
-    forget() { pending = null },
+    pending: () => pending && { order: pending.order, txHash: pending.txHash, isClaim: pending.isClaim },
+    unclaimed: () => unclaimed,
+    forget() {
+      if (pending?.txHash !== undefined) keep(pending)
+      pending = null
+    },
     pay: (order, key, onStep = () => {}) => locked(async () => {
       requireFree(!pending)
       const micros = orderMicros(order)
@@ -647,11 +710,16 @@ export function createPayments(signer: Signer, accepted: () => boolean, wait = s
       }
       verifyTransferTerms(answer.body, micros)
       onStep('send')
-      const txHash = await signer.send(account, transferData(micros)).catch((err: unknown) => {
-        // Only a closed prompt, or a stop before it, is sure. After any other error the wallet may have sent it.
+      let txHash: string
+      try {
+        txHash = await signer.send(account, transferData(micros))
+      } catch (err) {
         const message = walletError(err)
-        throw new Error(message.includes('Nothing was sent.') ? message : `${message} ${UNSURE_NOTE}`)
-      })
+        // Only a closed prompt, or a stop before it, is sure. After any other error the wallet may have sent it.
+        if (message.includes('Nothing was sent.')) throw new Error(message)
+        keep({ order, txHash: null })
+        return { state: 'unknown', order, message: `${message} ${UNSURE_NOTE}` }
+      }
       const sent: SentTransfer = { order, key, proof, txHash: txHash.toLowerCase() }
       pending = sent
       onStep('confirm', { txHash: sent.txHash, confirmations: 0, needed: TRANSFER_CONFIRMATIONS })
@@ -662,10 +730,20 @@ export function createPayments(signer: Signer, accepted: () => boolean, wait = s
       requireFree(!pending || pending.txHash !== undefined)
       const txHash = pastedTransaction(link)
       const proof = await prove(await readyWallet(0, onStep), accountId, onStep)
-      const sent: SentTransfer = { order, key, proof, txHash }
+      // This claim takes the place of the transfer that the page waits for. That one is kept, so it can still be claimed.
+      const before = pending?.txHash === undefined ? null : pending
+      if (before) keep(before)
+      const sent: SentTransfer = { order, key, proof, txHash, isClaim: true }
       pending = sent
       onStep('confirm', { txHash, confirmations: 0, needed: TRANSFER_CONFIRMATIONS })
-      return collect(sent, onStep)
+      const outcome = await collect(sent, onStep)
+      if (outcome.state === 'paid' && !outcome.isOld) {
+        // The same payment under another hash: one that the wallet did not tell, or one that Base never got, because the
+        // wallet sent it again with a higher fee. One that Base has is a payment of its own.
+        const isIt = (item: Unclaimed) => item.order !== null && isSameOrder(item.order, order) && (item.txHash === null || (before?.isMissing === true && item.txHash === before.txHash))
+        unclaimed = unclaimed.filter((item) => !isIt(item))
+      }
+      return outcome
     }),
     resend: (onStep = () => {}) => locked(async () => {
       if (!pending) throw new Error('There is no payment to check.')
@@ -675,6 +753,17 @@ export function createPayments(signer: Signer, accepted: () => boolean, wait = s
       }
       onStep('settle')
       return settle(pending)
+    }),
+    drop: (onStep = () => {}) => locked(async () => {
+      if (pending?.txHash === undefined) throw new Error('There is no transfer to forget.')
+      const sent = pending
+      onStep('recheck')
+      const result = await look(sent, onStep)
+      if (result.state !== 'waiting') return result
+      if (!result.isMissing) return stillPending(sent, result)
+      pending = null
+      keep(sent)
+      return { state: 'unknown', order: sent.order, message: DROPPED_NOTE, txHash: sent.txHash }
     }),
   }
 }

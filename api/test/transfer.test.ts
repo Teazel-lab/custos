@@ -1,15 +1,17 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { findPlan, TRANSFER_CONFIRMATIONS, type PlanId } from '../src/billing/config'
+import { findPlan, PLANS, TRANSFER_CONFIRMATIONS, TRANSFER_MAX_AGE_MS, type PlanId } from '../src/billing/config'
 import { proofMessage } from '../src/billing/proof'
 import type { Account, BillingDb, Deposit } from '../src/billing/store'
 import { analyzeSignature } from '../src/signature/check'
 import { parseSignatureRequest } from '../src/signature/parse'
-import { authorized, base, BASE_RPC, baseEnv, BUYER, claim, mine, moved, paid, proofBy, STRANGER, USDC, walletOf } from './base-harness'
+import { AUTHORIZATION_USED, authorized, base, BASE_RPC, baseEnv, BUYER, claim, mine, moved, paid, proofBy, STRANGER, TRANSFER, USDC, walletOf } from './base-harness'
 import {
   balance, check, DAY, db, deposits, down, emptyDb, facilitator, flaky, interrupted, migrate, MIGRATIONS, newAccount, off, OTHER, pay, paths, row, send, set, START, useFree, v1, WALLET,
   type Json, type Sent,
 } from './billing-harness'
 
+const README = readFileSync('../README.md', 'utf8')
 const PRICE = { starter: 29_000_000, team: 109_000_000, company: 229_000_000 } as const satisfies Record<PlanId, number>
 const ONE = { amountUsd: '1' }
 const x402 = (key: string, plan: PlanId | null, micros: number) =>
@@ -94,35 +96,57 @@ describe('a plan by transfer', () => {
     expect((await claim(sent, { plan, txHash })).body).toMatchObject({ status: 'already_activated', checks })
   })
 
-  it('renews, changes and refuses plans by the same rules, whatever plan the account has', async () => {
-    let refusals = 0
-    for (const current of ['starter', 'team', 'company'] as const) {
-      for (const left of [-1, 5, 80]) {
-        for (const plan of ['starter', 'team', 'company'] as const) {
-          const [signed, sent] = [await newAccount(), await newAccount()]
-          for (const { id } of [signed, sent]) await set(id, `plan = '${current}', plan_checks = 7, plan_expires_at = ${START + left * DAY}`)
-          const [like, answer] = [await x402(signed.key, plan, PRICE[plan]), await claim(sent, { plan, txHash: paid(PRICE[plan]) })]
-          expect(codeOf(answer), `${current} ${left} ${plan}`).toEqual(codeOf(like))
-          expect(rest(await row(sent.id)), `${current} ${left} ${plan}`).toEqual(rest(await row(signed.id)))
-          refusals += answer.status === 409 ? 1 : 0
-        }
+  // One test for each plan, with time to spare: 36 requests to a real D1 are slow while every other test file runs too.
+  it.each([['starter', 2], ['team', 3], ['company', 4]] as const)('renews, changes and refuses plans by the same rules, for an account that has %s', async (current, refusals) => {
+    let refused = 0
+    for (const left of [-1, 5, 80]) {
+      for (const plan of ['starter', 'team', 'company'] as const) {
+        const [signed, sent] = [await newAccount(), await newAccount()]
+        for (const { id } of [signed, sent]) await set(id, `plan = '${current}', plan_checks = 7, plan_expires_at = ${START + left * DAY}`)
+        const [like, answer] = [await x402(signed.key, plan, PRICE[plan]), await claim(sent, { plan, txHash: paid(PRICE[plan]) })]
+        expect(codeOf(answer), `${left} ${plan}`).toEqual(codeOf(like))
+        expect(rest(await row(sent.id)), `${left} ${plan}`).toEqual(rest(await row(signed.id)))
+        refused += answer.status === 409 ? 1 : 0
       }
     }
-    expect(refusals).toBe(9)
-    expect((await deposits()).filter((item) => item.method === 'transfer')).toHaveLength(27 - refusals)
-  })
+    expect(refused).toBe(refusals)
+    expect((await deposits()).filter((item) => item.method === 'transfer')).toHaveLength(9 - refusals)
+  }, 30_000)
 
-  it('leaves a transfer free when its plan cannot start, so that it can still buy prepaid checks', async () => {
+  it('leaves a transfer free when its plan cannot start, and names prepaid checks only for those who want no plan', async () => {
     const account = await newAccount()
     await claim(account, { plan: 'team', txHash: paid(PRICE.team) })
     const txHash = paid(PRICE.starter)
     const refused = await claim(account, { plan: 'starter', txHash })
     expect(codeOf(refused)).toEqual({ status: 409, code: 'plan_change_not_allowed' })
     expect(refused.body).toMatchObject({ currentPlan: 'team', availableFrom: new Date(START + 30 * DAY).toISOString() })
-    expect(refused.body.error).toContain('The transfer is not lost: claim it as a deposit of exactly $29.00')
+    // The plan starts after the 7 days of a claim, so waiting is no way out, and the text must not say that it is.
+    expect(refused.body.error).toBe('The team plan is active until 2027-02-09, and the starter plan can start from 2027-02-09, so nothing was credited. The transfer is not lost. ' +
+      'That day is more than 7 days after it was sent, so contact hello@custosprotocol.com with the transaction hash if you still want a plan for it. ' +
+      'Claim it as a deposit of exactly $29.00 only if you want prepaid checks and no plan, because a claim cannot be changed later.')
     expect((await deposits()).map((item) => item.plan)).toEqual(['team'])
     expect((await claim(account, { amountUsd: '29', txHash })).body).toMatchObject({ status: 'credited', checks: 5_800, balance: { plan: { id: 'team' } } })
     expect(codeOf(await claim(account, { plan: 'starter', txHash }))).toEqual({ status: 409, code: 'payment_already_used' })
+  })
+
+  it('says from when a transfer can still start its plan, and it can, up to the 7 days', async () => {
+    const account = await newAccount()
+    await set(account.id, `plan = 'team', plan_checks = 7, plan_expires_at = ${START + 3 * DAY}`)
+    const txHash = paid(PRICE.starter)
+    const { body } = await claim(account, { plan: 'starter', txHash })
+    expect(body.code).toBe('plan_change_not_allowed')
+    expect(body.error).toContain('The transfer is not lost. Claim it for the starter plan from that day on, at most 7 days after it was sent. Claim it as a deposit of exactly $29.00 only if you want')
+    vi.setSystemTime(START + 3 * DAY)
+    expect((await claim(account, { plan: 'starter', txHash })).body).toMatchObject({ status: 'activated', plan: 'starter', checks: 6_000 })
+    // The day before the 7 days are over is the last one that helps.
+    for (const [opens, isInTime] of [[7 * DAY - 60_000, true], [7 * DAY, false]] as const) {
+      vi.setSystemTime(START)
+      const other = await newAccount()
+      await set(other.id, `plan = 'team', plan_checks = 7, plan_expires_at = ${START + opens}`)
+      const { error } = (await claim(other, { plan: 'starter', txHash: paid(PRICE.starter) })).body
+      expect(error.includes('from that day on'), String(opens)).toBe(isInTime)
+      expect(error.includes('more than 7 days after it was sent, so contact'), String(opens)).toBe(!isInTime)
+    }
   })
 
   it('waits for an earlier plan payment that was applied by hand and not marked yet, and is not on record until then', async () => {
@@ -146,17 +170,20 @@ describe('what a transaction has to prove', () => {
     ['another recipient', () => mine([moved(buyer, OTHER, one)]), 'transfer_mismatch', /to another address than the Custos wallet/],
     ['a recipient that differs in its last digit', () => mine([moved(buyer, `${WALLET.slice(0, -1)}4`, one)]), 'transfer_mismatch', /to another address/],
     ['one unit too little', () => paid(999_999), 'transfer_mismatch', /sent \$0\.999999 in USDC to Custos, and this order needs exactly \$1\.00.*less than the \$1 minimum/],
-    ['one unit too much', () => paid(1_000_001), 'transfer_mismatch', /claim it as a deposit of exactly \$1\.000001/],
-    ['far too much', () => mine([moved(buyer, WALLET, 2n ** 255n)]), 'transfer_mismatch', /sent more than \$1,000,000,000/],
-    ['two halves', () => mine([moved(buyer, WALLET, 500_000), moved(buyer, WALLET, 500_000)]), 'transfer_mismatch', /needs exactly \$1\.00/],
+    ['one unit too much', () => paid(1_000_001), 'transfer_mismatch', /No plan costs \$1\.000001, so it can only be claimed as a deposit of exactly \$1\.000001\. That gives prepaid checks and no plan, and a claim cannot be changed later\.$/],
+    ['more than the largest deposit', () => paid(1_000_000_000_001), 'transfer_mismatch', /more than the largest deposit\. Contact hello@custosprotocol\.com with the transaction hash\.$/],
+    ['far too much', () => mine([moved(buyer, WALLET, 2n ** 255n)]), 'transfer_mismatch', /sent more than \$1,000,000,000 .*more than the largest deposit\. Contact/],
+    ['two halves', () => mine([moved(buyer, WALLET, 500_000), moved(buyer, WALLET, 500_000)]), 'transfer_mismatch', /needs exactly \$1\.00.*less than the \$1 minimum\. Contact/],
     ['another token with the same event', () => mine([moved(buyer, WALLET, one, OTHER)]), 'transfer_mismatch', /no USDC transfer to the Custos wallet/],
-    ['another sender', () => mine([moved(STRANGER.address, WALLET, one)]), 'transfer_mismatch', /sent by another wallet than/],
+    ['another sender', () => mine([moved(STRANGER.address, WALLET, one)]), 'transfer_mismatch', /sent by another wallet than .*If an exchange sent it for you, contact hello@custosprotocol\.com/],
     ['a transfer of the buyer to somebody else, next to a payment of somebody else', () => mine([moved(buyer, OTHER, one), moved(STRANGER.address, WALLET, one)]), 'transfer_mismatch', /sent by another wallet than/],
     ['no event', () => mine([]), 'transfer_mismatch', /no USDC transfer/],
     ['an event with the amount as a fourth topic', () => mine([{ ...moved(buyer, WALLET, one), topics: [...moved(buyer, WALLET, one).topics, `0x${'0'.repeat(59)}f4240`], data: '0x' }]), 'transfer_mismatch', /no USDC transfer/],
     ['an event that a reorganization removed', () => mine([{ ...moved(buyer, WALLET, one), removed: true }]), 'transfer_mismatch', /no USDC transfer/],
     ['a failed transaction', () => paid(one, { status: '0x0' }), 'transfer_failed', /failed on Base, so no USDC moved/],
-    ['an x402 payment', () => mine([authorized(buyer), moved(buyer, WALLET, one)]), 'signed_payment', /signed x402 payment, not a normal transfer/],
+    // Also when the signature paid somebody else and the transfer next to it is a normal one, so the text covers both.
+    ['an x402 payment', () => mine([authorized(buyer), moved(buyer, WALLET, one)]), 'signed_payment', /If you paid with x402, the request that sent the payment credits it.*If you sent a normal transfer, contact hello@custosprotocol\.com/],
+    ['a normal transfer next to a signed payment to somebody else', () => mine([authorized(buyer), moved(buyer, OTHER, 7), moved(buyer, WALLET, one)]), 'signed_payment', /If you sent a normal transfer, contact/],
   ]
   it.each(REFUSED)('refuses %s', async (_name, transaction, code, message) => {
     const account = await newAccount()
@@ -172,6 +199,29 @@ describe('what a transaction has to prove', () => {
       expect(codeOf(await claim(account, { ...order, txHash: paid(micros) }))).toEqual({ status: 422, code: 'transfer_mismatch' })
     }
     await nothingFor(account)
+  })
+
+  it.each([['starter', '$29.00'], ['team', '$109.00'], ['company', '$229.00']] as const)('names the %s plan before prepaid checks when a transfer of its price is claimed for something else', async (plan, price) => {
+    const account = await newAccount()
+    const txHash = paid(PRICE[plan])
+    const others = (['starter', 'team', 'company'] as const).filter((id) => id !== plan).map((id) => ({ plan: id }))
+    // The form of the page used to start with a deposit of $1, and the answer to that was "claim it as a deposit".
+    for (const order of [ONE, { amountUsd: '108.99' }, ...others]) {
+      const { status, body } = await claim(account, { ...order, txHash })
+      expect({ status, code: body.code }).toEqual({ status: 422, code: 'transfer_mismatch' })
+      expect(body.error).toContain(`The transfer is not lost. ${price} is the price of the ${plan} plan: if you paid for that plan, claim it for the ${plan} plan. `)
+      expect(body.error).toMatch(new RegExp(`Claim it as a deposit of exactly \\${price} only if you want prepaid checks and no plan, because a claim cannot be changed later\\.$`))
+      expect(body.error.indexOf(`${plan} plan`)).toBeLessThan(body.error.indexOf('as a deposit'))
+    }
+    await nothingFor(account)
+    expect((await claim(account, { plan, txHash })).body).toMatchObject({ status: 'activated', plan, balance: { prepaidChecks: 0 } })
+  })
+
+  it('names the plan also when the transfer for it is not the first one of its transaction', async () => {
+    const account = await newAccount()
+    const { body } = await claim(account, { ...ONE, txHash: mine([moved(buyer, WALLET, 5_000_000), moved(buyer, WALLET, PRICE.team)]) })
+    expect(body.error).toContain('This transaction sent $109.00 in USDC to Custos')
+    expect(body.error).toContain('claim it for the team plan')
   })
 
   it('finds the one transfer that counts among other events, and counts only that', async () => {
@@ -199,15 +249,18 @@ describe('what a transaction has to prove', () => {
 })
 
 describe('a transfer that is not confirmed yet', () => {
-  it('is pending without a credit until it has 10 confirmations', async () => {
-    expect(TRANSFER_CONFIRMATIONS).toBe(10)
+  it('is pending without a credit until it has 100 confirmations, which are about 20 seconds', async () => {
+    expect(TRANSFER_CONFIRMATIONS).toBe(100)
+    for (const text of [`until the transfer has ${TRANSFER_CONFIRMATIONS} confirmations, about 20 seconds`, `its block has ${TRANSFER_CONFIRMATIONS} confirmations`, `at most ${TRANSFER_MAX_AGE_MS / DAY} days old`]) {
+      expect(README.includes(text), text).toBe(true)
+    }
     const account = await newAccount()
     const txHash = paid(1_000_000, { confirmations: 1 })
-    for (const confirmations of [1, 5, 9]) {
+    for (const confirmations of [1, 10, 99]) {
       base.head += confirmations - (base.head - Number(base.receipts.get(txHash)!.blockNumber) + 1)
       const { status, body } = await claim(account, { ...ONE, txHash })
       expect(status).toBe(202)
-      expect(body).toEqual({ status: 'pending', code: 'transfer_pending', transaction: txHash, confirmations, confirmationsNeeded: 10, message: expect.stringContaining('Do not send another transfer') })
+      expect(body).toEqual({ status: 'pending', code: 'transfer_pending', transaction: txHash, confirmations, confirmationsNeeded: 100, message: expect.stringContaining('Do not send another transfer') })
       await nothingFor(account)
     }
     base.head += 1
@@ -242,7 +295,7 @@ describe('a transfer that is not confirmed yet', () => {
   it('is pending when the node is behind the block of the receipt', async () => {
     const account = await newAccount()
     const txHash = paid(1_000_000)
-    base.head -= 50
+    base.head -= 150
     expect((await claim(account, { ...ONE, txHash })).body).toMatchObject({ status: 'pending', confirmations: 0 })
   })
 })
@@ -298,9 +351,17 @@ describe('one transaction, one credit', () => {
     expect(await claim(a, { amountUsd: '29.00', txHash })).toMatchObject({ status: 200, body: { status: 'already_credited', checks: 5_800 } })
     // The wallet can prove itself to a second account, but the transaction is used up. So it is for another amount and for a plan.
     for (const [account, order] of [[b, { amountUsd: '29' }], [b, { plan: 'starter' }], [a, { plan: 'starter' }], [a, { amountUsd: '1' }]] as const) {
-      expect(codeOf(await claim(account, { ...order, txHash }))).toEqual({ status: 409, code: 'payment_already_used' })
+      const answer = await claim(account, { ...order, txHash })
+      expect(codeOf(answer)).toEqual({ status: 409, code: 'payment_already_used' })
+      // Its owner hears what it was credited for. Everybody else hears nothing about that account.
+      expect(answer.body.error).toBe(account === a
+        ? 'This transaction was already credited to this account, as a deposit of $29.00, and it counts once, so nothing was credited now. If that is not what you paid for, or if your transfer is another one in the same transaction, contact hello@custosprotocol.com with the transaction hash.'
+        : 'This transaction was already used for a payment, and it counts once, so nothing was credited now. If your transfer is another one in the same transaction, contact hello@custosprotocol.com with the transaction hash.')
     }
     expect([await row(a.id), await row(b.id), await deposits()]).toEqual(before)
+    const plan = paid(PRICE.team)
+    await claim(b, { plan: 'team', txHash: plan })
+    expect((await claim(b, { amountUsd: '109', txHash: plan })).body.error).toContain('already credited to this account, for the team plan, and it counts once')
   })
 
   it('credits once when many requests arrive at the same time, for two accounts and for a deposit and a plan', async () => {
@@ -515,7 +576,7 @@ describe('whose transfer it is', () => {
 describe('before the transfer is sent', () => {
   it('checks the proof and the order, names what to send, and writes nothing', async () => {
     const account = await newAccount()
-    const terms = { payTo: WALLET, asset: USDC, network: 'eip155:8453', confirmationsNeeded: 10 }
+    const terms = { payTo: WALLET, asset: USDC, network: 'eip155:8453', confirmationsNeeded: 100 }
     const deposit = await claim(account, { amountUsd: '2.5' })
     expect(deposit.status).toBe(200)
     expect(deposit.body).toEqual({ status: 'ready', amountUsd: '2.50', checks: 500, amountAtomic: '2500000', ...terms, message: expect.stringContaining(`Send exactly $2.50 in USDC on Base from ${BUYER.address} to ${WALLET}`) })
@@ -624,6 +685,219 @@ describe('migration 0004', () => {
   })
 })
 
+/** Runs the SQL of the README itself, so the written procedure cannot drift from the schema or from the Worker. */
+describe('the operator procedure for unmatched transfers', () => {
+  const [open, section] = README.split('**Unresolved deposits (operator procedure).**')[1]!.split('For local work, the D1 binding')[0]!.split('**Unmatched transfers (operator procedure).**') as [string, string]
+  const sqlOf = (text: string) => [...text.matchAll(/```sql\n([\s\S]*?)```/g)].map((match) => match[1]!)
+  const [find, record, takeBack, convert] = sqlOf(section) as [string, string, string, string]
+  const [, , creditDeposit, close, , , uneven, , creditPlan] = sqlOf(open) as string[]
+  type Fields = { tx?: string; id?: string; from?: string; account_id?: string; amount_micros?: number; product?: string; payment_id?: string; plan?: string }
+  const split = (sql: string, fields: Fields) => {
+    const all: Fields = { ...fields, id: fields.id ?? fields.tx }
+    const text = sql.replace(/<(\w+)>/g, (_, name: string) => { const value = all[name as keyof Fields]; if (value === undefined) throw new Error(`no <${name}>`); return String(value) })
+    return text.split(';').filter((part) => part.trim()).map((part) => db.prepare(part))
+  }
+  const run = async (sql: string, fields: Fields) => (await db.batch<Json>(split(sql, fields))).map((item) => item.results)
+  /** Step 5: the commands for unresolved deposits, with the names that this procedure gives them. */
+  const creditById = (product: string, id: string) => run(product === 'deposit' ? creditDeposit! : creditPlan!, { payment_id: `base:tx:${id}`, tx: id })
+  const booksAreEven = async () => expect(await run(uneven!, {})).toEqual([[]])
+  const money = async (id: string) => { const { prepaid_micros, credited_micros } = await row(id); return [prepaid_micros, credited_micros] }
+
+  it('has its four statements, the right addresses and events, and the house rules for its text', () => {
+    expect([find, record, takeBack, convert].every(Boolean)).toBe(true)
+    for (const text of [WALLET, USDC, TRANSFER, AUTHORIZATION_USED, 'cast block finalized', 'Never ask for a private key or a seed phrase']) expect(section.includes(text), text).toBe(true)
+    expect(section).not.toMatch(/[‒-―]/)
+    for (const plan of PLANS) expect(section).toContain(`UNION ALL SELECT '${plan.id}', '${plan.id}', ${plan.checks}, ${plan.priceMicros}`)
+  })
+
+  it.each(['deposit', 'starter', 'team', 'company'] as const)('credits an old transfer for %s like the Worker does, once, and nobody can claim it afterwards', async (product) => {
+    const [byHand, byWorker] = [await newAccount(), await newAccount()]
+    const [amount, order] = product === 'deposit' ? [5_000_000, { amountUsd: '5' }] : [PRICE[product], { plan: product }]
+    // The hash as a person copies it, and the address with its checksum.
+    const txHash = paid(amount)
+    const fields = { tx: txHash.toUpperCase().replace('0X', '0x'), from: BUYER.address.toUpperCase().replace('0X', '0x'), account_id: byHand.id, amount_micros: amount, product }
+    vi.setSystemTime(START + 8 * DAY)
+    expect(codeOf(await claim(byHand, { ...order, txHash }))).toEqual({ status: 422, code: 'transfer_too_old' })
+
+    expect(await run(find, fields)).toEqual([[]])
+    const quota = product === 'deposit' ? null : findPlan(product)!.checks
+    expect(await run(record, fields)).toEqual([[{ payment_id: `base:tx:${txHash}`, account_id: byHand.id, amount_micros: amount, plan: quota && product, plan_quota: quota }]])
+    // Not twice, whatever is said about it the second time.
+    for (const other of [fields, { ...fields, account_id: byWorker.id }, { ...fields, product: product === 'deposit' ? 'starter' : 'deposit' }]) expect(await run(record, other)).toEqual([[]])
+    expect((await run(find, fields))[0]).toMatchObject([{ status: 'unresolved', method: 'transfer', payer: BUYER.address, tx_hash: null }])
+    expect((await balance(byHand.key)).openDeposit).toMatchObject({ status: 'unresolved' })
+
+    expect((await creditById(product, txHash)).map((item) => item.length)).toEqual([1, 1])
+    const after = await row(byHand.id)
+    for (let i = 0; i < 2; i += 1) expect(await creditById(product, txHash)).toEqual([[], []])
+    expect(await run(takeBack, fields)).toEqual([[]])
+    expect(await run(record, fields)).toEqual([[]])
+    expect(await row(byHand.id)).toEqual(after)
+    await booksAreEven()
+
+    // The same as a claim in time. unixepoch() in D1 is the real clock, so the times are left out.
+    vi.setSystemTime(START)
+    const { body } = await claim(byWorker, { ...order, txHash: paid(amount) })
+    expect(body.status).toMatch(/^(?:credited|activated)$/)
+    const timeless = ({ plan_expires_at: _end, remind_after: _due, ...account }: ReturnType<typeof rest>) => account
+    expect(timeless(rest(after))).toEqual(timeless(rest(await row(byWorker.id))))
+    expect((await deposits()).filter((item) => item.payment_id === `base:tx:${txHash}`)).toMatchObject([{ status: 'credited', tx_hash: txHash, method: 'transfer', payer: BUYER.address, plan_quota: quota }])
+
+    // The page knows it from then on, for its owner and for everybody else.
+    expect((await claim(byHand, { ...order, txHash })).body.status).toMatch(/^already_/)
+    expect(codeOf(await claim(byWorker, { ...order, txHash }))).toEqual({ status: 409, code: 'payment_already_used' })
+  })
+
+  it('writes nothing for an account that does not exist, a plan that costs something else, or less than $1', async () => {
+    const { id } = await newAccount()
+    const fields = { tx: paid(5_000_000), from: BUYER.address, account_id: id, amount_micros: 5_000_000, product: 'deposit' }
+    for (const change of [{ account_id: `acct_${'0'.repeat(24)}` }, { product: 'starter' }, { product: 'team', amount_micros: PRICE.starter }, { product: 'gold' }]) expect(await run(record, { ...fields, ...change }), JSON.stringify(change)).toEqual([[]])
+    await expect(run(record, { ...fields, amount_micros: 999_999 })).rejects.toThrow(/CHECK/)
+    expect(await deposits()).toEqual([])
+  })
+
+  it('credits once when its owner claims the transfer on the page at any moment of the procedure', async () => {
+    for (const product of ['deposit', 'team'] as const) {
+      const [amount, order] = product === 'deposit' ? [5_000_000, { amountUsd: '5' }] : [PRICE.team, { plan: 'team' }]
+      for (const at of ['before', 'between', 'after']) {
+        const account = await newAccount()
+        const txHash = paid(amount)
+        const fields = { tx: txHash, from: BUYER.address, account_id: account.id, amount_micros: amount, product }
+        const claimIt = async () => (await claim(account, { ...order, txHash })).status
+        if (at === 'before') expect(await claimIt()).toBe(200)
+        await run(record, fields)
+        // On record and not credited yet, so the answer is no credit, and nothing that says that the transfer is lost.
+        if (at === 'between') expect([409, 503]).toContain(await claimIt())
+        await creditById(product, txHash)
+        if (at === 'after') expect(await claimIt()).toBe(200)
+        await creditById(product, txHash)
+        const { prepaid_micros, plan_checks } = await row(account.id)
+        expect([prepaid_micros, plan_checks], `${product} ${at}`).toEqual(product === 'deposit' ? [5_000_000, 0] : [0, 23_000])
+        expect((await deposits()).filter((item) => item.account_id === account.id)).toHaveLength(1)
+      }
+    }
+    await booksAreEven()
+  })
+
+  it('takes back a row that was written for the wrong account, and only while nothing was credited for it', async () => {
+    const [wrong, right] = [await newAccount(), await newAccount()]
+    const txHash = paid(PRICE.team)
+    const fields = { tx: txHash, from: BUYER.address, amount_micros: PRICE.team, product: 'team' }
+    await run(record, { ...fields, account_id: wrong.id })
+    expect(await run(takeBack, fields)).toEqual([[{ payment_id: `base:tx:${txHash}`, account_id: wrong.id }]])
+    expect(await deposits()).toEqual([])
+    // Closed by mistake, it would stand in the way of its owner for good.
+    await run(record, { ...fields, account_id: right.id })
+    await run(close!, { payment_id: `base:tx:${txHash}` })
+    expect((await run(find, fields))[0]).toMatchObject([{ status: 'failed' }])
+    expect((await claim(right, { plan: 'team', txHash })).status).toBe(409)
+    expect((await run(takeBack, fields))[0]).toHaveLength(1)
+    await run(record, { ...fields, account_id: right.id })
+    // A credit that was cut off after the plan was applied is not taken back. The same command finishes it.
+    await split(creditPlan!, { payment_id: `base:tx:${txHash}`, tx: txHash })[0]!.run()
+    expect(await run(takeBack, fields)).toEqual([[]])
+    expect((await creditById('team', txHash)).map((item) => item.length)).toEqual([0, 1])
+    expect([(await row(wrong.id)).plan_checks, (await row(right.id)).plan_checks]).toEqual([0, 23_000])
+    // The row of an x402 payment is never touched.
+    facilitator.settle = () => Promise.reject(new Error('no answer'))
+    await pay(wrong.key, v1())
+    const [{ payment_id }] = (await deposits()).filter((item) => item.method === 'x402') as [Deposit]
+    await db.prepare(takeBack.replace(/'base:tx:' \|\| lower\('<id>'\)/, `'${payment_id}'`).replace(';', '')).run()
+    expect((await deposits()).some((item) => item.payment_id === payment_id)).toBe(true)
+  })
+
+  it('credits a second transfer of one transaction by its log index, and only when the hash itself is used', async () => {
+    const [first, second] = [await newAccount(), await newAccount()]
+    const txHash = mine([moved(BUYER.address, WALLET, 5_000_000), moved(STRANGER.address, WALLET, PRICE.starter)])
+    const fields = { tx: txHash, id: `${txHash}:0x183`, from: STRANGER.address, account_id: second.id, amount_micros: PRICE.starter, product: 'starter' }
+    const claimIt = () => claim(second, { plan: 'starter', txHash, ...proofBy(STRANGER, second.id) })
+    // Its owner can still claim the hash, so a row with the log index would allow a second credit.
+    expect(await run(record, fields)).toEqual([[]])
+    expect((await claim(first, { amountUsd: '5', txHash })).body.status).toBe('credited')
+    const { status, body } = await claimIt()
+    expect({ status, code: body.code }).toEqual({ status: 409, code: 'payment_already_used' })
+    expect(body.error).toContain('If your transfer is another one in the same transaction, contact hello@custosprotocol.com')
+    expect((await run(find, fields))[0]).toMatchObject([{ account_id: first.id, amount_micros: 5_000_000, payer: BUYER.address }])
+    expect((await run(record, fields))[0]).toHaveLength(1)
+    expect((await creditById('starter', fields.id)).map((item) => item.length)).toEqual([1, 1])
+    expect((await run(find, fields))[0]).toHaveLength(2)
+    expect(await run(record, fields)).toEqual([[]])
+    expect(codeOf(await claimIt())).toEqual({ status: 409, code: 'payment_already_used' })
+    expect([await money(first.id), (await row(second.id)).plan_checks]).toEqual([[5_000_000, 5_000_000], 6_000])
+    await booksAreEven()
+  })
+
+  describe('a transfer that was claimed as prepaid checks and paid for a plan', () => {
+    /** An account with a balance of its own, $5 unless another one is named, next to the $109 for Team that were claimed as a deposit. */
+    async function mistaken(own = 5_000_000) {
+      const account = await newAccount()
+      await pay(account.key, v1({ value: String(own) }))
+      const txHash = paid(PRICE.team)
+      expect((await claim(account, { amountUsd: '109', txHash })).body).toMatchObject({ status: 'credited', checks: 21_800 })
+      return { account, txHash, fields: { payment_id: `base:tx:${txHash}`, plan: 'team' } }
+    }
+    const started = { plan: 'team', plan_checks: 23_000, prepaid_micros: 5_000_000, credited_micros: 5_000_000 }
+
+    it('becomes that plan, once, and the rest of the balance stays', async () => {
+      const { account, txHash, fields } = await mistaken()
+      expect(await run(convert, fields)).toEqual([
+        [{ id: account.id, prepaid_micros: 5_000_000, credited_micros: 5_000_000 }],
+        [{ payment_id: fields.payment_id, status: 'unresolved', plan: 'team', plan_quota: 23_000 }],
+      ])
+      expect(await run(convert, fields)).toEqual([[], []])
+      // Neither product can be claimed in between.
+      for (const order of [{ amountUsd: '109' }, { plan: 'team' }]) expect([409, 503]).toContain((await claim(account, { ...order, txHash })).status)
+      await booksAreEven()
+      expect((await creditById('team', txHash)).map((item) => item.length)).toEqual([1, 1])
+      expect(await creditById('team', txHash)).toEqual([[], []])
+      expect(await run(convert, fields)).toEqual([[], []])
+      expect(await row(account.id)).toMatchObject(started)
+      expect((await claim(account, { plan: 'team', txHash })).body).toMatchObject({ status: 'already_activated', checks: 23_000 })
+      await booksAreEven()
+    })
+
+    it('is finished by the same command when it was cut off, also after a check and another deposit', async () => {
+      const { account, txHash, fields } = await mistaken()
+      await split(convert, fields)[0]!.run()
+      expect(await money(account.id)).toEqual([5_000_000, 5_000_000])
+      await useFree(account.id)
+      await check(account.key)
+      await pay(account.key, v1({ value: '1000000' }))
+      expect((await run(convert, fields)).map((item) => item.length)).toEqual([0, 1])
+      await creditById('team', txHash)
+      expect(await row(account.id)).toMatchObject({ plan: 'team', plan_checks: 23_000, prepaid_micros: 5_995_000, credited_micros: 6_000_000 })
+      await booksAreEven()
+    })
+
+    it('takes the amount off the balance once, however large the balance is and however often the command is cut off', async () => {
+      const { account, txHash, fields } = await mistaken(500_000_000)
+      for (let i = 0; i < 3; i += 1) await split(convert, fields)[0]!.run()
+      expect(await money(account.id)).toEqual([500_000_000, 500_000_000])
+      expect((await run(convert, fields)).map((item) => item.length)).toEqual([0, 1])
+      expect(await run(convert, fields)).toEqual([[], []])
+      await creditById('team', txHash)
+      expect(await row(account.id)).toMatchObject({ plan: 'team', plan_checks: 23_000, prepaid_micros: 500_000_000, credited_micros: 500_000_000 })
+      await booksAreEven()
+    })
+
+    it('stays as it is when the balance is too low, the plan costs something else, or it is no transfer', async () => {
+      const { account, txHash, fields } = await mistaken()
+      const before = await deposits()
+      for (const plan of ['starter', 'company', 'gold']) expect(await run(convert, { ...fields, plan })).toEqual([[], []])
+      await pay(account.key, v1({ value: String(PRICE.starter), nonce: `0x${'7a'.repeat(32)}` }))
+      const signed = (await deposits()).find((item) => item.payment_id.endsWith('7a'))!
+      expect(await run(convert, { payment_id: signed.payment_id, plan: 'starter' })).toEqual([[], []])
+      await set(account.id, `prepaid_micros = ${PRICE.team - 5_000}`)
+      expect(await run(convert, fields)).toEqual([[], []])
+      expect((await deposits()).filter((item) => item !== signed && item.payment_id !== signed.payment_id)).toEqual(before)
+      expect(codeOf(await claim(account, { plan: 'team', txHash }))).toEqual({ status: 409, code: 'payment_already_used' })
+      // With what is missing deposited first, it works.
+      await pay(account.key, v1())
+      expect((await run(convert, fields)).map((item) => item.length)).toEqual([1, 1])
+    })
+  })
+})
+
 describe('transfer copy', () => {
   it('keeps the house rules in everything a caller can read', async () => {
     const account = await newAccount()
@@ -631,7 +905,7 @@ describe('transfer copy', () => {
     const texts: string[] = []
     const say = async (order: Json, options: Parameters<typeof claim>[2] = {}) => { const { body } = await claim(account, order, options); texts.push(body.error ?? body.message ?? '') }
     await say(ONE)
-    for (const logs of [[], [moved(buyer, OTHER, 1)], [moved(other.address, WALLET, 1)], [moved(buyer, WALLET, 5)], [moved(buyer, WALLET, 5_000_000)], [authorized(buyer)]]) await say({ ...ONE, txHash: mine(logs) })
+    for (const logs of [[], [moved(buyer, OTHER, 1)], [moved(other.address, WALLET, 1)], [moved(buyer, WALLET, 5)], [moved(buyer, WALLET, 5_000_000)], [moved(buyer, WALLET, PRICE.team)], [moved(buyer, WALLET, 2n ** 60n)], [authorized(buyer)]]) await say({ ...ONE, txHash: mine(logs) })
     await say({ ...ONE, txHash: paid(1_000_000, { status: '0x0' }) })
     await say({ ...ONE, txHash: paid(1_000_000, { confirmations: 2 }) })
     await say({ ...ONE, txHash: `0x${'99'.repeat(32)}` })
@@ -639,14 +913,18 @@ describe('transfer copy', () => {
     await say({ ...ONE, signature: `0x${'11'.repeat(65)}${'6492'.repeat(16)}` })
     await say({ ...ONE, ...proofBy(BUYER, account.id, { issuedAt: new Date(START - 9 * DAY).toISOString() }) })
     await say({ ...ONE, txHash: paid(1_000_000) }, { env: baseEnv({ BILLING_DB: flaky((sql) => sql.startsWith('INSERT INTO deposits')) }) })
-    await claim(account, { plan: 'team', txHash: paid(PRICE.team) })
+    const used = paid(PRICE.team)
+    await claim(account, { plan: 'team', txHash: used })
+    await say({ ...ONE, txHash: used })
+    await say({ plan: 'starter', txHash: paid(PRICE.starter) })
+    await set(account.id, `plan_expires_at = ${START + DAY}`)
     await say({ plan: 'starter', txHash: paid(PRICE.starter) })
     base.chainId = '0x1'
     await say(ONE)
     base.chainId = '0x2105'
     vi.setSystemTime(START + 8 * DAY)
     await say({ ...ONE, txHash: paid(1_000_000) })
-    expect(texts).toHaveLength(17)
+    expect(texts).toHaveLength(21)
     for (const text of texts) {
       expect(text).toMatch(/\.$/)
       expect(text).not.toMatch(/[‒-―]| - /)

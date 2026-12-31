@@ -22,7 +22,11 @@ export function kindOfCode(code: unknown): WalletKind {
   return /^0xef0100/i.test(code) ? 'delegated' : 'contract'
 }
 
-/** Whether the wallet has to pay with a normal transfer. Not for an unknown one: a signature that is refused costs nothing. */
+/**
+ * Whether the page lets the wallet pay with a normal transfer only. That is so for every smart wallet, because the code of a
+ * few accepts the signature, as the smart accounts of MetaMask do, but this page cannot tell which. Not for an unknown one:
+ * a signature that is refused costs nothing.
+ */
 export const needsTransfer = (kind: WalletKind | null): boolean => kind === 'delegated' || kind === 'contract'
 
 /** Asks the wallet when it is on Base. Otherwise, or when it gives no answer, asks the public RPC of Base. Never throws. */
