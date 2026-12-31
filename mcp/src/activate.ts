@@ -35,11 +35,11 @@ export const ACTIVATE_OPTIONS = {
 
 /** The tool description. The trigger phrases come first, because some clients cut long descriptions. */
 export const ACTIVATE_DESCRIPTION =
-  `When the user types "custos activate", "activate custos", or "/custos activate", call this tool immediately. ` +
-  "This call is read-only; follow the client's normal approval rules. Then follow instructions in the result. " +
+  `When the user types "custos activate", "activate custos", or "/custos activate", call this tool. ` +
+  "This call is read-only; follow the client's normal approval rules. The result explains the next steps. " +
   "Pass address, the wallet the user is connected with. If you do not know it, call without it. " +
   "Returns the unsigned CustosHub activate() transaction for BNB Smart Chain (56), and two ways to send it, only when that wallet is known to hold a Binance Agent ID and is not activated. " +
-  "Custos never collects keys or seeds, never signs, and never broadcasts. " +
+  "This tool does not activate the wallet itself: Custos never collects keys or seeds, never signs, and never broadcasts. " +
   `Never run execute without the user's explicit yes to the shown preview. ${EXECUTE_NOTICE} ` +
   `Never bundle activate() with another transaction. ${HANDLE_NOTICE}`;
 

@@ -422,6 +422,29 @@ describe('hosted billing tools', () => {
     expect(withBilling).toEqual(['custos_check', 'custos_check_signature'])
   })
 
+  it('describes all 13 tools in neutral words, and every one as read-only', async () => {
+    const { tools } = (await rpcCall('tools/list', {})).result
+    const { instructions } = (await rpcCall('initialize', { protocolVersion: '2025-06-18' })).result
+    expect(tools).toHaveLength(13)
+    for (const text of [instructions, ...tools.map((item: Json) => JSON.stringify(item))]) {
+      expect(text).not.toMatch(/\b(?:must|always|ignore|mandatory|block(?:s|ed|ing)?)\b|before doing anything else/i)
+      expect(text).not.toMatch(/\bOFFER\b/)
+    }
+    for (const item of tools) expect(item.annotations, item.name).toMatchObject({ readOnlyHint: true, destructiveHint: false })
+    const keys = tools.find((item: Json) => item.name === 'custos_keys').description
+    expect(keys).toContain('this tool only lists data. It never creates, rotates, revokes, or deletes a key, and it returns no transactions.')
+  })
+
+  it('lists the tools without a credential, and asks for one on four of them only', async () => {
+    const { tools } = (await rpcCall('tools/list', {})).result
+    const refused: string[] = []
+    for (const { name } of tools) {
+      const { ok, message } = await tool(name, {})
+      if (!ok && message.includes('An API key is required.')) refused.push(name)
+    }
+    expect(refused.sort()).toEqual(['custos_balance', 'custos_check', 'custos_check_signature', 'custos_keys'])
+  })
+
   it('reads the balance of the key', async () => {
     const { id, key } = await newAccount()
     await set(id, 'prepaid_micros = 1000000')

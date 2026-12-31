@@ -241,7 +241,7 @@ export const ROUTE_CONTENT: Readonly<Record<string, Block[]>> = {
     pre(SKILL_INSTALL),
     p(a(`${GITHUB_URL}/tree/main/skill/custos`, 'skill/custos on GitHub')),
     h2('Automatic pre-sign protection'),
-    p('The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar transaction, approval, or swap before it signs, to stop on block, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.'),
+    p('The MCP server instructions and the skill tell an agent to check every BSC, Base, Ethereum, Arbitrum One, Polygon, Arc, Elysium, Robinhood Chain, HyperEVM, Avalanche, Optimism, World Chain, peaq, Solana, Starknet, Sui, Tron, TON, NEAR, or Stellar transaction, approval, or swap before it signs, not to sign on danger, and to ask you on warn. Models usually comply, but that is not guaranteed. The local npm server sends the instructions starting with custosprotocol-mcp 0.2.1.'),
     h3('Claude Code hook'),
     p('For enforcement, add the PreToolUse hook to .claude/settings.json. It reads recognized baw and cast commands, stops the command on danger, and asks you on warn. It cannot see other tools or every command, and it lets a command through when the check is unavailable unless CUSTOS_FAIL_CLOSED=1. It does not send a Custos API key, so the hosted API refuses its checks and every command counts as unchecked. It never signs and never reads a wallet key.'),
     p(a(`${GITHUB_URL}/tree/main/hooks`, 'hooks on GitHub')),

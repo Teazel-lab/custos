@@ -691,7 +691,8 @@ describe('a stolen primary key, on an account with an email address', () => {
     const secret = (body.apiKey as string).split('_')[2]!
     expect(logged()).not.toContain(secret)
     expect(JSON.stringify([await rows('accounts'), await balance(body.apiKey)])).not.toContain(secret)
-  })
+    // 34 sign ins and more, each with several D1 calls: slow when the whole suite runs at once.
+  }, 30_000)
 
   it('leaves extra keys to the owner, and the answer says so', async () => {
     const { id, key } = await withTwoAddresses()

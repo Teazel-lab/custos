@@ -129,6 +129,18 @@ describe("custos_balance and custos_deposit", () => {
     expect((await names(ENV)).slice(-5)).toEqual(["custos_balance", "custos_deposit", "custos_plans", "custos_subscribe", "custos_keys"]);
   });
 
+  it("are described like every other tool: in neutral words and as read-only", async () => {
+    const client = await connect(vi.fn(), ENV);
+    const { tools } = await client.listTools();
+    expect(tools).toHaveLength(15);
+    for (const text of [client.getInstructions() ?? "", ...tools.map((tool) => JSON.stringify(tool))]) {
+      expect(text).not.toMatch(/\b(?:must|always|ignore|mandatory|block(?:s|ed|ing)?)\b|before doing anything else/i);
+      expect(text).not.toMatch(/\bOFFER\b/);
+    }
+    for (const tool of tools) expect(tool.annotations, tool.name).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(tools.find((tool) => tool.name === "custos_keys")?.description).toContain("this tool only lists data. It never creates, rotates, revokes, or deletes a key, and it returns no transactions.");
+  });
+
   it("reads the balance", async () => {
     const { mock, fetch, headers } = api(BALANCE);
     const result = await (await connect(fetch, ENV)).callTool({ name: "custos_balance", arguments: {} });

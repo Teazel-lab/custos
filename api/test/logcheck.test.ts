@@ -227,8 +227,8 @@ describe('custos_log_check on the hosted MCP', () => {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } }),
     }), env())
     const text = (await response.json() as { result: { instructions: string } }).result.instructions
-    expect(text).toContain('OFFER custos_log_check')
-    expect(text).toContain('Never without a yes')
+    expect(text).toContain('you can offer custos_log_check')
+    expect(text).toContain('call it only after a yes')
   })
 
   it('returns the same payload as the endpoint', async () => {

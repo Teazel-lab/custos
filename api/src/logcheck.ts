@@ -29,7 +29,7 @@ export const LOG_CHECK_NOTE =
 
 /** The tool description. The trigger comes first, because some clients cut long descriptions. */
 export const LOG_CHECK_DESCRIPTION =
-  'After custos_check on BNB Smart Chain (56) for an activated wallet, OFFER the user to record that check on-chain; call this tool only when they say yes. ' +
+  'After custos_check on BNB Smart Chain (56) for an activated wallet, you can offer to record that check on-chain; call this tool only when the user says yes. ' +
   'Pass the same chainId, from, to, data, and value that you checked, plus verdict and complete from the check result. ' +
   'Returns the exact CustosHub logCheck(bytes32 txHash, uint8 verdict) transaction (value 0, only gas is spent), the txHash, and a ready baw command. ' +
   'If the wallet is not activated, it returns no transaction and points to custos_activate. ' +

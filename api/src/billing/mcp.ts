@@ -64,7 +64,7 @@ const BALANCE_TOOL = {
     'Read how many Custos checks the account of this connection has left: checks of the active plan, free checks this month, and prepaid checks. ' +
     'It also shows the plan and when it ends. The account is the one that this connection signed in to, or the API key in the Authorization header. Prepaid checks never expire. ' +
     'When openDeposit is present, an earlier payment is still being confirmed: tell the user, and do not sign a new payment yet. ' +
-    'When balanceReminder is present, tell the user once. This does not check a transaction.',
+    'When balanceReminder is present, tell the user once. Read-only: it does not check a transaction, and it does not pay, sign, or send anything.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   outputSchema: {
     type: 'object',
@@ -184,6 +184,7 @@ const KEYS_TOOL = {
   title: 'List the API keys',
   description:
     'List the API keys of the account of this connection: id, name, and active or paused. It never shows a key itself. ' +
+    'Read-only: this tool only lists data. It never creates, rotates, revokes, or deletes a key, and it returns no transactions. ' +
     'Works with the primary API key only. To add, rotate or revoke a key, the owner calls POST /v1/account/keys, POST /v1/account/keys/{id}/rotate or DELETE /v1/account/keys/{id} themselves, or uses https://custosprotocol.com/billing.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   outputSchema: {
