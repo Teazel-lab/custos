@@ -1,5 +1,5 @@
 import { HttpError } from '../http'
-import { activePlan, BillingError, extraKeyWorks, hashKey, iso, maxKeysOf, newKey } from './accounts'
+import { accessChanged, activePlan, BillingError, extraKeyWorks, hashKey, iso, maxKeysOf, newKey } from './accounts'
 import { PLANS_URL } from './config'
 import { findAccountAndKeys, insertKey, replaceExtraHash, replacePrimaryHash, revokeKey, type Account, type BillingDb, type ExtraKey } from './store'
 
@@ -45,10 +45,11 @@ export function keyName(value: unknown): string {
 /** POST /v1/account/keys. The answer is the only place where the new key ever appears. */
 export async function createKey(db: BillingDb, account: Account, name: string, now: number): Promise<Record<string, unknown>> {
   const { id, apiKey } = newKey()
-  const key = await insertKey(db, { id: `key_${id}`, accountId: account.id, keyHash: await hashKey(apiKey), name }, now)
+  const key = await insertKey(db, { id: `key_${id}`, access: account, keyHash: await hashKey(apiKey), name }, now)
   if (!key) {
     const found = await findAccountAndKeys(db, account.id)
     const fresh = found.account ?? account
+    if (fresh.access_epoch !== account.access_epoch) throw accessChanged()
     const [plan, max, live] = [activePlan(fresh, now), maxKeysOf(fresh, now), 1 + found.keys.length]
     throw new BillingError(
       409,
@@ -68,30 +69,38 @@ export async function createKey(db: BillingDb, account: Account, name: string, n
   }
 }
 
+const keyChanged = () => new BillingError(409, 'key_changed', 'This API key was rotated or revoked, or access to the account was changed, by another request at the same moment. Nothing was changed by this one. Read GET /v1/account/keys and try again.')
+
+const rotated = (account: Account, id: string, name: string, apiKey: string, now: number): Record<string, unknown> => ({
+  id,
+  name,
+  primary: id === PRIMARY,
+  apiKey,
+  accountId: account.id,
+  rotatedAt: iso(now),
+  note: 'Save the API key now. It is shown once, and Custos stores only a hash of it. The old key stopped working at once, so replace it everywhere you use it.' +
+    (id === PRIMARY ? ' Website sign ins, connected apps and extra keys go on. If the old key leaked, use POST /v1/account/recover instead, which ends the first two as well.' : ''),
+})
+
 /**
- * POST /v1/account/keys/:id/rotate, with `primary` for the primary key. The old secret stops working at once. There is
- * no grace period on purpose: the usual reason to rotate is a key that leaked, and whoever holds an old primary key
- * during a grace period could rotate again and take the account. An owner who needs an overlap adds a second extra key,
- * moves over to it, and revokes the first.
+ * POST /v1/account/keys/:id/rotate, for an extra key. The old secret stops working at once. There is no grace period on
+ * purpose: the usual reason to rotate is a key that leaked, and whoever holds an old primary key during a grace period
+ * could rotate again and take the account. An owner who needs an overlap adds a second extra key, moves over to it, and
+ * revokes the first.
  */
 export async function rotateKey(db: BillingDb, account: Account, id: string, now: number): Promise<Record<string, unknown>> {
-  const isPrimary = id === PRIMARY
-  const key = isPrimary ? null : (await findAccountAndKeys(db, account.id)).keys.find((item) => item.id === id)
-  if (key === undefined) throw keyNotFound()
-  const { apiKey } = newKey((key?.id ?? account.id).replace(/^(?:acct|key)_/, ''))
-  const hash = await hashKey(apiKey)
-  const isDone = key ? await replaceExtraHash(db, key.id, key.key_hash, hash) : await replacePrimaryHash(db, account.id, account.key_hash, hash)
-  if (!isDone) throw new BillingError(409, 'key_changed', 'This API key was rotated or revoked by another request at the same moment. Nothing was changed by this one. Read GET /v1/account/keys and try again.')
-  return {
-    id,
-    name: key?.name ?? PRIMARY_NAME,
-    primary: isPrimary,
-    apiKey,
-    accountId: account.id,
-    rotatedAt: iso(now),
-    note: 'Save the API key now. It is shown once, and Custos stores only a hash of it. The old key stopped working at once, so replace it everywhere you use it. ' +
-      'Website sign ins and connected apps go on until you end them with POST /v1/auth/logout/all.',
-  }
+  const key = (await findAccountAndKeys(db, account.id)).keys.find((item) => item.id === id)
+  if (!key) throw keyNotFound()
+  const { apiKey } = newKey(key.id.replace(/^key_/, ''))
+  if (!(await replaceExtraHash(db, account, key.id, key.key_hash, await hashKey(apiKey)))) throw keyChanged()
+  return rotated(account, id, key.name, apiKey, now)
+}
+
+/** The same for the primary key. `proof` is what owner.ts found: the address whose code was shown, or null when the account has none. */
+export async function rotatePrimary(db: BillingDb, account: Account, proof: string | null, now: number): Promise<Record<string, unknown>> {
+  const { apiKey } = newKey(account.id.replace(/^acct_/, ''))
+  if (!(await replacePrimaryHash(db, account, await hashKey(apiKey), proof))) throw keyChanged()
+  return rotated(account, PRIMARY, PRIMARY_NAME, apiKey, now)
 }
 
 /** The same answer for a key of another account. The id is not repeated: it could be an API key put there by mistake. */

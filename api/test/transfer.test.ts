@@ -659,7 +659,7 @@ describe('who may use it', () => {
 
 describe('migration 0004', () => {
   it('fits a database in use: every row stays as it is, and x402 works before and after it', async () => {
-    expect(MIGRATIONS).toEqual(['0001_billing.sql', '0002_subscriptions.sql', '0003_oauth_and_email_auth.sql', '0004_direct_transfers.sql'])
+    expect(MIGRATIONS.slice(0, 4)).toEqual(['0001_billing.sql', '0002_subscriptions.sql', '0003_oauth_and_email_auth.sql', '0004_direct_transfers.sql'])
     const old = emptyDb()
     for (const file of MIGRATIONS.slice(0, 3)) await migrate(old, file)
     const env = baseEnv({ BILLING_DB: old })

@@ -1,4 +1,5 @@
 import { changeAccountEmail, day, pastedKey, removeAccountEmail, sendEmailCodes, type AccountEmail } from './billing'
+import { codeInput, sixDigits } from './codestep'
 import { el, field, input } from './dom'
 
 /** What the page knows and does. The credential is asked for at each request and is not kept here. */
@@ -20,19 +21,14 @@ export interface EmailManager {
   reset(): void
 }
 
-interface Work { email: string; isRemoval: boolean; /** Set once the codes are sent. */ sent: { codeTo: string; newEmail: string } | null }
+interface Work { email: string; isRemoval: boolean; /** Set once the codes are sent. `codeTo` is the address of the account that got one. */ sent: { codeTo: string; newEmail: string } | null }
 
 /**
- * The email addresses of the account on /billing: change one or remove one, each with a code from a mailbox that is on
- * the account already. The last address goes only with the primary API key, which is then the only way in.
+ * The email addresses of the account on /billing: change one or remove one, each with a code from the mailbox that has been
+ * on the account longest. The last address goes only with the primary API key, which is then the only way in.
  */
 export function emailManager(host: EmailHost): EmailManager {
   const button = (label: string, isGhost = true) => el('button', { class: isGhost ? 'button ghost' : 'button', text: label, attrs: { type: 'button' } })
-  const codeBox = (placeholder: string) => {
-    const box = input({ placeholder })
-    for (const [name, value] of [['inputmode', 'numeric'], ['autocomplete', 'one-time-code'], ['pattern', '[0-9]*'], ['maxlength', '6'], ['class', 'code-box']] as const) box.setAttribute(name, value)
-    return box
-  }
   let emails: AccountEmail[] | null = null
   let work: Work | null = null
   let isOff = false
@@ -44,14 +40,12 @@ export function emailManager(host: EmailHost): EmailManager {
   const newEmail = input({ placeholder: 'new@example.com' })
   for (const [name, value] of [['type', 'email'], ['inputmode', 'email'], ['autocomplete', 'email'], ['autocapitalize', 'none']] as const) newEmail.setAttribute(name, value)
   const newEmailField = field('New email address', newEmail)
-  const codeTo = el('select')
-  const codeToField = field('Send the code to', codeTo, 'Use another address of the account if you cannot read the mailbox of this one.')
   const send = button('Send code', false)
-  const first = el('div', { class: 'stack', children: [newEmailField, codeToField] })
+  const first = el('div', { class: 'stack', children: [newEmailField] })
   const sentText = el('p', { attrs: { role: 'status' } })
-  const code = codeBox('6 digits')
+  const code = codeInput('6 digits')
   const codeLabel = el('span')
-  const newCode = codeBox('654321')
+  const newCode = codeInput('654321')
   const newCodeLabel = el('span')
   const newCodeField = el('label', { class: 'field', children: [newCodeLabel, newCode] })
   const key = input({ placeholder: 'custos_... (primary key)' })
@@ -72,12 +66,13 @@ export function emailManager(host: EmailHost): EmailManager {
     if (!work) return
     const { email, isRemoval, sent } = work
     title.textContent = isRemoval ? `Remove ${email}` : `Change ${email}`
+    // The API sends it there. The answer says where it went.
+    const [owner, next] = [emails?.[0]?.email ?? email, emails?.[1]?.email]
     about.textContent = isRemoval
-      ? 'After this, nobody can sign in to this account with this address. Signing in with it again would create a new, empty account.'
-      : 'The new address takes the place of the old one. We send one code to an address you have now, and one to the new address.'
+      ? `After this, nobody can sign in to this account with this address. Signing in with it again would create a new, empty account. We send a code to ${owner}, the address that has been here longest.${owner === email && next ? ` When it is gone, ${next} is the one that confirms changes, so make sure that you can read it.` : ''}`
+      : `The new address takes the place of the old one. We send one code to ${owner}, the address that has been here longest, and one to the new address.`
     first.hidden = sent !== null
     newEmailField.hidden = isRemoval
-    codeToField.hidden = codeTo.children.length < 2
     send.hidden = sent !== null
     send.textContent = isRemoval ? 'Send code' : 'Send both codes'
     second.hidden = sent === null
@@ -101,27 +96,17 @@ export function emailManager(host: EmailHost): EmailManager {
     if (isOff || !emails) return
     reset()
     work = { email, isRemoval, sent: null }
-    // The API takes the address itself, or one that is on the account at least as long.
-    const mine = host.signedInAs()
-    const allowed = emails.slice(0, emails.findIndex((item) => item.email === email) + 1).map((item) => item.email)
-    codeTo.replaceChildren(...allowed.map((address) => el('option', { text: address, attrs: { value: address } })))
-    codeTo.value = mine !== null && allowed.includes(mine) ? mine : email
     drawForm()
   }
 
-  const digits = (box: HTMLInputElement): string => {
-    const value = box.value.replace(/\s+/g, '')
-    if (!/^\d{6}$/.test(value)) throw new Error('Enter the 6 digits from each email.')
-    return value
-  }
+  const digits = (box: HTMLInputElement): string => sixDigits(box, 'Enter the 6 digits from each email.')
 
   send.addEventListener('click', () => host.act(async () => {
     if (!work) return
     const mine = work
     const next = mine.isRemoval ? null : newEmail.value.trim().toLowerCase()
     if (next === '') throw new Error('Enter the new email address first.')
-    await sendEmailCodes(host.credential(), { email: mine.email, newEmail: next, codeTo: codeTo.value })
-    mine.sent = { codeTo: codeTo.value, newEmail: next ?? '' }
+    mine.sent = { codeTo: await sendEmailCodes(host.credential(), { email: mine.email, newEmail: next }), newEmail: next ?? '' }
     drawForm()
     code.focus()
   }))
@@ -137,8 +122,8 @@ export function emailManager(host: EmailHost): EmailManager {
     host.act(async () => {
       const credential = host.credential()
       const left = isRemoval
-        ? await removeAccountEmail(credential, { email, codeTo: sent.codeTo, code: digits(code), existingKey: needsKey() ? pastedKey(key.value) : null })
-        : await changeAccountEmail(credential, { email, codeTo: sent.codeTo, newEmail: sent.newEmail, code: digits(code), newCode: digits(newCode) })
+        ? await removeAccountEmail(credential, { email, code: digits(code), existingKey: needsKey() ? pastedKey(key.value) : null })
+        : await changeAccountEmail(credential, { email, newEmail: sent.newEmail, code: digits(code), newCode: digits(newCode) })
       reset()
       host.done(left, email, isRemoval ? null : sent.newEmail)
     })

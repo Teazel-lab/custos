@@ -96,6 +96,8 @@ export interface Caller {
   account: Account
   primary: boolean
   via: 'key' | 'session' | 'oauth'
+  /** The address of a sign in with email, whose mailbox the caller has read. Null for a key and an app. */
+  mailbox: string | null
 }
 
 /**
@@ -106,21 +108,22 @@ export async function callerOf(db: BillingDb, key: string, now: number): Promise
   if (ACCESS.test(key)) {
     const account = await findTokenAccount(db, await hashKey(key), now)
     if (!account) throw new BillingError(401, 'invalid_token', 'This connection has expired or was revoked. Connect to Custos again.')
-    return { account, primary: false, via: 'oauth' }
+    return { account, primary: false, via: 'oauth', mailbox: null }
   }
   if (SESSION.test(key)) {
-    const account = await findSessionAccount(db, await hashKey(key), now)
-    if (!account) throw new BillingError(401, 'invalid_session', 'Your sign in has ended. Sign in again.')
-    return { account, primary: true, via: 'session' }
+    const found = await findSessionAccount(db, await hashKey(key), now)
+    if (!found) throw new BillingError(401, 'invalid_session', 'Your sign in has ended. Sign in again.')
+    const { session_email: mailbox, ...account } = found
+    return { account, primary: true, via: 'session', mailbox }
   }
   const id = API_KEY.exec(key)?.[1] ?? ''
   const own = await findAccount(db, `acct_${id}`)
   const extra = own ? null : await findExtraKey(db, `key_${id}`)
   if (!sameHash(await hashKey(key), own?.key_hash ?? extra?.key.key_hash ?? '0'.repeat(64))) throw invalidKey()
-  if (own) return { account: own, primary: true, via: 'key' }
+  if (own) return { account: own, primary: true, via: 'key', mailbox: null }
   if (!extra || extra.key.revoked_at !== null) throw invalidKey()
   if (!extraKeyWorks(extra.older, extra.account, now)) throw keyPaused()
-  return { account: extra.account, primary: false, via: 'key' }
+  return { account: extra.account, primary: false, via: 'key', mailbox: null }
 }
 
 /** `older` is the number of extra keys before this one. The primary key always takes one place. */
@@ -150,6 +153,11 @@ export function requirePrimary(caller: Caller): Account {
 export function uncheckedBecause(err: BillingError): BillingError {
   return new BillingError(err.status, String(err.body.code), `${err.message} This request is unchecked. Do not sign it.`)
 }
+
+/** For a write that found the access of its caller gone (`SAME_ACCESS`). A code that was used for it is used up. */
+export const accessChanged = (): BillingError => new BillingError(
+  409, 'access_changed', 'A key, an email address or a sign in of this account was changed by another request at the same moment. Nothing was changed by this one. Read the account again, and try again if you still need it.',
+)
 
 function invalidKey(): BillingError {
   return new BillingError(401, 'invalid_api_key', 'Invalid API key. Send it as "Authorization: Bearer custos_...".')

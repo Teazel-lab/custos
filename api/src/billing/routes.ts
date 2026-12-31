@@ -68,7 +68,8 @@ export async function billingRoute(request: Request, env: AppEnv, url: URL, ctx?
     const caller = await signIn(request, env)
     return noStore(json(await removeKey(caller.db, requirePrimary(caller), keyId, Date.now())))
   })
-  const rotatedId = /^POST \/v1\/account\/keys\/([^/]+)\/rotate$/.exec(route)?.[1]
+  // The primary key can need a code from the owner's mailbox, so it is in owner.ts, behind authRoute.
+  const rotatedId = /^POST \/v1\/account\/keys\/(?!primary\/)([^/]+)\/rotate$/.exec(route)?.[1]
   // The larger limit too, and for the same reason. It adds no row.
   if (rotatedId) return guarded(request, env.STATS_LIMIT ?? env.CHECK_LIMIT, async () => {
     const caller = await signIn(request, env)

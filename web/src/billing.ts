@@ -36,14 +36,17 @@ export const DEPOSIT_INTRO = 'A prepaid check costs $0.005, so $1 buys 200 check
 export const PLANS_INTRO = 'You pay once for 30 days, and a plan does not renew by itself. Plan checks are used first, then the free monthly checks, then prepaid checks. Plan checks that are left when the plan ends are gone.'
 export const APPS_INTRO = 'An app that you approved, such as Claude or ChatGPT, can run checks with your account and read its usage. If you do not trust one any more, disconnect them all here, then connect the ones you want again.'
 export const ROTATE_NOTE = 'Rotate a key to get a new secret for it. The old secret stops working at once, with no grace period, because a key that leaked must not keep working. The checks, the plan and the name of the key stay the same.'
-export const EMAILS_INTRO = 'The addresses that can sign in to this account. A change or a removal needs a 6 digit code from a mailbox that is on the account already, and a new address also needs a code of its own.'
-export const NO_EMAIL_NOTE = 'This account has no email address, so only its primary API key opens it. To add an address, sign out, sign in with email, and enter this key under "Link an account you already have".'
-export const SIGN_OUT_ALL_INTRO = 'End every website sign in, on this device too, and the access of every connected app. Each device and each app has to sign in again. API keys keep working: rotate or revoke those under API keys.'
-export const LEAK_NOTE = 'If your primary key leaked, rotate it first, then sign out everywhere, and then remove API keys and email addresses that you do not know.'
+export const EMAILS_INTRO = 'The addresses that can sign in to this account. The first one, which has been here longest, is the one that confirms: it gets the 6 digit code to change or remove an address, to rotate the primary key, to sign out everywhere and to recover the account. So nobody can do that with an address they added later. A new address also needs a code of its own.'
+export const NO_EMAIL_NOTE = 'This account has no email address, so its primary API key is all there is: whoever has that key can replace it and lock you out for good. To add an address, sign out, sign in with email, and enter this key under "Link an account you already have". Do it before a key leaks, because the first address on an account is the one that confirms changes.'
+export const SIGN_OUT_ALL_INTRO = 'End every website sign in, on this device too, and the access of every connected app. Each device and each app has to sign in again. If the account has an email address, we send it a code first. API keys keep working: rotate or revoke those under API keys.'
+export const RECOVER_INTRO = 'Use this when your primary key leaked or somebody else is in your account. In one step it replaces the primary key, removes every email address except the one that has been here longest, ends every website sign in and disconnects every app. If the account has an email address, we send it a code first. Extra API keys, your checks and your plan stay.'
+export const LEAK_NOTE = 'If your primary key leaked, press Recover account. Then revoke the extra API keys that you do not know and rotate the ones you do, because whoever had the primary key may have made or rotated some. Last, check that your new primary key works, and add back the email addresses and apps that you want.'
 /** For /docs, with the notes above. */
 export const ACCOUNT_API_NOTES = [
-  'To rotate a key, send POST /v1/account/keys/primary/rotate, or put the id of an extra key in place of primary. The answer has the new key, once. If you need time to move your agents over, add a second extra key on a plan that allows it, switch to that one, then revoke the first.',
-  'GET /v1/account/emails lists the addresses of the account. POST /v1/account/emails/code sends the codes, and POST /v1/account/emails/change or POST /v1/account/emails/remove uses them. To remove the last address you also need the primary API key, so nobody locks themselves out by accident. An account without an address still opens with its primary API key.',
+  'If the account has an email address, five actions need a 6 digit code: rotating the primary key, signing out everywhere, recovering the account, and changing or removing an address. POST /v1/account/code with the action rotate, sign_out, recover, change or remove sends it to the address that has been on the account longest. A primary key alone is not enough, and neither is an address that was added later. Use the code with the same key or sign in that asked for it. An account without an address needs no code, because its primary key is all it has.',
+  'To rotate a key, send POST /v1/account/keys/primary/rotate with the code, or put the id of an extra key in place of primary, which needs no code. The answer has the new key, once. If you need time to move your agents over, add a second extra key on a plan that allows it, switch to that one, then revoke the first.',
+  'GET /v1/account/emails lists the addresses of the account. POST /v1/account/emails/change and POST /v1/account/emails/remove use the code, and a change also needs the code that goes to the new address. To remove the last address you also need the primary API key, so nobody locks themselves out by accident. An account without an address still opens with its primary API key.',
+  'POST /v1/account/recover is for a leaked primary key. In one step it returns a new primary key, removes every other address, and ends all website sign ins and connected apps, so nobody can get back in between two steps. Extra keys stay.',
   'POST /v1/auth/logout/all signs out everywhere. It ends website sign ins and the access and refresh tokens of connected apps. API keys stay valid, because they are credentials that you put into your own agents and not sign ins.',
 ] as const
 export const KEY_MEMORY_NOTE = 'This page keeps your sign in and your API key in memory only. They are gone when you reload or close the tab.'
@@ -214,17 +217,45 @@ export async function createKey(key: string, name: string): Promise<CreatedKey> 
   return { id: text(body.id) ?? '', name: text(body.name) ?? 'API key', apiKey: newKey(body) }
 }
 
-/** `id` is `primary` or the id of an extra key. The old secret is dead when this answers. */
-export async function rotateKey(key: string, id: string): Promise<CreatedKey> {
+/** What needs a code from the mailbox of the owner, next to the changes of an address. */
+export type OwnerAction = 'rotate' | 'sign_out' | 'recover'
+
+/** Sends the code for an action to the address that has been on the account longest. Returns that address. */
+export async function sendOwnerCode(key: string, action: OwnerAction): Promise<string> {
+  return sentTo(await ask('POST', '/v1/account/code', { key, body: { action } }))
+}
+
+function sentTo(body: Json): string {
+  const address = text(body.sentTo)
+  if (!address) throw unexpected()
+  return address
+}
+
+const codeBody = (code: string | null): Json => (code === null ? {} : { code })
+
+/** The API said no, so nothing changed. Anything else, also an answer that cannot be read, leaves it open whether the key is new. */
+async function newSecret<T>(run: () => Promise<T>): Promise<T> {
   try {
-    const body = await ask('POST', `/v1/account/keys/${encodeURIComponent(id)}/rotate`, { key, body: {} })
-    return { id, name: text(body.name) ?? 'API key', apiKey: newKey(body) }
+    return await run()
   } catch (err) {
-    // The API said no, so nothing changed. Anything else, also an answer that cannot be read, leaves it open.
     if (err instanceof BillingApiError && err.status < 500) throw err
     throw new Error('No clear answer arrived, so the key may be rotated already, and its new secret would be lost. Refresh the account. If the old key no longer works, sign in with email and rotate it again.')
   }
 }
+
+/** `id` is `primary` or the id of an extra key. The old secret is dead when this answers. `code` is for the primary key of an account with an email address. */
+export const rotateKey = (key: string, id: string, code: string | null = null): Promise<CreatedKey> => newSecret(async () => {
+  const body = await ask('POST', `/v1/account/keys/${encodeURIComponent(id)}/rotate`, { key, body: codeBody(code) })
+  return { id, name: text(body.name) ?? 'API key', apiKey: newKey(body) }
+})
+
+export interface Recovered { apiKey: string; emailsRemoved: number; sessions: number; apps: number }
+
+/** A new primary key, no other address, no sign in and no app, all at once. */
+export const recoverAccount = (key: string, code: string | null): Promise<Recovered> => newSecret(async () => {
+  const body = await ask('POST', '/v1/account/recover', { key, body: codeBody(code) })
+  return { apiKey: newKey(body), emailsRemoved: count(body.emailsRemoved) ?? 0, sessions: count(body.sessionsEnded) ?? 0, apps: count(body.appsDisconnected) ?? 0 }
+})
 
 export async function revokeKey(key: string, id: string): Promise<void> {
   await ask('DELETE', `/v1/account/keys/${encodeURIComponent(id)}`, { key })
@@ -238,8 +269,8 @@ export async function disconnectApps(key: string): Promise<number> {
 }
 
 /** Ends every website sign in and every connected app. API keys stay. */
-export async function signOutEverywhere(key: string): Promise<{ sessions: number; apps: number }> {
-  const body = await ask('POST', '/v1/auth/logout/all', { key })
+export async function signOutEverywhere(key: string, code: string | null): Promise<{ sessions: number; apps: number }> {
+  const body = await ask('POST', '/v1/auth/logout/all', { key, body: codeBody(code) })
   const [sessions, apps] = [count(body.sessionsEnded), count(body.appsDisconnected)]
   if (body.signedOut !== true || sessions === null || apps === null) throw unexpected()
   return { sessions, apps }
@@ -257,22 +288,21 @@ function parseEmails(body: Json): AccountEmail[] {
   })
 }
 
-/** The address that has been on the account longest comes first. */
+/** The address that has been on the account longest comes first. It is the one that gets the codes. */
 export const fetchEmails = async (key: string): Promise<AccountEmail[]> => parseEmails(await ask('GET', '/v1/account/emails', { key }))
 
-/** Asks for the codes. `newEmail` is null for a removal. */
-export async function sendEmailCodes(key: string, change: { email: string; newEmail: string | null; codeTo: string }): Promise<void> {
-  const { email, newEmail, codeTo } = change
-  await ask('POST', '/v1/account/emails/code', { key, body: { action: newEmail === null ? 'remove' : 'change', email, codeTo, ...(newEmail === null ? {} : { newEmail }) } })
+/** Asks for the codes. `newEmail` is null for a removal. Returns the address of the account that got one. */
+export async function sendEmailCodes(key: string, { email, newEmail }: { email: string; newEmail: string | null }): Promise<string> {
+  return sentTo(await ask('POST', '/v1/account/code', { key, body: { action: newEmail === null ? 'remove' : 'change', email, ...(newEmail === null ? {} : { newEmail }) } }))
 }
 
-/** `code` is from the mailbox of the account and `newCode` from the new one. Returns the addresses afterwards. */
-export async function changeAccountEmail(key: string, change: { email: string; newEmail: string; codeTo: string; code: string; newCode: string }): Promise<AccountEmail[]> {
+/** `code` is from the mailbox that has been on the account longest and `newCode` from the new one. Returns the addresses afterwards. */
+export async function changeAccountEmail(key: string, change: { email: string; newEmail: string; code: string; newCode: string }): Promise<AccountEmail[]> {
   return parseEmails(await ask('POST', '/v1/account/emails/change', { key, body: { ...change } }))
 }
 
 /** `existingKey` is the primary API key, which the API asks for before the last address goes. */
-export async function removeAccountEmail(key: string, change: { email: string; codeTo: string; code: string; existingKey: string | null }): Promise<AccountEmail[]> {
+export async function removeAccountEmail(key: string, change: { email: string; code: string; existingKey: string | null }): Promise<AccountEmail[]> {
   const { existingKey, ...body } = change
   return parseEmails(await ask('POST', '/v1/account/emails/remove', { key, body: { ...body, ...(existingKey ? { existingApiKey: existingKey } : {}) } }))
 }
@@ -566,6 +596,8 @@ export interface Payments {
   resend(onStep?: OnStep): Promise<Outcome>
   /** Gives up a pending transfer that was cancelled in the wallet. Asks once more first, and keeps it when Base has it or nobody can tell. */
   drop(onStep?: OnStep): Promise<Outcome>
+  /** The account has a new primary key, so the pending payment is asked about with that one. It belongs to the account and not to the key. */
+  rekey(key: string): void
   /** Stops waiting for the pending payment, for a user who signs out. A transfer can still be claimed. */
   forget(): void
 }
@@ -731,6 +763,7 @@ export function createPayments(signer: Signer, accepted: () => boolean, wait = s
     busy: () => busy,
     pending: () => pending && { order: pending.order, txHash: pending.txHash, isClaim: pending.isClaim },
     unclaimed: () => unclaimed,
+    rekey(key) { if (pending) pending.key = key },
     forget() {
       if (pending?.txHash !== undefined) keep(pending)
       pending = null

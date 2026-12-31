@@ -1,11 +1,11 @@
 import { HttpError } from '../http'
 import { withTimeout } from '../time'
 import type { AppEnv } from '../types'
-import { BillingError, callerOf, createAccount, hashKey, isApiKey, randomHex, requireDb, requirePrimary, sameHash, SESSION_PREFIX, sessionOf, unavailable } from './accounts'
-import { consumeOtp, findEmailAccount, insertOtp, insertSession, linkEmail, OTP_TTL_MS, revokeEverySignIn, revokeSession, takeOtpAttempt } from './authstore'
+import { accessChanged, BillingError, callerOf, createAccount, hashKey, isApiKey, randomHex, requireDb, requirePrimary, sameHash, SESSION_PREFIX, sessionOf, unavailable } from './accounts'
+import { consumeOtp, findEmailAccount, insertOtps, insertSession, linkEmail, OTP_TTL_MS, revokeSession, takeOtpAttempt, type OtpScope } from './authstore'
 import { WALLET_KEY_REFUSED } from './config'
-import { balanceOf, signIn } from './routes'
-import { findAccount, type BillingDb } from './store'
+import { balanceOf } from './routes'
+import { findAccount, type Access, type BillingDb } from './store'
 
 const RESEND_URL = 'https://api.resend.com/emails'
 const SENDER = 'Custos Protocol <hello@custosprotocol.com>'
@@ -49,28 +49,35 @@ export function requireMail(env: AppEnv): string {
 export async function startEmail(request: Request, env: AppEnv, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const mailKey = requireMail(env)
   const db = requireDb(env, request)
-  return sendCodes(db, mailKey, [{ email: normalizeEmail(body.email), kind: 'sign_in' }])
+  return sendCodes(db, mailKey, [{ email: normalizeEmail(body.email), scope: 'sign_in', kind: 'sign_in' }])
 }
 
-/** Sends a new code to each address, once all of them may get one. `purpose` is what the codes are good for, empty for signing in. */
-export async function sendCodes(db: BillingDb, mailKey: string, to: { email: string; kind: CodeKind }[], purpose = ''): Promise<Record<string, unknown>> {
+/** Sends a new code to each address, or none when one of them had too many, so that no code is replaced by one that never arrives. `purpose` is what the codes are good for, empty for signing in. */
+export async function sendCodes(db: BillingDb, mailKey: string, to: { email: string; scope: OtpScope; kind: CodeKind }[], purpose = ''): Promise<Record<string, unknown>> {
   const codes = to.map((item) => ({ ...item, id: randomHex(16), code: newCode() }))
-  for (const { id, email, code } of codes) {
-    if (await insertOtp(db, { id, email, hash: await hashCode(id, email, code, purpose) }, Date.now())) continue
-    throw new BillingError(429, 'too_many_codes', 'Too many codes were sent to this address. Use the last one, or wait before you ask for another.')
+  const stored = await Promise.all(codes.map(async ({ id, email, scope, code }) => ({ id, email, scope, hash: await hashCode(id, email, code, purpose) })))
+  if (!(await insertOtps(db, stored, Date.now()))) {
+    throw new BillingError(429, 'too_many_codes', `Too many codes were sent to ${to.length === 1 ? 'this address' : 'one of these addresses'}. Use the last one, or wait before you ask for another.`)
   }
   for (const { email, code, kind } of codes) await sendCode(mailKey, email, code, kind)
   return { sent: true, expiresInSeconds: OTP_TTL_MS / 1_000 }
 }
 
-export type CodeKind = 'sign_in' | 'remove' | 'change_from' | 'change_to'
+export type CodeKind = 'sign_in' | 'rotate' | 'sign_out' | 'recover' | 'remove' | 'change_from' | 'change_to'
 
-const OWNER_WARNING = 'If you did not ask for it, do not share the code. Somebody may be signed in to your account: sign in at custosprotocol.com/billing, rotate your primary API key and press Sign out everywhere.'
+const OWNER_WARNING = 'If you did not ask for it, do not share the code. Nothing changes without it, but somebody may have your primary API key or be signed in to your account. Sign in with this address at custosprotocol.com/billing and press Recover account.'
 const MAIL: Record<CodeKind, { subject: string; use: string; warning: string }> = {
   sign_in: {
     subject: 'Your Custos sign in code',
     use: 'Enter this code on custosprotocol.com to sign in:',
     warning: 'If you did not ask for it, ignore this email. Nobody can sign in without the code, so do not share it.',
+  },
+  rotate: { subject: 'Your Custos code to rotate your primary API key', use: 'Enter this code on custosprotocol.com to rotate the primary API key of your Custos account:', warning: OWNER_WARNING },
+  sign_out: { subject: 'Your Custos code to sign out everywhere', use: 'Enter this code on custosprotocol.com to sign out of your Custos account everywhere:', warning: OWNER_WARNING },
+  recover: {
+    subject: 'Your Custos code to recover your account',
+    use: 'Enter this code on custosprotocol.com to recover your Custos account. That replaces the primary API key, removes every other email address and signs out everywhere:',
+    warning: OWNER_WARNING,
   },
   remove: { subject: 'Your Custos code to remove an email address', use: 'Enter this code on custosprotocol.com to remove an email address from your Custos account:', warning: OWNER_WARNING },
   change_from: { subject: 'Your Custos code to change an email address', use: 'Enter this code on custosprotocol.com to change an email address of your Custos account:', warning: OWNER_WARNING },
@@ -136,10 +143,10 @@ export function codeField(value: unknown, name: string): string {
  * Uses codes up, for exactly the purpose they were sent for. Each takes a try first, and none is used up unless all are
  * right, so a typing mistake in one of two codes does not cost the other.
  */
-export async function useCodes(db: BillingDb, codes: { email: string; code: string }[], purpose = ''): Promise<void> {
+export async function useCodes(db: BillingDb, codes: { email: string; scope: OtpScope; code: string }[], purpose = ''): Promise<void> {
   const right: string[] = []
-  for (const { email, code } of codes) {
-    const attempt = await takeOtpAttempt(db, email, Date.now())
+  for (const { email, scope, code } of codes) {
+    const attempt = await takeOtpAttempt(db, email, scope, Date.now())
     // Hashed also when there is no code, so both take the same work.
     const hash = await hashCode(attempt?.id ?? '', email, code, purpose)
     if (attempt && sameHash(hash, attempt.code_hash)) right.push(attempt.id)
@@ -160,30 +167,34 @@ export async function verifyEmail(request: Request, env: AppEnv, body: Record<st
   const { existingApiKey } = body
   if (existingApiKey !== undefined && !isApiKey(existingApiKey)) throw new HttpError(400, `existingApiKey must be a Custos API key. ${WALLET_KEY_REFUSED}`)
   // Before the code is used up, so a mistake in the key does not cost a new code.
-  const linked = existingApiKey === undefined ? null : requirePrimary(await callerOf(db, existingApiKey, Date.now())).id
+  const linked = existingApiKey === undefined ? null : requirePrimary(await callerOf(db, existingApiKey, Date.now()))
+  // Also before the code: a sign out everywhere from here on ends this sign in too.
+  const known = await findEmailAccount(db, email)
 
-  await useCodes(db, [{ email, code }])
+  await useCodes(db, [{ email, scope: 'sign_in', code }])
 
-  const accountId = await accountFor(db, email, linked)
+  const access = await accountFor(db, email, known, linked)
+  const accountId = access.id
   const sessionToken = `${SESSION_PREFIX}${randomHex(32)}`
-  const expiresAt = await insertSession(db, { hash: await hashKey(sessionToken), accountId, email }, Date.now())
-  // The address was taken off the account while this request ran. A new code would sign in to a new account.
+  const expiresAt = await insertSession(db, { hash: await hashKey(sessionToken), access, email }, Date.now())
+  // The address was taken off the account, or everybody was signed out, while this request ran. It takes a new code.
   if (expiresAt === null) throw wrongCode()
   const account = await findAccount(db, accountId)
   if (!account) throw unavailable(request)
   return { sessionToken, expiresAt, email, accountId, account: await balanceOf(db, account, true) }
 }
 
-async function accountFor(db: BillingDb, email: string, linked: string | null): Promise<string> {
-  const known = await findEmailAccount(db, email)
+/** The account to sign in to, with the access epoch from before the code was used. */
+async function accountFor(db: BillingDb, email: string, known: Access | null, linked: Access | null): Promise<Access> {
   if (known !== null && linked === null) return known
   // The API key of an account made here is not returned: the sign in takes its place, and nobody has seen it.
-  const wanted = linked ?? (await createAccount(db, Date.now())).accountId
+  const wanted = linked ?? { id: (await createAccount(db, Date.now())).accountId, access_epoch: 0 }
   const owner = known ?? await linkEmail(db, email, wanted, Date.now())
-  if (linked !== null && owner !== linked) {
+  if (owner === null) throw accessChanged()
+  if (linked !== null && owner.id !== linked.id) {
     throw new BillingError(409, 'email_already_linked', 'This email address belongs to another Custos account, so it was not linked to this API key. Sign in without the key, or use another address.')
   }
-  return owner
+  return linked ?? owner
 }
 
 /** POST /v1/auth/logout. A session that is over already gets the same answer. */
@@ -192,15 +203,4 @@ export async function logout(request: Request, env: AppEnv): Promise<Record<stri
   if (token === null) throw new BillingError(401, 'invalid_session', 'Send the sign in to end as "Authorization: Bearer custos_web_...".')
   await revokeSession(requireDb(env, request), await hashKey(token), Date.now())
   return { signedOut: true }
-}
-
-/**
- * POST /v1/auth/logout/all. The owner ends every sign in on the website, the one of this request too, and every OAuth
- * access and refresh token. API keys stay valid: they are credentials the owner put into programs, not sign ins, and
- * each has its own way to end (rotate, revoke). It also means that an account without an email address cannot lose its last way in here.
- */
-export async function logoutEverywhere(request: Request, env: AppEnv): Promise<Record<string, unknown>> {
-  const caller = await signIn(request, env)
-  const { sessions, apps } = await revokeEverySignIn(caller.db, requirePrimary(caller).id, Date.now())
-  return { signedOut: true, sessionsEnded: sessions, appsDisconnected: apps }
 }

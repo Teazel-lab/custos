@@ -1,6 +1,6 @@
 import { HttpError, json, readLimitedBody } from '../http'
 import type { AppEnv } from '../types'
-import { ACCESS_PREFIX, BillingError, hashKey, randomHex, requireDb, requirePrimary, sameHash } from './accounts'
+import { ACCESS_PREFIX, accessChanged, BillingError, hashKey, randomHex, requireDb, requirePrimary, sameHash } from './accounts'
 import {
   ACCESS_TTL_MS, at, consumeAuthCode, endReplayedCode, findByRefresh, findClient, insertAuthCode, insertClient, insertTokens, REUSE_GRACE_MS, revokeConnections, revokeGrant, revokeToken, rotateTokens,
   type OAuthClient,
@@ -144,9 +144,10 @@ export async function approve(request: Request, env: AppEnv): Promise<Record<str
     throw new HttpError(400, `resource must be ${MCP_RESOURCE}.`)
   }
   const code = `custos_oac_${randomHex(32)}`
-  await insertAuthCode(
-    caller.db, { hash: await hashKey(code), clientId: client.client_id, accountId: account.id, redirectUri, challenge, scope: SCOPE, resource }, Date.now(),
+  const isStored = await insertAuthCode(
+    caller.db, { hash: await hashKey(code), clientId: client.client_id, access: account, redirectUri, challenge, scope: SCOPE, resource }, Date.now(),
   )
+  if (!isStored) throw accessChanged()
   const url = new URL(redirectUri)
   url.searchParams.set('code', code)
   if (state !== null) url.searchParams.set('state', state)
