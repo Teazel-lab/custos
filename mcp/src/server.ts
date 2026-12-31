@@ -187,8 +187,11 @@ const logCheckOutput = z.object({
 
 const balanceReminder = z.object({ message: z.string(), prepaidChecks: z.number(), lastCheckAt: z.string().nullable() });
 
+const INTERNAL = "True for an internal account of Custos: its checks are unlimited and not charged, whatever the counts of checks left say.";
+
 const checkBilling = z.object({
   source: z.enum(["plan", "free", "prepaid", "unmetered"]),
+  internal: z.boolean().optional().describe(INTERNAL),
   planChecksRemaining: z.number().optional(),
   freeMonthlyRemaining: z.number().optional(),
   prepaidChecks: z.number().optional(),
@@ -234,6 +237,7 @@ const apiKeyInfo = z.object({ id: z.string(), name: z.string(), primary: z.boole
 
 const balanceOutput = z.object({
   accountId: z.string(),
+  internal: z.boolean().optional().describe(INTERNAL),
   plan: z.object({ id: z.string(), checksRemaining: z.number(), expiresAt: z.string() }).nullable().optional().describe("The active plan, or null."),
   planChecksRemaining: z.number().optional(),
   maxActiveKeys: z.number().optional(),

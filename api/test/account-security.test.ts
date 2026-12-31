@@ -846,7 +846,7 @@ describe('a request on its way while access is taken away', () => {
 
 describe('migration 0005', () => {
   it('fits a database in use: every value stays, and codes that were sent before it still work', async () => {
-    expect(MIGRATIONS.at(-1)).toBe('0005_account_security.sql')
+    expect(MIGRATIONS[4]).toBe('0005_account_security.sql')
     const old = emptyDb()
     for (const file of MIGRATIONS.slice(0, 4)) await migrate(old, file)
     const key = `custos_${'a1'.repeat(12)}_${'b2'.repeat(32)}`

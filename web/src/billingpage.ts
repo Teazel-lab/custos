@@ -262,6 +262,7 @@ export function paymentHold(isClaim = false): string | null {
 const rateText = (plan: PlanView): string => `${number(plan.checksPerMinute)} checks a minute per ${plan.perAccount ? 'account' : 'IP address'}`
 
 function currentRate(account: AccountView): string {
+  if (account.internal) return '3,000 checks a minute for this account'
   if (!account.plan) return '60 checks a minute per IP address'
   const plan = session.plans?.find((item) => item.id === account.plan?.id)
   return plan ? rateText(plan) : 'Load the plans below to see it'
@@ -272,7 +273,7 @@ const planName = (id: string): string => session.plans?.find((plan) => plan.id =
 function accountFacts(account: AccountView): HTMLElement {
   const { plan } = account
   const rows: [string, string][] = [
-    ['Checks left', number(account.totalChecks)],
+    ['Checks left', account.internal ? 'Unlimited. This is an internal account, and its checks are not charged.' : number(account.totalChecks)],
     ['Free checks this month', `${number(account.freeRemaining)} of ${number(account.freeLimit)}, back to ${number(account.freeLimit)} on ${day(account.freeResetsAt)}`],
     ['Prepaid checks', `${number(account.prepaidChecks)} ($${account.prepaidUsd})`],
     ['Plan', plan ? `${planName(plan.id)}, ${number(plan.checksRemaining)} checks left, ends ${day(plan.expiresAt)}` : 'No active plan'],

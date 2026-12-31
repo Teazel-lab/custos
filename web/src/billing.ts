@@ -122,6 +122,8 @@ export interface AccountView {
   accountId: string
   /** False for an extra key, which cannot pay for anything or manage keys. */
   primary: boolean
+  /** An internal account of Custos. Its checks are not charged and do not run out. Shown here, and never set here. */
+  internal: boolean
   plan: { id: string; checksRemaining: number; expiresAt: string } | null
   maxKeys: number
   freeRemaining: number
@@ -151,6 +153,7 @@ export function parseAccount(body: Json): AccountView {
   return {
     accountId,
     primary: Array.isArray(body.apiKeys),
+    internal: body.internal === true,
     plan: planId && expiresAt ? { id: planId, checksRemaining: count(plan.checksRemaining) ?? 0, expiresAt } : null,
     maxKeys: count(body.maxActiveKeys) ?? 1,
     freeRemaining,

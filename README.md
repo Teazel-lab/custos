@@ -1178,7 +1178,7 @@ curl -s -X POST http://localhost:8787/v1/account/keys -H "authorization: Bearer 
 
 **What counts as a check.** `POST /check` and `POST /check-signature`, and the hosted tools `custos_check` and `custos_check_signature`. Each costs one check on every supported chain, from the same balance: plan checks first, then free checks, then prepaid ones. Every other route and tool is free. Those that existed before billing need no key, and neither do `POST /v1/accounts`, `GET /v1/plans` and the hosted tools `custos_deposit`, `custos_plans` and `custos_subscribe`. With an extra API key, `custos_deposit` and `custos_subscribe` answer with the same refusal as the routes they describe. The other billing routes and tools need a key of the account but do not cost a check. A request that returns no verdict (a bad body, an error, a rate limit) is not charged. An answer from the cache is charged like any other.
 
-**What a check adds.** A metered answer has one more field, `billing`: `source` (`plan`, `free`, `prepaid`, or `unmetered`), `planChecksRemaining` while a plan is active, `freeMonthlyRemaining`, `prepaidChecks`, `totalChecksRemaining`, and `balanceReminder` when it is due. The verdict, reasons and every other field are the same with billing on or off.
+**What a check adds.** A metered answer has one more field, `billing`: `source` (`plan`, `free`, `prepaid`, or `unmetered`), `planChecksRemaining` while a plan is active, `freeMonthlyRemaining`, `prepaidChecks`, `totalChecksRemaining`, and `balanceReminder` when it is due. A check of an internal account has `source` `unmetered` and `internal`, without the counts. The verdict, reasons and every other field are the same with billing on or off.
 
 **Refusals.** All of them mean the request is unchecked: do not sign it.
 
@@ -1272,6 +1272,18 @@ When Base does not know a transfer, for example because it was cancelled in the 
 
 **Rate limits for checks.** The standard limit per IP address (`CHECK_LIMIT`, 60 a minute, or `MCP_LIMIT`, 600 a minute, for the hosted tools) is asked first. When it says no, a request with a key of an account on `team` or `company` still passes while `TEAM_LIMIT` or `COMPANY_LIMIT` has room for that account. All keys of the account share that room. `COMPANY_LIMIT` also limits, per IP address, how often a plan is looked up this way. If D1 does not answer, the standard limit stands.
 
+**Internal accounts.** The owner of Custos can mark an account as internal, for example for another product of the same owner that calls `POST /check` from its server. Its checks take nothing from its plan, free or prepaid checks, and it never gets a `402`, whatever its balance. Everything else about a check stays the same: the verdict, the statistics, and `lastCheckAt`.
+
+- **How to set it.** By hand in D1 only, in `api/`, with `npx wrangler d1 execute custos-billing --remote --command "<SQL>"`. No route, tool, sign in or page can set or change it, and a new account is never internal. It stays with the account when a key is rotated, an email address changes, or the account is recovered. Set it to `0` to end it: the account then goes on with the balance it had.
+
+  ```sql
+  UPDATE accounts SET internal = 1 WHERE id = '<account_id>' RETURNING id, internal;
+  ```
+
+- **Rate limit.** `INTERNAL_LIMIT` (namespace `1010`, 3,000 per 60 seconds) counts every check of the account by its account id, for all of its keys together. The limit per IP address never refuses it, because many users can be behind the one address of its server. Over the ceiling the answer is `429` `rate_limited`. The ceiling protects the shared providers, because an internal account has no balance that runs out. Without the binding, `COMPANY_LIMIT` counts the account instead. If D1 does not answer, only the standard limit per IP address is left.
+- **What it sees.** `GET /v1/account`, `GET /v1/balance` and `custos_balance` have `internal: true`, and the counts of checks left stay what they are but do not limit it. A check has `billing: { source: "unmetered", internal: true }`. Other accounts have no `internal` field.
+- **Its keys.** Every API key and connected app of an internal account runs checks that are not charged. Keep the key on the server, and rotate it after a leak.
+
 **Balance reminder.** An account that has prepaid checks and has made no check for more than 30 days gets a `balanceReminder` in its next balance or check answer, at most once per 30 days. Custos sends no email about it, also not to an address that is used to sign in. The Cron Trigger logs the number of due accounts once a day and changes nothing. `runReminders` in `api/src/billing/reminders.ts` takes a hook for a delivery channel, and none is built in.
 
 It is about prepaid checks only. A check that a plan paid for counts as a check.
@@ -1284,7 +1296,7 @@ To set it up again, for example in another Cloudflare account:
 
 1. `cd api && npx wrangler d1 create custos-billing`. Answer no if it offers to edit the config.
 2. In `api/wrangler.jsonc`, put the printed id in `database_id` under `d1_databases`. Wrangler does not deploy a binding whose database does not exist.
-3. `npx wrangler d1 migrations apply custos-billing --remote`. This runs every file in `api/migrations` that the database does not have yet. `0002_subscriptions.sql` only adds columns and a table, so it also fits a database with accounts in it, and `0003_oauth_and_email_auth.sql` only adds tables. `0004_direct_transfers.sql` only adds the columns `method` and `payer` to `deposits`. Without it x402 works, and the two transfer routes answer `503` before anybody is asked to pay. `0005_account_security.sql` only adds the columns `access_epoch` to `accounts` and `scope` to `email_otp_codes`. Without it sign ins, app approvals and new keys answer `503`. Always apply a new file before deploying a Worker that needs it.
+3. `npx wrangler d1 migrations apply custos-billing --remote`. This runs every file in `api/migrations` that the database does not have yet. `0002_subscriptions.sql` only adds columns and a table, so it also fits a database with accounts in it, and `0003_oauth_and_email_auth.sql` only adds tables. `0004_direct_transfers.sql` only adds the columns `method` and `payer` to `deposits`. Without it x402 works, and the two transfer routes answer `503` before anybody is asked to pay. `0005_account_security.sql` only adds the columns `access_epoch` to `accounts` and `scope` to `email_otp_codes`. Without it sign ins, app approvals and new keys answer `503`. `0006_internal_accounts.sql` only adds the column `internal` to `accounts`, and makes no account internal. Always apply a new file before deploying a Worker that needs it.
 4. Set the facilitator credentials, as described next.
 5. Read the procedure for unresolved deposits below. Then check `X402_FACILITATOR_URL`, `BILLING_ALLOW_KEYLESS` and `BILLING_ENABLED` in `vars` and run `npx wrangler deploy`. A variable set only in the dashboard is lost on the next deploy.
 

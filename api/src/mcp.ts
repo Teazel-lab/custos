@@ -833,7 +833,7 @@ async function callTool(request: Request, env: AppEnv, params: unknown, ctx?: Ba
     }
   } catch (err) {
     if (err instanceof RpcFailure || needsSignIn(err)) throw err
-    if (err instanceof ReputationLimited) return toolError(errors.limited)
+    if (err instanceof ReputationLimited || (err instanceof BillingError && err.status === 429)) return toolError(errors.limited)
     // Only HttpError text is written for callers. RPC, fetch, and upstream messages stay in the Worker.
     if (err instanceof HttpError) return toolError(err.message)
     console.error(JSON.stringify({ error: 'mcp_tool', tool: name }))

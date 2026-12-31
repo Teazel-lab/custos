@@ -720,6 +720,7 @@ describe('API answers', () => {
   it('tells a primary key from an extra one, and never hides an open payment', () => {
     expect(parseAccount(accountBody())).toMatchObject({ primary: true, freeRemaining: 20, prepaidChecks: 400, plan: null, openDeposit: null })
     expect(parseAccount(accountBody({ apiKeys: undefined })).primary).toBe(false)
+    expect([{}, { internal: true }, { internal: 'yes' }].map((extra) => parseAccount(accountBody(extra)).internal)).toEqual([false, true, false])
     expect(parseAccount(accountBody({ openDeposit: {} })).openDeposit).not.toBeNull()
     expect(() => parseAccount({})).toThrow()
   })

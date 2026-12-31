@@ -15,6 +15,9 @@ const STRING = { type: 'string' }
 const NUMBER = { type: 'number' }
 const NULLABLE = { type: ['string', 'null'] }
 
+/** Only in answers for an internal account. */
+const INTERNAL = { type: 'boolean', description: 'True for an internal account of Custos: its checks are unlimited and not charged, whatever the counts of checks left say.' }
+
 const REMINDER = {
   type: 'object',
   properties: { message: STRING, prepaidChecks: NUMBER, lastCheckAt: NULLABLE },
@@ -46,6 +49,7 @@ const CHECK_BILLING = {
   type: 'object',
   properties: {
     source: { type: 'string', enum: ['plan', 'free', 'prepaid', 'unmetered'] },
+    internal: INTERNAL,
     planChecksRemaining: NUMBER,
     freeMonthlyRemaining: NUMBER,
     prepaidChecks: NUMBER,
@@ -70,6 +74,7 @@ const BALANCE_TOOL = {
     type: 'object',
     properties: {
       accountId: STRING,
+      internal: INTERNAL,
       plan: {
         type: ['object', 'null'],
         properties: { id: PLAN_ID, checksRemaining: NUMBER, expiresAt: STRING },

@@ -133,6 +133,16 @@
         "limit": 1000,
         "period": 60
       }
+    },
+    {
+      // Checks per internal account (accounts.internal in D1), counted per account id and not per IP address. A ceiling that
+      // protects the shared providers, because an internal account has no balance that runs out. Optional: without it, COMPANY_LIMIT applies.
+      "name": "INTERNAL_LIMIT",
+      "namespace_id": "1010",
+      "simple": {
+        "limit": 3000,
+        "period": 60
+      }
     }
   ]
 }
