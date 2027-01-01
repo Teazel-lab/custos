@@ -7,6 +7,7 @@ import {
 } from './accounts'
 import { billingEnabled, DEPOSIT_URL, FREE_MONTHLY_CHECKS, keylessAllowed, MIN_DEPOSIT_USD, PLAN_DAYS, PLANS_URL, PRICE_USD, SUBSCRIBE_URL } from './config'
 import { isInternal, withinInternalLimit } from './internal'
+import { rememberInternal } from './internalkeys'
 import { consumeCheck, findAccountAndOpenDeposit, refundCheck, type Account, type BillingDb, type Source } from './store'
 
 /** How long a check waits for the billing database, for all of its reads and writes together. */
@@ -64,7 +65,10 @@ async function chargeKey(request: Request, env: AppEnv, ctx?: Background): Promi
 async function takeCheck(env: AppEnv, db: BillingDb, key: string, signal: AbortSignal, ctx?: Background): Promise<Ticket> {
   const now = Date.now()
   const { account: before } = await callerOf(db, key, now)
-  if (isInternal(before) && !(await withinInternalLimit(env, before.id))) throw new BillingError(429, 'rate_limited', 'Rate limit exceeded.')
+  if (isInternal(before)) {
+    await rememberInternal(key, before.id)
+    if (!(await withinInternalLimit(env, before.id))) throw new BillingError(429, 'rate_limited', 'Rate limit exceeded.')
+  }
   // Too late already: nothing has changed yet, so there is nothing to give back.
   if (signal.aborted) throw new Error('meter timed out')
   const { reminder } = await takeReminder(db, before, now)

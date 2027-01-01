@@ -2,9 +2,10 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { findPlan } from '../src/billing/config'
+import type { BillingDb } from '../src/billing/store'
 import { approval, connectApp, EMAIL, lastCode, mailEnv, mails, post, registerApp, signInWith, start, verify } from './auth-harness'
 import {
-  balance, check, checkSignature, DAY, db, down, emptyDb, env, interrupted, METERED, migrate, MIGRATIONS, newAccount, pay, row, rpcCall, send, set, START, tool, TX, useFree, v1,
+  balance, check, checkSignature, DAY, db, down, emptyDb, env, interrupted, METERED, migrate, MIGRATIONS, newAccount, pay, row, rpcCall, send, set, SIGNATURE, START, tool, TX, useFree, v1,
   type Json,
 } from './billing-harness'
 
@@ -14,6 +15,12 @@ const broken = { limit: () => Promise.reject(new Error('x')) }
 function limiter(max: number) {
   const used = new Map<string, number>()
   return { used, limit: async ({ key }: { key: string }) => { used.set(key, (used.get(key) ?? 0) + 1); return { success: used.get(key)! <= max } } }
+}
+
+/** The real D1, with the number of statements that were prepared. */
+function counted(): { store: BillingDb; statements: () => number } {
+  let prepared = 0
+  return { store: { prepare: (sql) => { prepared += 1; return db.prepare(sql) }, batch: (statements) => db.batch(statements) }, statements: () => prepared }
 }
 
 /** Marked as the owner does it: by hand in D1. */
@@ -80,6 +87,17 @@ describe('checks of an internal account', () => {
     expect((await check(key)).status).toBe(402)
   })
 
+  it('is not refused when the flag is set while its check is being refused', async () => {
+    const { id, key } = await newAccount()
+    await useFree(id)
+    const refused = interrupted(0, async () => {})
+    expect((await check(key, { env: env({ BILLING_DB: refused.store }) })).status).toBe(402)
+    // The last call of a refused check reads the account once more.
+    const { store } = interrupted(refused.count(), async () => { await set(id, 'internal = 1') })
+    expect(await check(key, { env: env({ BILLING_DB: store }) })).toMatchObject({ status: 200, body: { billing: FREE } })
+    expect(await row(id)).toMatchObject({ free_used: 25, prepaid_micros: 0, last_check_at: START })
+  })
+
   it('gives back the times and no credit when a check has no verdict', async () => {
     const { id, key } = await internalAccount()
     const before = await row(id)
@@ -96,13 +114,13 @@ describe('checks of an internal account', () => {
   })
 
   it('counts in the public statistics like any other check', async () => {
-    const counted = async (key: string) => {
+    const names = async (key: string) => {
       const use = env()
       await check(key, { env: use })
       // The number at the end is a shard, picked at random.
       return [...(use.CACHE as unknown as { store: Map<string, string> }).store.keys()].filter((name) => name.startsWith('stats:')).map((name) => name.replace(/\d+$/, 'n')).sort()
     }
-    const [internal, normal] = [await counted((await internalAccount()).key), await counted((await newAccount()).key)]
+    const [internal, normal] = [await names((await internalAccount()).key), await names((await newAccount()).key)]
     expect(internal).toContain('stats:checks:n')
     expect(internal).toEqual(normal)
   })
@@ -128,7 +146,9 @@ describe('the rate limit of an internal account', () => {
     // Another internal account at the same address has its own room, and a normal one gets none.
     expect((await run(b.key, use)).ok).toBe(true)
     expect((await run(normal.key, use)).message).toContain('Rate limit exceeded.')
-    expect([a, b, normal].map(({ id }) => internal.used.get(id))).toEqual([4, 1, undefined])
+    // The fourth check found the lookups of the account used up too, so it did not get as far as the count.
+    expect([a, b, normal].map(({ id }) => internal.used.get(id))).toEqual([3, 1, undefined])
+    expect([a, b, normal].map(({ id }) => internal.used.get(`lookup:${id}`))).toEqual([3, undefined, undefined])
   })
 
   it('counts every check once, also those that the limit per IP address lets through, from all addresses together', async () => {
@@ -148,13 +168,51 @@ describe('the rate limit of an internal account', () => {
     expect(await row(id)).toEqual(before)
   })
 
-  it('is not held at the lookups a minute that COMPANY_LIMIT allows one address, and nobody else gets past those', async () => {
+  it.each(['custos_check', 'custos_check_signature'])('%s says not to sign when the ceiling is used up', async (name) => {
+    const { key } = await internalAccount()
+    const args = name === 'custos_check' ? TX : SIGNATURE
+    // Refused by the count of the account alone: the limit per IP address has room.
+    expect(await tool(name, args, key, { env: bindings(no, { MCP_LIMIT: limiter(1) }) }))
+      .toMatchObject({ ok: false, message: `Rate limit exceeded. Wait a minute and call ${name} again. Do not sign until a check returns.` })
+  })
+
+  it('gives the whole ceiling to one address, and takes none of the lookups that COMPANY_LIMIT allows it', async () => {
+    const { id, key } = await internalAccount()
+    const [internal, company] = [limiter(20), limiter(5)]
+    const use = bindings(internal, { CHECK_LIMIT: limiter(2), COMPANY_LIMIT: company })
+    const statuses: number[] = []
+    for (let i = 0; i < 25; i += 1) statuses.push((await check(key, { env: use, headers: { 'CF-Connecting-IP': '1.1.1.1' } })).status)
+    expect(statuses).toEqual([...Array(20).fill(200), ...Array(5).fill(429)])
+    expect(internal.used.get(id)).toBeGreaterThanOrEqual(20)
+    expect(company.used.size).toBe(0)
+  })
+
+  it('passes an address whose lookups are used up once its key was seen, and nobody else does', async () => {
     const { key } = await internalAccount()
     const team = await newAccount()
     await set(team.id, `plan = 'team', plan_checks = 9, plan_expires_at = ${START + DAY}`)
     const use = { env: bindings(limiter(3_000), { COMPANY_LIMIT: no, TEAM_LIMIT: limiter(300) }) }
+    // The gap that is left: a Worker instance that has not seen the key yet cannot tell it from a made up one.
+    expect((await check(key, use)).status).toBe(429)
+    expect((await check(key)).status).toBe(200)
+    expect((await check(team.key)).status).toBe(200)
     expect((await check(key, use)).status).toBe(200)
     expect((await check(team.key, use)).status).toBe(429)
+  })
+
+  it('forgets a key whose flag is off or that was rotated, after one lookup', async () => {
+    const [ended, rotated] = [await internalAccount(), await internalAccount()]
+    for (const { key } of [ended, rotated]) expect((await check(key)).status).toBe(200)
+    await set(ended.id, 'internal = 0')
+    expect((await post('/v1/account/keys/primary/rotate', {}, rotated.key)).status).toBe(200)
+    for (const { id, key } of [ended, rotated]) {
+      const internal = limiter(3_000)
+      const { store, statements } = counted()
+      const use = { env: bindings(internal, { COMPANY_LIMIT: no, BILLING_DB: store }) }
+      for (let i = 0; i < 5; i += 1) expect((await check(key, use)).status).toBe(429)
+      expect(statements()).toBe(1)
+      expect(internal.used).toEqual(new Map([[`lookup:${id}`, 1]]))
+    }
   })
 
   it('without the binding, or when it fails, counts the account on COMPANY_LIMIT', async () => {
@@ -189,6 +247,52 @@ describe('the rate limit of an internal account', () => {
     expect((await check(key, { env: env({ BILLING_DB: store, INTERNAL_LIMIT: { limit: touched } }) })).body.billing).toMatchObject({ source: 'free' })
     expect(count()).toBe(2)
     expect(touched).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * INTERNAL_LIMIT is for internal accounts only. Everybody else gets the answers and the D1 use of a Worker without it.
+ * The numbers are written out: they are what these callers caused before there were internal accounts.
+ */
+describe('the D1 use of everybody else', () => {
+  const [LET_THROUGH, LOOKUPS, REQUESTS] = [2, 5, 30]
+  const hex = (i: number, length: number) => i.toString(16).padStart(length, '0')
+  const subscribed = async (plan: string) => {
+    const { id, key } = await newAccount()
+    await set(id, `plan = '${plan}', plan_checks = 1000, plan_expires_at = ${START + DAY}`)
+    return key
+  }
+
+  // Statements: 3 to look up an unknown key, 1 for a known one or a token, and 1 more to charge a check.
+  it.each<[string, number, number, () => Promise<(i: number) => string>]>([
+    ['made up keys', 0, 7 * 3, async () => (i) => `custos_${hex(i, 24)}_${hex(i, 64)}`],
+    ['made up tokens', 0, 7, async () => (i) => `custos_oat_${hex(i, 64)}`],
+    ['the public part of an internal key with made up secrets', 0, 7, async () => {
+      const { key } = await internalAccount()
+      expect((await check(key)).status).toBe(200)
+      return (i) => `${key.slice(0, -64)}${hex(i, 64)}`
+    }],
+    ['a free account', 2, 2 * 2 + 5, async () => { const { key } = await newAccount(); return () => key }],
+    ['a team account over its limit', 5, 2 * 2 + 3 * 3 + 2, async () => { const key = await subscribed('team'); return () => key }],
+  ])('%s: no more than before', async (_name, passed, expected, caller) => {
+    // An internal account is at work at the same address, in the same Worker instance.
+    const own = await internalAccount()
+    expect((await check(own.key)).status).toBe(200)
+    const keyOf = await caller()
+    for (const INTERNAL_LIMIT of [undefined, limiter(3_000)]) {
+      const { store, statements } = counted()
+      const use = env({ CHECK_LIMIT: limiter(LET_THROUGH), COMPANY_LIMIT: limiter(LOOKUPS), TEAM_LIMIT: limiter(3), INTERNAL_LIMIT, BILLING_DB: store })
+      const statuses: number[] = []
+      for (let i = 0; i < REQUESTS; i += 1) statuses.push((await check(keyOf(i), { env: use })).status)
+      expect(statuses.filter((status) => status === 200)).toHaveLength(passed)
+      expect(statuses.slice(LET_THROUGH + LOOKUPS)).toEqual(Array(REQUESTS - LET_THROUGH - LOOKUPS).fill(429))
+      expect(statements()).toBe(expected)
+      // And none of it takes room from the internal account.
+      if (INTERNAL_LIMIT) {
+        expect(INTERNAL_LIMIT.used.size).toBe(0)
+        expect((await check(own.key, { env: use })).status).toBe(200)
+      }
+    }
   })
 })
 

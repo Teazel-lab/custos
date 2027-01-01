@@ -143,7 +143,7 @@ export interface AppEnv {
   TEAM_LIMIT?: RateLimiter
   /** The same for the company plan. Also bounds, per IP address, how often a plan is looked up. */
   COMPANY_LIMIT?: RateLimiter
-  /** Checks per internal account (billing/internal.ts), instead of the standard limit. Missing falls back to COMPANY_LIMIT, per account. */
+  /** Checks per internal account (billing/internal.ts), instead of the standard limit. Also bounds, per internal account, its lookups over that limit. Missing falls back to COMPANY_LIMIT. */
   INTERNAL_LIMIT?: RateLimiter
   /** x402 facilitator base URL, https. Empty keeps deposits closed (503). */
   X402_FACILITATOR_URL?: string

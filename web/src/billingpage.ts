@@ -1,7 +1,7 @@
 import { getAddress, type Address } from 'viem'
 import { usd } from '../../api/src/billing/config'
 import {
-  APPS_INTRO, BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksText, CLAIM_TITLE, createAccount, createKey, createPayments, day, DEPOSIT_INTRO, depositMicros, disconnectApps, dollars, EMAILS_INTRO, fetchAccount,
+  APPS_INTRO, BASE_CHAIN_ID, BASE_NETWORK, BILLING_INTRO, checksLeft, checksText, CLAIM_TITLE, createAccount, createKey, createPayments, day, DEPOSIT_INTRO, depositMicros, disconnectApps, dollars, EMAILS_INTRO, fetchAccount,
   fetchEmails, fetchKeys, fetchPlans, FORGET_LABEL, KEY_MEMORY_NOTE, LEAK_NOTE, logout, NO_EMAIL_NOTE, NO_GAS_NOTE, NO_KEYS_NOTE, number, PAY_AGAIN, PAY_TO, pastedKey, PLANS_INTRO, prepaidQuestion, readUsdc, RECOVER_INTRO, recoverAccount, revokeKey,
   ROTATE_NOTE, rotateKey, sendOwnerCode, SIGN_OUT_ALL_INTRO, signOutEverywhere, TERMS_CHECK_NOTE, TRANSFER_NOTE, txUrl, USDC_BASE, usdcText,
   type AccountEmail, type AccountView, type CreatedKey, type KeyView, type Method, type Order, type Outcome, type OwnerAction, type PlanView, type Progress, type Signer, type Step, type Unclaimed,
@@ -273,7 +273,7 @@ const planName = (id: string): string => session.plans?.find((plan) => plan.id =
 function accountFacts(account: AccountView): HTMLElement {
   const { plan } = account
   const rows: [string, string][] = [
-    ['Checks left', account.internal ? 'Unlimited. This is an internal account, and its checks are not charged.' : number(account.totalChecks)],
+    ['Checks left', checksLeft(account)],
     ['Free checks this month', `${number(account.freeRemaining)} of ${number(account.freeLimit)}, back to ${number(account.freeLimit)} on ${day(account.freeResetsAt)}`],
     ['Prepaid checks', `${number(account.prepaidChecks)} ($${account.prepaidUsd})`],
     ['Plan', plan ? `${planName(plan.id)}, ${number(plan.checksRemaining)} checks left, ends ${day(plan.expiresAt)}` : 'No active plan'],

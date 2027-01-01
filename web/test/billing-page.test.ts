@@ -225,6 +225,15 @@ describe('the account', () => {
     expect(page.box('custos_...').value).toBe('')
   })
 
+  it('shows an internal account as unlimited, also with no checks left', async () => {
+    acceptTerms()
+    account = accountBody({ internal: true, totalChecksRemaining: 0 })
+    const page = open()
+    await signIn(page)
+    expect(page.text()).toContain('Checks left Unlimited.')
+    expect(page.text()).not.toContain('Checks left 0')
+  })
+
   it('never sends a pasted wallet key, and shows a refusal of the API', async () => {
     acceptTerms()
     const page = open({ 'GET /v1/account': () => Response.json({ error: 'Invalid API key.', code: 'invalid_api_key' }, { status: 401 }) })
