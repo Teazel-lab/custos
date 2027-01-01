@@ -313,6 +313,11 @@ describe("plans", () => {
       const result = await (await connect(api(body).fetch, ENV)).callTool({ name: "custos_balance", arguments: {} });
       expect(result.structuredContent).toEqual(body);
     }
+    const internal = await (await connect(api({ ...BALANCE, internal: true }).fetch, ENV)).callTool({ name: "custos_balance", arguments: {} });
+    expect(internal.structuredContent).toEqual({ ...BALANCE, internal: true });
+    const unmetered = { source: "unmetered", internal: true };
+    const free = await (await connect(api({ ...CHECK, billing: unmetered }).fetch, ENV)).callTool({ name: "custos_check", arguments: TX });
+    expect(free.structuredContent).toMatchObject({ verdict: "warn", billing: unmetered });
     for (const bad of [{ plan: "team" }, { plan: { id: "team" } }, { planChecksRemaining: -1 }, { apiKeys: [{ id: 5 }] }]) {
       await expect(readBalance({ fetch: api({ ...full, ...bad }).fetch, env: ENV })).rejects.toThrow("The balance response was not in the expected shape.");
     }

@@ -4,6 +4,7 @@ import {
   ACCOUNTS_URL, checksFor, DEPOSIT_URL, findPlan, FREE_MAX_KEYS, FREE_MONTHLY_CHECKS, MIN_DEPOSIT_USD, PLANS_URL, PRICE_USD, TERMS_URL, usd, type Plan, type PlanId,
 } from './config'
 import { findSessionAccount, findTokenAccount } from './authstore'
+import { isInternal } from './internal'
 import {
   claimReminder, findAccount, findExtraKey, findOpenDeposit, insertAccount, monthOf, reminderDue, type Account, type BillingDb, type Deposit,
 } from './store'
@@ -301,6 +302,8 @@ export function balanceView(account: Account, now: number): Record<string, unkno
   const plan = activePlan(account, now)
   return {
     accountId: account.id,
+    // The counts below stay what they are. They do not limit an internal account.
+    ...(isInternal(account) ? { internal: true } : {}),
     plan: plan && { id: plan.id, checksRemaining: account.plan_checks, expiresAt: iso(account.plan_expires_at) },
     planChecksRemaining: left.planChecksRemaining ?? 0,
     maxActiveKeys: plan?.maxKeys ?? FREE_MAX_KEYS,

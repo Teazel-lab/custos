@@ -6,6 +6,8 @@ import {
   type BalanceReminder, type OpenDeposit, type Remaining,
 } from './accounts'
 import { billingEnabled, DEPOSIT_URL, FREE_MONTHLY_CHECKS, keylessAllowed, MIN_DEPOSIT_USD, PLAN_DAYS, PLANS_URL, PRICE_USD, SUBSCRIBE_URL } from './config'
+import { isInternal, withinInternalLimit } from './internal'
+import { rememberInternal } from './internalkeys'
 import { consumeCheck, findAccountAndOpenDeposit, refundCheck, type Account, type BillingDb, type Source } from './store'
 
 /** How long a check waits for the billing database, for all of its reads and writes together. */
@@ -13,8 +15,10 @@ export const METER_MS = 2_000
 
 /** Added to a check response as `billing`. It never changes the verdict or any other field. */
 export interface CheckBilling extends Partial<Remaining> {
-  /** `unmetered`: the billing store did not answer, so the check ran and was not charged. */
-  source: Source | 'unmetered'
+  /** `unmetered`: the check ran and was not charged, because the billing store did not answer or the account is internal. */
+  source: Exclude<Source, 'internal'> | 'unmetered'
+  /** Only for an internal account. Next to `unmetered` and not a source of its own, so that every client knows the source. */
+  internal?: true
   balanceReminder?: BalanceReminder
 }
 
@@ -48,7 +52,7 @@ async function chargeKey(request: Request, env: AppEnv, ctx?: Background): Promi
   try {
     const db = env.BILLING_DB
     if (!db) throw new Error('no binding')
-    return await withTimeout((signal) => (work = takeCheck(db, key, signal, ctx)), METER_MS, 'meter')
+    return await withTimeout((signal) => (work = takeCheck(env, db, key, signal, ctx)), METER_MS, 'meter')
   } catch (err) {
     if (err instanceof BillingError) throw err
     console.error(JSON.stringify({ billing: 'meter_unavailable' }))
@@ -58,9 +62,13 @@ async function chargeKey(request: Request, env: AppEnv, ctx?: Background): Promi
   }
 }
 
-async function takeCheck(db: BillingDb, key: string, signal: AbortSignal, ctx?: Background): Promise<Ticket> {
+async function takeCheck(env: AppEnv, db: BillingDb, key: string, signal: AbortSignal, ctx?: Background): Promise<Ticket> {
   const now = Date.now()
   const { account: before } = await callerOf(db, key, now)
+  if (isInternal(before)) {
+    await rememberInternal(key, before.id)
+    if (!(await withinInternalLimit(env, before.id))) throw new BillingError(429, 'rate_limited', 'Rate limit exceeded.')
+  }
   // Too late already: nothing has changed yet, so there is nothing to give back.
   if (signal.aborted) throw new Error('meter timed out')
   const { reminder } = await takeReminder(db, before, now)
@@ -68,11 +76,15 @@ async function takeCheck(db: BillingDb, key: string, signal: AbortSignal, ctx?: 
   if (!taken) {
     const { account, open } = await findAccountAndOpenDeposit(db, before.id)
     // A payment that was credited just after the charge was refused pays for this check.
-    if (account && remaining(account, now).totalChecksRemaining > 0) taken = await consumeCheck(db, account, now)
+    if (account && (isInternal(account) || remaining(account, now).totalChecksRemaining > 0)) taken = await consumeCheck(db, account, now)
     if (!taken) throw exhausted(account ?? before, now, openDepositView(open))
   }
+  const { source } = taken
   return {
-    billing: { source: taken.source, ...remaining(taken.account, now), ...(reminder ? { balanceReminder: reminder } : {}) },
+    billing: {
+      ...(source === 'internal' ? { source: 'unmetered', internal: true } : { source, ...remaining(taken.account, now) }),
+      ...(reminder ? { balanceReminder: reminder } : {}),
+    },
     async refund() {
       const work = refundCheck(db, before, taken)
       ctx?.waitUntil(work.catch(() => {}))

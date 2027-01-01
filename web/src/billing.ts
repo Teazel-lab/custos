@@ -122,6 +122,8 @@ export interface AccountView {
   accountId: string
   /** False for an extra key, which cannot pay for anything or manage keys. */
   primary: boolean
+  /** An internal account of Custos. Its checks are not charged and do not run out. Shown here, and never set here. */
+  internal: boolean
   plan: { id: string; checksRemaining: number; expiresAt: string } | null
   maxKeys: number
   freeRemaining: number
@@ -151,6 +153,7 @@ export function parseAccount(body: Json): AccountView {
   return {
     accountId,
     primary: Array.isArray(body.apiKeys),
+    internal: body.internal === true,
     plan: planId && expiresAt ? { id: planId, checksRemaining: count(plan.checksRemaining) ?? 0, expiresAt } : null,
     maxKeys: count(body.maxActiveKeys) ?? 1,
     freeRemaining,
@@ -359,6 +362,9 @@ export function day(iso: string): string {
 }
 
 export const number = (value: number): string => value.toLocaleString('en-US')
+/** The counts of an internal account do not limit it, so /billing and /connect do not show them as what is left. */
+export const checksLeft = (account: AccountView): string =>
+  account.internal ? 'Unlimited. This is an internal account, and its checks are not charged.' : number(account.totalChecks)
 export const usdcText = (micros: bigint): string => `${formatUnits(micros, 6)} USDC`
 export const checksText = (micros: number): string => `${dollars(micros)} buys ${number(checksFor(micros))} checks at $0.005 per check.`
 export const txUrl = (hash: string): string => `https://basescan.org/tx/${hash}`

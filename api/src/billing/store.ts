@@ -1,4 +1,5 @@
 import { FREE_MAX_KEYS, FREE_MONTHLY_CHECKS, PLAN_MS, PLANS, PRICE_MICROS, REMINDER_MS, type Plan, type PlanId } from './config'
+import { isInternal } from './internal'
 
 /** The part of a D1 binding this folder uses. `D1Database` is assignable to it. */
 export interface BillingStatement {
@@ -37,6 +38,8 @@ export interface Account {
   plan_payment_id: string | null
   /** Goes up whenever access is taken away. Not there before migration 0005. See `SAME_ACCESS`. */
   access_epoch: number
+  /** 1 for an account that is not charged. Set by hand in D1 only. Not there before migration 0006. See internal.ts. */
+  internal?: number
 }
 
 /** The account a request was let in to, and the access epoch it had then. */
@@ -83,7 +86,8 @@ export interface ExtraKey {
   revoked_at: number | null
 }
 
-export type Source = 'plan' | 'free' | 'prepaid'
+/** What paid for a check. `internal`: nothing, because the account is internal. */
+export type Source = 'plan' | 'free' | 'prepaid' | 'internal'
 
 /** A Worker that died while settling leaves its row behind. After this long the owner may try that payment again. */
 export const STALE_SETTLING_MS = 120_000
@@ -120,10 +124,16 @@ export async function findAccountAndOpenDeposit(db: BillingDb, id: string): Prom
  * Takes one check: from the plan while it is active and has any left, then a free one while the month has any, then a
  * prepaid one. Null when there is none. `account` may be a moment old: it only saves the first statement for the
  * accounts that have no plan.
+ *
+ * An internal account pays with nothing, whatever it has. Its check is still recorded, with the times every check writes.
  */
 export async function consumeCheck(db: BillingDb, account: Account, now: number): Promise<{ source: Source; account: Account } | null> {
   const { id } = account
   const month = monthOf(now)
+  if (isInternal(account)) {
+    const internal = await one<Account>(db.prepare('UPDATE accounts SET last_check_at = ?2, remind_after = ?3 WHERE id = ?1 AND internal = 1 RETURNING *').bind(id, now, now + REMINDER_MS))
+    if (internal) return { source: 'internal', account: internal }
+  }
   if (account.plan_expires_at > now && account.plan_checks > 0) {
     const planned = await one<Account>(db.prepare(
       `UPDATE accounts SET plan_checks = plan_checks - 1, last_check_at = ?2, remind_after = ?3

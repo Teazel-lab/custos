@@ -239,6 +239,18 @@ describe('approve', () => {
     expect(page.paths()).not.toContain('POST /v1/auth/logout')
   })
 
+  it('shows the checks left, and an internal account as unlimited', async () => {
+    acceptTerms()
+    for (const [extra, shown, hidden] of [[{}, 'Checks left 420', 'Unlimited'], [{ internal: true, totalChecksRemaining: 0 }, 'Checks left Unlimited.', 'Checks left 0']] as const) {
+      const page = await open(query(), { 'GET /v1/account': () => Response.json(accountBody(extra)) })
+      page.box('custos_...').value = KEY
+      await page.click('Use this key')
+      expect(page.text()).toContain(shown)
+      expect(page.text()).not.toContain(hidden)
+      close()
+    }
+  })
+
   it('takes no wallet key and no extra key', async () => {
     acceptTerms()
     const page = await open(query(), { 'GET /v1/account': () => Response.json(accountBody({ apiKeys: undefined })) })

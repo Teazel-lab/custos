@@ -37,6 +37,8 @@ export interface OpenDeposit {
 /** The `billing` field of a metered check. Absent while the API does not meter. */
 export interface CheckBilling {
   source: "plan" | "free" | "prepaid" | "unmetered";
+  /** Only for an internal account of Custos, whose checks are not charged. */
+  internal?: true;
   planChecksRemaining?: number;
   freeMonthlyRemaining?: number;
   prepaidChecks?: number;
@@ -54,6 +56,8 @@ export interface ApiKeyInfo {
 
 export interface BalanceResult {
   accountId: string;
+  /** Only for an internal account of Custos: its checks are unlimited and not charged, whatever the counts say. */
+  internal?: true;
   /** The active plan. The three plan fields are absent on an API without plans. */
   plan?: { id: string; checksRemaining: number; expiresAt: string } | null;
   planChecksRemaining?: number;
@@ -283,7 +287,7 @@ export async function readKeys(options: RequestOptions = {}): Promise<KeysResult
 export function checkBilling(value: unknown): { billing?: CheckBilling } {
   const body = record(value);
   if (body.source !== "plan" && body.source !== "free" && body.source !== "prepaid" && body.source !== "unmetered") return {};
-  const billing: CheckBilling = { source: body.source };
+  const billing: CheckBilling = { source: body.source, ...(body.internal === true ? { internal: true } : {}) };
   for (const key of ["planChecksRemaining", "freeMonthlyRemaining", "prepaidChecks", "totalChecksRemaining"] as const) {
     const count = body[key];
     if (isCount(count)) billing[key] = count;
@@ -338,6 +342,7 @@ function parseBalance(value: unknown): BalanceResult {
   const reminder = parseReminder(body.balanceReminder);
   return {
     accountId, freeMonthlyRemaining, freeMonthlyLimit, freeResetsAt, prepaidChecks, prepaidUsd, totalChecksRemaining, pricePerCheckUsd, lastCheckAt, lastReminderAt,
+    ...(body.internal === true ? { internal: true } : {}),
     ...parsePlanState(body),
     ...(open ? { openDeposit: open } : {}),
     ...(reminder ? { balanceReminder: reminder } : {}),

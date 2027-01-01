@@ -1,4 +1,4 @@
-import { fetchAccount, logout, number, pastedKey, type AccountView } from './billing'
+import { checksLeft, fetchAccount, logout, pastedKey, type AccountView } from './billing'
 import {
   approveApp, cancelUrl, CONNECT_ALLOWS, CONNECT_EMPTY, CONNECT_ENDS, CONNECT_INTRO, CONNECT_MEMORY, CONNECT_NEVER, confirmApp, destination, parseRequest,
   type ConfirmedApp, type ConnectRequest,
@@ -85,7 +85,7 @@ export function renderConnect(root: HTMLElement): () => void {
     signedIn.hidden = credential === null
     if (credential) {
       const { account, email: address } = credential
-      accountFacts.replaceChildren(facts([['Signed in', address ?? 'With an API key'], ['Account id', account.accountId], ['Checks left', number(account.totalChecks)]]))
+      accountFacts.replaceChildren(facts([['Signed in', address ?? 'With an API key'], ['Account id', account.accountId], ['Checks left', checksLeft(account)]]))
     }
     email.setDisabled(isOff)
     for (const item of [useKey, switchAccount, reload]) item.disabled = isOff
